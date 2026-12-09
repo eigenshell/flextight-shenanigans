@@ -249,7 +249,7 @@ the handle afterwards, so callers can always call it at the end.
 
 ### One file, one job
 If the sentence that describes a file needs "and", it's two files. Sancho is
-split by job: `sc_connect.c`, `sc_firmware.c`, `sc_motion.c`, ...
+split by job: `sc_connect.c`, `sc_microcode_upload.c`, `sc_motion.c`, ...
 
 ### Headers hold only what other files need
 Types and helpers used by one `.c` file stay in that file. A header has:

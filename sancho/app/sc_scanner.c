@@ -12,7 +12,7 @@
 #include "ft_upload.h"
 #include "io_scsi.h"
 #include "sancho.h"
-#include "sc_firmware.h"
+#include "sc_microcode_upload.h"
 #include "sc_motion.h"
 #include "sc_queue.h"
 #include "sc_thread.h"

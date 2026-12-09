@@ -34,11 +34,11 @@ ftwebd: $(DEPS) main.c $(SCSI_DRIVER) | mbedtls-3.6
 		$(LIBS)
 
 SETUP_FAKE = test/scripted_wifi.c
-FAKE_MAIN = test/ftwebd_fake.c
+SIMULATED_MAIN = test/ftwebd_simulated.c
 
-ftwebd_fake: $(DEPS) $(FAKE_MAIN) $(SIMULATED_SCANNER) $(SETUP_FAKE) sc_version.h \
+ftwebd_simulated: $(DEPS) $(SIMULATED_MAIN) $(SIMULATED_SCANNER) $(SETUP_FAKE) sc_version.h \
 		$(CHECKED_THREAD) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -o $@ $(FAKE_MAIN) $(SRC) \
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -o $@ $(SIMULATED_MAIN) $(SRC) \
 		$(SETUP_FAKE) $(SIMULATED_SCANNER) $(CHECKED_THREAD) $(LIBS)
 
 $(PORTAL_PAGE): FORCE
@@ -75,7 +75,7 @@ test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
 
 units:
 	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,main.c $(SRC) $(SCSI_DRIVER) $(SETUP_FAKE) \
-		$(FAKE_MAIN)) \
+		$(SIMULATED_MAIN)) \
 		$(TESTS:=.c))
 
 $(LIBSANCHO): FORCE
@@ -90,7 +90,7 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -f ftwebd ftwebd_fake sc_version.h $(TESTS)
+	rm -f ftwebd ftwebd_simulated sc_version.h $(TESTS)
 
 FORCE:
 .PHONY: all test clean ram-budget units FORCE

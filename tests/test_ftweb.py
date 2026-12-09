@@ -2910,9 +2910,9 @@ def test_frame_estimate_unplanned_is_null(wasm, hdr_preview):
 
 @pytest.fixture(scope="module")
 def sancho(tmp_path_factory):
-    r = run_make("-C", SANCHO_POSIX, "ftwebd_fake")
+    r = run_make("-C", SANCHO_POSIX, "ftwebd_simulated")
     assert r.returncode == 0, r.stdout + r.stderr
-    s = sancho_fake(SANCHO_POSIX / "ftwebd_fake",
+    s = sancho_fake(SANCHO_POSIX / "ftwebd_simulated",
                     tmp_path_factory.mktemp("sancho"))
     s.claim()
     yield s

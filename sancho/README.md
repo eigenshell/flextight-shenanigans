@@ -13,7 +13,7 @@ Sancho runs the scanner and serves Quixote. It sends the commands and streams th
 | `posix/` | the Linux platform: `main` (`ftwebd`), sockets, files, threads, the SG_IO SCSI driver | Linux |
 | `pico/` | the Pico platform: Wi-Fi radio, USB, flash, the SCSI bus | RP2350 |
 | `browser/` | the browser platform: a worker's scan server (`ftwebd_browser.wasm`), its connections carried over the page bridge, records in memory, threads as fibers, the WASI runtime | browser (wasm) |
-| `simulated/` | the simulated scanner: answers like the real one, for the tests, `ftwebd_fake` and the browser | Linux, browser |
+| `simulated/` | the simulated scanner: answers like the real one, for the tests, `ftwebd_simulated` and the browser | Linux, browser |
 
 `core` may include only itself; `api` and `setup` include `core`; `app` includes `core`, `api` and `setup`.
 
@@ -51,4 +51,4 @@ The page reads the scan lines from a fixed ring (128 KiB on Linux, 96 KiB on the
 
 `make test` runs each component's tests. The window test compares against captured CDB logs, which aren't in the repo. Without them, it skips that comparison.
 
-`make test` also runs the browser's connections (`browser/net_browser.c`) on the host. `make -C browser test` runs the fiber and WASI runtime tests and `make -C browser` builds the browser's scan server; both need the wasi-sdk and binaryen's `wasm-opt`, and the server an mbedTLS 3.6 source tree (`MBEDTLS_36_DIR`, e.g. the pico-sdk's `lib/mbedtls`), which it compiles to wasm without a clock (`tools/site/deps.sh` installs all three). `node browser/test/test_page_bridge.mjs` checks the page bridge against `posix/ftwebd_fake`, Sancho on the simulated scanner; with `wasm` against the browser's scan server (CI's `browser` job).
+`make test` also runs the browser's connections (`browser/net_browser.c`) on the host. `make -C browser test` runs the fiber and WASI runtime tests and `make -C browser` builds the browser's scan server; both need the wasi-sdk and binaryen's `wasm-opt`, and the server an mbedTLS 3.6 source tree (`MBEDTLS_36_DIR`, e.g. the pico-sdk's `lib/mbedtls`), which it compiles to wasm without a clock (`tools/site/deps.sh` installs all three). `node browser/test/test_page_bridge.mjs` checks the page bridge against `posix/ftwebd_simulated`, Sancho on the simulated scanner; with `wasm` against the browser's scan server (CI's `browser` job).

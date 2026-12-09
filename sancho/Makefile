@@ -8,7 +8,7 @@ BASE_INC = -I$(LIBFT)/core
 CORE_INC = $(BASE_INC) -Icore
 API_INC = $(CORE_INC) -Iapi
 
-CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_firmware.c \
+CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_microcode_upload.c \
 	sc_message.c sc_motion.c sc_stream.c sc_scan.c sc_run.c sc_safety.c \
 	sc_window.c sc_holder_code.c sc_task.c sc_queue.c sc_ledger.c \
 	sc_session.c sc_focusmap.c sc_data.c)
@@ -217,7 +217,7 @@ $(CHECK)/setup/%_page.o: setup/portal/%_page.c
 	$(CC) $(PLAIN_CFLAGS) -Isetup -c -o $@ $<
 
 SC_FIXTURES ?= ../notes/fixtures/sancho
-FAKE = $(SANCHO_SIMULATED_SCANNER)
+SIMULATED_SCANNER = $(SANCHO_SIMULATED_SCANNER)
 TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm \
 	-pthread
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
@@ -253,15 +253,15 @@ FUZZ_CFLAGS = -std=c99 -O1 -g -fno-omit-frame-pointer \
 FUZZ_SECONDS ?= 60
 FUZZ_BUILD = build/fuzz
 
-TEST_PREREQUISITES = $(FAKE) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
+TEST_PREREQUISITES = $(SIMULATED_SCANNER) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
 	$(LIBFT)/test/ftest.h $(MBEDTLS_ARCHIVES)
 $(CORE_TESTS): %: %.c $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< \
-		$(FAKE) $(TEST_LIBS)
+		$(SIMULATED_SCANNER) $(TEST_LIBS)
 
 $(API_TESTS): %: %.c $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< \
-		$(FAKE) $(TEST_LIBS)
+		$(SIMULATED_SCANNER) $(TEST_LIBS)
 
 APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
 APP_TEST_INC = $(APP_INC) -Isetup/test
@@ -272,7 +272,7 @@ $(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
 		$(PORTAL_PAGE) setup/test/flash_ram.h $(TEST_PREREQUISITES) \
 		$(LIBFT_A) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
-		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) $(FAKE) \
+		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) $(SIMULATED_SCANNER) \
 		$(APP_TEST_LIBS)
 
 $(BROWSER_TESTS): %: %.c browser/net_browser.c browser/net_browser.h \
@@ -300,7 +300,7 @@ test-setup: $(SETUP_TESTS)
 
 $(API_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) $(FUZZ_INC) -o $@ $< \
-		$(FUZZ_REPLAY) $(FAKE) $(TEST_LIBS)
+		$(FUZZ_REPLAY) $(SIMULATED_SCANNER) $(TEST_LIBS)
 
 $(SETUP_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) setup/sc_record.c \
 	$(SETUP_HEADERS)
@@ -316,7 +316,7 @@ $(API_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(SRC) $(FUZZ_REQUIRE) \
 	$(SCANNER_A) $(MBEDTLS_ARCHIVES) | mbedtls-3.6
 	@mkdir -p $(@D)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(TLS_CFLAGS) $(API_INC) $(FUZZ_INC) \
-		-I$(LIBFT) -o $@ $< $(SRC) $(FAKE) $(SCANNER_A) $(TLS_LIBS) -lm \
+		-I$(LIBFT) -o $@ $< $(SRC) $(SIMULATED_SCANNER) $(SCANNER_A) $(TLS_LIBS) -lm \
 		-pthread
 
 $(SETUP_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c setup/sc_record.c \

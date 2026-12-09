@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef SC_FIRMWARE_H
-#define SC_FIRMWARE_H
+#ifndef SC_MICROCODE_UPLOAD_H
+#define SC_MICROCODE_UPLOAD_H
 
 #include <stddef.h>
 #include <stdint.h>

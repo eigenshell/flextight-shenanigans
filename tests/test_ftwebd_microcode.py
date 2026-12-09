@@ -14,9 +14,9 @@ SYNTHETIC = SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST
 NO_IMAGE_TO_UPLOAD = \
     "no microcode to upload: none stored (pick MICROCOD.3XX on the page)"
 LOCK_CHECKER_SAYS = "sc_lock:"
-SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST = \
+SYNTHETIC_SHA256_ON_FTWEBD_SIMULATED_TEST_LIST = \
     "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
-STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST, "version": "synthetic (tests only)",
+STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_SIMULATED_TEST_LIST, "version": "synthetic (tests only)",
           "models": "the simulated scanner"}
 
 
@@ -56,7 +56,7 @@ def state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev):
 def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         binary, tmp_path):
     assert hashlib.sha256(SYNTHETIC).hexdigest() == \
-        SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST
+        SYNTHETIC_SHA256_ON_FTWEBD_SIMULATED_TEST_LIST
     s = fake(binary, tmp_path, devs="loader-up")
     try:
         assert state_once(s, lambda b: b["state"] == "failed") == {
@@ -77,7 +77,7 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         code, body = post(s, SYNTHETIC)
         assert (code, body) == (202, {"stored": STORED, "uploading": True})
         assert state(s)["stored"]["sha256"] == \
-            SYNTHETIC_SHA256_ON_FTWEBD_FAKE_TEST_LIST
+            SYNTHETIC_SHA256_ON_FTWEBD_SIMULATED_TEST_LIST
         up = state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev)
         ev.close()
         assert up == {"scanner": "microcode", "stored": STORED,
@@ -184,7 +184,7 @@ def test_an_unreadable_old_file_is_named_and_startup_goes_on(
 
 def test_post_during_a_scan_is_409_without_a_lock_failure(binary, tmp_path):
     s = server_keeping_data_until_acked(
-        binary, tmp_path, env={"FTWEBD_FAKE_SHORT_SCAN": "2:10"})
+        binary, tmp_path, env={"FTWEBD_SIMULATED_SHORT_SCAN": "2:10"})
     try:
         busy = (409, {"error": "busy: a task is queued or running"})
         pv = s.add(preview(then="wait"))

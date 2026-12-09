@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "sc_firmware.h"
+#include "sc_microcode_upload.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
