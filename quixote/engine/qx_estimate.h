@@ -8,7 +8,7 @@
 #include "ft_dmax_cal.h"
 #include "ft_focus.h"
 #include "ft_job.h"
-#include "ft_share_job.h"
+#include "ft_scan_request.h"
 #include "qx_exposure.h"
 #include "qx_strip_view.h"
 

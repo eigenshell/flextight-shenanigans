@@ -233,10 +233,10 @@ static void test_film_base_is_three_densities_from_0_to_4_5(void) {
                   &e) == -1);
 }
 
-static void make_share_job(ft_job* c) {
+static void make_job_with_scans(ft_job* c) {
   memset(c, 0, sizeof *c);
   strcpy(c->holder_type, "24x217");
-  c->share_long_side_pixels_or_0 = 2000;
+  c->target_long_side_pixels_or_0 = 2000;
   c->every_frame_at_strip_ppi = 1;
   c->frame_count = 3;
   for(size_t n = 0; n < 3; n++) {
@@ -249,14 +249,14 @@ static void make_share_job(ft_job* c) {
     c->frames[n].across_start_mm = 4;
     c->frames[n].along_length_mm = 18;
     c->frames[n].across_width_mm = 24;
-    c->frames[n].share_group_or_0 = n == 0 ? 1 : n == 2 ? 2 : 0;
+    c->frames[n].scan_or_0 = n == 0 ? 1 : n == 2 ? 2 : 0;
   }
 }
 
-static void read_back_share_job(ft_job* b) {
+static void read_back_job_with_scans(ft_job* b) {
   ft_err e;
   char buf[4096];
-  make_share_job(&g_job);
+  make_job_with_scans(&g_job);
   write_to_buffer(&g_job, buf, sizeof buf);
   CHECK(read_text(b, buf, &e) == 0);
 }
@@ -264,16 +264,16 @@ static void read_back_share_job(ft_job* b) {
 static void test_share_keys_and_groups_round_trip(void) {
   ft_err e;
   char buf[4096];
-  make_share_job(&g_job);
+  make_job_with_scans(&g_job);
   write_to_buffer(&g_job, buf, sizeof buf);
   CHECK(strstr(buf, "share = 2000") && strstr(buf, "hf_half_res = yes"));
   CHECK(strstr(buf, "group = 2") != NULL);
   CHECK(read_text(&g_back, buf, &e) == 0);
-  CHECK(g_back.share_long_side_pixels_or_0 == 2000 &&
+  CHECK(g_back.target_long_side_pixels_or_0 == 2000 &&
         g_back.every_frame_at_strip_ppi);
-  CHECK(g_back.frames[0].share_group_or_0 == 1 &&
-        g_back.frames[1].share_group_or_0 == 0 &&
-        g_back.frames[2].share_group_or_0 == 2);
+  CHECK(g_back.frames[0].scan_or_0 == 1 &&
+        g_back.frames[1].scan_or_0 == 0 &&
+        g_back.frames[2].scan_or_0 == 2);
   CHECK(ft_validate_job(&g_back, &ft_lens_default, &e) == 0);
 }
 
@@ -281,7 +281,7 @@ static void test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no(
   void) {
   ft_err e;
   char buf[4096];
-  make_share_job(&g_job);
+  make_job_with_scans(&g_job);
   g_job.every_frame_at_strip_ppi = false;
   write_to_buffer(&g_job, buf, sizeof buf);
   CHECK(strstr(buf, "\nhf_half_res = no\n") != NULL);
@@ -300,17 +300,17 @@ static void test_an_ordinary_job_writes_no_share_keys_and_no_groups(void) {
   CHECK(!strstr(buf, "share") && !strstr(buf, "group"));
 }
 
-static void test_share_rules_group_ppi_bin_probe_order_and_no_split(void) {
+static void test_scan_rules_ppi_bin_probe_order_and_no_split(void) {
   ft_job* b = &g_back;
   ft_err e;
-  read_back_share_job(b);
-  b->frames[2].share_group_or_0 = 0;
+  read_back_job_with_scans(b);
+  b->frames[2].scan_or_0 = 0;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "without a group") != NULL);
-  b->frames[2].share_group_or_0 = 2;
+  b->frames[2].scan_or_0 = 2;
   b->frames[2].bin_or_0_fastest = 2;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == 0);
-  b->frames[2].share_group_or_0 = 1;
+  b->frames[2].scan_or_0 = 1;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "differ") != NULL);
   b->frames[2].bin_or_0_fastest = 1;
@@ -328,7 +328,7 @@ static void test_share_rules_group_ppi_bin_probe_order_and_no_split(void) {
   CHECK(strstr(e.message, "differ in hdr") != NULL);
   b->frames[2].wants_hdr = false;
   b->frames[1].is_included = 1;
-  b->frames[1].share_group_or_0 = 2;
+  b->frames[1].scan_or_0 = 2;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "split") != NULL);
   b->frames[1].is_included = 0;
@@ -336,7 +336,7 @@ static void test_share_rules_group_ppi_bin_probe_order_and_no_split(void) {
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "follow the strip") != NULL);
   b->frames[0].along_start_mm = 3;
-  b->share_long_side_pixels_or_0 = 0;
+  b->target_long_side_pixels_or_0 = 0;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message, "group without share") != NULL);
 }
@@ -356,10 +356,10 @@ static void test_share_px_is_written_only_when_set_one_target_per_group(void) {
   ft_job* b = &g_back;
   ft_err e;
   char buf[4096];
-  make_share_job(b);
-  CHECK(ft_get_frame_share_pixels(b, &b->frames[0]) == 2000);
-  b->frames[2].share_long_side_pixels_or_0 = 3000;
-  CHECK(ft_get_frame_share_pixels(b, &b->frames[2]) == 3000);
+  make_job_with_scans(b);
+  CHECK(ft_get_frame_target_long_side_pixels(b, &b->frames[0]) == 2000);
+  b->frames[2].target_long_side_pixels_or_0 = 3000;
+  CHECK(ft_get_frame_target_long_side_pixels(b, &b->frames[2]) == 3000);
   size_t n = ft_format_job(b, buf, sizeof buf);
   CHECK(n < sizeof buf);
   CHECK(strstr(buf,
@@ -369,18 +369,18 @@ static void test_share_px_is_written_only_when_set_one_target_per_group(void) {
   CHECK(strstr(strstr(buf, "share_px") + 1, "share_px") == NULL);
   ft_job* d = &g_job;
   CHECK(ft_parse_job(d, buf, n, &e) == 0);
-  CHECK(d->frames[0].share_long_side_pixels_or_0 == 0 &&
-        d->frames[2].share_long_side_pixels_or_0 == 3000);
+  CHECK(d->frames[0].target_long_side_pixels_or_0 == 0 &&
+        d->frames[2].target_long_side_pixels_or_0 == 3000);
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == 0);
-  d->frames[0].share_group_or_0 = 2;
+  d->frames[0].scan_or_0 = 2;
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message,
                "(frame 3): frames of group 2 differ in "
                "share_px") != NULL);
-  d->frames[0].share_long_side_pixels_or_0 = 3000;
+  d->frames[0].target_long_side_pixels_or_0 = 3000;
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == 0);
-  d->share_long_side_pixels_or_0 = 0;
-  d->frames[0].share_group_or_0 = d->frames[2].share_group_or_0 = 0;
+  d->target_long_side_pixels_or_0 = 0;
+  d->frames[0].scan_or_0 = d->frames[2].scan_or_0 = 0;
   CHECK(ft_validate_job(d, &ft_lens_default, &e) == -1);
   CHECK(strstr(e.message,
                "(frame 1): share_px without share in "
@@ -586,7 +586,7 @@ static void make_golden_job(ft_job* g) {
   g->base_or_slide_black_density[0] = 0.2512;
   g->base_or_slide_black_density[1] = 0.6;
   g->base_or_slide_black_density[2] = 0.91234;
-  g->share_long_side_pixels_or_0 = 2450;
+  g->target_long_side_pixels_or_0 = 2450;
   g->every_frame_at_strip_ppi = 1;
   g->frame_count = 2;
   g->frames[0].number = 1;
@@ -599,7 +599,7 @@ static void make_golden_job(ft_job* g) {
   g->frames[0].along_length_mm = 36.2;
   g->frames[0].across_width_mm = 24.4;
   g->frames[0].tilt_degrees = 0.12;
-  g->frames[0].share_group_or_0 = 1;
+  g->frames[0].scan_or_0 = 1;
   g->frames[1].number = 7;
   g->frames[1].type = FT_FRAME_HALF;
   g->frames[1].is_included = 0;
@@ -613,7 +613,7 @@ static void make_golden_job(ft_job* g) {
   g->frames[1].is_detection_unsure = 1;
   g->frames[1].measured_focus_offset_steps = -800;
   g->frames[1].was_scanned = 1;
-  g->frames[1].share_group_or_0 = 2;
+  g->frames[1].scan_or_0 = 2;
 }
 
 static void test_buffer_writer_matches_the_golden_and_the_stream_writer(void) {
@@ -654,8 +654,8 @@ static void test_parse_reads_exactly_n_bytes_and_round_trips_byte_stable(void) {
   CHECK(ft_parse_job(&g_back, buf2, n, &e) == 0);
   CHECK(g_back.frame_count == 2 &&
         g_back.frames[1].number == 7 &&
-        g_back.frames[1].share_group_or_0 == 2 &&
-        g_back.share_long_side_pixels_or_0 == 2450 &&
+        g_back.frames[1].scan_or_0 == 2 &&
+        g_back.target_long_side_pixels_or_0 == 2450 &&
         g_back.every_frame_at_strip_ppi);
   CHECK(ft_format_job(&g_back, buf2, sizeof buf2) == n &&
         strcmp(buf2, GOLDEN) == 0);
@@ -815,7 +815,7 @@ int main(void) {
   test_share_keys_and_groups_round_trip();
   test_every_frame_at_strip_ppi_keeps_the_hf_half_res_key_and_its_no();
   test_an_ordinary_job_writes_no_share_keys_and_no_groups();
-  test_share_rules_group_ppi_bin_probe_order_and_no_split();
+  test_scan_rules_ppi_bin_probe_order_and_no_split();
   test_share_reader_limits();
   test_share_px_is_written_only_when_set_one_target_per_group();
   test_share_px_below_the_range_names_its_line();

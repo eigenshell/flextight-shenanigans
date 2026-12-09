@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "ft_emulsion.h"
-#include "ft_share_print.h"
+#include "ft_frame_print.h"
 #include "test/ftest.h"
 
 static int is_same_base_range_exposure_tint(const ft_recipe* a,
@@ -61,9 +61,9 @@ static void make_negative_orange_base_soft_gradient_300_by_200(void) {
   im.output_ppi_or_0 = 1500;
 }
 
-static void test_share_proxy_is_at_most_the_stats_edge(void) {
+static void test_print_proxy_is_at_most_the_stats_edge(void) {
   ft_init_image(&proxy);
-  CHECK(ft_make_share_proxy(&im, &proxy, &e) == 0);
+  CHECK(ft_make_print_proxy(&im, &proxy, &e) == 0);
   CHECK(proxy.width <= FT_PRINT_STATS_PROXY_LONG_SIDE_PIXELS &&
         proxy.width == 300);
   px[0] = &proxy;
@@ -71,33 +71,34 @@ static void test_share_proxy_is_at_most_the_stats_edge(void) {
 }
 
 static void test_print_text_order_frame_line_finish_and_snprintf_length(void) {
-  static char text[FT_SHARE_TEXT_BYTES], t2[FT_SHARE_TEXT_BYTES];
+  static char text[FT_FRAME_PRINT_TEXT_BYTES], t2[FT_FRAME_PRINT_TEXT_BYTES];
   static const ft_look_detail none;
   static const ft_look_detail finish = {
     .nr_sensor_sigmas = 1, .nr_chroma_times_sensor = 2, .sharpen_amount = 0.5};
   int len;
   CHECK(ft_make_print_recipe(em, &roll, &pf, k, &r, &a, NULL, &e) == 0);
-  len = ft_format_share_print_text(text, sizeof text, em, 4, k, &a, &r, &none);
+  len = ft_format_frame_print_text(text, sizeof text, em, 4, k, &a, &r, &none);
   CHECK(len == (int)strlen(text));
   CHECK(strncmp(text, "emulsion=generic-neg\nscience=", 29) == 0);
   CHECK(strstr(text, "\nframe=4\ncmyd=0 2 0 -1\n") != NULL);
   CHECK(strstr(text, "\nnr_sensor=0\nnr_chroma=0\nnr_grain=0\nsharpen=0\n") !=
         NULL);
-  CHECK(ft_format_share_print_text(NULL, 0, em, 4, k, &a, &r, &none) == len);
+  CHECK(ft_format_frame_print_text(NULL, 0, em, 4, k, &a, &r, &none) == len);
   int frame_line_bytes = 8;
   int no_frame_line = -1;
-  CHECK(ft_format_share_print_text(t2, sizeof t2, em, no_frame_line, k, &a, &r,
+  CHECK(ft_format_frame_print_text(t2, sizeof t2, em, no_frame_line, k, &a, &r,
                                    &none) == len - frame_line_bytes);
-  ft_format_share_print_text(t2, sizeof t2, em, 4, k, &a, &r, &finish);
+  ft_format_frame_print_text(t2, sizeof t2, em, 4, k, &a, &r, &finish);
   CHECK(strstr(t2, "\nnr_sensor=1\nnr_chroma=2\nnr_grain=0\nsharpen=0.5\n") !=
         NULL);
 }
 
-static void test_share_detail_is_sensor_1_chroma_2_no_grain_no_sharpen(void) {
-  CHECK(ft_share_detail.nr_sensor_sigmas == 1 &&
-        ft_share_detail.nr_chroma_times_sensor == 2);
-  CHECK(ft_share_detail.nr_grain_sigmas == 0 &&
-        ft_share_detail.sharpen_amount == 0);
+static void test_default_look_detail_is_sensor_1_chroma_2_no_grain_no_sharpen(
+  void) {
+  CHECK(ft_default_look_detail.nr_sensor_sigmas == 1 &&
+        ft_default_look_detail.nr_chroma_times_sensor == 2);
+  CHECK(ft_default_look_detail.nr_grain_sigmas == 0 &&
+        ft_default_look_detail.sharpen_amount == 0);
 }
 
 static void test_quarter_turn_clockwise_and_back(void) {
@@ -145,8 +146,8 @@ static void test_frames_own_balance_ignores_the_rest_of_the_strip(void) {
     ft_init_image(&proxy2);
     CHECK(ft_allocate_image(&im2, 300, 200, &e) == 0);
     make_denser_greener(&im2);
-    CHECK(ft_make_share_proxy(&im2, &proxy2, &e) == 0);
-    CHECK(ft_measure_share_balance(em, base, &proxy, &r1, &pf1, &e) == 0);
+    CHECK(ft_make_print_proxy(&im2, &proxy2, &e) == 0);
+    CHECK(ft_measure_frame_balance(em, base, &proxy, &r1, &pf1, &e) == 0);
     CHECK(r1.balance_reference_density == roll.balance_reference_density &&
           pf1.mean_green_referenced_density_above_base[1] ==
             pf.mean_green_referenced_density_above_base[1]);
@@ -171,14 +172,14 @@ static void test_region_base_median_own_or_estimated_from_proxies(void) {
     const ft_image* two[2];
     float d[3];
     bool was_estimated = false;
-    CHECK(ft_choose_share_base(KNOWN, 3, px, 1, FT_RENDER_NEGATIVE, d,
+    CHECK(ft_choose_print_base(KNOWN, 3, px, 1, FT_RENDER_NEGATIVE, d,
                                &was_estimated, &e) == 0);
     CHECK(d[0] == 0.2076f && d[1] == 0.3979f && d[2] == 0.6021f);
     CHECK(!was_estimated);
-    CHECK(ft_choose_share_base(KNOWN + 6, 1, px, 1, FT_RENDER_NEGATIVE, d, NULL,
+    CHECK(ft_choose_print_base(KNOWN + 6, 1, px, 1, FT_RENDER_NEGATIVE, d, NULL,
                                &e) == 0);
     CHECK(d[0] == 0.215f && d[1] == 0.41f && d[2] == 0.62f);
-    CHECK(ft_choose_share_base(NULL, 0, px, 1, FT_RENDER_NEGATIVE, d,
+    CHECK(ft_choose_print_base(NULL, 0, px, 1, FT_RENDER_NEGATIVE, d,
                                &was_estimated, &e) == 0);
     CHECK(was_estimated);
     CHECK(d[0] == 0.429500014f && d[1] == 0.605499983f && d[2] == 0.810500026f);
@@ -186,15 +187,15 @@ static void test_region_base_median_own_or_estimated_from_proxies(void) {
     ft_init_image(&proxy2);
     CHECK(ft_allocate_image(&im2, 300, 200, &e) == 0);
     make_denser_greener(&im2);
-    CHECK(ft_make_share_proxy(&im2, &proxy2, &e) == 0);
+    CHECK(ft_make_print_proxy(&im2, &proxy2, &e) == 0);
     two[0] = &proxy;
     two[1] = &proxy2;
-    CHECK(ft_choose_share_base(NULL, 0, two, 2, FT_RENDER_NEGATIVE, d, NULL,
+    CHECK(ft_choose_print_base(NULL, 0, two, 2, FT_RENDER_NEGATIVE, d, NULL,
                                &e) == 0);
     CHECK(d[0] == 0.435499996f && d[1] == 0.611500025f && d[2] == 0.815500021f);
     ft_free_image(&proxy2);
     ft_free_image(&im2);
-    CHECK(ft_choose_share_base(many, FT_MAX_FRAMES_PER_STRIP + 1, px, 1,
+    CHECK(ft_choose_print_base(many, FT_MAX_FRAMES_PER_STRIP + 1, px, 1,
                                FT_RENDER_NEGATIVE, d, NULL, &e) == -1);
     CHECK(strcmp(e.message, "print: 65 film bases (at most 64)") == 0);
   }
@@ -203,9 +204,9 @@ static void test_region_base_median_own_or_estimated_from_proxies(void) {
 int main(void) {
   test_float_format_is_the_shortest_that_reads_back();
   make_negative_orange_base_soft_gradient_300_by_200();
-  test_share_proxy_is_at_most_the_stats_edge();
+  test_print_proxy_is_at_most_the_stats_edge();
   test_print_text_order_frame_line_finish_and_snprintf_length();
-  test_share_detail_is_sensor_1_chroma_2_no_grain_no_sharpen();
+  test_default_look_detail_is_sensor_1_chroma_2_no_grain_no_sharpen();
   test_quarter_turn_clockwise_and_back();
   test_frames_own_balance_ignores_the_rest_of_the_strip();
   test_region_base_median_own_or_estimated_from_proxies();

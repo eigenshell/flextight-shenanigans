@@ -7,14 +7,15 @@
 #include "test/synth.h"
 
 #define DEFAULT_PPI 1500
-#define FULL_SIZE_SHARE_PIXELS 2000
+#define FULL_SIZE_TARGET_LONG_SIDE_PIXELS 2000
 #define WINDOW_START_MM 99
 #define WINDOW_LENGTH_MM 40
 #define FRAME_START_MM 100
 #define FRAME_LENGTH_MM 36
 
-static int get_share_pixels_scaled_with_ppi(double ppi) {
-  return (int)floor(FULL_SIZE_SHARE_PIXELS * ppi / DEFAULT_PPI + 0.5);
+static int get_target_long_side_pixels_scaled_with_ppi(double ppi) {
+  return (int)floor(FULL_SIZE_TARGET_LONG_SIDE_PIXELS * ppi / DEFAULT_PPI +
+                    0.5);
 }
 
 static void add_bare_film_base_patch_inside_the_frame(synth_win* w) {
@@ -77,7 +78,7 @@ int main(int argc, char** argv) {
             "film_base=%.4f %.4f %.4f\n"
             "share_frame=1 full 101.000 36.000 4.100 24.000\n",
             (int)w.ppi, s.px, s.first_output_pixel, s.lines, s.first_line,
-            s.lines, get_share_pixels_scaled_with_ppi(w.ppi),
+            s.lines, get_target_long_side_pixels_scaled_with_ppi(w.ppi),
             -log10(s.base_transmittance[0]), -log10(s.base_transmittance[1]),
             -log10(s.base_transmittance[2]));
     rc |= fclose(f) ? -1 : 0;

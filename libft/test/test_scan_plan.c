@@ -4,16 +4,16 @@
 #include <string.h>
 
 #include "ft_plan.h"
-#include "ft_share.h"
+#include "ft_scan_plan.h"
 #include "test/ftest.h"
 
 #define ONE_BRACKET_SECONDS \
-  (FT_SHARE_FOCUS_BRACKET_CROPS * FT_SHARE_FOCUS_CROP_SECONDS)
+  (FT_SCAN_FOCUS_BRACKET_CROPS * FT_SCAN_FOCUS_CROP_SECONDS)
 
-static ft_share_frame fr[FT_MAX_FRAMES_PER_STRIP];
-static ft_share_frame sel[FT_MAX_FRAMES_PER_STRIP];
-static ft_share_options o;
-static ft_share_estimate est, c[6];
+static ft_scan_frame fr[FT_MAX_FRAMES_PER_STRIP];
+static ft_scan_frame sel[FT_MAX_FRAMES_PER_STRIP];
+static ft_scan_options o;
+static ft_scan_estimate est, c[6];
 static ft_err e;
 
 static void make_strip(int n, ft_frame_type t, double first_along_mm,
@@ -29,7 +29,7 @@ static void make_strip(int n, ft_frame_type t, double first_along_mm,
 }
 
 static int select_all_but(int n, const int* skip_zero_terminated,
-                          ft_share_frame* out) {
+                          ft_scan_frame* out) {
   int m = 0;
   for(int i = 0; i < n; i++) {
     int drop = 0;
@@ -40,8 +40,8 @@ static int select_all_but(int n, const int* skip_zero_terminated,
   return m;
 }
 
-static double find_cheapest_by_every_partition(const ft_share_frame* f, int n,
-                                               const ft_share_options* o,
+static double find_cheapest_by_every_partition(const ft_scan_frame* f, int n,
+                                               const ft_scan_options* o,
                                                double ppi, int bin) {
   double best = HUGE_VAL;
   unsigned mask, lim = 1u << (n - 1);
@@ -76,7 +76,7 @@ static void setup_job_frame(ft_job* j, int i, ft_frame_type type,
 }
 
 static void test_default_options(void) {
-  ft_init_share_options(&o, 231.0);
+  ft_init_scan_options(&o, 231.0);
   CHECK(o.target_long_side_pixels == 2000 &&
         o.window_end_margin_mm == 2.0 &&
         !o.every_frame_at_strip_ppi);
@@ -84,38 +84,38 @@ static void test_default_options(void) {
 
 static void test_long_side_full_along_half_across_rounded_up(void) {
   make_strip(1, FT_FRAME_FULL, 4, 36, 38);
-  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 0), 36, 1e-12);
+  CHECK_NEAR(ft_get_frame_long_side_mm(&fr[0], 0), 36, 1e-12);
   double ppi_1411_1_up = 1412;
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), ppi_1411_1_up, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), ppi_1411_1_up, 1e-9);
   make_strip(1, FT_FRAME_HALF, 4, 18, 19);
-  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 0), 24, 1e-12);
+  CHECK_NEAR(ft_get_frame_long_side_mm(&fr[0], 0), 24, 1e-12);
   double ppi_2116_7_up = 2117;
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), ppi_2116_7_up, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), ppi_2116_7_up, 1e-9);
   o.every_frame_at_strip_ppi = 1;
-  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 1), 36, 1e-12);
+  CHECK_NEAR(ft_get_frame_long_side_mm(&fr[0], 1), 36, 1e-12);
   double full_frames_ppi = 1412;
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), full_frames_ppi, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), full_frames_ppi, 1e-9);
   o.every_frame_at_strip_ppi = 0;
 }
 
 static void test_every_type_at_the_strips_ppi_prices_alike(void) {
   o.every_frame_at_strip_ppi = 1;
   make_strip(1, FT_FRAME_FULL, 4, 36, 38);
-  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 1), 36, 1e-12);
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_frame_long_side_mm(&fr[0], 1), 36, 1e-12);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), 1412, 1e-9);
   double cut_by_the_strips_end_mm = 20;
   make_strip(1, FT_FRAME_PARTIAL, 4, cut_by_the_strips_end_mm, 22);
-  CHECK_NEAR(ft_get_share_long_side_mm(&fr[0], 1), 36, 1e-12);
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_frame_long_side_mm(&fr[0], 1), 36, 1e-12);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), 1412, 1e-9);
   double merged_longer_than_36_mm = 72;
   make_strip(1, FT_FRAME_USER_EDITED, 4, merged_longer_than_36_mm, 74);
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), 1412, 1e-9);
   make_strip(1, FT_FRAME_HALF, 4, 18, 19);
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), 1412, 1e-9);
   o.every_frame_at_strip_ppi = 0;
   make_strip(1, FT_FRAME_USER_EDITED, 4, 72, 74);
   double own_long_side_705_6_up = 706;
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 1, &o), own_long_side_705_6_up, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 1, &o), own_long_side_705_6_up, 1e-9);
 }
 
 static void test_plan_puts_every_type_at_one_ppi_strips_own_target(void) {
@@ -128,14 +128,15 @@ static void test_plan_puts_every_type_at_one_ppi_strips_own_target(void) {
   j.frame_count = 2;
   setup_job_frame(&j, 0, FT_FRAME_FULL, 4, 36);
   setup_job_frame(&j, 1, FT_FRAME_HALF, 43, 18);
-  CHECK(ft_plan_share_sizes(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
+  CHECK(ft_plan_scans(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
   CHECK(j.every_frame_at_strip_ppi == 1);
   CHECK(j.frames[0].is_included && j.frames[1].is_included);
   CHECK(j.frames[0].output_ppi == j.frames[1].output_ppi);
   CHECK(j.frames[0].bin_or_0_fastest == j.frames[1].bin_or_0_fastest);
-  bool has_the_strips_own_target = j.frames[1].share_long_side_pixels_or_0 == 0;
+  bool has_the_strips_own_target =
+    j.frames[1].target_long_side_pixels_or_0 == 0;
   CHECK(has_the_strips_own_target);
-  CHECK(j.share_long_side_pixels_or_0 == 2000);
+  CHECK(j.target_long_side_pixels_or_0 == 2000);
 }
 
 static void test_same_size_neighbours_share_a_window_unless_probes_differ(
@@ -149,12 +150,12 @@ static void test_same_size_neighbours_share_a_window_unless_probes_differ(
   j.frame_count = 2;
   for(int i = 0; i < 2; i++)
     setup_job_frame(&j, i, FT_FRAME_FULL, 4 + 38.0 * i, 36);
-  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
-  CHECK(j.frames[0].share_group_or_0 == j.frames[1].share_group_or_0);
-  for(int i = 0; i < 2; i++) j.frames[i].share_group_or_0 = 0;
+  CHECK(ft_plan_scans(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
+  CHECK(j.frames[0].scan_or_0 == j.frames[1].scan_or_0);
+  for(int i = 0; i < 2; i++) j.frames[i].scan_or_0 = 0;
   j.frames[1].has_focus_probe_before_window = true;
-  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
-  CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
+  CHECK(ft_plan_scans(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
+  CHECK(j.frames[0].scan_or_0 != j.frames[1].scan_or_0);
   CHECK(j.frames[0].has_focus_probe_before_window == false &&
         j.frames[1].has_focus_probe_before_window == true);
 }
@@ -170,13 +171,13 @@ static void test_each_probe_frame_is_a_run_of_its_own(void) {
     setup_job_frame(&j, i, FT_FRAME_FULL, 4 + 38.0 * i, 36);
     j.frames[i].has_focus_probe_before_window = true;
   }
-  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
-  CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
+  CHECK(ft_plan_scans(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
+  CHECK(j.frames[0].scan_or_0 != j.frames[1].scan_or_0);
 }
 
 static void test_one_full_frame_one_window_margins_included_and_clipped(void) {
   make_strip(1, FT_FRAME_FULL, 4, 36, 38);
-  CHECK(ft_estimate_share(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
+  CHECK(ft_estimate_scan(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
   CHECK(est.window_count == 1 &&
         est.windows[0].first_selected_frame == 0 &&
         est.windows[0].last_selected_frame == 0);
@@ -195,7 +196,7 @@ static void test_one_full_frame_one_window_margins_included_and_clipped(void) {
   CHECK_NEAR(est.relative_light,
              ft_estimate_relative_light(&ft_lens_default, 1500), 1e-12);
   make_strip(1, FT_FRAME_FULL, 1, 36, 38);
-  CHECK(ft_estimate_share(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
+  CHECK(ft_estimate_scan(fr, 1, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
   CHECK_NEAR(est.windows[0].along_start_mm, 0, 1e-12);
   CHECK_NEAR(est.windows[0].along_length_mm, 39, 1e-12);
 }
@@ -205,8 +206,7 @@ static void test_twelve_halves_without_2_and_7_take_three_windows(void) {
   make_strip(12, FT_FRAME_HALF, 3, 18, 19);
   int n = select_all_but(12, skip, sel);
   CHECK(n == 10);
-  CHECK(ft_estimate_share(sel, n, &o, 1500, 1, &ft_lens_default, &est, &e) ==
-        0);
+  CHECK(ft_estimate_scan(sel, n, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
   CHECK(est.window_count == 3);
   bool later_windows_carry_the_one_bracket =
     fabs(est.focus_seconds - ONE_BRACKET_SECONDS) < 1e-12;
@@ -226,13 +226,13 @@ static void test_twelve_halves_without_2_and_7_take_three_windows(void) {
 
 static void test_touching_frames_stay_one_window(void) {
   make_strip(6, FT_FRAME_FULL, 4, 36, 38);
-  CHECK(ft_estimate_share(fr, 6, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
+  CHECK(ft_estimate_scan(fr, 6, &o, 1500, 1, &ft_lens_default, &est, &e) == 0);
   CHECK(est.window_count == 1 &&
         est.windows[0].first_selected_frame == 0 &&
         est.windows[0].last_selected_frame == 5);
 }
 
-static void test_grouping_equals_every_partition_on_random_selections(void) {
+static void test_scan_split_equals_every_partition_on_random_selections(void) {
   srand(11);
   for(int k = 0; k < 300; k++) {
     static const struct {
@@ -246,8 +246,8 @@ static void test_grouping_equals_every_partition_on_random_selections(void) {
     for(int i = 0; i < (k % 2 ? 12 : 6); i++)
       if(rand() % 3) sel[n++] = fr[i];
     if(!n) continue;
-    CHECK(ft_estimate_share(sel, n, &o, opt[which].ppi, opt[which].bin,
-                            &ft_lens_default, &est, &e) == 0);
+    CHECK(ft_estimate_scan(sel, n, &o, opt[which].ppi, opt[which].bin,
+                           &ft_lens_default, &est, &e) == 0);
     CHECK_NEAR(est.scan_seconds,
                find_cheapest_by_every_partition(sel, n, &o, opt[which].ppi,
                                                 opt[which].bin),
@@ -266,7 +266,7 @@ static void test_grouping_equals_every_partition_on_random_selections(void) {
 
 static void test_full_frame_candidates_and_most_light(void) {
   make_strip(6, FT_FRAME_FULL, 4, 36, 38);
-  int n = ft_find_share_candidates(fr, 6, &o, &ft_lens_default, c, &e);
+  int n = ft_find_scan_candidates(fr, 6, &o, &ft_lens_default, c, &e);
   CHECK(n == 4);
   CHECK(c[0].bin == 4 && c[1].bin == 3 && c[2].bin == 2 && c[3].bin == 1);
   CHECK_NEAR(c[0].ppi, 1412, 1e-9);
@@ -294,11 +294,11 @@ static void test_full_frame_candidates_and_most_light(void) {
 static void test_half_frames_at_strip_ppi_get_the_full_frames_optics(void) {
   make_strip(12, FT_FRAME_HALF, 3, 18, 19);
   o.every_frame_at_strip_ppi = 1;
-  int n = ft_find_share_candidates(fr, 12, &o, &ft_lens_default, c, &e);
+  int n = ft_find_scan_candidates(fr, 12, &o, &ft_lens_default, c, &e);
   int k = ft_pick_most_light(c, n);
   CHECK(c[k].bin == 1 && c[k].ppi == 1500);
   o.every_frame_at_strip_ppi = 0;
-  n = ft_find_share_candidates(fr, 12, &o, &ft_lens_default, c, &e);
+  n = ft_find_scan_candidates(fr, 12, &o, &ft_lens_default, c, &e);
   k = ft_pick_most_light(c, n);
   CHECK(c[k].bin == 1 && c[k].ppi == 2117);
 }
@@ -310,9 +310,9 @@ static void test_mixed_full_and_half_frames_half_frames_set_the_ppi(void) {
   fr[2].type = FT_FRAME_HALF;
   fr[2].along_start_mm = 80;
   fr[2].length_mm = 18;
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 3, &o), 2117, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 3, &o), 2117, 1e-9);
   o.every_frame_at_strip_ppi = 1;
-  CHECK_NEAR(ft_get_share_ppi_needed(fr, 3, &o), 1412, 1e-9);
+  CHECK_NEAR(ft_get_scan_ppi_needed(fr, 3, &o), 1412, 1e-9);
   o.every_frame_at_strip_ppi = 0;
 }
 
@@ -342,8 +342,8 @@ static void test_a_fastest_frame_runs_alone_on_the_largest_bin(void) {
   for(int i = 0; i < 2; i++)
     setup_job_frame(&j, i, FT_FRAME_FULL, 4 + 38.0 * i, 36);
   j.frames[1].prefers_speed_over_dmax = true;
-  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
-  CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
+  CHECK(ft_plan_scans(&j, px, 0, &ft_lens_default, 231.0, &e) == 2);
+  CHECK(j.frames[0].scan_or_0 != j.frames[1].scan_or_0);
   CHECK(j.frames[0].bin_or_0_fastest == 1);
   CHECK(j.frames[1].bin_or_0_fastest == 4);
   CHECK(j.frames[1].prefers_speed_over_dmax == true);
@@ -363,12 +363,12 @@ static void test_an_hdr_frame_scans_in_a_window_of_its_own(void) {
   ft_job j;
   double px[3] = {2000, 2000, 2000};
   setup_three_adjacent_frames(&j);
-  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
+  CHECK(ft_plan_scans(&j, px, 0, &ft_lens_default, 231.0, &e) == 1);
   setup_three_adjacent_frames(&j);
   j.frames[1].wants_hdr = true;
-  CHECK(ft_plan_share_sizes(&j, px, 0, &ft_lens_default, 231.0, &e) == 3);
-  CHECK(j.frames[0].share_group_or_0 != j.frames[1].share_group_or_0);
-  CHECK(j.frames[1].share_group_or_0 != j.frames[2].share_group_or_0);
+  CHECK(ft_plan_scans(&j, px, 0, &ft_lens_default, 231.0, &e) == 3);
+  CHECK(j.frames[0].scan_or_0 != j.frames[1].scan_or_0);
+  CHECK(j.frames[1].scan_or_0 != j.frames[2].scan_or_0);
   CHECK(j.frames[1].wants_hdr == true);
   CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
 }
@@ -384,7 +384,7 @@ static void make_twelve_half_frame_job(ft_job* j) {
   }
 }
 
-static void test_plan_on_a_job_and_the_groups_windows(void) {
+static void test_plan_on_a_job_and_the_scans_windows(void) {
   uint32_t selected_count = 0;
   static ft_job j, s;
   double y0, len;
@@ -403,46 +403,45 @@ static void test_plan_on_a_job_and_the_groups_windows(void) {
   }
   o.every_frame_at_strip_ppi = 1;
   int k =
-    ft_find_share_candidates(sel, selected_count, &o, &ft_lens_default, c, &e);
+    ft_find_scan_candidates(sel, selected_count, &o, &ft_lens_default, c, &e);
   k = ft_pick_most_light(c, k);
   double tg[FT_MAX_FRAMES_PER_STRIP];
   for(int i = 0; i < 12; i++) tg[i] = i == 1 || i == 6 ? 0 : 2000;
-  CHECK(ft_plan_share_sizes(&j, tg, 1, &ft_lens_default,
-                            o.holder_scan_length_mm, &e) == 3);
-  CHECK(j.share_long_side_pixels_or_0 == 2000 &&
+  CHECK(ft_plan_scans(&j, tg, 1, &ft_lens_default, o.holder_scan_length_mm,
+                      &e) == 3);
+  CHECK(j.target_long_side_pixels_or_0 == 2000 &&
         j.every_frame_at_strip_ppi == 1);
-  CHECK(!j.frames[1].is_included && j.frames[1].share_group_or_0 == 0);
-  CHECK(!j.frames[6].is_included && j.frames[6].share_group_or_0 == 0);
-  CHECK(j.frames[0].is_included && j.frames[0].share_group_or_0 == 1);
-  CHECK(j.frames[2].share_group_or_0 == 2 && j.frames[5].share_group_or_0 == 2);
-  CHECK(j.frames[7].share_group_or_0 == 3 &&
-        j.frames[11].share_group_or_0 == 3);
+  CHECK(!j.frames[1].is_included && j.frames[1].scan_or_0 == 0);
+  CHECK(!j.frames[6].is_included && j.frames[6].scan_or_0 == 0);
+  CHECK(j.frames[0].is_included && j.frames[0].scan_or_0 == 1);
+  CHECK(j.frames[2].scan_or_0 == 2 && j.frames[5].scan_or_0 == 2);
+  CHECK(j.frames[7].scan_or_0 == 3 && j.frames[11].scan_or_0 == 3);
   CHECK(j.frames[0].output_ppi == 1500 && j.frames[0].bin_or_0_fastest == 1);
   CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
   for(int i = 0; i < (int)c[k].window_count; i++) {
-    CHECK(ft_get_share_group_window(&j, i + 1, &o, &y0, &len) == 0);
+    CHECK(ft_get_scan_window(&j, i + 1, &o, &y0, &len) == 0);
     CHECK_NEAR(y0, c[k].windows[i].along_start_mm, 1e-12);
     CHECK_NEAR(len, c[k].windows[i].along_length_mm, 1e-12);
   }
-  CHECK(ft_get_share_group_window(&j, 4, &o, &y0, &len) == -1);
+  CHECK(ft_get_scan_window(&j, 4, &o, &y0, &len) == -1);
   o.every_frame_at_strip_ppi = 0;
 
   make_twelve_half_frame_job(&s);
   s.focus_mode = FT_FOCUS_SHIFTED_FROM_MEASURED;
   s.shifted_focus_offset_steps = 700;
-  CHECK(ft_plan_share_sizes(&s, tg, 1, &ft_lens_default,
-                            o.holder_scan_length_mm, &e) == 3);
-  CHECK(s.share_long_side_pixels_or_0 == j.share_long_side_pixels_or_0 &&
+  CHECK(ft_plan_scans(&s, tg, 1, &ft_lens_default, o.holder_scan_length_mm,
+                      &e) == 3);
+  CHECK(s.target_long_side_pixels_or_0 == j.target_long_side_pixels_or_0 &&
         s.every_frame_at_strip_ppi == j.every_frame_at_strip_ppi);
   bool is_measured_on_the_first_window =
     s.focus_mode == FT_FOCUS_PER_FRAME && s.shifted_focus_offset_steps == 0;
   CHECK(is_measured_on_the_first_window);
   for(int i = 0; i < 12; i++)
     CHECK(s.frames[i].is_included == j.frames[i].is_included &&
-          s.frames[i].share_group_or_0 == j.frames[i].share_group_or_0 &&
+          s.frames[i].scan_or_0 == j.frames[i].scan_or_0 &&
           s.frames[i].output_ppi == j.frames[i].output_ppi &&
           s.frames[i].bin_or_0_fastest == j.frames[i].bin_or_0_fastest &&
-          s.frames[i].share_long_side_pixels_or_0 == 0);
+          s.frames[i].target_long_side_pixels_or_0 == 0);
 }
 
 static void test_sizes_per_frame_runs_never_share_a_window(void) {
@@ -455,79 +454,79 @@ static void test_sizes_per_frame_runs_never_share_a_window(void) {
     s.frames[i].along_length_mm = 36;
     s.frames[i].along_start_mm = 4 + 38.0 * i;
   }
-  tg[0] = tg[1] = FT_SHARE_4MP_PIXELS;
-  tg[2] = FT_SHARE_6MP_PIXELS;
+  tg[0] = tg[1] = FT_4MP_LONG_SIDE_PIXELS;
+  tg[2] = FT_6MP_LONG_SIDE_PIXELS;
   double skipped = 0;
   tg[3] = skipped;
-  tg[4] = FT_SHARE_4MP_PIXELS;
-  int n = ft_plan_share_sizes(&s, tg, 0, &ft_lens_default, 231.0, &e);
+  tg[4] = FT_4MP_LONG_SIDE_PIXELS;
+  int n = ft_plan_scans(&s, tg, 0, &ft_lens_default, 231.0, &e);
   CHECK(n >= 3);
-  CHECK(s.share_long_side_pixels_or_0 == FT_SHARE_4MP_PIXELS &&
+  CHECK(s.target_long_side_pixels_or_0 == FT_4MP_LONG_SIDE_PIXELS &&
         s.every_frame_at_strip_ppi == 0);
-  CHECK(s.frames[0].share_long_side_pixels_or_0 == 0 &&
-        s.frames[1].share_long_side_pixels_or_0 == 0 &&
-        s.frames[2].share_long_side_pixels_or_0 == FT_SHARE_6MP_PIXELS &&
-        s.frames[4].share_long_side_pixels_or_0 == 0);
+  CHECK(s.frames[0].target_long_side_pixels_or_0 == 0 &&
+        s.frames[1].target_long_side_pixels_or_0 == 0 &&
+        s.frames[2].target_long_side_pixels_or_0 == FT_6MP_LONG_SIDE_PIXELS &&
+        s.frames[4].target_long_side_pixels_or_0 == 0);
   CHECK(!s.frames[3].is_included &&
-        s.frames[3].share_group_or_0 == 0 &&
-        s.frames[3].share_long_side_pixels_or_0 == 0);
-  CHECK(s.frames[0].share_group_or_0 >= 1 &&
-        s.frames[1].share_group_or_0 >= s.frames[0].share_group_or_0);
-  CHECK(s.frames[2].share_group_or_0 > s.frames[1].share_group_or_0 &&
-        s.frames[4].share_group_or_0 > s.frames[2].share_group_or_0);
+        s.frames[3].scan_or_0 == 0 &&
+        s.frames[3].target_long_side_pixels_or_0 == 0);
+  CHECK(s.frames[0].scan_or_0 >= 1 &&
+        s.frames[1].scan_or_0 >= s.frames[0].scan_or_0);
+  CHECK(s.frames[2].scan_or_0 > s.frames[1].scan_or_0 &&
+        s.frames[4].scan_or_0 > s.frames[2].scan_or_0);
   CHECK(s.frames[2].output_ppi > s.frames[0].output_ppi);
-  CHECK(ft_get_frame_share_pixels(&s, &s.frames[2]) == FT_SHARE_6MP_PIXELS);
-  CHECK(ft_get_frame_share_pixels(&s, &s.frames[4]) == FT_SHARE_4MP_PIXELS);
+  CHECK(ft_get_frame_target_long_side_pixels(&s, &s.frames[2]) ==
+        FT_6MP_LONG_SIDE_PIXELS);
+  CHECK(ft_get_frame_target_long_side_pixels(&s, &s.frames[4]) ==
+        FT_4MP_LONG_SIDE_PIXELS);
   CHECK(ft_validate_job(&s, &ft_lens_default, &e) == 0);
 
-  tg[0] = tg[1] = tg[4] = FT_SHARE_6MP_PIXELS;
-  tg[2] = FT_SHARE_4MP_PIXELS;
-  CHECK(ft_plan_share_sizes(&s, tg, 0, &ft_lens_default, 231.0, &e) >= 3);
+  tg[0] = tg[1] = tg[4] = FT_6MP_LONG_SIDE_PIXELS;
+  tg[2] = FT_4MP_LONG_SIDE_PIXELS;
+  CHECK(ft_plan_scans(&s, tg, 0, &ft_lens_default, 231.0, &e) >= 3);
   bool is_the_smallest_size_the_strips_share =
-    s.share_long_side_pixels_or_0 == FT_SHARE_4MP_PIXELS &&
-    s.frames[2].share_long_side_pixels_or_0 == 0 &&
-    s.frames[0].share_long_side_pixels_or_0 == FT_SHARE_6MP_PIXELS;
+    s.target_long_side_pixels_or_0 == FT_4MP_LONG_SIDE_PIXELS &&
+    s.frames[2].target_long_side_pixels_or_0 == 0 &&
+    s.frames[0].target_long_side_pixels_or_0 == FT_6MP_LONG_SIDE_PIXELS;
   CHECK(is_the_smallest_size_the_strips_share);
 
   for(int i = 0; i < 5; i++) tg[i] = 0;
-  CHECK(ft_plan_share_sizes(&s, tg, 0, &ft_lens_default, 231.0, &e) == -1);
+  CHECK(ft_plan_scans(&s, tg, 0, &ft_lens_default, 231.0, &e) == -1);
   CHECK(strcmp(e.message, "share: no frames selected") == 0);
   tg[1] = 50;
-  CHECK(ft_plan_share_sizes(&s, tg, 0, &ft_lens_default, 231.0, &e) == -1);
+  CHECK(ft_plan_scans(&s, tg, 0, &ft_lens_default, 231.0, &e) == -1);
   CHECK(strcmp(e.message,
                "share: frame 2: 50 px is out of range "
                "(100..20000)") == 0);
 }
 
 static void test_4mp_and_6mp_are_3_by_2_long_sides(void) {
-  double pixels_4mp = FT_SHARE_4MP_PIXELS * FT_SHARE_4MP_PIXELS * 2 / 3;
-  double pixels_6mp = FT_SHARE_6MP_PIXELS * FT_SHARE_6MP_PIXELS * 2 / 3;
+  double pixels_4mp = FT_4MP_LONG_SIDE_PIXELS * FT_4MP_LONG_SIDE_PIXELS * 2 / 3;
+  double pixels_6mp = FT_6MP_LONG_SIDE_PIXELS * FT_6MP_LONG_SIDE_PIXELS * 2 / 3;
   CHECK(fabs(pixels_4mp - 4e6) < 0.01 * 4e6);
   CHECK(fabs(pixels_6mp - 6e6) < 0.01 * 6e6);
 }
 
 static void test_estimate_refusals(void) {
   make_strip(2, FT_FRAME_FULL, 4, 36, 38);
-  CHECK(ft_estimate_share(fr, 0, &o, 1500, 1, &ft_lens_default, &est, &e) ==
-        -1);
+  CHECK(ft_estimate_scan(fr, 0, &o, 1500, 1, &ft_lens_default, &est, &e) == -1);
   double optics_1000_below_focus_range = 1000;
-  CHECK(ft_estimate_share(fr, 2, &o, optics_1000_below_focus_range, 1,
-                          &ft_lens_default, &est, &e) == -1);
+  CHECK(ft_estimate_scan(fr, 2, &o, optics_1000_below_focus_range, 1,
+                         &ft_lens_default, &est, &e) == -1);
   CHECK(strstr(e.message, "optics") != NULL);
   int bin_5_does_not_divide_12 = 5;
-  CHECK(ft_estimate_share(fr, 2, &o, 1500, bin_5_does_not_divide_12,
-                          &ft_lens_default, &est, &e) == -1);
+  CHECK(ft_estimate_scan(fr, 2, &o, 1500, bin_5_does_not_divide_12,
+                         &ft_lens_default, &est, &e) == -1);
   sel[0] = fr[1];
   sel[1] = fr[0];
-  CHECK(ft_estimate_share(sel, 2, &o, 1500, 1, &ft_lens_default, &est, &e) ==
+  CHECK(ft_estimate_scan(sel, 2, &o, 1500, 1, &ft_lens_default, &est, &e) ==
         -1);
   CHECK(strstr(e.message, "frame 1") != NULL);
   double past_the_holder_mm = 220;
   fr[1].along_start_mm = past_the_holder_mm;
-  CHECK(ft_estimate_share(fr, 2, &o, 1500, 1, &ft_lens_default, &est, &e) ==
-        -1);
+  CHECK(ft_estimate_scan(fr, 2, &o, 1500, 1, &ft_lens_default, &est, &e) == -1);
   CHECK(strstr(e.message, "outside") != NULL);
-  CHECK(ft_find_share_candidates(fr, 0, &o, &ft_lens_default, c, &e) == -1);
+  CHECK(ft_find_scan_candidates(fr, 0, &o, &ft_lens_default, c, &e) == -1);
 }
 
 static void test_full_partial_and_merged_frame_share_ppi_own_pixels(void) {
@@ -541,13 +540,13 @@ static void test_full_partial_and_merged_frame_share_ppi_own_pixels(void) {
   setup_job_frame(&j, 0, FT_FRAME_FULL, 4, 36);
   setup_job_frame(&j, 1, FT_FRAME_PARTIAL, 43, 20);
   setup_job_frame(&j, 2, FT_FRAME_USER_EDITED, 66, 72);
-  CHECK(ft_plan_share_sizes(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
+  CHECK(ft_plan_scans(&j, px, 1, &ft_lens_default, 231.0, &e) >= 1);
   CHECK(j.every_frame_at_strip_ppi == 1);
   for(int i = 0; i < 3; i++) {
     CHECK(j.frames[i].is_included);
     CHECK(j.frames[i].output_ppi == j.frames[0].output_ppi);
     CHECK(j.frames[i].bin_or_0_fastest == j.frames[0].bin_or_0_fastest);
-    CHECK(ft_get_frame_share_pixels(&j, &j.frames[i]) == 2000);
+    CHECK(ft_get_frame_target_long_side_pixels(&j, &j.frames[i]) == 2000);
   }
   CHECK(ft_validate_job(&j, &ft_lens_default, &e) == 0);
 }
@@ -562,7 +561,7 @@ int main(void) {
   test_one_full_frame_one_window_margins_included_and_clipped();
   test_twelve_halves_without_2_and_7_take_three_windows();
   test_touching_frames_stay_one_window();
-  test_grouping_equals_every_partition_on_random_selections();
+  test_scan_split_equals_every_partition_on_random_selections();
   test_full_frame_candidates_and_most_light();
   test_half_frames_at_strip_ppi_get_the_full_frames_optics();
   test_mixed_full_and_half_frames_half_frames_set_the_ppi();
@@ -570,7 +569,7 @@ int main(void) {
   test_ties_in_time_go_to_the_brighter_candidate();
   test_a_fastest_frame_runs_alone_on_the_largest_bin();
   test_an_hdr_frame_scans_in_a_window_of_its_own();
-  test_plan_on_a_job_and_the_groups_windows();
+  test_plan_on_a_job_and_the_scans_windows();
   test_sizes_per_frame_runs_never_share_a_window();
   test_4mp_and_6mp_are_3_by_2_long_sides();
   test_estimate_refusals();

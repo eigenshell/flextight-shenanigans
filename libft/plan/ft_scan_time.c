@@ -6,7 +6,7 @@
 #include "ft.h"
 #include "ft_line_period.h"
 #include "ft_plan.h"
-#include "ft_share.h"
+#include "ft_scan_plan.h"
 
 int32_t ft_estimate_frame_seconds(const ft_frame_time_inputs* inputs,
                                   double* seconds, ft_err* error) {
@@ -31,7 +31,7 @@ int32_t ft_estimate_frame_seconds(const ft_frame_time_inputs* inputs,
   uint32_t stretch_x10000 =
     ft_get_line_period_stretch_x10000(line_period_byte, setting);
   *seconds =
-    inputs->focus_crop_count * FT_SHARE_FOCUS_CROP_SECONDS +
+    inputs->focus_crop_count * FT_SCAN_FOCUS_CROP_SECONDS +
     ft_estimate_stretched_scan_seconds(inputs->output_ppi, inputs->bin,
                                        inputs->along_length_mm, stretch_x10000);
   return 0;

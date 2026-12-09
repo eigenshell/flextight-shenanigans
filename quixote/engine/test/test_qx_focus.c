@@ -191,7 +191,7 @@ static window_case make_window_case(int32_t group) {
   c.plan->frame_count = 1;
   c.plan->frames[0].number = FRAME_NUMBER;
   c.plan->frames[0].is_included = true;
-  c.plan->frames[0].share_group_or_0 = 1;
+  c.plan->frames[0].scan_or_0 = 1;
   c.plan->frames[0].along_start_mm = FRAME_ALONG_START_MM;
   c.plan->frames[0].along_length_mm = FRAME_ALONG_LENGTH_MM;
   c.plan->frames[0].across_start_mm = FRAME_ACROSS_START_MM;

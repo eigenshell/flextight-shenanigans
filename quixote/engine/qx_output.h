@@ -8,14 +8,14 @@
 
 #include "ft.h"
 #include "ft_dng_stream.h"
+#include "ft_frame_print.h"
 #include "ft_image.h"
 #include "ft_output.h"
 #include "ft_sha256.h"
-#include "ft_share_print.h"
 #include "qx_frame_print.h"
 #include "qx_out.h"
 
-#define QX_OUTPUT_TEXT_BYTES FT_SHARE_TEXT_BYTES
+#define QX_OUTPUT_TEXT_BYTES FT_FRAME_PRINT_TEXT_BYTES
 #define QX_OUTPUT_WHOLE_WINDOW_FRAME 0
 #define QX_OUTPUT_DNG_HEAD_BYTES 262144
 #define QX_OUTPUT_DNG_DATE_TIME_BYTES sizeof "YYYY:MM:DD HH:MM:SS"

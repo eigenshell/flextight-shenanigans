@@ -17,9 +17,9 @@
 #include "ft_jpeg.h"
 #include "ft_nr_stream.h"
 #include "ft_resize.h"
-#include "ft_share.h"
-#include "ft_share_cut.h"
-#include "ft_share_job.h"
+#include "ft_scan_cut.h"
+#include "ft_scan_plan.h"
+#include "ft_scan_request.h"
 #include "qx_box_average.h"
 #include "qx_flat.h"
 #include "qx_meta.h"
@@ -286,7 +286,7 @@ static int32_t open_frame_jpeg(qx_output_jpeg* j, const qx_frame_print* print,
                           &automatic, NULL, &e))
     status = fail_because(error_or_null, &e);
   if(!status) {
-    len = ft_format_share_print_text(
+    len = ft_format_frame_print_text(
       j->text, sizeof j->text, emulsion, j->frame, j->print.clicks, &automatic,
       &j->recipe, is_noise_reduction_on(j) ? &j->noise_reduction : &no_detail);
     if(j->print.clockwise_degrees && len >= 0 && len < (int)sizeof j->text)
@@ -320,9 +320,9 @@ int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
                              const qx_frame_print* print, const ft_output* srgb,
                              int32_t thumb_long_edge, qx_out* reply,
                              ft_err* error_or_null) {
-  static ft_share_metadata m;
+  static ft_scan_metadata m;
   static ft_defects defects;
-  int64_t box[FT_SHARE_BOX_COUNT];
+  int64_t box[FT_FRAME_BOX_COUNT];
   qx_output_jpeg* j;
   ft_err e;
   int slot;
@@ -331,12 +331,12 @@ int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
 
   if(thumb_long_edge < 0)
     return ft_fail(error_or_null, "jpeg: a thumb's long edge is >= 0");
-  if(ft_parse_share_metadata(window->meta, window->meta_length, &m, &e))
+  if(ft_parse_scan_metadata(window->meta, window->meta_length, &m, &e))
     return fail_because(error_or_null, &e);
   if(defects_or_null &&
      ft_parse_defects(defects_or_null, defects_length, &defects, &e))
     return fail_because(error_or_null, &e);
-  if(ft_locate_share_frame(&m, (uint32_t)frame, box, &e))
+  if(ft_locate_scan_frame(&m, (uint32_t)frame, box, &e))
     return fail_because(error_or_null, &e);
   row = (size_t)m.pixels_per_line * RAW_BYTES_PER_PIXEL;
   if(!window->calibration ||
@@ -359,10 +359,10 @@ int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
   j->flat.first_pixel = (long)m.first_output_pixel_across;
   j->flat.bin = m.bin;
   j->rgb_row_offset_lines = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / m.bin;
-  j->first_row = (long)box[FT_SHARE_BOX_FIRST_ALIGNED_ROW];
-  j->row_count = (long)box[FT_SHARE_BOX_ROWS];
-  j->first_column = (int)box[FT_SHARE_BOX_FIRST_COLUMN];
-  j->column_count = (int)box[FT_SHARE_BOX_COLUMNS];
+  j->first_row = (long)box[FT_FRAME_BOX_FIRST_ALIGNED_ROW];
+  j->row_count = (long)box[FT_FRAME_BOX_ROWS];
+  j->first_column = (int)box[FT_FRAME_BOX_FIRST_COLUMN];
+  j->column_count = (int)box[FT_FRAME_BOX_COLUMNS];
   j->flat_line =
     malloc((size_t)j->flat.pixels_per_line * 3 * sizeof *j->flat_line);
   j->line_ring = malloc((size_t)(2 * j->rgb_row_offset_lines + 1) *
@@ -585,14 +585,14 @@ int32_t qx_output_dng_begin(qx_output* output, int32_t frame,
                             int32_t clockwise_degrees,
                             char text_out[QX_OUTPUT_TEXT_BYTES], qx_out* reply,
                             ft_err* error_or_null) {
-  static ft_share_metadata m;
+  static ft_scan_metadata m;
   char text[FT_DNG_STREAM_DESCRIPTION_MAX],
     stamp[QX_OUTPUT_DNG_DATE_TIME_BYTES];
   const unsigned char* cb =
     (const unsigned char*)(const void*)window->calibration;
   ft_dng_stream_info info;
   double profile[6];
-  int64_t box[FT_SHARE_BOX_COUNT];
+  int64_t box[FT_FRAME_BOX_COUNT];
   long px, x, bin, ppi, lines;
   size_t row, core_n, ring_n, at, hl;
   qx_output_dng* d;
@@ -618,17 +618,17 @@ int32_t qx_output_dng_begin(qx_output* output, int32_t frame,
     if(px < 1 || x < 0 || bin < 1 || ppi < 1 || lines < 1)
       return ft_fail(error_or_null,
                      "dng: the window's px, x, bin, ppi and lines");
-    box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] = 0;
-    box[FT_SHARE_BOX_FIRST_COLUMN] = 0;
-    box[FT_SHARE_BOX_ROWS] =
+    box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] = 0;
+    box[FT_FRAME_BOX_FIRST_COLUMN] = 0;
+    box[FT_FRAME_BOX_ROWS] =
       lines - 2 * (FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / bin);
-    box[FT_SHARE_BOX_COLUMNS] = px;
-    if(box[FT_SHARE_BOX_ROWS] < 1)
+    box[FT_FRAME_BOX_COLUMNS] = px;
+    if(box[FT_FRAME_BOX_ROWS] < 1)
       return ft_fail(error_or_null, "dng: no rows after the realign");
   } else {
-    if(ft_parse_share_metadata(window->meta, window->meta_length, &m, &e))
+    if(ft_parse_scan_metadata(window->meta, window->meta_length, &m, &e))
       return fail_because(error_or_null, &e);
-    if(ft_locate_share_frame(&m, (uint32_t)frame, box, &e))
+    if(ft_locate_scan_frame(&m, (uint32_t)frame, box, &e))
       return fail_because(error_or_null, &e);
     px = m.pixels_per_line;
     x = (long)m.first_output_pixel_across;
@@ -654,10 +654,10 @@ int32_t qx_output_dng_begin(qx_output* output, int32_t frame,
   d = calloc(1, sizeof *d);
   if(!d) return ft_fail(error_or_null, "out of memory");
   d->frame = frame;
-  d->first_row = (long)box[FT_SHARE_BOX_FIRST_ALIGNED_ROW];
-  d->first_column = (long)box[FT_SHARE_BOX_FIRST_COLUMN];
-  d->row_count = (long)box[FT_SHARE_BOX_ROWS];
-  d->column_count = (long)box[FT_SHARE_BOX_COLUMNS];
+  d->first_row = (long)box[FT_FRAME_BOX_FIRST_ALIGNED_ROW];
+  d->first_column = (long)box[FT_FRAME_BOX_FIRST_COLUMN];
+  d->row_count = (long)box[FT_FRAME_BOX_ROWS];
+  d->column_count = (long)box[FT_FRAME_BOX_COLUMNS];
   d->flatfield_core = malloc(core_n);
   d->flatfield_ring = malloc(ring_n);
   if(!d->flatfield_core || !d->flatfield_ring)

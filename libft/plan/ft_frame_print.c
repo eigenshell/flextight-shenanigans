@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "ft_share_print.h"
+#include "ft_frame_print.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,10 +15,10 @@
 
 #define FLOAT_TEXT_BYTES 32
 
-const ft_look_detail ft_share_detail = {.nr_sensor_sigmas = 1,
-                                        .nr_chroma_times_sensor = 2,
-                                        .nr_grain_sigmas = 0,
-                                        .sharpen_amount = 0};
+const ft_look_detail ft_default_look_detail = {.nr_sensor_sigmas = 1,
+                                               .nr_chroma_times_sensor = 2,
+                                               .nr_grain_sigmas = 0,
+                                               .sharpen_amount = 0};
 
 const char* ft_format_shortest_round_trip_float(float value, char* text,
                                                 size_t capacity) {
@@ -30,7 +30,7 @@ const char* ft_format_shortest_round_trip_float(float value, char* text,
   return text;
 }
 
-int32_t ft_make_share_proxy(const ft_image* cut, ft_image* proxy,
+int32_t ft_make_print_proxy(const ft_image* cut, ft_image* proxy,
                             ft_err* error) {
   uint32_t proxy_width;
   uint32_t proxy_height;
@@ -79,7 +79,7 @@ static const char* get_film_word(ft_render_mode mode) {
   return "neg";
 }
 
-int32_t ft_format_share_print_text(char* text, size_t capacity,
+int32_t ft_format_frame_print_text(char* text, size_t capacity,
                                    const ft_emulsion* emulsion,
                                    int32_t frame_number, ft_cmyd clicks,
                                    const ft_print_auto* automatic,
@@ -116,7 +116,7 @@ int32_t ft_format_share_print_text(char* text, size_t capacity,
   return (int32_t)buffer.length;
 }
 
-int32_t ft_measure_share_balance(const ft_emulsion* emulsion,
+int32_t ft_measure_frame_balance(const ft_emulsion* emulsion,
                                  const float base[3], const ft_image* proxy,
                                  ft_print_roll* roll, ft_print_frame* frame,
                                  ft_err* error) {
@@ -124,7 +124,7 @@ int32_t ft_measure_share_balance(const ft_emulsion* emulsion,
   return ft_measure_print_roll(emulsion, base, one, 1, frame, roll, error);
 }
 
-int32_t ft_choose_share_base(const double* known, uint32_t known_count,
+int32_t ft_choose_print_base(const double* known, uint32_t known_count,
                              const ft_image* const* proxies,
                              uint32_t proxy_count, ft_render_mode mode,
                              float base[3], bool* was_estimated,

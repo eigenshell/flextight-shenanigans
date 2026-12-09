@@ -23,6 +23,7 @@
 #include "ft_focus_probe.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
+#include "ft_frame_print.h"
 #include "ft_geom.h"
 #include "ft_holder.h"
 #include "ft_holder_code.h"
@@ -40,11 +41,10 @@
 #include "ft_preview.h"
 #include "ft_print.h"
 #include "ft_resize.h"
+#include "ft_scan_cut.h"
+#include "ft_scan_plan.h"
+#include "ft_scan_request.h"
 #include "ft_sha256.h"
-#include "ft_share.h"
-#include "ft_share_cut.h"
-#include "ft_share_job.h"
-#include "ft_share_print.h"
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
@@ -152,7 +152,7 @@ struct ftw {
   editor_look* look;
   qx_out out;
   char* fields_json;
-  char text[FT_SHARE_TEXT_BYTES];
+  char text[FT_FRAME_PRINT_TEXT_BYTES];
   char err[sizeof(((ft_err*)0)->message)];
 };
 
@@ -316,14 +316,8 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
   qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(i = 0; i < n && !rc; i++) {
-    double in = FT_SHARE_FULL_FRAME_LONG_MM / 25.4,
-           mp = ppi[i] *
-                in *
-                ppi[i] *
-                in *
-                24.0 /
-                FT_SHARE_FULL_FRAME_LONG_MM /
-                1e6;
+    double in = FT_FULL_FRAME_LONG_MM / 25.4,
+           mp = ppi[i] * in * ppi[i] * in * 24.0 / FT_FULL_FRAME_LONG_MM / 1e6;
     double dmax;
     const ft_dmax_measure* source = NULL;
     rc =
@@ -695,7 +689,7 @@ static cut_result cut_preview_frame(const float* aligned_rows, int line_count,
   ft_init_image(&cut->stats_proxy);
   if(ft_crop_and_orient(aligned_rows, line_count, pixels_per_line, &co,
                         &cut->image, e) ||
-     ft_make_share_proxy(&cut->image, &cut->stats_proxy, e)) {
+     ft_make_print_proxy(&cut->image, &cut->stats_proxy, e)) {
     ft_free_image(&cut->image);
     ft_free_image(&cut->stats_proxy);
     return CUT_FAILED;
@@ -917,7 +911,7 @@ static int make_strip_proxy(ftw* w, strip_proxy* p) {
   strip.pixels = w->stream.rows;
   memset(p, 0, sizeof *p);
   ft_init_image(&p->balance_image);
-  if(ft_make_share_proxy(&strip, &p->balance_image, &e)) return fail_e(w, &e);
+  if(ft_make_print_proxy(&strip, &p->balance_image, &e)) return fail_e(w, &e);
   count = (size_t)p->balance_image.width * p->balance_image.height * 3;
   p->dng_samples = malloc(count * sizeof *p->dng_samples);
   if(!p->dng_samples) {
@@ -1625,11 +1619,11 @@ static int32_t mm_to_queue_um(double mm) {
   return (int32_t)lround(mm * UM_PER_MM);
 }
 
-static int share_keys_text(const ft_job* j, int group_or_0, const int* frames,
+static int share_keys_text(const ft_job* j, int scan_or_0, const int* frames,
                            int n, double share_px, char* text,
                            size_t capacity) {
-  int32_t length = ft_format_share_metadata(text, capacity, j, group_or_0,
-                                            frames, n, share_px);
+  int32_t length =
+    ft_format_scan_metadata(text, capacity, j, scan_or_0, frames, n, share_px);
   return (size_t)length < capacity ? (int)length : -1;
 }
 
@@ -1641,7 +1635,7 @@ static const ft_job_frame* find_group_hdr_frame_or_null(const ft_job* j,
                                                         int g) {
   for(int i = 0; i < (int)j->frame_count; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(f->is_included && f->share_group_or_0 == g && f->wants_hdr) return f;
+    if(f->is_included && f->scan_or_0 == g && f->wants_hdr) return f;
   }
   return NULL;
 }
@@ -1664,7 +1658,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   static char keys[WINDOW_SHARE_KEYS_BYTES_WITH_NUL];
   ft_crop_request q;
   int32_t window[4];
-  double share = j->share_long_side_pixels_or_0;
+  double share = j->target_long_side_pixels_or_0;
   char name[64], numbers[96];
   size_t length;
   uint32_t hash = FNV1A32_OFFSET_BASIS;
@@ -1673,7 +1667,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   const ft_job_frame* hdr_frame;
   qx_frame_exposure exposure = {QX_HDR_NOT_NEEDED, FT_EXPOSURE_STOCK_X100};
 
-  if(ft_make_share_request(j, h, g, &q) != 0)
+  if(ft_make_scan_request(j, h, g, &q) != 0)
     return fail(w, "tasks: a group without a frame");
   if(has_a_bin(&q) == false) {
     snprintf(w->err, sizeof w->err, "tasks: no bin for %g ppi", q.ppi);
@@ -1702,8 +1696,8 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   length = (size_t)snprintf(name, sizeof name, "w");
   for(i = 0; i < (int)j->frame_count; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(!f->is_included || f->share_group_or_0 != g) continue;
-    if(has_share == 0) share = ft_get_frame_share_pixels(j, f);
+    if(!f->is_included || f->scan_or_0 != g) continue;
+    if(has_share == 0) share = ft_get_frame_target_long_side_pixels(j, f);
     has_share = 1;
     if(length + 8 >= sizeof name)
       return fail(w, "tasks: too many frames in a window");
@@ -1754,7 +1748,7 @@ static int out_group_task(ftw* w, const ft_job* j, const ft_holder* h, int g,
   rc = rc ? rc : outf(w, "\"frames\":[");
   for(i = 0, n = 0; i < (int)j->frame_count && rc == 0; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(!f->is_included || f->share_group_or_0 != g) continue;
+    if(!f->is_included || f->scan_or_0 != g) continue;
     rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->number);
     n++;
   }
@@ -1801,14 +1795,14 @@ int ftw_tasks(ftw* w, const char* strip) {
   h = ft_find_holder(j->holder_type);
   if(h == NULL) return fail(w, "tasks: unknown holder");
   for(i = 0; i < (int)j->frame_count; i++) {
-    if(j->frames[i].is_included && j->frames[i].share_group_or_0 > groups) {
-      groups = j->frames[i].share_group_or_0;
+    if(j->frames[i].is_included && j->frames[i].scan_or_0 > groups) {
+      groups = j->frames[i].scan_or_0;
     }
   }
   qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(g = 1; g <= groups && rc == 0; g++) {
-    if(ft_get_group_todo(j, g) == 0) continue;
+    if(ft_get_scan_todo(j, g) == 0) continue;
     rc = out_group_task(w, j, h, g, strip, count == 0);
     count++;
   }
@@ -1831,15 +1825,15 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
   qx_out_clear(&w->out);
   if(f == NULL ||
      !f->is_included ||
-     f->share_group_or_0 <= 0 ||
+     f->scan_or_0 <= 0 ||
      h == NULL ||
-     ft_make_share_request(j, h, f->share_group_or_0, &q) != 0 ||
+     ft_make_scan_request(j, h, f->scan_or_0, &q) != 0 ||
      has_a_bin(&q) == false)
     return outf(w, "{\"seconds\":null,\"hdr\":null}") ? -1 : 0;
   qx_strip_view strip_view = strip_view_of(w);
   qx_focus_group_verdict judged =
-    qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j,
-                         f->share_group_or_0, &q, qx_get_window_ppi(&q));
+    qx_focus_judge_group(&w->focus, &w->lens, &strip_view, j, f->scan_or_0, &q,
+                         qx_get_window_ppi(&q));
   qx_frame_estimate estimate =
     qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q,
                       judged.is_probe ? (uint32_t)judged.probe.crop_count : 0);

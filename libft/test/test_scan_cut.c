@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "ft_geom.h"
-#include "ft_share_cut.h"
+#include "ft_scan_cut.h"
 #include "test/ftest.h"
 
 static const char WINDOW_TXT[] =
@@ -14,20 +14,20 @@ static const char WINDOW_TXT[] =
   "share_frame=3 half 41.000 18.000 4.100 24.000\n"
   "share_frame=4 half 60.000 18.000 4.100 24.000\n";
 
-static ft_share_metadata m;
+static ft_scan_metadata m;
 static ft_err e;
 static ft_job j;
 static char buf[2048];
 
 static void test_parse_reads_scan_and_share_keys(void) {
-  CHECK(ft_parse_share_metadata(WINDOW_TXT, sizeof WINDOW_TXT - 1, &m, &e) ==
-        0);
+  CHECK(ft_parse_scan_metadata(WINDOW_TXT, sizeof WINDOW_TXT - 1, &m, &e) == 0);
   CHECK(m.ppi == 1500 &&
         m.pixels_per_line == 1890 &&
         m.first_output_pixel_across == 12 &&
         m.first_line_along == 5787 &&
         m.planned_lines_or_0 == 2400);
-  CHECK(m.bin == 1 && m.film == FT_FILM_SLIDE && m.share_pixels == 2000);
+  CHECK(
+    m.bin == 1 && m.film == FT_FILM_SLIDE && m.target_long_side_pixels == 2000);
   CHECK(
     m.every_frame_at_strip_ppi == 1 && m.has_film_base && m.frame_count == 2);
   CHECK_NEAR(m.film_base_density[2], 0.9929, 1e-9);
@@ -44,19 +44,19 @@ static void test_crlf_line_endings_parse_the_same(void) {
     if(WINDOW_TXT[i] == '\n') crlf[length++] = '\r';
     crlf[length++] = WINDOW_TXT[i];
   }
-  ft_share_metadata from_crlf;
-  CHECK(ft_parse_share_metadata(crlf, length, &from_crlf, &e) == 0);
+  ft_scan_metadata from_crlf;
+  CHECK(ft_parse_scan_metadata(crlf, length, &from_crlf, &e) == 0);
   CHECK(from_crlf.ppi == 1500 && from_crlf.frame_count == 2);
   CHECK(strcmp(from_crlf.holder, "24x217") == 0);
 }
 
 static void test_user_type_word_reads_through_share_frame(void) {
   char text[256];
-  ft_share_metadata window;
+  ft_scan_metadata window;
   snprintf(text, sizeof text,
            "ppi=1729\npx=666\nx=2\ny=0\nbin=1\nshare=2000\n"
            "hf_half_res=1\nshare_frame=7 user 4.000 36.000 1.600 24.400\n");
-  CHECK(ft_parse_share_metadata(text, strlen(text), &window, &e) == 0);
+  CHECK(ft_parse_scan_metadata(text, strlen(text), &window, &e) == 0);
   CHECK(window.frame_count == 1 &&
         window.preview_frames[0].type == FT_FRAME_USER_EDITED);
 }
@@ -71,7 +71,7 @@ static void test_each_required_key_missing_is_refused(void) {
       size_t key_start = req[i][0] == '\n' ? 1 : 0;
       p[key_start] = '#';
     }
-    CHECK(ft_parse_share_metadata(buf, strlen(buf), &m, &e) == -1);
+    CHECK(ft_parse_scan_metadata(buf, strlen(buf), &m, &e) == -1);
     CHECK(strstr(e.message, "missing") || strstr(e.message, "no share"));
   }
 }
@@ -79,33 +79,33 @@ static void test_each_required_key_missing_is_refused(void) {
 static void test_bad_type_repeated_frame_or_bin_5_is_refused(void) {
   strcpy(buf, WINDOW_TXT);
   strcat(buf, "share_frame=5 sideways 1 2 3 4\n");
-  CHECK(ft_parse_share_metadata(buf, strlen(buf), &m, &e) == -1);
+  CHECK(ft_parse_scan_metadata(buf, strlen(buf), &m, &e) == -1);
   strcpy(buf, WINDOW_TXT);
   strcat(buf, "share_frame=3 half 1.000 18.000 4.100 24.000\n");
-  CHECK(ft_parse_share_metadata(buf, strlen(buf), &m, &e) == -1);
+  CHECK(ft_parse_scan_metadata(buf, strlen(buf), &m, &e) == -1);
   CHECK(strstr(e.message, "listed twice") != NULL);
   strcpy(buf, WINDOW_TXT);
   strcat(buf, "bin=5\n");
-  CHECK(ft_parse_share_metadata(buf, strlen(buf), &m, &e) == -1);
+  CHECK(ft_parse_scan_metadata(buf, strlen(buf), &m, &e) == -1);
 }
 
-static void test_format_writes_only_the_groups_included_frames(void) {
+static void test_format_writes_only_the_scans_included_frames(void) {
   memset(&j, 0, sizeof j);
   strcpy(j.holder_type, "24x217");
-  j.share_long_side_pixels_or_0 = 2000;
+  j.target_long_side_pixels_or_0 = 2000;
   j.frame_count = 3;
   for(int i = 0; i < 3; i++) {
     j.frames[i].number = i + 1;
     j.frames[i].type = FT_FRAME_FULL;
     j.frames[i].is_included = i != 2;
-    j.frames[i].share_group_or_0 = i == 0 ? 1 : 2;
+    j.frames[i].scan_or_0 = i == 0 ? 1 : 2;
     j.frames[i].along_start_mm = 4 + 38.0 * i;
     j.frames[i].along_length_mm = 36;
     j.frames[i].across_start_mm = 4.1;
     j.frames[i].across_width_mm = 24;
   }
   size_t n =
-    (size_t)ft_format_share_metadata(buf, sizeof buf, &j, 2, NULL, 0, 2000);
+    (size_t)ft_format_scan_metadata(buf, sizeof buf, &j, 2, NULL, 0, 2000);
   CHECK(n == strlen(buf));
   CHECK(strcmp(buf,
                "film=negative\nholder=24x217\nshare=2000\nhf_half_res=0\n"
@@ -118,7 +118,7 @@ static void test_formatted_keys_parse_back_with_the_scans_own_keys(void) {
            "ppi=1500\npx=1890\nx=12\ny=5787\n"
            "bin=1\n%s",
            buf);
-  CHECK(ft_parse_share_metadata(all, strlen(all), &m, &e) == 0);
+  CHECK(ft_parse_scan_metadata(all, strlen(all), &m, &e) == 0);
   CHECK(m.frame_count == 1 &&
         m.preview_frames[0].job_frame_number == 2 &&
         m.preview_frames[0].length_mm == 36);
@@ -138,7 +138,7 @@ static void test_format_listed_frames_user_frame_slide_and_base(void) {
   j.base_or_slide_black_density[1] = 0.68;
   j.base_or_slide_black_density[2] = 0.99;
   j.frames[2].type = FT_FRAME_USER_EDITED;
-  CHECK(ft_format_share_metadata(buf, sizeof buf, &j, 0, listed, 2, 3000) ==
+  CHECK(ft_format_scan_metadata(buf, sizeof buf, &j, 0, listed, 2, 3000) ==
         (int32_t)strlen(want));
   CHECK(strcmp(buf, want) == 0);
 }
@@ -146,13 +146,13 @@ static void test_format_listed_frames_user_frame_slide_and_base(void) {
 static void test_format_cut_short_returns_full_length_nul_terminated(void) {
   static const int32_t listed[] = {1, 3};
   int32_t full_length =
-    ft_format_share_metadata(buf, sizeof buf, &j, 0, listed, 2, 3000);
+    ft_format_scan_metadata(buf, sizeof buf, &j, 0, listed, 2, 3000);
   char want[2048];
   strcpy(want, buf);
-  CHECK(ft_format_share_metadata(buf, 10, &j, 0, listed, 2, 3000) ==
+  CHECK(ft_format_scan_metadata(buf, 10, &j, 0, listed, 2, 3000) ==
         full_length);
   CHECK(strlen(buf) == 9 && memcmp(buf, want, 9) == 0);
-  CHECK(ft_format_share_metadata(NULL, 0, &j, 0, listed, 2, 3000) ==
+  CHECK(ft_format_scan_metadata(NULL, 0, &j, 0, listed, 2, 3000) ==
         full_length);
 }
 
@@ -160,21 +160,21 @@ static void test_locate_clamps_along_to_aligned_lines_only_with_lines(void) {
   static const char txt[] =
     "ppi=1000\npx=1000\nx=1400\ny=394\nlines=500\nbin=2\nshare=2000\n"
     "share_frame=7 half 10.000 20.000 4.100 20.000\n";
-  int64_t ro = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / 2, box[FT_SHARE_BOX_COUNT];
-  CHECK(ft_parse_share_metadata(txt, sizeof txt - 1, &m, &e) == 0);
-  CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+  int64_t ro = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / 2, box[FT_FRAME_BOX_COUNT];
+  CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
   int64_t aligned_lines = 500 - 2 * ro;
-  CHECK(box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] == 0 &&
-        box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] + box[FT_SHARE_BOX_ROWS] ==
+  CHECK(box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] == 0 &&
+        box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] + box[FT_FRAME_BOX_ROWS] ==
           aligned_lines);
   m.planned_lines_or_0 = 0;
-  CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
   int64_t frame_end_row = 1181 - 394 - ro;
-  CHECK(box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] + box[FT_SHARE_BOX_ROWS] ==
+  CHECK(box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] + box[FT_FRAME_BOX_ROWS] ==
         frame_end_row);
   m.planned_lines_or_0 = 2000;
-  CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
-  CHECK(box[FT_SHARE_BOX_FIRST_ALIGNED_ROW] + box[FT_SHARE_BOX_ROWS] ==
+  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
+  CHECK(box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] + box[FT_FRAME_BOX_ROWS] ==
         frame_end_row);
 }
 
@@ -183,11 +183,11 @@ static void test_locate_refuses_an_unlisted_frame_and_a_box_under_8_px(void) {
     "ppi=1000\npx=1000\nx=1400\ny=394\nlines=500\nbin=2\nshare=2000\n"
     "share_frame=7 half 10.000 20.000 4.100 20.000\n"
     "share_frame=8 half 12.000 0.100 4.100 20.000\n";
-  int64_t box[FT_SHARE_BOX_COUNT];
-  CHECK(ft_parse_share_metadata(txt, sizeof txt - 1, &m, &e) == 0);
-  CHECK(ft_locate_share_frame(&m, 7, box, &e) == 0);
-  CHECK(ft_locate_share_frame(&m, 9, box, &e) == -1);
-  CHECK(ft_locate_share_frame(&m, 8, box, &e) == -1);
+  int64_t box[FT_FRAME_BOX_COUNT];
+  CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 9, box, &e) == -1);
+  CHECK(ft_locate_scan_frame(&m, 8, box, &e) == -1);
 }
 
 int main(void) {
@@ -196,7 +196,7 @@ int main(void) {
   test_user_type_word_reads_through_share_frame();
   test_each_required_key_missing_is_refused();
   test_bad_type_repeated_frame_or_bin_5_is_refused();
-  test_format_writes_only_the_groups_included_frames();
+  test_format_writes_only_the_scans_included_frames();
   test_formatted_keys_parse_back_with_the_scans_own_keys();
   test_format_listed_frames_user_frame_slide_and_base();
   test_format_cut_short_returns_full_length_nul_terminated();

@@ -6,8 +6,8 @@
 
 #include "ft.h"
 #include "ft_plan.h"
+#include "ft_scan_plan.h"
 #include "ft_scan_time.h"
-#include "ft_share.h"
 #include "qx_exposure.h"
 
 static bool is_estimate_missing_an_input(const ft_job_frame* frame,
@@ -20,10 +20,10 @@ static bool is_estimate_missing_an_input(const ft_job_frame* frame,
 
 static double get_own_window_length_mm(const ft_job_frame* frame,
                                        const ft_crop_request* group_window) {
-  double start = frame->along_start_mm - FT_SHARE_CREEP_MARGIN_ALONG_MM;
+  double start = frame->along_start_mm - FT_SCAN_CREEP_MARGIN_ALONG_MM;
   double end = frame->along_start_mm +
                frame->along_length_mm +
-               FT_SHARE_CREEP_MARGIN_ALONG_MM;
+               FT_SCAN_CREEP_MARGIN_ALONG_MM;
   double group_end = group_window->y_mm + group_window->h_mm;
   if(start < group_window->y_mm) start = group_window->y_mm;
   if(end > group_end) end = group_end;

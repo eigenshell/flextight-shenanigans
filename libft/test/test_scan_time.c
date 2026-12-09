@@ -4,8 +4,8 @@
 
 #include "ft_line_period.h"
 #include "ft_plan.h"
+#include "ft_scan_plan.h"
 #include "ft_scan_time.h"
-#include "ft_share.h"
 #include "test/ftest.h"
 
 #define FRAME_LONG_MM 36.0
@@ -84,7 +84,7 @@ static void test_each_focus_crop_adds_its_seconds(void) {
   ft_frame_time_inputs inputs = stock_frame(3);
   double without = seconds_of(&inputs);
   inputs.focus_crop_count = 3;
-  CHECK_NEAR(seconds_of(&inputs) - without, 3 * FT_SHARE_FOCUS_CROP_SECONDS,
+  CHECK_NEAR(seconds_of(&inputs) - without, 3 * FT_SCAN_FOCUS_CROP_SECONDS,
              1e-9);
 }
 

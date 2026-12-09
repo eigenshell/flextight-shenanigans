@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#ifndef FT_SHARE_JOB_H
-#define FT_SHARE_JOB_H
+#ifndef FT_SCAN_REQUEST_H
+#define FT_SCAN_REQUEST_H
 
 #include <stdint.h>
 
@@ -22,9 +22,9 @@ typedef struct {
   const char* out;
 } ft_crop_request;
 
-int ft_make_share_request(const ft_job* job, const ft_holder* holder, int group,
-                          ft_crop_request* request);
-int ft_get_group_todo(const ft_job* job, int group);
-long ft_get_share_focus_step(const ft_lens* lens, double scale_ppi, int bin);
+int ft_make_scan_request(const ft_job* job, const ft_holder* holder, int scan,
+                         ft_crop_request* request);
+int ft_get_scan_todo(const ft_job* job, int scan);
+long ft_get_scan_focus_step(const ft_lens* lens, double scale_ppi, int bin);
 
 #endif
