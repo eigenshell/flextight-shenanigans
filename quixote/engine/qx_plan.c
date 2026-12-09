@@ -565,6 +565,9 @@ char* qx_plan_probe_check(double band_score, const char* found_json,
   return qx_write_into_new_text(write_check, &check, error);
 }
 
+static const char* const FOUND_KEYS_BESIDE_PEAK[] = {"top", "width", "crops",
+                                                     "k"};
+
 typedef struct answer_parts {
   const qx_json* decide;
   const char* frames_said;
@@ -599,7 +602,9 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
   }
   const qx_json* next = qx_json_get(d, "next");
   if(next != NULL && next->type != QX_JSON_NULL) {
-    ft_append_text(buffer, "}");
+    ft_append_text(buffer, ",\"focus_body\":{\"sweep\":[");
+    qx_json_write(next, buffer);
+    ft_append_text(buffer, "]}}");
     return 0;
   }
   ft_append_text(&say, p->frames_said);
@@ -612,6 +617,17 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
     ft_append_text(&say, ": focus found.");
     write_number_member("offset", offset, buffer);
     write_number_member("half", half, buffer);
+    ft_append_text(buffer, ",\"focus_body\":{\"offset\":");
+    write_round_trip_number(offset, buffer);
+    ft_append_text(buffer, "},\"found\":{\"peak\":");
+    qx_json_write(peak, buffer);
+    for(size_t key = 0;
+        key < sizeof FOUND_KEYS_BESIDE_PEAK / sizeof *FOUND_KEYS_BESIDE_PEAK;
+        key++)
+      write_member_unless_undefined(FOUND_KEYS_BESIDE_PEAK[key],
+                                    qx_json_get(d, FOUND_KEYS_BESIDE_PEAK[key]),
+                                    buffer);
+    ft_append_text(buffer, "}");
     ft_append_text(buffer, ",\"focus\":{\"offset\":");
     write_round_trip_number(offset, buffer);
     write_number_member("scale", p->asked->ppi * p->asked->bin, buffer);
@@ -648,6 +664,67 @@ char* qx_plan_answer(const char* decide_json, size_t length,
   }
   qx_json_free(d);
   return text;
+}
+
+typedef struct probe_step {
+  const qx_json* sweep;
+  const qx_json* more;
+  double crops_arrived;
+  double crops_measured;
+} probe_step;
+
+static const qx_json* offset_of_crop(const probe_step* step, double crop) {
+  double index = 1;
+  for(const qx_json* m = step->sweep->first; m != NULL; m = m->next, index++)
+    if(index == crop) return m;
+  if(step->more == NULL || step->more->type != QX_JSON_ARRAY) return NULL;
+  for(const qx_json* m = step->more->first; m != NULL; m = m->next, index++)
+    if(index == crop) return m;
+  return NULL;
+}
+
+static int32_t write_step(const void* context, ft_text_buffer* buffer,
+                          ft_err* error) {
+  const probe_step* step = context;
+  ft_append_text(buffer, "{\"measure\":[");
+  for(double crop = step->crops_measured + 1; crop <= step->crops_arrived;
+      crop++) {
+    const qx_json* offset = offset_of_crop(step, crop);
+    if(offset == NULL)
+      return ft_fail(error, "focus probe: crop %.17g has no offset", crop);
+    if(crop > step->crops_measured + 1) ft_append_text(buffer, ",");
+    ft_append_text(buffer, "[");
+    write_round_trip_number(crop, buffer);
+    ft_append_text(buffer, ",");
+    qx_json_write(offset, buffer);
+    ft_append_text(buffer, "]");
+  }
+  ft_append_text(buffer, "]}");
+  return 0;
+}
+
+static double count_or_0(const qx_json* value) {
+  return value != NULL && value->type == QX_JSON_NUMBER && value->number > 0
+           ? value->number
+           : 0;
+}
+
+char* qx_plan_probe_step(const char* text, size_t length, ft_err* error) {
+  qx_json* in = parse(text, length, error);
+  if(in == NULL) return NULL;
+  probe_step step = {qx_json_get(in, "sweep"), qx_json_get(in, "more"),
+                     count_or_0(qx_json_get(in, "crops")),
+                     count_or_0(qx_json_get(in, "measured"))};
+  char* out = NULL;
+  if(step.sweep == NULL || step.sweep->type != QX_JSON_ARRAY) {
+    ft_fail(error,
+            "its focus probe waits for an answer this page cannot give "
+            "(the probe was sent from another page)");
+  } else {
+    out = qx_write_into_new_text(write_step, &step, error);
+  }
+  qx_json_free(in);
+  return out;
 }
 
 static int32_t write_names(const void* context, ft_text_buffer* buffer,

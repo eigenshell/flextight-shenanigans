@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const offsetsOf = (j) =>
-  j.body && j.body.focus.sweep ? j.body.focus.sweep.concat(j.more || []) : [];
 const replaySharp = (j) => ft("probeReplay", j.sharp);
 function afterFollow(j, td) {
   if (j.kind !== "scan" || j.srv === "done" || j.src !== "probe") return;
@@ -85,33 +83,49 @@ function checkPut(j, check) {
   scanChange({ op: "check", frames: j.frames, check });
   scanSave();
 }
+const probeStepAsked = (j) =>
+  JSON.stringify({
+    sweep: (j.body && j.body.focus.sweep) || null,
+    more: j.more || [],
+    crops: j.crops || 0,
+    measured: j.sharp ? j.sharp.length : 0,
+  });
+async function probeStepOnTheCropsArrived(j) {
+  for (;;) {
+    const asked = probeStepAsked(j),
+      step = await ft("probeStep", asked);
+    if (probeStepAsked(j) === asked) return step;
+  }
+}
 async function answer(j) {
   if (j.answering || j.closed || j.answered) return;
-  const b = j.body;
-  if (!b || !b.focus.sweep)
-    return st(
-      what(j) +
-        ": its focus probe waits for an answer this page cannot give (the probe was sent from another page)",
-      1,
-    );
-  if ((j.crops || 0) <= j.sharp.length) return;
   j.answering = 1;
+  let step;
+  try {
+    step = await probeStepOnTheCropsArrived(j);
+  } catch (e) {
+    j.answering = 0;
+    return st(what(j) + ": " + e.message, 1);
+  }
+  if (!step.measure.length) {
+    j.answering = 0;
+    return;
+  }
   const s = cur,
-    offs = offsetsOf(j),
-    win = b.window;
+    win = j.body.window;
   try {
     await replaySharp(j);
     focusCropSharpness = j.sharp.slice();
     const td = pull(j);
-    for (let k = j.sharp.length + 1; k <= j.crops; k++) {
+    for (const [k, offset] of step.measure) {
       const p = td && (await td.part(k)),
         cal = p && p.cal();
       if (s !== cur) return;
       if (!cal)
         throw new Error(j.name + " crop " + k + ": " + ((td && td.why) || "no data"));
-      const r = await ft("probeAdd", offs[k - 1], p.raw, cal, partHeaderOrStandard(p.head), p.faul);
-      j.sharp.push([offs[k - 1], r.sharp]);
-      focusCropSharpness.push([offs[k - 1], r.sharp]);
+      const r = await ft("probeAdd", offset, p.raw, cal, partHeaderOrStandard(p.head), p.faul);
+      j.sharp.push([offset, r.sharp]);
+      focusCropSharpness.push([offset, r.sharp]);
       plot();
     }
     keep(j);
@@ -128,14 +142,14 @@ async function answer(j) {
       what(j),
     );
     if (d.next != null) {
-      j.more = j.more.concat([d.next]);
+      j.more = j.more.concat(d.focus_body.sweep);
       keep(j);
-      await api(P, { method: "PUT", body: JSON.stringify({ sweep: [d.next] }) });
+      await api(P, { method: "PUT", body: JSON.stringify(d.focus_body) });
     } else if (d.peak != null) {
       const offset = d.offset;
-      j.found = { peak: d.peak, top: d.top, width: d.width, crops: d.crops, k: d.k };
+      j.found = d.found;
       keep(j);
-      await api(P, { method: "PUT", body: JSON.stringify({ offset }) });
+      await api(P, { method: "PUT", body: JSON.stringify(d.focus_body) });
       await putTheFramesFocusForTheWindowsAfterIt(j, d.peak, d.top);
       j.answered = 1;
       focusTakenWithHalfDof = [offset, "", d.half];

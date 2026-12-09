@@ -3014,12 +3014,21 @@ def test_wasm_plan_ops(wasm):
             "skipped": 1, "keys": "k",
             "task": {"name": "w01_h0badf00d", "frames": [1],
                      "window": {"ppi": 1000, "bin": 2}}}
-    [p, skip] = worker_ops(wasm, [
+    [p, skip, step, waits, foreign] = worker_ops(wasm, [
         ["planTask", [{"task": task, "open": [], "wins": [task["name"]],
                        "rescan": 1, "dofs": {"1": 30}, "asked": [1]}]],
         ["planTask", [{"task": task, "open": [task["name"]], "wins": [],
-                       "rescan": 0, "dofs": {}, "asked": [1]}]]])
+                       "rescan": 0, "dofs": {}, "asked": [1]}]],
+        ["probeStep", [json.dumps({"sweep": [-10, 10], "more": [30],
+                                   "crops": 3, "measured": 1})]],
+        ["probeStep", [json.dumps({"sweep": [-10, 10], "more": [],
+                                   "crops": 2, "measured": 2})]],
+        ["probeStep", [json.dumps({"sweep": None, "crops": 1,
+                                   "measured": 0})]]])
     assert skip is None
+    assert step == {"measure": [[2, 10], [3, 30]]}
+    assert waits == {"measure": []}
+    assert foreign["error"].startswith("its focus probe waits for an answer")
     assert p["record"]["name"] == p["record"]["body"]["name"] == \
         "w01_h0badf00d_g1"
     assert p["record"]["dof"] == 30 and p["record"]["lean"] == 1
@@ -3088,10 +3097,15 @@ def test_wasm_queue_op(wasm):
             "last": {"boot": 1, "rev": 1}, "live": [3], "strip": "s",
             "review": True, "control": True, "reviewed": "s", "full": 1,
             "tasks": page["tasks"], "kept": [], "now": 5}
-    table, acts, refused = worker_ops(wasm, [
+    post = dict(page, dec={"1": "confirmed", "2": "confirmed",
+                           "3": "confirmed"}, rescan=[3], todo=[1, 2, 3])
+    table, acts, refused, groups = worker_ops(wasm, [
         ["queue", ["table", json.dumps(page)]],
         ["queue", ["step", json.dumps(step)]],
-        ["queue", ["nearest", '{"frames": [], "f": [0, 1]}']]])
+        ["queue", ["nearest", '{"frames": [], "f": [0, 1]}']],
+        ["queue", ["post", json.dumps(post)]]])
+    assert groups == [{"frames": [3], "rescan": 1},
+                      {"frames": [2], "rescan": 0}]
     assert table["state"] == {"1": "queued", "2": "pending"}
     assert table["job_left"] == "Scanning \u00b7 1 frame left"
     assert table["decide"]["1"] == {"next": 2, "confirmed": "set",

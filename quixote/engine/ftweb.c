@@ -2369,6 +2369,12 @@ int ftw_probe_check(ftw* w, double band_score, const char* found,
     w, qx_plan_probe_check(band_score, found, found_n, &error), &error);
 }
 
+int ftw_probe_step(ftw* w, const char* text, size_t n) {
+  ft_err error;
+  return out_take_owned_text_or_fail(w, qx_plan_probe_step(text, n, &error),
+                                     &error);
+}
+
 int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
                      double width, double reference, int lean, double dof,
                      const char* what, size_t what_n) {
