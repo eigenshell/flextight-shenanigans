@@ -13,6 +13,7 @@ async function review(s) {
   stripWhoseReviewHandlesItsQueue = "";
   const opened = holdWritersFromNowOnUntilTheScanIsRead();
   await closeTheLastScanAfterItsPendingSave();
+  await scanFactsWithoutScanRead();
   film = null;
   framesWrittenByTask.clear();
   framesWhoseLastDngFailed.clear();

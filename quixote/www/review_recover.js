@@ -43,7 +43,7 @@ async function recoverQueue(s, queueTouchWhenBack = qTouch) {
 }
 const awaySaid = new Set();
 async function recover(s, job) {
-  meta = standardPreviewHeader();
+  meta = await standardPreviewHeader();
   await edits();
   try {
     await ft("job", job);

@@ -81,6 +81,43 @@ static void test_stop_the_open_task_once_every_frame_to_write_failed(void) {
                            "{\"stop\":false}"));
 }
 
+static void test_a_fail_closed_or_after_stop_is_a_stop_else_short(void) {
+  CHECK(call_gives_exactly("fail", "{\"said\":\"closed\"}",
+                           "{\"why\":\"stopped\",\"short\":false}"));
+  CHECK(call_gives_exactly("fail",
+                           "{\"said\":\"spool full\",\"stop_pressed\":true}",
+                           "{\"why\":\"stopped\",\"short\":false}"));
+  CHECK(call_gives_exactly("fail", "{\"said\":\"spool full\"}",
+                           "{\"why\":\"spool full\",\"short\":true}"));
+}
+
+static void test_not_written_fails_the_unbegun_frames_of_a_short_task(void) {
+  CHECK(call_gives_exactly("not_written",
+                           "{\"short\":true,\"todo\":[1,2,3],\"begun\":[1],"
+                           "\"frames\":[1,2,3],\"why\":\"spool full\"}",
+                           "{\"failed\":[2,3],\"say\":\"\"}"));
+  CHECK(call_gives_exactly("not_written",
+                           "{\"short\":false,\"todo\":[1,2],\"begun\":[1],"
+                           "\"frames\":[1,2],\"why\":\"x\"}",
+                           "{\"failed\":[],\"say\":\"\"}"));
+}
+
+static void test_not_written_says_so_when_no_frame_began_unless_stopped(void) {
+  CHECK(call_gives_exactly(
+    "not_written",
+    "{\"short\":true,\"todo\":[4,5],\"begun\":[],"
+    "\"frames\":[4,5],\"why\":\"spool full\"}",
+    "{\"failed\":[4,5],\"say\":\"frames 4, 5: not written: spool full\"}"));
+  CHECK(call_gives_exactly(
+    "not_written",
+    "{\"todo\":[6],\"begun\":[],\"frames\":[6],\"why\":\"gone\"}",
+    "{\"failed\":[],\"say\":\"frame 6: not written: gone\"}"));
+  CHECK(call_gives_exactly(
+    "not_written",
+    "{\"todo\":[6],\"begun\":[],\"frames\":[6],\"why\":\"stopped\"}",
+    "{\"failed\":[],\"say\":\"\"}"));
+}
+
 static void test_writer_refuses_an_unknown_call_and_input_not_json(void) {
   CHECK(call_is_refused_with("other", "{}", "no writer call other"));
   CHECK(call_is_refused_with("todo", "{", "unexpected end"));
@@ -91,6 +128,9 @@ int main(void) {
   test_chunk_is_whole_lines_up_to_one_mib_and_at_least_one();
   test_window_end_drops_a_frame_without_dng_keeps_a_dng();
   test_stop_the_open_task_once_every_frame_to_write_failed();
+  test_a_fail_closed_or_after_stop_is_a_stop_else_short();
+  test_not_written_fails_the_unbegun_frames_of_a_short_task();
+  test_not_written_says_so_when_no_frame_began_unless_stopped();
   test_writer_refuses_an_unknown_call_and_input_not_json();
   return TEST_DONE();
 }

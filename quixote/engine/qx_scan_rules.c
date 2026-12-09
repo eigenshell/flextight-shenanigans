@@ -1,0 +1,312 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qx_scan_rules.h"
+
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ft_emulsion.h"
+#include "ft_render.h"
+#include "ft_text.h"
+#include "qx_json.h"
+#include "qx_text.h"
+
+#define STANDARD_PREVIEW_HEADER_AFTER_PX "\nx=2\nbin=12\n"
+#define HOLDER_CHOICE_LEFT_TO_THE_BARCODE "auto"
+#define DETAIL_WHEN_NONE_IS_NOISE_REDUCTION_ON \
+  "{\"nr_sensor\":1,\"nr_chroma\":2}"
+#define CMYD_CLICKS_WHEN_NONE "[0,0,0,0]"
+
+#define FOR_EACH_MEMBER(m, list)                                           \
+  for(const qx_json* m = (list) != NULL ? (list)->first : NULL; m != NULL; \
+      m = m->next)
+
+static bool is_number(const qx_json* value) {
+  return value != NULL && value->type == QX_JSON_NUMBER;
+}
+
+static bool is_string(const qx_json* value) {
+  return value != NULL && value->type == QX_JSON_STRING;
+}
+
+static bool is_missing_or_null(const qx_json* value) {
+  return value == NULL || value->type == QX_JSON_NULL;
+}
+
+static const qx_json* member_for_frame(const qx_json* object,
+                                       const qx_json* frame_number) {
+  if(qx_json_is_object(object) == false || is_number(frame_number) == false)
+    return NULL;
+  char key[QX_JSON_JS_NUMBER_TEXT_BYTES];
+  ft_text_buffer buffer = {key, sizeof key, 0};
+  qx_json_write_js_number(frame_number->number, &buffer);
+  return qx_json_get(object, key);
+}
+
+static void write_text_or_empty(const qx_json* value, ft_text_buffer* out) {
+  if(is_string(value)) {
+    qx_json_write_string_bytes(value->string, value->string_length, out);
+  } else {
+    qx_json_write_string("", out);
+  }
+}
+
+static void write_holder(const qx_json* scan, ft_text_buffer* out) {
+  const qx_json* holder = qx_json_get(scan, "holder");
+  const qx_json* type = qx_json_get(holder, "type");
+  const qx_json* choice = qx_json_get(holder, "choice");
+  if(is_string(type) && qx_json_is_js_truthy(type)) {
+    write_text_or_empty(type, out);
+  } else if(qx_json_string_is(choice, HOLDER_CHOICE_LEFT_TO_THE_BARCODE)) {
+    qx_json_write_string("", out);
+  } else {
+    write_text_or_empty(choice, out);
+  }
+}
+
+static const ft_emulsion* first_negative_or_first_emulsion(void) {
+  for(uint32_t index = 0; ft_get_emulsion_at(index) != NULL; index++) {
+    const ft_emulsion* emulsion = ft_get_emulsion_at(index);
+    if(emulsion->mode == FT_RENDER_NEGATIVE) return emulsion;
+  }
+  return ft_get_emulsion_at(0);
+}
+
+static const char* stock_of(const qx_json* scan) {
+  const qx_json* emulsion = qx_json_get(scan, "emulsion");
+  if(is_string(emulsion) && qx_json_is_js_truthy(emulsion))
+    return emulsion->string;
+  const ft_emulsion* standard = first_negative_or_first_emulsion();
+  return standard != NULL ? standard->id : "";
+}
+
+static bool is_slide_stock(const char* stock) {
+  const ft_emulsion* emulsion = ft_find_emulsion(stock);
+  return emulsion != NULL && emulsion->mode == FT_RENDER_SLIDE;
+}
+
+static int32_t call_facts(const qx_json* in, ft_text_buffer* out) {
+  const qx_json* scan = qx_json_get(in, "scan");
+  const char* stock = stock_of(scan);
+  ft_append_text(out, "{\"holder\":");
+  write_holder(scan, out);
+  ft_append_text(out, ",\"emulsion\":");
+  qx_json_write_string(stock, out);
+  ft_append_text(
+    out, is_slide_stock(stock) ? ",\"film\":\"slide\"}" : ",\"film\":\"neg\"}");
+  return 0;
+}
+
+static int32_t call_proxy(const qx_json* in, ft_text_buffer* out) {
+  const qx_json* scan = qx_json_get(in, "scan");
+  ft_append_text(out, "{\"words\":{\"holder\":");
+  write_holder(scan, out);
+  ft_append_text(out, ",\"scan\":");
+  write_text_or_empty(qx_json_get(in, "id"), out);
+  ft_append_text(out, ",\"emulsion\":");
+  qx_json_write_string(stock_of(scan), out);
+  ft_append_text(
+    out, ",\"proxy\":\"strip\"},\"file\":\"" QX_SCAN_RULES_STRIP_PROXY_FILE
+         "\",\"proxy\":\"raw/" QX_SCAN_RULES_STRIP_PROXY_FILE "\"}");
+  return 0;
+}
+
+static bool has_line_starting(const char* text, size_t length,
+                              const char* start) {
+  size_t start_length = strlen(start);
+  for(size_t at = 0; at < length; at++) {
+    bool is_line_start =
+      at == 0 || text[at - 1] == '\n' || text[at - 1] == '\r';
+    if(is_line_start &&
+       length - at >= start_length &&
+       memcmp(text + at, start, start_length) == 0)
+      return true;
+  }
+  return false;
+}
+
+static bool is_whole_preview_header(const qx_json* head) {
+  if(is_string(head) == false) return false;
+  return has_line_starting(head->string, head->string_length, "px=") &&
+         has_line_starting(head->string, head->string_length, "x=") &&
+         has_line_starting(head->string, head->string_length, "bin=");
+}
+
+static int32_t call_header(const qx_json* in, ft_text_buffer* out) {
+  const qx_json* head = qx_json_get(in, "head");
+  const qx_json* px = qx_json_get(in, "px");
+  ft_append_text(out, "{\"header\":");
+  if(is_whole_preview_header(head)) {
+    qx_json_write_string_bytes(head->string, head->string_length, out);
+    ft_append_text(out, "}");
+    return 0;
+  }
+  char standard[2 * QX_JSON_JS_NUMBER_TEXT_BYTES];
+  ft_text_buffer header = {standard, sizeof standard, 0};
+  ft_append_text(&header, "px=");
+  if(is_number(px) && qx_json_is_js_truthy(px)) {
+    qx_json_write_js_number(px->number, &header);
+  } else {
+    qx_json_write_js_whole(QX_SCAN_RULES_STANDARD_PREVIEW_PX, &header);
+  }
+  ft_append_text(&header, STANDARD_PREVIEW_HEADER_AFTER_PX);
+  size_t head_length = is_string(head) ? head->string_length : 0;
+  size_t length = header.length + head_length;
+  char* whole = malloc(length);
+  if(whole == NULL) return -1;
+  memcpy(whole, standard, header.length);
+  if(head_length > 0) memcpy(whole + header.length, head->string, head_length);
+  qx_json_write_string_bytes(whole, length, out);
+  free(whole);
+  ft_append_text(out, "}");
+  return 0;
+}
+
+static void write_member(const char* key, ft_text_buffer* out) {
+  ft_append_text(out, ",\"");
+  ft_append_text(out, key);
+  ft_append_text(out, "\":");
+}
+
+static void write_copy_or(const qx_json* value, bool use_value,
+                          const char* otherwise, ft_text_buffer* out) {
+  if(use_value) {
+    qx_json_write(value, out);
+  } else {
+    ft_append_text(out, otherwise);
+  }
+}
+
+static void write_print(const qx_json* print, const qx_json* frame,
+                        ft_text_buffer* out) {
+  const qx_json* name = member_for_frame(qx_json_get(print, "name"), frame);
+  const qx_json* cmyd = member_for_frame(qx_json_get(print, "cmyd"), frame);
+  const qx_json* rotate = member_for_frame(qx_json_get(print, "rotate"), frame);
+  ft_append_text(out, ",\"print\":{");
+  if(name != NULL) {
+    ft_append_text(out, "\"name\":");
+    qx_json_write(name, out);
+    ft_append_text(out, ",");
+  }
+  ft_append_text(out, "\"cmyd\":");
+  write_copy_or(cmyd, qx_json_is_js_truthy(cmyd), CMYD_CLICKS_WHEN_NONE, out);
+  ft_append_text(out, ",\"rotate\":");
+  write_copy_or(rotate, qx_json_is_js_truthy(rotate), "0", out);
+  ft_append_text(out, "}");
+}
+
+static void write_frame_entry(const qx_json* in, const qx_json* frame,
+                              ft_text_buffer* out) {
+  const qx_json* decision =
+    member_for_frame(qx_json_get(in, "decision"), frame);
+  const qx_json* ppi = member_for_frame(qx_json_get(in, "ppi"), frame);
+  const qx_json* probe =
+    member_for_frame(qx_json_get(in, "focus_probe"), frame);
+  const qx_json* fastest = member_for_frame(qx_json_get(in, "fastest"), frame);
+  const qx_json* dust = member_for_frame(qx_json_get(in, "dust"), frame);
+  const qx_json* detail = member_for_frame(qx_json_get(in, "detail"), frame);
+  const qx_json* print = qx_json_get(in, "print");
+  if(qx_json_is_js_truthy(ppi) == false) ppi = qx_json_get(in, "scan_ppi");
+  ft_append_text(out, "{\"n\":");
+  qx_json_write(frame, out);
+  if(decision != NULL) {
+    write_member("decision", out);
+    qx_json_write(decision, out);
+  }
+  if(ppi != NULL) {
+    write_member("ppi", out);
+    qx_json_write(ppi, out);
+  }
+  write_member("focus_probe", out);
+  bool is_probe_on = qx_json_is_js_truthy(qx_json_get(in, "focus_probe_on"));
+  write_copy_or(probe, is_missing_or_null(probe) == false,
+                is_probe_on ? "1" : "0", out);
+  write_member("fastest", out);
+  ft_append_text(out, qx_json_is_js_truthy(fastest) ? "true" : "false");
+  write_member("hdr", out);
+  ft_append_text(out, "false");
+  write_member("dust", out);
+  ft_append_text(out, qx_json_is_js_truthy(dust) ? "true" : "false");
+  write_member("detail", out);
+  write_copy_or(detail, qx_json_is_js_truthy(detail),
+                DETAIL_WHEN_NONE_IS_NOISE_REDUCTION_ON, out);
+  if(qx_json_is_js_truthy(print)) write_print(print, frame, out);
+  ft_append_text(out, "}");
+}
+
+static int32_t call_sync(const qx_json* in, ft_text_buffer* out) {
+  bool is_first = true;
+  ft_append_text(out, "{\"op\":\"sync\",\"frames\":[");
+  FOR_EACH_MEMBER(frame, qx_json_get(in, "frames")) {
+    if(is_number(frame) == false) continue;
+    if(is_first == false) ft_append_text(out, ",");
+    is_first = false;
+    write_frame_entry(in, frame, out);
+  }
+  ft_append_text(out, "]");
+  const qx_json* film = qx_json_get(in, "film");
+  if(film != NULL) {
+    ft_append_text(out, ",\"film\":");
+    qx_json_write(film, out);
+  }
+  ft_append_text(out, "}");
+  return 0;
+}
+
+typedef enum call_kind {
+  CALL_FACTS,
+  CALL_HEADER,
+  CALL_SYNC,
+  CALL_PROXY,
+  CALL_COUNT
+} call_kind;
+
+static const char* const CALL_NAMES[CALL_COUNT] = {
+  "facts",
+  "header",
+  "sync",
+  "proxy",
+};
+
+typedef struct rules_call {
+  call_kind kind;
+  const qx_json* in;
+} rules_call;
+
+static int32_t write_call(const void* context, ft_text_buffer* out,
+                          ft_err* error) {
+  const rules_call* call = context;
+  switch(call->kind) {
+    case CALL_FACTS:
+      return call_facts(call->in, out);
+    case CALL_HEADER:
+      return call_header(call->in, out) == 0 ? 0
+                                             : ft_fail(error, "out of memory");
+    case CALL_SYNC:
+      return call_sync(call->in, out);
+    case CALL_PROXY:
+      return call_proxy(call->in, out);
+    case CALL_COUNT:
+      break;
+  }
+  return -1;
+}
+
+char* qx_scan_rules(const char* call_name, const char* facts_json,
+                    size_t facts_json_bytes, ft_err* error) {
+  if(error != NULL) error->message[0] = 0;
+  size_t kind = 0;
+  while(kind < CALL_COUNT && strcmp(CALL_NAMES[kind], call_name) != 0) kind++;
+  if(kind == CALL_COUNT) {
+    ft_fail(error, "no scan rule %s", call_name);
+    return NULL;
+  }
+  qx_json* in = qx_json_parse(facts_json, facts_json_bytes, error);
+  if(in == NULL) return NULL;
+  rules_call run = {(call_kind)kind, in};
+  char* said = qx_write_into_new_text(write_call, &run, error);
+  if(said == NULL && error != NULL && error->message[0] == 0)
+    ft_fail(error, "out of memory");
+  qx_json_free(in);
+  return said;
+}

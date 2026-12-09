@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const standardPreviewHeader = () => "px=" + (liveBar.px || 666) + "\nx=2\nbin=12\n",
-  slideOf = () => filmOf(scanStockId()) === "slide",
-  partHeaderOrStandard = (partHeader) =>
-    partHeader && /^px=/m.test(partHeader) && /^x=/m.test(partHeader) && /^bin=/m.test(partHeader)
-      ? partHeader
-      : standardPreviewHeader() + (partHeader || "");
+const slideOf = () => scanFacts().film === "slide",
+  partHeaderOrStandard = async (partHeader) =>
+    (await scanRule("header", { head: partHeader || "", px: liveBar.px })).header,
+  standardPreviewHeader = () => partHeaderOrStandard("");
 async function streamStart(screenOnlyKeepJob) {
   streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "" };
   if (!screenOnlyKeepJob) {
@@ -16,7 +14,7 @@ async function streamStart(screenOnlyKeepJob) {
   pickNextSealedFrame = 0;
   pvOk = 0;
   drawMarks();
-  meta = standardPreviewHeader();
+  meta = await standardPreviewHeader();
   const alreadyPulledPreview = pvOpen();
   if (alreadyPulledPreview && alreadyPulledPreview.td) pvFollow(alreadyPulledPreview.td);
   await edits();
@@ -31,7 +29,7 @@ async function streamGrow(p, b) {
       const cal = p.cal();
       if (!cal) throw new Error("no calibration before the image");
       dmaxFromFreshScan(cal, p.head);
-      await ft("streamBegin", cal, partHeaderOrStandard(p.head), p.faul, slideOf());
+      await ft("streamBegin", cal, await partHeaderOrStandard(p.head), p.faul, slideOf());
       streamedPreview.begun = 1;
       pvOk = 1;
     }
@@ -84,7 +82,7 @@ async function previewDone(ok, j) {
     );
   if (ok) await holderCheck();
   if (streamedPreview.keep) {
-    if (streamedPreview.p) meta = partHeaderOrStandard(streamedPreview.p.head);
+    if (streamedPreview.p) meta = await partHeaderOrStandard(streamedPreview.p.head);
     try {
       await ft("framesSet", streamedPreview.keep);
       frames = (await ft("jobJson", meta)).frames;
@@ -107,7 +105,7 @@ async function previewDone(ok, j) {
     return;
   }
   if (ok && jobBeforePreviewAgain) await redetectNow();
-  if (streamedPreview.p) meta = partHeaderOrStandard(streamedPreview.p.head);
+  if (streamedPreview.p) meta = await partHeaderOrStandard(streamedPreview.p.head);
   if (ok && frames.length && openScan) openScan.detected = await ft("jobText");
   await proxyWrite(s);
   if (s !== cur) return;
@@ -141,7 +139,7 @@ function pvFollow(td) {
     if (streamedPreview !== followedPreview || e.p && e.p.crop) return;
     if (e.ev === "head") {
       streamedPreview.p = e.p;
-      meta = partHeaderOrStandard(e.p.head);
+      meta = await partHeaderOrStandard(e.p.head);
     } else if (e.ev === "lines") await liveFeed(e.p, e.b);
   });
 }

@@ -183,6 +183,9 @@ int qx_plan_sizes_read(const char* text, size_t length,
     bool is_planned = false;
     for(const qx_json* p = planned ? planned->first : NULL; p; p = p->next)
       is_planned = is_planned || number_as_passed_to_wasm(p) == n;
+    if(qx_json_string_is(
+         member_named_by_number(qx_json_get(spec, "decision"), n), "skipped"))
+      is_planned = false;
     const qx_json* ppi = member_named_by_number(qx_json_get(spec, "ppi"), n);
     if(qx_json_is_js_truthy(ppi) == false) ppi = qx_json_get(spec, "scan_ppi");
     for(const qx_json* p = pairs ? pairs->first : NULL; p && is_planned;

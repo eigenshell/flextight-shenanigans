@@ -7,6 +7,19 @@ let openScan = null,
   film = null,
   libftVersion = "";
 let lastScanStep = Promise.resolve(null);
+const scanRule = (call, facts) => ft("scanRules", call, JSON.stringify(facts));
+const factsByScan = new WeakMap();
+const NOTHING_KNOWN_BEFORE_THE_ENGINE_ANSWERS = { holder: "", emulsion: "", film: "" };
+let factsWithoutScan = NOTHING_KNOWN_BEFORE_THE_ENGINE_ANSWERS;
+const scanFacts = () => (openScan ? factsByScan.get(openScan) : factsWithoutScan);
+async function scanFactsWithoutScanRead() {
+  if (factsWithoutScan !== NOTHING_KNOWN_BEFORE_THE_ENGINE_ANSWERS) return;
+  try {
+    factsWithoutScan = await scanRule("facts", { scan: null });
+  } catch (e) {
+    st(e.message, 1);
+  }
+}
 function scanStep(run) {
   const sc = openScan;
   if (!sc) return Promise.resolve(null);
@@ -14,13 +27,15 @@ function scanStep(run) {
   lastScanStep = p.catch(() => null);
   return p;
 }
-function scanChange(change) {
+function scanChange(changeOrItsPromise) {
   return scanStep(async (sc) => {
-    const r = await ft("scanChange", sc.frames, change);
+    const r = await ft("scanChange", sc.frames, await changeOrItsPromise);
     sc.frames = r.frames;
     if (r.film) {
+      const facts = await scanRule("facts", { scan: { ...sc, emulsion: r.emulsion } });
       sc.emulsion = r.emulsion;
       sc.paper = r.paper;
+      factsByScan.set(sc, facts);
     }
     return r;
   }).catch((e) => {
@@ -38,21 +53,21 @@ function scanDecode() {
   });
 }
 function scanSync() {
-  return scanChange({
-    op: "sync",
-    frames: frames.map((f) => ({
-      n: f.n,
-      decision: dec[f.n],
-      ppi: ppiOf(f.n),
-      focus_probe: probeOf(f.n),
-      fastest: fastestOf(f.n),
-      hdr: false,
-      dust: dustOf(f.n),
-      detail: nrOf(f.n),
-      print: printEditGenerations.isPrintRead ? { name: nm[f.n], cmyd: kOf(f.n), rotate: turnOf(f.n) } : undefined,
-    })),
+  const change = scanRule("sync", {
+    frames: frames.map((f) => f.n),
+    decision: dec,
+    scan_ppi: openScan ? openScan.ppi : 0,
+    ppi: framePpiOverride,
+    focus_probe: frameProbeOverride,
+    focus_probe_on: probeOn() ? 1 : 0,
+    fastest: frameFastestOverride,
+    dust: dusts,
+    detail: nrs,
+    print: printEditGenerations.isPrintRead ? { name: nm, cmyd: kk, rotate: turns } : undefined,
     film,
   });
+  change.catch(() => null);
+  return scanChange(change);
 }
 function scanPrune() {
   scanChange({ op: "prune", keep: frames.map((f) => f.n) });
@@ -109,6 +124,7 @@ async function scanOpen(s) {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");
     if (!libftVersion) libftVersion = await ft("version");
     r = await scanRead(s);
+    if (r.state === "ok") r.facts = await scanRule("facts", { scan: r.scan });
   } catch (e) {
     st("scan " + s + ": " + (e.name === "NotFoundError" ? "not in the library" : libErr(e)), 1);
     return false;
@@ -118,6 +134,7 @@ async function scanOpen(s) {
     st("scan " + s + ": " + r.state + ": " + r.why + ": not opened (nothing written)", 1);
     return false;
   }
+  factsByScan.set(r.scan, r.facts);
   openScan = r.scan;
   openScanId = s;
   return true;

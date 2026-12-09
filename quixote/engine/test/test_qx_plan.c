@@ -95,6 +95,18 @@ static void test_sizes_follow_the_jobs_frame_numbers_in_any_order(void) {
   qx_plan_sizes_free(&sizes);
 }
 
+static void test_a_skipped_frame_is_never_planned(void) {
+  static const char SKIPPED[] =
+    "{\"planned\":[1,2],\"some\":1,\"decision\":{\"1\":\"skipped\","
+    "\"2\":\"confirmed\"},\"scan_ppi\":1730,\"px\":[[1730,2450]]}";
+  qx_plan_sizes sizes;
+  CHECK(qx_plan_sizes_read(SKIPPED, strlen(SKIPPED), JOB_FRAMES, 2, &sizes,
+                           NULL) == 0);
+  CHECK(sizes.target_long_side_px_or_0_unplanned[0] == 0 &&
+        sizes.target_long_side_px_or_0_unplanned[1] == 2450);
+  qx_plan_sizes_free(&sizes);
+}
+
 static void test_some_asked_and_no_px_above_0_is_nothing_to_plan(void) {
   static const char NO_PX_FOR_THE_PPI[] =
     "{\"planned\":[1],\"some\":1,\"ppi\":{},"
@@ -435,6 +447,7 @@ int main(void) {
   test_a_frame_is_fastest_only_when_its_own_says_so();
   test_a_frame_wants_hdr_only_when_its_own_says_so();
   test_sizes_follow_the_jobs_frame_numbers_in_any_order();
+  test_a_skipped_frame_is_never_planned();
   test_some_asked_and_no_px_above_0_is_nothing_to_plan();
   test_dofs_list_each_frame_in_a_scan_not_0();
   test_a_window_task_posts_its_record_with_the_history_focus();

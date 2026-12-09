@@ -124,7 +124,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_probe_replay ftw_probe_check ftw_probe_step ftw_probe_answer \
 	ftw_frame_names ftw_split_cut \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
-	ftw_queue ftw_writer
+	ftw_queue ftw_writer ftw_scan_rules
 
 wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 

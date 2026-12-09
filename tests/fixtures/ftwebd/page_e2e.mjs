@@ -633,7 +633,7 @@ async function live(out) {
   await until(invOff, "plain once more");
   out.back = await ev(barNow);
   out.togglePrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
-  await ev('(async()=>{openScan.emulsion="generic-bw";await ft("printEmulsion","generic-bw")})()');
+  await ev('(async()=>{openScan.emulsion="generic-bw";factsByScan.set(openScan,await scanRule("facts",{scan:openScan}));await ft("printEmulsion","generic-bw")})()');
   await ev('invToggle()');
   await until(invOn + ' && inv.key.includes("|generic-bw|")', "inverted, generic-bw", 30000);
   out.emulsionPrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;

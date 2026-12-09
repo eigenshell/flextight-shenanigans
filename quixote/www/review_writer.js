@@ -95,12 +95,18 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
       q.ended = 1;
       kick();
     } else if (e.ev === "fail") {
-      const stopPressedForThisTask = !!(stripTasksById.get(id) || {}).stopPressed,
-        m = stopPressedForThisTask ? "closed" : e.m;
-      q.short = m !== "closed";
+      const said = { said: e.m, stop_pressed: !!(stripTasksById.get(id) || {}).stopPressed };
       q.halt = 1;
       q.blks = [];
-      q.chain = q.chain.then(() => wrFail(q, m === "closed" ? "stopped" : m));
+      q.chain = q.chain
+        .then(() => wrAsk("fail", said))
+        .then(
+          (fail) => {
+            q.short = fail.short;
+            return wrFail(q, fail.why);
+          },
+          (err) => wrFail(q, errText(err)),
+        );
     }
   });
   SD.feed(td, 1);
@@ -126,7 +132,7 @@ async function wrBegin(q, p) {
   dmaxFromFreshScan(cal, p.head);
   const fr = framesOf(q.name),
     ks = keysOf(q.name) || (await ft("scanKeys", fr, pxOf(fr[0]))),
-    mt = partHeaderOrStandard(p.head) + ks;
+    mt = (await partHeaderOrStandard(p.head)) + ks;
   q.dir = await scanDirs(q.s);
   const was = framesWrittenByTask.get(taskKey(q.boot, q.id)) || new Set();
   q.todo = await wrAsk("todo", { frames: q.todo, written: [...was] });
@@ -306,12 +312,14 @@ async function wrFail(q, why) {
   writersByWindowTask.delete(q.k);
   SD.feed(q.td, 0);
   for (const f of q.fs) await wrDrop(q, f, why);
-  const fr = framesOf(q.name);
-  if (q.short)
-    for (const n of q.todo)
-      if (!q.fs.some((f) => f.n === n)) scanFailed(q, n, why);
-  if (!q.fs.length && why !== "stopped")
-    wrSay(0, "frame" + (fr.length > 1 ? "s " : " ") + fr.join(", ") + ": not written: " + why, 1);
+  const now = { short: q.short, todo: q.todo, begun: q.fs.map((f) => f.n), frames: framesOf(q.name), why };
+  try {
+    const left = await wrAsk("not_written", now);
+    for (const n of left.failed) scanFailed(q, n, why);
+    if (left.say) wrSay(0, left.say, 1);
+  } catch (e) {
+    wrSay(0, "writer: " + errText(e), 1);
+  }
   q.fin(0);
   wrShow();
 }

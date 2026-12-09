@@ -3144,6 +3144,64 @@ def test_wasm_writer_op(wasm):
     assert refused["error"].startswith("writer: line_bytes")
 
 
+@needs_cc
+@needs_wasm
+def test_wasm_writer_fail_ops(wasm):
+    stop, short, failed, said = worker_ops(wasm, [
+        ["writer", ["fail", json.dumps({"said": "x", "stop_pressed": True})]],
+        ["writer", ["fail", json.dumps({"said": "spool full"})]],
+        ["writer", ["not_written", json.dumps({
+            "short": True, "todo": [1, 2, 3], "begun": [1],
+            "frames": [1, 2, 3], "why": "spool full"})]],
+        ["writer", ["not_written", json.dumps({
+            "short": True, "todo": [4, 5], "begun": [],
+            "frames": [4, 5], "why": "spool full"})]]])
+    assert stop == {"why": "stopped", "short": False}
+    assert short == {"why": "spool full", "short": True}
+    assert failed == {"failed": [2, 3], "say": ""}
+    assert said == {"failed": [4, 5],
+                    "say": "frames 4, 5: not written: spool full"}
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_scan_rules_op(wasm):
+    sync = {"frames": [1, 2], "scan_ppi": 3200, "focus_probe_on": 1,
+            "decision": {"2": "skipped"}, "ppi": {"2": 1600},
+            "focus_probe": {"2": 0}, "fastest": {"2": True},
+            "dust": {"1": True},
+            "print": {"name": {"1": "a"}, "cmyd": {}, "rotate": {"2": 90}},
+            "film": {"emulsion": "e", "paper": "p"}}
+    facts, header, standard, proxy, synced, refused = worker_ops(wasm, [
+        ["scanRules", ["facts", json.dumps({"scan": {
+            "holder": {"choice": "120", "type": None}}})]],
+        ["scanRules", ["header", json.dumps({
+            "head": "px=800\nx=4\nbin=6\n", "px": 900})]],
+        ["scanRules", ["header", json.dumps({"head": "cal_from=2\n",
+                                             "px": 0})]],
+        ["scanRules", ["proxy", json.dumps({"scan": {
+            "holder": {"type": "35mm"}}, "id": "roll"})]],
+        ["scanRules", ["sync", json.dumps(sync)]],
+        ["scanRules", ["nothing", "{}"]]])
+    assert facts["holder"] == "120" and facts["film"] == "neg"
+    assert header == {"header": "px=800\nx=4\nbin=6\n"}
+    assert standard == {"header": "px=666\nx=2\nbin=12\ncal_from=2\n"}
+    assert proxy == {"words": {"holder": "35mm", "scan": "roll",
+                               "emulsion": facts["emulsion"],
+                               "proxy": "strip"},
+                     "file": "strip.dng", "proxy": "raw/strip.dng"}
+    on = {"nr_sensor": 1, "nr_chroma": 2}
+    assert synced == {"op": "sync", "frames": [
+        {"n": 1, "ppi": 3200, "focus_probe": 1, "fastest": False,
+         "hdr": False, "dust": True, "detail": on,
+         "print": {"name": "a", "cmyd": [0, 0, 0, 0], "rotate": 0}},
+        {"n": 2, "decision": "skipped", "ppi": 1600, "focus_probe": 0,
+         "fastest": True, "hdr": False, "dust": False, "detail": on,
+         "print": {"cmyd": [0, 0, 0, 0], "rotate": 90}}],
+        "film": {"emulsion": "e", "paper": "p"}}
+    assert refused["error"] == "no scan rule nothing"
+
+
 
 ENGINE_EXPORTS_IN_NODE_JS = r"""
 (async () => {

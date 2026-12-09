@@ -33,8 +33,9 @@ async function putJob() {
     return;
   }
   const spec = planSpec(
-    frames.filter((f) => dec[f.n] !== "skipped").map((f) => f.n),
+    frames.map((f) => f.n),
     1,
+    dec,
   );
   try {
     const r = await ft("planFrames", spec);

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const filmOf = (id) =>
-  (ems.find((e) => e.id === id) || {}).mode === "slide" ? "slide" : "neg";
 const kOf = (n) => kk[n] || [0, 0, 0, 0],
   turnOf = (n) => turns[n] || 0;
 async function printSync() {
@@ -25,8 +23,7 @@ async function printSync() {
   }
   G.isPrintRead = 1;
 }
-const scanStockId = () =>
-  (openScan && openScan.emulsion) || (ems.find((e) => e.mode === "negative") || ems[0]).id;
+const scanStockId = () => scanFacts().emulsion;
 function printFrom(sc) {
   const p = lastScanStep.then(() => ft("printFrom", sc));
   lastScanStep = p.catch(() => null);

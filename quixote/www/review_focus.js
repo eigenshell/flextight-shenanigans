@@ -23,7 +23,7 @@ function afterFollow(j, td) {
       "regionSharp",
       raw,
       part.cal(),
-      partHeaderOrStandard(part.head),
+      await partHeaderOrStandard(part.head),
       part.faul,
       g.x0,
       Math.min(g.nx, px - g.x0),
@@ -123,7 +123,7 @@ async function answer(j) {
       if (s !== cur) return;
       if (!cal)
         throw new Error(j.name + " crop " + k + ": " + ((td && td.why) || "no data"));
-      const r = await ft("probeAdd", offset, p.raw, cal, partHeaderOrStandard(p.head), p.faul);
+      const r = await ft("probeAdd", offset, p.raw, cal, await partHeaderOrStandard(p.head), p.faul);
       j.sharp.push([offset, r.sharp]);
       focusCropSharpness.push([offset, r.sharp]);
       plot();
