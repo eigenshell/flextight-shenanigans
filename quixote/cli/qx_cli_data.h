@@ -21,14 +21,20 @@ typedef enum qx_cli_data_outcome {
 } qx_cli_data_outcome;
 
 typedef struct qx_cli_data_task {
-  qx_cli_client* client;
-  const char* token;
   uint32_t task_id;
   qx_cli_spool* spool;
-  uint32_t test_stall_before_the_first_image_ack_ms;
+  qx_cli_data_outcome outcome;
+  ft_err error;
 } qx_cli_data_task;
 
-qx_cli_data_outcome qx_cli_data_read_task(const qx_cli_data_task* task,
-                                          ft_err* error);
+typedef struct qx_cli_data_tasks {
+  qx_cli_client* client;
+  const char* token;
+  qx_cli_data_task* tasks;
+  uint32_t count;
+  uint32_t test_stall_before_the_first_image_ack_ms;
+} qx_cli_data_tasks;
+
+void qx_cli_data_read_tasks(const qx_cli_data_tasks* tasks);
 
 #endif

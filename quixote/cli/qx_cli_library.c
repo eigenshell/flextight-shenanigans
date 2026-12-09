@@ -19,8 +19,9 @@
 #define SCAN_FILE "scan.json"
 #define BEING_WRITTEN_SUFFIX ".tmp"
 #define FOLDER_MODE 0755
-#define PATH_BYTES 1024
+#define PATH_BYTES QX_CLI_LIBRARY_PATH_BYTES
 #define LIBRARY_FILE_BYTES_MAX (64 * 1024)
+#define SCAN_FILE_BYTES_MAX (16 * 1024 * 1024)
 
 typedef struct names_listing {
   DIR* folder;
@@ -73,14 +74,15 @@ static int32_t write_whole_file(const char* path, const char* text,
   return 0;
 }
 
-static char* read_whole_file_or_null(const char* path, size_t* length) {
+static char* read_whole_file_or_null(const char* path, size_t bytes_max,
+                                     size_t* length) {
   FILE* file = fopen(path, "rb");
   if(file == NULL) return NULL;
-  char* text = malloc(LIBRARY_FILE_BYTES_MAX + 1);
+  char* text = malloc(bytes_max + 1);
   size_t got = 0;
-  if(text != NULL) got = fread(text, 1, LIBRARY_FILE_BYTES_MAX + 1, file);
+  if(text != NULL) got = fread(text, 1, bytes_max + 1, file);
   fclose(file);
-  if(text == NULL || got > LIBRARY_FILE_BYTES_MAX) {
+  if(text == NULL || got > bytes_max) {
     free(text);
     return NULL;
   }
@@ -148,7 +150,8 @@ int32_t qx_cli_library_check(const char* folder, ftw* engine, ft_err* error) {
     return -1;
   }
   size_t length = 0;
-  char* library = read_whole_file_or_null(library_path, &length);
+  char* library =
+    read_whole_file_or_null(library_path, LIBRARY_FILE_BYTES_MAX, &length);
   if(library == NULL) {
     return ft_fail(error,
                    "%s: not a library (no readable %s): qx library "
@@ -174,6 +177,7 @@ static int32_t write_names(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, "[");
   bool is_first = true;
   if(listing->folder != NULL) {
+    rewinddir(listing->folder);
     for(struct dirent* entry = readdir(listing->folder); entry != NULL;
         entry = readdir(listing->folder)) {
       if(strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
@@ -250,4 +254,28 @@ int32_t qx_cli_library_write_scan(const char* folder, const char* scan_id,
     return ft_fail(error, "scan %s: not written: its folder is gone", scan_id);
   }
   return write_whole_file(path, scan_json, error);
+}
+
+char* qx_cli_library_read_scan(const char* folder, const char* scan_id,
+                               ft_err* error) {
+  char path[PATH_BYTES];
+  char scan_path[PATH_BYTES];
+  if(join_path(scan_path, error, folder, SCANS_FOLDER, scan_id) != 0 ||
+     join_path(path, error, scan_path, SCAN_FILE, NULL) != 0) {
+    return NULL;
+  }
+  size_t length = 0;
+  char* text = read_whole_file_or_null(path, SCAN_FILE_BYTES_MAX, &length);
+  if(text == NULL)
+    ft_fail(error, "scan %s: no readable %s", scan_id, SCAN_FILE);
+  return text;
+}
+
+int32_t qx_cli_library_scan_file_path(const char* folder, const char* scan_id,
+                                      const char* inside_the_scan,
+                                      char path[QX_CLI_LIBRARY_PATH_BYTES],
+                                      ft_err* error) {
+  char scan_path[PATH_BYTES];
+  if(join_path(scan_path, error, folder, SCANS_FOLDER, scan_id) != 0) return -1;
+  return join_path(path, error, scan_path, inside_the_scan, NULL);
 }

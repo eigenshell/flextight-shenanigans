@@ -2,7 +2,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "qx_cli_scan.h"
 
-#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -12,10 +11,16 @@
 
 #include "ftweb.h"
 #include "qx_cli_data.h"
+#include "qx_cli_develop.h"
+#include "qx_cli_engine.h"
+#include "qx_cli_frames.h"
 #include "qx_cli_keeper.h"
 #include "qx_cli_library.h"
 #include "qx_cli_preview.h"
+#include "qx_cli_scan_file.h"
 #include "qx_cli_spool.h"
+#include "qx_cli_tasks.h"
+#include "qx_cli_writer.h"
 #include "qx_text.h"
 
 #define HTTP_OK 200
@@ -23,22 +28,18 @@
 #define HTTP_NOT_FOUND 404
 #define AUTOMATIC_HOLDER "auto"
 #define PREVIEW_SPOOL_NAME "strip"
-#define SCAN_ID_BYTES 64
+#define THEN_HOME "home"
+#define THEN_WAIT "wait"
 #define VERSION_BYTES 64
 #define PATH_BYTES 64
 #define DATE_BYTES 48
-#define TIME_PARTS 6
 #define FIRST_YEAR_OF_STRUCT_TM 1900
-#define SPOOL_LOOK_EVERY_MS 100
-#define MS_PER_SECOND 1000
-#define NS_PER_MS 1000000
 
 typedef struct reading_thread {
   qx_cli_client client;
-  qx_cli_data_task task;
+  qx_cli_data_tasks tasks;
+  qx_cli_data_task list[QX_CLI_TASKS_MAX];
   volatile sig_atomic_t is_stop_asked;
-  qx_cli_data_outcome outcome;
-  ft_err error;
   pthread_t thread;
   bool is_running;
 } reading_thread;
@@ -51,17 +52,17 @@ typedef struct scan_run {
   bool is_slide;
   char version[VERSION_BYTES];
   uint32_t boot;
-  char scan_id[SCAN_ID_BYTES];
-  char* scan_json;
-  uint32_t task_id;
-  char spool_path[QX_CLI_SPOOL_PATH_BYTES];
+  qx_cli_scan_file scan;
+  bool has_scan;
+  uint32_t preview_task_id;
+  char strip_spool_path[QX_CLI_SPOOL_PATH_BYTES];
+  char* meta;
+  qx_cli_frames frames;
+  qx_cli_posted posted;
+  qx_cli_spool spools[QX_CLI_TASKS_MAX];
+  bool is_task_over[QX_CLI_TASKS_MAX];
+  uint32_t frames_written;
 } scan_run;
-
-typedef struct engine_outcome {
-  bool is_stopped;
-  bool has_failed;
-  ft_err error;
-} engine_outcome;
 
 typedef struct new_scan_arguments {
   const int32_t* created;
@@ -73,26 +74,6 @@ typedef struct name_arguments {
   const char* date;
   const char* names_json;
 } name_arguments;
-
-static char* engine_text_or_null(const ftw* engine) {
-  size_t length = ftw_out_len(engine);
-  char* text = malloc(length + 1);
-  if(text == NULL) return NULL;
-  memcpy(text, ftw_out(engine), length);
-  text[length] = '\0';
-  return text;
-}
-
-static qx_json* engine_json_or_null(const ftw* engine) {
-  return qx_json_parse((const char*)ftw_out(engine), ftw_out_len(engine), NULL);
-}
-
-static void wait_ms(uint32_t milliseconds) {
-  struct timespec pause = {(time_t)(milliseconds / MS_PER_SECOND),
-                           (long)(milliseconds % MS_PER_SECOND) * NS_PER_MS};
-  while(nanosleep(&pause, &pause) != 0 && errno == EINTR) {
-  }
-}
 
 static bool is_stop_asked(const scan_run* run) {
   return qx_cli_is_stop_asked(run->options->stop);
@@ -127,7 +108,7 @@ static qx_cli_exit check_holder(scan_run* run) {
     fprintf(stderr, "qx: holders: %s\n", ftw_error(run->engine));
     return QX_CLI_EXIT_FAILED;
   }
-  qx_json* holders = engine_json_or_null(run->engine);
+  qx_json* holders = qx_cli_engine_json_or_null(run->engine);
   qx_cli_exit result = QX_CLI_EXIT_OK;
   if(find_named(holders, "name", run->options->holder) == NULL) {
     result = refuse_choice("holder", run->options->holder, " " AUTOMATIC_HOLDER,
@@ -142,23 +123,33 @@ static qx_cli_exit check_emulsion(scan_run* run) {
     fprintf(stderr, "qx: emulsions: %s\n", ftw_error(run->engine));
     return QX_CLI_EXIT_FAILED;
   }
-  qx_json* emulsions = engine_json_or_null(run->engine);
-  const qx_json* emulsion = find_named(emulsions, "id", run->options->emulsion);
+  qx_json* emulsions = qx_cli_engine_json_or_null(run->engine);
   qx_cli_exit result = QX_CLI_EXIT_OK;
-  if(emulsion == NULL) {
+  if(find_named(emulsions, "id", run->options->emulsion) == NULL) {
     result =
       refuse_choice("emulsion", run->options->emulsion, "", emulsions, "id");
-  } else {
-    run->is_slide =
-      strcmp(qx_cli_text_member_or_empty(emulsion, "mode"), "slide") == 0;
   }
   qx_json_free(emulsions);
   return result;
 }
 
+static qx_cli_exit check_frames(const scan_run* run) {
+  bool is_all = false;
+  int32_t picked[QX_CLI_FRAMES_MAX];
+  uint32_t picked_count = 0;
+  ft_err error = {""};
+  if(qx_cli_frames_parse_choice(run->options->frames_or_null_for_all, &is_all,
+                                picked, &picked_count, &error) != 0) {
+    fprintf(stderr, "qx: %s\n", error.message);
+    return QX_CLI_EXIT_BAD_COMMAND_LINE;
+  }
+  return QX_CLI_EXIT_OK;
+}
+
 static qx_cli_exit check_choices(scan_run* run) {
   qx_cli_exit result = check_holder(run);
   if(result == QX_CLI_EXIT_OK) result = check_emulsion(run);
+  if(result == QX_CLI_EXIT_OK) result = check_frames(run);
   if(result != QX_CLI_EXIT_OK) return result;
   if(ftw_resolutions(run->engine, &run->options->ppi, 1) != 0) {
     fprintf(stderr, "qx: --ppi: %s\n", ftw_error(run->engine));
@@ -247,17 +238,9 @@ static qx_cli_exit check_scanner_free(scan_run* run) {
   return result;
 }
 
-static void read_local_clock(int32_t created[TIME_PARTS],
-                             char date[DATE_BYTES]) {
-  time_t now = time(NULL);
-  struct tm local;
-  localtime_r(&now, &local);
-  created[0] = local.tm_year + FIRST_YEAR_OF_STRUCT_TM;
-  created[1] = local.tm_mon + 1;
-  created[2] = local.tm_mday;
-  created[3] = local.tm_hour;
-  created[4] = local.tm_min;
-  created[5] = local.tm_sec;
+static void read_local_date(int32_t created[QX_CLI_ENGINE_CLOCK_PARTS],
+                            char date[DATE_BYTES]) {
+  qx_cli_engine_local_clock(created);
   snprintf(date, DATE_BYTES, "%04d-%02d-%02d", (int)created[0], (int)created[1],
            (int)created[2]);
 }
@@ -279,7 +262,7 @@ static int32_t write_new_scan_arguments(const void* context,
   (void)error;
   const new_scan_arguments* arguments = context;
   ft_append_text(buffer, "{\"created\":[");
-  for(int32_t part = 0; part < TIME_PARTS; part++) {
+  for(int32_t part = 0; part < QX_CLI_ENGINE_CLOCK_PARTS; part++) {
     ft_append_format(buffer, "%s%d", part > 0 ? "," : "",
                      (int)arguments->created[part]);
   }
@@ -299,7 +282,9 @@ static int32_t write_new_scan_arguments(const void* context,
   return 0;
 }
 
-static int32_t name_the_scan(scan_run* run, const char* date, ft_err* error) {
+static int32_t name_the_scan(scan_run* run, const char* date,
+                             char scan_id[QX_CLI_SCAN_FILE_ID_BYTES],
+                             ft_err* error) {
   char* names =
     qx_cli_library_scan_names_json(run->options->library_folder, error);
   if(names == NULL) return -1;
@@ -312,26 +297,26 @@ static int32_t name_the_scan(scan_run* run, const char* date, ft_err* error) {
   if(engine_result != 0) {
     return ft_fail(error, "scan name: %s", ftw_error(run->engine));
   }
-  qx_json* name = engine_json_or_null(run->engine);
+  qx_json* name = qx_cli_engine_json_or_null(run->engine);
   int32_t result = 0;
   if(name == NULL ||
      name->type != QX_JSON_STRING ||
-     strlen(name->string) >= sizeof run->scan_id) {
+     name->string_length >= QX_CLI_SCAN_FILE_ID_BYTES) {
     result = ft_fail(error, "scan name: not a name");
   } else {
-    snprintf(run->scan_id, sizeof run->scan_id, "%s", name->string);
+    snprintf(scan_id, QX_CLI_SCAN_FILE_ID_BYTES, "%s", name->string);
   }
   qx_json_free(name);
   return result;
 }
 
-static int32_t check_scan_record(scan_run* run, const char* text,
-                                 ft_err* error) {
+static int32_t check_new_scan(scan_run* run, const char* scan_id,
+                              const char* text, ft_err* error) {
   if(ftw_scan_check(run->engine, text, strlen(text)) != 0) {
-    return ft_fail(error, "scan %s: %s", run->scan_id, ftw_error(run->engine));
+    return ft_fail(error, "scan %s: %s", scan_id, ftw_error(run->engine));
   }
   if(ftw_out_len(run->engine) > 0) {
-    return ft_fail(error, "scan %s: not written: %.*s", run->scan_id,
+    return ft_fail(error, "scan %s: not written: %.*s", scan_id,
                    (int)ftw_out_len(run->engine),
                    (const char*)ftw_out(run->engine));
   }
@@ -339,10 +324,11 @@ static int32_t check_scan_record(scan_run* run, const char* text,
 }
 
 static int32_t make_the_scan(scan_run* run, ft_err* error) {
-  int32_t created[TIME_PARTS];
+  int32_t created[QX_CLI_ENGINE_CLOCK_PARTS];
   char date[DATE_BYTES];
-  read_local_clock(created, date);
-  if(name_the_scan(run, date, error) != 0) return -1;
+  char scan_id[QX_CLI_SCAN_FILE_ID_BYTES];
+  read_local_date(created, date);
+  if(name_the_scan(run, date, scan_id, error) != 0) return -1;
   new_scan_arguments arguments = {created, run->version, run->options};
   char* text =
     qx_write_into_new_text(write_new_scan_arguments, &arguments, error);
@@ -352,19 +338,33 @@ static int32_t make_the_scan(scan_run* run, ft_err* error) {
   if(engine_result != 0) {
     return ft_fail(error, "scan record: %s", ftw_error(run->engine));
   }
-  run->scan_json = engine_text_or_null(run->engine);
-  if(run->scan_json == NULL) return ft_fail(error, "out of memory");
-  if(check_scan_record(run, run->scan_json, error) != 0) return -1;
-  return qx_cli_library_add_scan(run->options->library_folder, run->scan_id,
-                                 run->scan_json, error);
+  char* scan_json = qx_cli_engine_text_or_null(run->engine);
+  if(scan_json == NULL) return ft_fail(error, "out of memory");
+  int32_t result = check_new_scan(run, scan_id, scan_json, error);
+  if(result == 0) {
+    result = qx_cli_library_add_scan(run->options->library_folder, scan_id,
+                                     scan_json, error);
+  }
+  if(result == 0) {
+    result = qx_cli_scan_file_take(&run->scan, run->engine,
+                                   run->options->library_folder, scan_id,
+                                   scan_json, error);
+    run->has_scan = result == 0;
+  }
+  free(scan_json);
+  return result == 0
+           ? qx_cli_develop_read_film(&run->scan, &run->is_slide, error)
+           : -1;
 }
+
+static const char* scan_id_of(const scan_run* run) { return run->scan.scan_id; }
 
 static void say_scan_made(const scan_run* run) {
   if(run->options->is_json) {
-    qx_cli_json_field id = {"id", QX_CLI_FIELD_TEXT, run->scan_id, 0, NULL};
+    qx_cli_json_field id = {"id", QX_CLI_FIELD_TEXT, scan_id_of(run), 0, NULL};
     qx_cli_print_json_line("scan", &id, 1);
   }
-  fprintf(stderr, "qx: scan %s in %s\n", run->scan_id,
+  fprintf(stderr, "qx: scan %s in %s\n", scan_id_of(run),
           run->options->library_folder);
 }
 
@@ -373,10 +373,13 @@ static int32_t write_preview_task(const void* context, ft_text_buffer* buffer,
   (void)error;
   const scan_run* run = context;
   ft_append_text(buffer, "{\"strip\":");
-  qx_json_write_string(run->scan_id, buffer);
+  qx_json_write_string(scan_id_of(run), buffer);
   ft_append_text(buffer, ",\"kind\":\"preview\",\"name\":");
   qx_json_write_string(PREVIEW_SPOOL_NAME, buffer);
-  ft_append_text(buffer, ",\"then\":\"home\"}");
+  ft_append_text(buffer, ",\"then\":");
+  qx_json_write_string(run->options->is_preview_only ? THEN_HOME : THEN_WAIT,
+                       buffer);
+  ft_append_text(buffer, "}");
   return 0;
 }
 
@@ -397,39 +400,39 @@ static qx_cli_exit post_the_preview(scan_run* run) {
   }
   qx_json* answer = qx_json_parse(reply.body, reply.body_length, NULL);
   qx_cli_exit result = QX_CLI_EXIT_OK;
-  run->task_id = (uint32_t)qx_cli_number_member_or_zero(answer, "id");
-  if(reply.status_code != HTTP_ACCEPTED || run->task_id == 0) {
-    run->task_id = 0;
+  run->preview_task_id = (uint32_t)qx_cli_number_member_or_zero(answer, "id");
+  if(reply.status_code != HTTP_ACCEPTED || run->preview_task_id == 0) {
+    run->preview_task_id = 0;
     result = qx_cli_say_unexpected_reply("POST /api/tasks", &reply);
   } else if(run->options->is_json) {
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_NUMBER, NULL, run->task_id, NULL},
+      {"id", QX_CLI_FIELD_NUMBER, NULL, run->preview_task_id, NULL},
       {"kind", QX_CLI_FIELD_TEXT, "preview", 0, NULL}};
     qx_cli_print_json_line("task", fields, sizeof fields / sizeof fields[0]);
   }
   if(result == QX_CLI_EXIT_OK) {
-    fprintf(stderr, "qx: preview: task %u\n", (unsigned)run->task_id);
+    fprintf(stderr, "qx: preview: task %u\n", (unsigned)run->preview_task_id);
   }
   qx_json_free(answer);
   qx_cli_reply_free(&reply);
   return result;
 }
 
-static void delete_the_task(scan_run* run) {
-  if(run->task_id == 0) return;
+static void delete_task(scan_run* run, uint32_t task_id) {
+  if(task_id == 0) return;
   char path[PATH_BYTES];
-  snprintf(path, sizeof path, "/api/tasks/%u", (unsigned)run->task_id);
+  snprintf(path, sizeof path, "/api/tasks/%u", (unsigned)task_id);
   qx_cli_stop_flag* stop = run->client->stop_or_null;
   run->client->stop_or_null = NULL;
   ft_err error = {""};
   qx_cli_reply reply;
   if(qx_cli_client_request(run->client, "DELETE", path, run->session.token,
                            &reply, &error) == QX_CLI_EXCHANGED) {
-    fprintf(stderr, "qx: task %u deleted (%d)\n", (unsigned)run->task_id,
+    fprintf(stderr, "qx: task %u deleted (%d)\n", (unsigned)task_id,
             reply.status_code);
     qx_cli_reply_free(&reply);
   } else {
-    fprintf(stderr, "qx: task %u not deleted: %s\n", (unsigned)run->task_id,
+    fprintf(stderr, "qx: task %u not deleted: %s\n", (unsigned)task_id,
             error.message);
   }
   run->client->stop_or_null = stop;
@@ -437,23 +440,27 @@ static void delete_the_task(scan_run* run) {
 
 static void* read_the_data_socket(void* context) {
   reading_thread* reading = context;
-  reading->outcome = qx_cli_data_read_task(&reading->task, &reading->error);
-  qx_cli_spool_finish(reading->task.spool);
+  qx_cli_data_read_tasks(&reading->tasks);
   return NULL;
 }
 
 static int32_t start_reading(scan_run* run, reading_thread* reading,
-                             qx_cli_spool* spool, ft_err* error) {
+                             qx_cli_spool* spools, const uint32_t* task_ids,
+                             uint32_t count, ft_err* error) {
   memset(reading, 0, sizeof *reading);
   reading->client = *run->client;
   memset(&reading->client.connection, 0, sizeof reading->client.connection);
   reading->client.stop_or_null = &reading->is_stop_asked;
   reading->client.on_notice = NULL;
-  reading->task.client = &reading->client;
-  reading->task.token = run->session.token;
-  reading->task.task_id = run->task_id;
-  reading->task.spool = spool;
-  reading->task.test_stall_before_the_first_image_ack_ms =
+  for(uint32_t index = 0; index < count; index++) {
+    reading->list[index].task_id = task_ids[index];
+    reading->list[index].spool = &spools[index];
+  }
+  reading->tasks.client = &reading->client;
+  reading->tasks.token = run->session.token;
+  reading->tasks.tasks = reading->list;
+  reading->tasks.count = count;
+  reading->tasks.test_stall_before_the_first_image_ack_ms =
     run->options->test_reader_stall_ms;
   if(pthread_create(&reading->thread, NULL, read_the_data_socket, reading) !=
      0) {
@@ -463,9 +470,9 @@ static int32_t start_reading(scan_run* run, reading_thread* reading,
   return 0;
 }
 
-static void stop_reading(reading_thread* reading) {
+static void stop_reading(reading_thread* reading, bool is_asked) {
   if(reading->is_running == false) return;
-  qx_cli_ask_to_stop(&reading->is_stop_asked);
+  if(is_asked) qx_cli_ask_to_stop(&reading->is_stop_asked);
   pthread_join(reading->thread, NULL);
   reading->is_running = false;
 }
@@ -489,80 +496,16 @@ static void print_frames_found(void* context, const char* sealed_json,
   qx_json_free(sealed);
 }
 
-static void take_spooled_records(scan_run* run, qx_cli_spool_reader* records,
-                                 uint64_t committed_bytes,
-                                 qx_cli_preview* preview,
-                                 engine_outcome* outcome) {
-  while(records->read_bytes < committed_bytes && outcome->has_failed == false) {
-    qx_cli_record record;
-    if(qx_cli_spool_reader_next(records, &record, &outcome->error) != 0) {
-      outcome->has_failed = true;
-      return;
-    }
-    if(record.type == QX_CLI_RECORD_IMAGE &&
-       preview->is_stream_begun == false &&
-       run->options->test_engine_stall_ms > 0) {
-      wait_ms(run->options->test_engine_stall_ms);
-    }
-    if(qx_cli_preview_take(preview, &record, &outcome->error) != 0) {
-      outcome->has_failed = true;
-    }
-  }
-  if(outcome->has_failed == false &&
-     qx_cli_preview_feed_waiting_lines(preview, &outcome->error) != 0) {
-    outcome->has_failed = true;
-  }
-}
-
-static void run_the_engine(scan_run* run, qx_cli_spool* spool,
-                           reading_thread* reading, qx_cli_preview* preview,
-                           engine_outcome* outcome) {
-  qx_cli_spool_reader records;
-  if(qx_cli_spool_reader_open(&records, spool->path, &outcome->error) != 0) {
-    outcome->has_failed = true;
-    return;
-  }
-  for(;;) {
-    uint64_t committed_bytes = 0;
-    qx_cli_spool_wait wait = qx_cli_spool_wait_beyond(
-      spool, records.read_bytes, SPOOL_LOOK_EVERY_MS, &committed_bytes);
-    if(is_stop_asked(run)) {
-      outcome->is_stopped = true;
-      break;
-    }
-    if(wait == QX_CLI_SPOOL_FINISHED) break;
-    if(wait == QX_CLI_SPOOL_GREW) {
-      take_spooled_records(run, &records, committed_bytes, preview, outcome);
-    }
-    if(outcome->has_failed || preview->is_ended) break;
-  }
-  if(outcome->is_stopped || outcome->has_failed) {
-    qx_cli_ask_to_stop(&reading->is_stop_asked);
-  }
-  qx_cli_spool_reader_close(&records);
-}
-
-static qx_json* new_json_string_or_null(const char* text) {
-  size_t capacity = 2 * strlen(text) + 16;
-  char* quoted = malloc(capacity);
-  if(quoted == NULL) return NULL;
-  ft_text_buffer buffer = {quoted, capacity, 0};
-  qx_json_write_string(text, &buffer);
-  qx_json* value = qx_json_parse(quoted, buffer.length, NULL);
-  free(quoted);
-  return value;
-}
-
-static int32_t set_holder_decided(scan_run* run, qx_json* scan,
-                                  const char* end_text, ft_err* error) {
-  qx_json* holder = qx_json_get(scan, "holder");
+static int32_t set_holder_decided(scan_run* run, const char* end_text,
+                                  ft_err* error) {
+  qx_json* holder = qx_json_get(run->scan.scan, "holder");
   const char* choice = qx_cli_text_member_or_empty(holder, "choice");
   if(ftw_holder_decide_end(run->engine, choice, strlen(choice), end_text,
                            strlen(end_text)) != 0) {
     fprintf(stderr, "qx: holder: %s\n", ftw_error(run->engine));
     return 0;
   }
-  qx_json* decided = engine_json_or_null(run->engine);
+  qx_json* decided = qx_cli_engine_json_or_null(run->engine);
   int32_t result = 0;
   if(qx_json_is_object(decided)) {
     static const char* const KEYS[] = {"type", "code", "note"};
@@ -581,52 +524,43 @@ static int32_t set_holder_decided(scan_run* run, qx_json* scan,
   return result;
 }
 
-static int32_t set_frames_detected(scan_run* run, qx_json* scan,
-                                   ft_err* error) {
+static int32_t set_frames_detected(scan_run* run, ft_err* error) {
   if(ftw_job_text(run->engine) != 0) {
     return ft_fail(error, "job: %s", ftw_error(run->engine));
   }
-  char* job = engine_text_or_null(run->engine);
-  qx_json* detected = job != NULL ? new_json_string_or_null(job) : NULL;
+  char* job = qx_cli_engine_text_or_null(run->engine);
+  if(job == NULL) return ft_fail(error, "out of memory");
+  int32_t result =
+    qx_cli_scan_file_set_text(&run->scan, "detected", job, error);
   free(job);
-  if(detected == NULL || qx_json_set(scan, "detected", detected) != 0) {
-    return ft_fail(error, "out of memory");
-  }
-  return 0;
+  return result;
 }
 
 static int32_t save_what_the_preview_found(scan_run* run,
                                            const qx_cli_preview* preview,
                                            ft_err* error) {
-  qx_json* scan = qx_json_parse(run->scan_json, strlen(run->scan_json), error);
-  if(scan == NULL) return -1;
-  int32_t result = set_holder_decided(run, scan, preview->end_text, error);
+  int32_t result =
+    set_holder_decided(run, qx_cli_preview_end_text(preview), error);
   if(result == 0 && preview->frames_found > 0) {
-    result = set_frames_detected(run, scan, error);
+    result = set_frames_detected(run, error);
   }
-  char* text = result == 0 ? qx_json_to_text(scan) : NULL;
-  qx_json_free(scan);
-  if(result != 0) return -1;
-  if(text == NULL) return ft_fail(error, "out of memory");
-  result = check_scan_record(run, text, error);
-  if(result == 0) {
-    result = qx_cli_library_write_scan(run->options->library_folder,
-                                       run->scan_id, text, error);
-  }
-  free(run->scan_json);
-  run->scan_json = text;
+  if(result == 0) result = qx_cli_scan_file_save(&run->scan, error);
   return result;
 }
 
 static void say_preview_done(const scan_run* run,
                              const qx_cli_preview* preview) {
   if(run->options->is_json) {
+    char file[QX_CLI_SCAN_FILE_ID_BYTES + PATH_BYTES];
+    snprintf(file, sizeof file, "scans/%s/scan.json", scan_id_of(run));
+    qx_cli_json_field written = {"file", QX_CLI_FIELD_TEXT, file, 0, NULL};
+    qx_cli_print_json_line("written", &written, 1);
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, run->scan_id, 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, scan_id_of(run), 0, NULL},
       {"frames", QX_CLI_FIELD_NUMBER, NULL, preview->frames_found, NULL}};
     qx_cli_print_json_line("preview", fields, sizeof fields / sizeof fields[0]);
   }
-  fprintf(stderr, "qx: preview of %s: %u frame%s found\n", run->scan_id,
+  fprintf(stderr, "qx: preview of %s: %u frame%s found\n", scan_id_of(run),
           (unsigned)preview->frames_found,
           preview->frames_found == 1 ? "" : "s");
 }
@@ -634,23 +568,27 @@ static void say_preview_done(const scan_run* run,
 static qx_cli_exit judge_the_preview(scan_run* run,
                                      const reading_thread* reading,
                                      qx_cli_preview* preview,
-                                     engine_outcome* outcome) {
-  if(outcome->is_stopped) {
-    fprintf(stderr, "qx: stopped\n");
-    delete_the_task(run);
-    return QX_CLI_EXIT_FAILED;
+                                     qx_cli_replay_outcome outcome,
+                                     const ft_err* replay_error) {
+  const char* why = NULL;
+  switch(outcome) {
+    case QX_CLI_REPLAY_DONE:
+      break;
+    case QX_CLI_REPLAY_STOPPED:
+      why = "stopped";
+      break;
+    case QX_CLI_REPLAY_FAILED:
+      why = replay_error->message;
+      break;
+    case QX_CLI_REPLAY_RAN_OUT:
+      why = reading->list[0].error.message[0] != '\0'
+              ? reading->list[0].error.message
+              : "the data ended without the preview's end";
+      break;
   }
-  if(outcome->has_failed) {
-    fprintf(stderr, "qx: preview failed: %s\n", outcome->error.message);
-    delete_the_task(run);
-    return QX_CLI_EXIT_FAILED;
-  }
-  if(preview->is_ended == false) {
-    fprintf(stderr, "qx: preview failed: %s\n",
-            reading->outcome == QX_CLI_DATA_ENDED
-              ? "the data ended without the preview's end"
-              : reading->error.message);
-    delete_the_task(run);
+  if(why != NULL) {
+    fprintf(stderr, "qx: preview failed: %s\n", why);
+    delete_task(run, run->preview_task_id);
     return QX_CLI_EXIT_FAILED;
   }
   ft_err error = {""};
@@ -659,11 +597,11 @@ static qx_cli_exit judge_the_preview(scan_run* run,
     fprintf(stderr, "qx: preview: %s\n", error.message);
     return QX_CLI_EXIT_FAILED;
   }
-  if(run->options->is_json) {
-    char file[SCAN_ID_BYTES + PATH_BYTES];
-    snprintf(file, sizeof file, "scans/%s/scan.json", run->scan_id);
-    qx_cli_json_field written = {"file", QX_CLI_FIELD_TEXT, file, 0, NULL};
-    qx_cli_print_json_line("written", &written, 1);
+  free(run->meta);
+  run->meta = strdup(preview->header != NULL ? preview->header : "");
+  if(run->meta == NULL) {
+    fprintf(stderr, "qx: out of memory\n");
+    return QX_CLI_EXIT_FAILED;
   }
   say_preview_done(run, preview);
   return QX_CLI_EXIT_OK;
@@ -672,91 +610,264 @@ static qx_cli_exit judge_the_preview(scan_run* run,
 static qx_cli_exit stream_the_preview(scan_run* run) {
   ft_err error = {""};
   qx_cli_spool spool;
-  if(qx_cli_spool_path(run->scan_id, PREVIEW_SPOOL_NAME, run->boot,
-                       run->task_id, run->spool_path, &error) != 0 ||
-     qx_cli_spool_create(&spool, run->spool_path, &error) != 0) {
+  if(qx_cli_spool_path(scan_id_of(run), PREVIEW_SPOOL_NAME, run->boot,
+                       run->preview_task_id, run->strip_spool_path,
+                       &error) != 0 ||
+     qx_cli_spool_create(&spool, run->strip_spool_path, &error) != 0) {
     fprintf(stderr, "qx: spool: %s\n", error.message);
-    delete_the_task(run);
+    delete_task(run, run->preview_task_id);
     return QX_CLI_EXIT_FAILED;
   }
-  reading_thread reading;
-  if(start_reading(run, &reading, &spool, &error) != 0) {
-    fprintf(stderr, "qx: %s\n", error.message);
+  reading_thread* reading = malloc(sizeof *reading);
+  if(reading == NULL || start_reading(run, reading, &spool,
+                                      &run->preview_task_id, 1, &error) != 0) {
+    fprintf(stderr, "qx: %s\n",
+            reading == NULL ? "out of memory" : error.message);
+    free(reading);
     qx_cli_spool_close(&spool);
-    delete_the_task(run);
+    delete_task(run, run->preview_task_id);
     return QX_CLI_EXIT_FAILED;
   }
   qx_cli_preview preview;
   qx_cli_preview_begin(&preview, run->engine, run->is_slide, print_frames_found,
                        run);
-  engine_outcome outcome;
-  memset(&outcome, 0, sizeof outcome);
-  run_the_engine(run, &spool, &reading, &preview, &outcome);
-  if(outcome.is_stopped == false && outcome.has_failed == false) {
-    pthread_join(reading.thread, NULL);
-    reading.is_running = false;
-  }
-  stop_reading(&reading);
-  qx_cli_exit result = judge_the_preview(run, &reading, &preview, &outcome);
+  preview.test_stall_before_the_image_ms = run->options->test_engine_stall_ms;
+  qx_cli_replay_outcome outcome = qx_cli_preview_replay(
+    &preview, &spool, run->strip_spool_path, run->options->stop, &error);
+  stop_reading(reading, outcome == QX_CLI_REPLAY_STOPPED ||
+                          outcome == QX_CLI_REPLAY_FAILED);
+  qx_cli_exit result =
+    judge_the_preview(run, reading, &preview, outcome, &error);
+  free(reading);
   qx_cli_preview_free(&preview);
   qx_cli_spool_close(&spool);
-  if(run->options->is_spool_kept) {
-    fprintf(stderr, "qx: spool kept: %s\n", run->spool_path);
-  } else {
-    remove(run->spool_path);
-  }
   return result;
 }
 
-static qx_cli_exit preview_in_control(scan_run* run) {
+static void writer_says(void* context, int32_t frame, const char* text,
+                        bool is_bad) {
+  const scan_run* run = context;
+  qx_cli_develop_tell(run->options->is_json, frame, text, is_bad);
+}
+
+static void writer_wrote(void* context, const char* scan_id,
+                         const char* inside_the_scan) {
+  const scan_run* run = context;
+  qx_cli_develop_tell_written(run->options->is_json, scan_id, inside_the_scan);
+}
+
+static void writer_stops_task(void* context, uint32_t task_id) {
+  scan_run* run = context;
+  for(uint32_t index = 0; index < run->posted.count; index++) {
+    if(run->posted.tasks[index].id != task_id) continue;
+    if(run->is_task_over[index]) return;
+    run->is_task_over[index] = true;
+  }
+  delete_task(run, task_id);
+}
+
+static bool writer_asks_stop(void* context) { return is_stop_asked(context); }
+
+static void write_one_window(scan_run* run, uint32_t index,
+                             const reading_thread* reading) {
+  const qx_cli_posted_task* posted = &run->posted.tasks[index];
+  qx_cli_writer_task task;
+  memset(&task, 0, sizeof task);
+  task.name = posted->name;
+  task.id = posted->id;
+  task.boot = run->boot;
+  memcpy(task.frames, posted->frames, sizeof task.frames);
+  task.frame_count = posted->frame_count;
+  task.keys = posted->keys;
+  qx_cli_writer_hooks hooks = {run, writer_says, writer_wrote,
+                               writer_stops_task, writer_asks_stop};
+  qx_cli_writer* writer = malloc(sizeof *writer);
+  if(writer == NULL) {
+    fprintf(stderr, "qx: %s: out of memory\n", posted->name);
+    return;
+  }
+  qx_cli_writer_begin(writer, run->engine, &run->scan, &task, &hooks);
+  qx_cli_spool* spool = &run->spools[index];
+  qx_cli_writer_write_spool(writer, spool, spool->path, run->options->stop,
+                            &reading->list[index].error);
+  int32_t done[QX_CLI_WRITER_FRAMES_MAX];
+  run->frames_written += qx_cli_writer_frames_done(writer, done);
+  bool is_whole = qx_cli_writer_is_whole(writer);
+  qx_cli_writer_free(writer);
+  free(writer);
+  qx_cli_develop_remove_spool(spool->path, run->options->is_spool_kept,
+                              is_whole);
+}
+
+static int32_t make_window_spools(scan_run* run, uint32_t* made,
+                                  ft_err* error) {
+  for(*made = 0; *made < run->posted.count; (*made)++) {
+    const qx_cli_posted_task* task = &run->posted.tasks[*made];
+    char path[QX_CLI_SPOOL_PATH_BYTES];
+    if(qx_cli_spool_path(scan_id_of(run), task->name, run->boot, task->id, path,
+                         error) != 0 ||
+       qx_cli_spool_create(&run->spools[*made], path, error) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static void delete_the_tasks_left(scan_run* run) {
+  for(uint32_t index = 0; index < run->posted.count; index++) {
+    if(run->is_task_over[index]) continue;
+    run->is_task_over[index] = true;
+    delete_task(run, run->posted.tasks[index].id);
+  }
+}
+
+static qx_cli_exit write_the_windows(scan_run* run) {
+  ft_err error = {""};
+  uint32_t made = 0;
+  uint32_t ids[QX_CLI_TASKS_MAX];
+  for(uint32_t index = 0; index < run->posted.count; index++) {
+    ids[index] = run->posted.tasks[index].id;
+  }
+  reading_thread* reading = malloc(sizeof *reading);
+  int32_t result = reading != NULL ? make_window_spools(run, &made, &error)
+                                   : ft_fail(&error, "out of memory");
+  if(result == 0) {
+    result =
+      start_reading(run, reading, run->spools, ids, run->posted.count, &error);
+  }
+  if(result != 0) {
+    fprintf(stderr, "qx: %s\n", error.message);
+    delete_the_tasks_left(run);
+  }
+  for(uint32_t index = 0; result == 0 && index < run->posted.count; index++) {
+    if(is_stop_asked(run)) break;
+    write_one_window(run, index, reading);
+  }
+  if(reading != NULL) {
+    stop_reading(reading, true);
+    for(uint32_t index = 0; result == 0 && index < run->posted.count; index++) {
+      if(reading->list[index].outcome == QX_CLI_DATA_ENDED) {
+        run->is_task_over[index] = true;
+      }
+    }
+  }
+  if(is_stop_asked(run)) fprintf(stderr, "qx: stopped\n");
+  delete_the_tasks_left(run);
+  for(uint32_t index = 0; index < made; index++) {
+    qx_cli_spool_close(&run->spools[index]);
+  }
+  free(reading);
+  return result == 0 ? QX_CLI_EXIT_OK : QX_CLI_EXIT_FAILED;
+}
+
+static qx_cli_exit fail_with(const ft_err* error) {
+  fprintf(stderr, "qx: %s\n", error->message);
+  return QX_CLI_EXIT_FAILED;
+}
+
+static qx_cli_exit post_and_write(scan_run* run) {
+  ft_err error = {""};
+  qx_cli_frames_choice choice = {run->options->frames_or_null_for_all,
+                                 run->options->job_file_or_null,
+                                 run->options->is_fastest, run->options->ppi};
+  if(qx_cli_frames_set_up(run->engine, &run->scan, run->meta, &choice,
+                          &run->frames, &error) != 0) {
+    return fail_with(&error);
+  }
+  qx_cli_tasks_poster poster = {
+    run->client,  run->session.token, run->engine,          &run->scan,
+    &run->frames, run->meta,          run->options->is_json};
+  if(qx_cli_tasks_load_focus_map(&poster, &error) != 0) {
+    return fail_with(&error);
+  }
+  int32_t posted = qx_cli_tasks_post(&poster, &run->posted, &error);
+  if(posted != 0 || is_stop_asked(run)) {
+    if(posted != 0) fail_with(&error);
+    if(is_stop_asked(run)) fprintf(stderr, "qx: stopped\n");
+    delete_the_tasks_left(run);
+    return QX_CLI_EXIT_FAILED;
+  }
+  return write_the_windows(run);
+}
+
+static void say_scan_done(const scan_run* run) {
+  uint32_t chosen = run->frames.chosen_count;
+  if(run->options->is_json) {
+    qx_cli_json_field fields[] = {
+      {"id", QX_CLI_FIELD_TEXT, scan_id_of(run), 0, NULL},
+      {"frames", QX_CLI_FIELD_NUMBER, NULL, chosen, NULL},
+      {"written", QX_CLI_FIELD_NUMBER, NULL, run->frames_written, NULL}};
+    qx_cli_print_json_line("done", fields, sizeof fields / sizeof fields[0]);
+  }
+  fprintf(stderr, "qx: %s: %u of %u frame%s written\n", scan_id_of(run),
+          (unsigned)run->frames_written, (unsigned)chosen,
+          chosen == 1 ? "" : "s");
+}
+
+static qx_cli_exit scan_in_control(scan_run* run) {
   load_scanner_file(run, "/api/focus.txt", ftw_lens);
   load_scanner_file(run, "/api/dmax.txt", ftw_dmax_load);
   qx_cli_exit result = check_scanner_free(run);
   if(result != QX_CLI_EXIT_OK) return result;
   ft_err error = {""};
-  if(make_the_scan(run, &error) != 0) {
-    fprintf(stderr, "qx: %s\n", error.message);
-    return QX_CLI_EXIT_FAILED;
-  }
+  if(make_the_scan(run, &error) != 0) return fail_with(&error);
   say_scan_made(run);
   if(is_stop_asked(run)) {
     fprintf(stderr, "qx: stopped\n");
     return QX_CLI_EXIT_FAILED;
   }
   result = post_the_preview(run);
-  if(result != QX_CLI_EXIT_OK) return result;
-  return stream_the_preview(run);
+  if(result == QX_CLI_EXIT_OK) result = stream_the_preview(run);
+  if(result == QX_CLI_EXIT_OK && run->options->is_preview_only == false) {
+    result = post_and_write(run);
+    if(result == QX_CLI_EXIT_OK) say_scan_done(run);
+    if(run->frames_written < run->frames.chosen_count) {
+      result = QX_CLI_EXIT_FAILED;
+    }
+  }
+  if(run->strip_spool_path[0] != '\0') {
+    qx_cli_develop_remove_spool(run->strip_spool_path,
+                                run->options->is_spool_kept,
+                                result == QX_CLI_EXIT_OK);
+  }
+  return result;
 }
 
-qx_cli_exit qx_cli_scan_preview(qx_cli_client* client,
-                                const qx_cli_scan_options* options) {
-  scan_run run;
-  memset(&run, 0, sizeof run);
-  run.client = client;
-  run.options = options;
-  run.engine = ftw_new();
-  if(run.engine == NULL) {
-    fprintf(stderr, "qx: out of memory for the engine\n");
+qx_cli_exit qx_cli_scan(qx_cli_client* client,
+                        const qx_cli_scan_options* options) {
+  scan_run* run = calloc(1, sizeof *run);
+  if(run == NULL) {
+    fprintf(stderr, "qx: out of memory\n");
     return QX_CLI_EXIT_FAILED;
   }
-  qx_cli_exit result = check_choices(&run);
-  if(result == QX_CLI_EXIT_OK) result = read_sancho_version(&run);
+  run->client = client;
+  run->options = options;
+  run->engine = ftw_new();
+  if(run->engine == NULL) {
+    fprintf(stderr, "qx: out of memory for the engine\n");
+    free(run);
+    return QX_CLI_EXIT_FAILED;
+  }
+  qx_cli_exit result = check_choices(run);
+  if(result == QX_CLI_EXIT_OK) result = read_sancho_version(run);
   if(result == QX_CLI_EXIT_OK) {
-    result = qx_cli_claim_control(client, options->is_take_over, &run.session);
+    result = qx_cli_claim_control(client, options->is_take_over, &run->session);
   }
   if(result == QX_CLI_EXIT_OK) {
     ft_err error = {""};
     qx_cli_keeper keeper;
-    if(qx_cli_keeper_start(&keeper, client, run.session.token, &error) != 0) {
-      fprintf(stderr, "qx: %s\n", error.message);
-      result = QX_CLI_EXIT_FAILED;
+    if(qx_cli_keeper_start(&keeper, client, run->session.token, &error) != 0) {
+      result = fail_with(&error);
     } else {
-      result = preview_in_control(&run);
+      result = scan_in_control(run);
       qx_cli_keeper_stop(&keeper);
     }
-    qx_cli_release_control(client, &run.session);
+    qx_cli_release_control(client, &run->session);
   }
-  free(run.scan_json);
-  ftw_free(run.engine);
+  qx_cli_tasks_free(&run->posted);
+  if(run->has_scan) qx_cli_scan_file_free(&run->scan);
+  free(run->meta);
+  ftw_free(run->engine);
+  free(run);
   return result;
 }

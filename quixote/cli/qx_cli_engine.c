@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#define _POSIX_C_SOURCE 200809L
+#include "qx_cli_engine.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define FIRST_YEAR_OF_STRUCT_TM 1900
+
+char* qx_cli_engine_text_or_null(const ftw* engine) {
+  size_t length = ftw_out_len(engine);
+  char* text = malloc(length + 1);
+  if(text == NULL) return NULL;
+  memcpy(text, ftw_out(engine), length);
+  text[length] = '\0';
+  return text;
+}
+
+qx_json* qx_cli_engine_json_or_null(const ftw* engine) {
+  return qx_json_parse((const char*)ftw_out(engine), ftw_out_len(engine), NULL);
+}
+
+qx_json* qx_cli_engine_json_answer(ftw* engine, int status, const char* what,
+                                   ft_err* error) {
+  if(status < 0) {
+    ft_fail(error, "%s: %s", what, ftw_error(engine));
+    return NULL;
+  }
+  qx_json* answer =
+    qx_json_parse((const char*)ftw_out(engine), ftw_out_len(engine), error);
+  if(answer == NULL) ft_fail(error, "%s: not JSON", what);
+  return answer;
+}
+
+qx_json* qx_cli_engine_ask(ftw* engine, qx_cli_engine_call* call,
+                           const char* name, qx_write_function* write,
+                           const void* context, ft_err* error) {
+  char* input = qx_write_into_new_text(write, context, error);
+  if(input == NULL) return NULL;
+  int status = call(engine, name, strlen(name), input, strlen(input));
+  free(input);
+  return qx_cli_engine_json_answer(engine, status, name, error);
+}
+
+qx_json* qx_cli_engine_rule(ftw* engine, const char* name,
+                            qx_write_function* write, const void* context,
+                            ft_err* error) {
+  return qx_cli_engine_ask(engine, ftw_scan_rules, name, write, context, error);
+}
+
+qx_json* qx_cli_engine_writer(ftw* engine, const char* name,
+                              qx_write_function* write, const void* context,
+                              ft_err* error) {
+  return qx_cli_engine_ask(engine, ftw_writer, name, write, context, error);
+}
+
+qx_json* qx_cli_engine_queue(ftw* engine, const char* name,
+                             qx_write_function* write, const void* context,
+                             ft_err* error) {
+  return qx_cli_engine_ask(engine, ftw_queue, name, write, context, error);
+}
+
+int32_t qx_cli_engine_write_text(const void* text, ft_text_buffer* buffer,
+                                 ft_err* error) {
+  (void)error;
+  ft_append_text(buffer, text);
+  return 0;
+}
+
+void qx_cli_engine_local_clock(int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS]) {
+  time_t now = time(NULL);
+  struct tm local;
+  localtime_r(&now, &local);
+  clock[0] = local.tm_year + FIRST_YEAR_OF_STRUCT_TM;
+  clock[1] = local.tm_mon + 1;
+  clock[2] = local.tm_mday;
+  clock[3] = local.tm_hour;
+  clock[4] = local.tm_min;
+  clock[5] = local.tm_sec;
+}

@@ -7,12 +7,17 @@
 
 #include "qx_cli_client.h"
 #include "qx_cli_command.h"
+#include "qx_cli_connection.h"
 
 typedef struct qx_cli_scan_options {
   const char* library_folder;
   const char* holder;
   const char* emulsion;
   double ppi;
+  bool is_preview_only;
+  const char* frames_or_null_for_all;
+  const char* job_file_or_null;
+  bool is_fastest;
   bool is_jpeg;
   bool is_spool_kept;
   bool is_json;
@@ -22,7 +27,7 @@ typedef struct qx_cli_scan_options {
   qx_cli_stop_flag* stop;
 } qx_cli_scan_options;
 
-qx_cli_exit qx_cli_scan_preview(qx_cli_client* client,
-                                const qx_cli_scan_options* options);
+qx_cli_exit qx_cli_scan(qx_cli_client* client,
+                        const qx_cli_scan_options* options);
 
 #endif
