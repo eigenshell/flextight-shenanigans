@@ -70,7 +70,7 @@ function watchQ() {
 const warn = (q) =>
   ($("wn").textContent = [
     q.is_park_failed
-      ? "the scanner could not park: no task starts until it does (the box tries again every 5 s)"
+      ? "the scanner could not park: no task starts until it does (it tries again every 5 s)"
       : "",
   ]
     .filter((x) => x)
