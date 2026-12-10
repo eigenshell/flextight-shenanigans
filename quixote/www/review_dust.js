@@ -15,7 +15,7 @@ async function pvDust(n) {
       c = await dustCleaner(fr.columns, fr.count, PREVIEW_DUST_PPI);
     try {
       const rows = await c.pushCopyOf(fr.rows);
-      c.end();
+      await c.end();
       await ft.t("previewDust", [rows.buffer], n, rows);
     } finally {
       c.free();

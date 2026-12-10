@@ -195,7 +195,12 @@ int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
 int ftw_job_with_probes(ftw* w, const char* text, size_t n, const int* probes,
                         int count, int default_probe);
 
-int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part);
+int ftw_dust_open(ftw* w, const unsigned char* dust_bin, size_t n);
+int ftw_dust_begin(ftw* w, int columns, int rows, double ppi,
+                   int is_check_before_the_gpu_opens);
+int ftw_dust_rows(ftw* w, int handle, const unsigned char* rgb16_rows,
+                  size_t n);
+int ftw_dust_end(ftw* w, int handle);
 
 int ftw_keymaps(ftw* w);
 
@@ -217,9 +222,6 @@ int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
                           const char* end, size_t n);
 int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
                            size_t why_n);
-
-int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
-                  int count);
 
 int ftw_microcode_status(ftw* w, const char* status, size_t n);
 int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n);

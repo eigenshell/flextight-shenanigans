@@ -33,6 +33,11 @@ test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
 	    $(LIBFT)/libft.a -lm
 
+NO_GPU_FOR_DUST = qx_dust_gpu_none.o
+test/test_qx_dust: test/test_qx_dust.c $(QX_OBJ) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< \
+	    $(filter-out $(NO_GPU_FOR_DUST),$(QX_OBJ)) $(LIBFT)/libft.a -lm
+
 QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 $(QX_FUZZ): test/%: test/%.c $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a
@@ -110,11 +115,10 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_microcode_check \
 	ftw_scan_state ftw_scan_check \
 	ftw_job_is_structural ftw_job_changed ftw_job_with_probes \
-	ftw_dust_model ftw_keymaps ftw_library_state ftw_library_new \
+	ftw_dust_open ftw_dust_begin ftw_dust_rows ftw_dust_end ftw_keymaps ftw_library_state ftw_library_new \
 	ftw_view \
 	ftw_dng_text ftw_day ftw_edge_said ftw_calibration_said ftw_redetect_said \
 	ftw_focusmap_boot ftw_holder_decide_end ftw_resolution_buttons \
-	ftw_dust_plan \
 	ftw_microcode_status ftw_microcode_sent \
 	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields \
 	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles \
@@ -131,10 +135,14 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 
 wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 
-www: ../www/ftweb.wasm
+www: ../www/ftweb.wasm ../www/dust_wgsl.js
 
 ../www/ftweb.wasm: ftweb.wasm
 	cp ftweb.wasm $@
+
+DUST_WGSL = $(sort $(wildcard dust/*.wgsl))
+../www/dust_wgsl.js: dust/wgsl_js.sh $(DUST_WGSL)
+	sh dust/wgsl_js.sh $(DUST_WGSL) > $@
 
 vpath %.c $(addprefix $(LIBFT)/,$(LIBFT_DIRS))
 wasm/%.o: %.c
@@ -154,8 +162,9 @@ BACKENDS_ON_CPU = wasm/ft_nr_cpu.o wasm/ft_jpeg_blocks_cpu.o
 BACKENDS_ON_THE_PAGES_GPU = wasm/qx_gpu.o
 PAGE_OBJ = $(filter-out $(BACKENDS_ON_CPU),$(WEB_OBJ)) \
 	$(BACKENDS_ON_THE_PAGES_GPU)
+PAGE_QX_OBJ = $(filter-out wasm/$(NO_GPU_FOR_DUST),$(WASM_QX_OBJ))
 
-ftweb.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(PAGE_OBJ)
+ftweb.wasm: wasm/ftweb.o $(PAGE_QX_OBJ) $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
@@ -171,7 +180,7 @@ comma = ,
 clean:
 	rm -rf ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
 	    ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm \
-	    ../www/ftweb.wasm
+	    ../www/ftweb.wasm ../www/dust_wgsl.js
 
 FORCE:
 .PHONY: prefix all clean purity-web test wasm www FORCE

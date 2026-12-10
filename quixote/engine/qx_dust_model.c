@@ -36,19 +36,12 @@ typedef struct conv_in_file {
   size_t biases_offset_bytes;
 } conv_in_file;
 
-static const struct {
-  const char* name;
-  double sigma_pixels;
-} BLUR_KERNELS[] = {
-  {"input", 4},
-  {"gate", 1.5},
-  {"weight", 1},
-  {"colour", 4},
+static const double BLUR_SIGMA_PIXELS[QX_DUST_BLUR_COUNT] = {
+  [QX_DUST_BLUR_NETWORK_INPUT] = 4,
+  [QX_DUST_BLUR_GATE_EDGE] = 1.5,
+  [QX_DUST_BLUR_COLOUR_WEIGHT_EDGE] = 1,
+  [QX_DUST_BLUR_COLOUR_SMOOTHING] = 4,
 };
-#define STATIC_ASSERT(condition, name) typedef char name[(condition) ? 1 : -1]
-STATIC_ASSERT(sizeof BLUR_KERNELS / sizeof BLUR_KERNELS[0] ==
-                QX_DUST_BLUR_COUNT,
-              blurs_are_qx_dust_blurs);
 
 static void make_conv_shapes(const uint32_t* channels_per_level,
                              qx_dust_conv_shape* shapes) {
@@ -294,19 +287,6 @@ void qx_dust_model_place_convs(
   model->shader_float_count = used;
 }
 
-void qx_dust_place_blur_kernels(qx_dust_kernel_span spans[QX_DUST_BLUR_COUNT]) {
-  double kernel[KERNEL_TAPS_MOST];
-  uint32_t at = 0;
-  for(int blur = 0; blur < QX_DUST_BLUR_COUNT; blur++) {
-    size_t taps_at_most_kernel_taps_most = qx_dust_make_gaussian_kernel(
-      BLUR_KERNELS[blur].sigma_pixels, kernel, KERNEL_TAPS_MOST);
-    uint32_t count = (uint32_t)taps_at_most_kernel_taps_most;
-    spans[blur].first_tap_index = at;
-    spans[blur].radius_taps = count >> 1;
-    at += count;
-  }
-}
-
 void qx_dust_model_free(qx_dust_model* model) {
   free(model->malloced_shader_weights_and_biases);
   model->malloced_shader_weights_and_biases = NULL;
@@ -353,50 +333,19 @@ uint32_t qx_dust_ellipse_bits_row_major(int32_t radius_0_to_2) {
   return bits;
 }
 
-static int32_t write_layout(const void* context, ft_text_buffer* buffer,
-                            ft_err* error) {
-  (void)error;
-  const qx_dust_model* model = context;
-  ft_append_text(buffer, "{\"widths\":[");
-  for(int k = 0; k < QX_DUST_LEVELS; k++) {
-    ft_append_format(buffer, "%s%u", k ? "," : "",
-                     (unsigned)model->channels_per_level[k]);
-  }
-  ft_append_text(buffer, "],\"shapes\":[");
-  for(int n = 0; n < QX_DUST_CONVS; n++) {
-    const qx_dust_conv_shape* s = &model->conv_shapes[n];
-    ft_append_format(buffer, "%s[%u,%u,%u]", n ? "," : "",
-                     (unsigned)s->output_channels, (unsigned)s->input_channels,
-                     (unsigned)s->kernel_side);
-  }
-  ft_append_text(buffer, "],\"at\":[");
-  for(int n = 0; n < QX_DUST_CONVS; n++) {
-    ft_append_format(buffer, "%s{\"w\":%u,\"b\":%u}", n ? "," : "",
-                     (unsigned)model->weights_offset_floats[n],
-                     (unsigned)model->biases_offset_floats[n]);
-  }
-  ft_append_text(buffer, "],\"kernels\":[");
-  double taps[KERNEL_TAPS_MOST];
+size_t qx_dust_blur_kernels(qx_dust_kernel_span spans[QX_DUST_BLUR_COUNT],
+                            float* taps_in_blur_order, size_t capacity) {
+  double kernel[KERNEL_TAPS_MOST];
   size_t at = 0;
-  char k0[256];
-  ft_text_buffer starts = {k0, sizeof k0, 0};
-  for(size_t b = 0; b < sizeof BLUR_KERNELS / sizeof BLUR_KERNELS[0]; b++) {
-    size_t count = qx_dust_make_gaussian_kernel(BLUR_KERNELS[b].sigma_pixels,
-                                                taps, KERNEL_TAPS_MOST);
-    for(size_t i = 0; i < count; i++) {
-      ft_append_format(buffer, "%s%.17g", at + i ? "," : "", taps[i]);
-    }
-    ft_append_format(&starts, "%s\"%s\":{\"at\":%zu,\"r\":%zu}", b ? "," : "",
-                     BLUR_KERNELS[b].name, at, count >> 1);
+  for(int blur = 0; blur < QX_DUST_BLUR_COUNT; blur++) {
+    size_t count = qx_dust_make_gaussian_kernel(BLUR_SIGMA_PIXELS[blur], kernel,
+                                                KERNEL_TAPS_MOST);
+    if(at + count > capacity) return 0;
+    spans[blur].first_tap_index = (uint32_t)at;
+    spans[blur].radius_taps = (uint32_t)(count >> 1);
+    for(size_t i = 0; i < count; i++)
+      taps_in_blur_order[at + i] = (float)kernel[i];
     at += count;
   }
-  ft_append_format(buffer, "],\"k0\":{%s},\"ellipse\":[%u,%u,%u]}", k0,
-                   (unsigned)qx_dust_ellipse_bits_row_major(0),
-                   (unsigned)qx_dust_ellipse_bits_row_major(1),
-                   (unsigned)qx_dust_ellipse_bits_row_major(2));
-  return 0;
-}
-
-char* qx_dust_model_layout(const qx_dust_model* model) {
-  return qx_write_into_new_text(write_layout, model, NULL);
+  return at;
 }

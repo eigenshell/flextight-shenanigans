@@ -31,9 +31,13 @@ async function openGpu() {
     return { error: "WebGPU: " + (e && e.message || e) };
   }
 }
+const DUST_SEAM_CALLS = ["buffer", "write", "bind", "dispatch", "copy", "submit", "read", "release"];
 function gpuImports(opened) {
   const needed = () => { throw new Error("the GPU is needed: " + opened.error); };
   return {
+    ...(self.QxGpu
+      ? self.QxGpu.dustImports(opened.gpu, () => M)
+      : Object.fromEntries(DUST_SEAM_CALLS.map((call) => ["dust_" + call, needed]))),
     quantise_jpeg_blocks: opened.gpu
       ? new WebAssembly.Suspending((rows, width, blockRows, tables, coefficients) =>
           self.QxGpu.quantiseJpegBlocks(opened.gpu, M, rows, width, blockRows, tables, coefficients))
@@ -45,11 +49,12 @@ function gpuImports(opened) {
   };
 }
 const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_jpeg_end", "ftw_render_rows",
-                                "ftw_render_end", "ftw_preview_print"];
+                                "ftw_render_end", "ftw_preview_print", "ftw_dust_rows"];
+let gpuOpened = null;
 const ready = (async () => {
-  const opened = await openGpu();
+  gpuOpened = await openGpu();
   const r = await WebAssembly.instantiateStreaming(fetch("ftweb.wasm"),
-    { wasi_snapshot_preview1: wasiStubsForLibc, qx_gpu: gpuImports(opened) });
+    { wasi_snapshot_preview1: wasiStubsForLibc, qx_gpu: gpuImports(gpuOpened) });
   X = { ...r.instance.exports };
   if (typeof WebAssembly.promising === "function") {
     for (const name of EXPORTS_THAT_AWAIT_GPU) X[name] = WebAssembly.promising(X[name]);
@@ -422,13 +427,15 @@ const ops = {
   libraryState: t => withPut([t], (...a) => (ok(X.ftw_library_state(w, ...a)), JSON.parse(text()))),
   libraryNew: () => (ok(X.ftw_library_new(w)), text()),
   keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
-  dustModel: bytes => withPut([bytes], (p, n) => {
-    ok(X.ftw_dust_model(w, p, n, 0));
-    const layout = JSON.parse(text());
-    ok(X.ftw_dust_model(w, p, n, 1));
-    const floats = out();
-    return { ...layout, data: new Float32Array(floats.buffer, floats.byteOffset, floats.length >> 2) };
-  }),
+  dustGpu: () => {
+    if (gpuOpened.gpu && !self.QxDustWgsl) importScripts("dust_wgsl.js");
+    return self.QxGpu.openDust(gpuOpened, self.QxDustWgsl);
+  },
+  dustOpen: bytes => withPut([bytes], (p, n) => (ok(X.ftw_dust_open(w, p, n)), null)),
+  dustBegin: (columns, rows, ppi, isCheckBeforeTheGpuOpens) =>
+    ok(X.ftw_dust_begin(w, columns, rows, ppi, isCheckBeforeTheGpuOpens ? 1 : 0)),
+  dustRows: (handle, rows) => withPutWaiting([rows], async (p, n) => (ok(await X.ftw_dust_rows(w, handle, p, n)), out())),
+  dustEnd: handle => (ok(X.ftw_dust_end(w, handle)), null),
   view: input => withF64(input, (p, n) => {
     ok(X.ftw_view(w, p, n));
     const v = new Float64Array(out().buffer);
@@ -451,8 +458,6 @@ const ops = {
       (ok(X.ftw_focusmap_boot(w, ...a)), text())),
   holderDecideEnd: (choice, endText) =>
     withPut([choice, endText || ""], (...a) => (ok(X.ftw_holder_decide_end(w, ...a)), JSON.parse(text()))),
-  dustPlan: (columns, rows, ppi, networkWidthsOrNull) => withInts(networkWidthsOrNull, (p, n) =>
-    (ok(X.ftw_dust_plan(w, columns, rows, ppi, p, n)), n ? JSON.parse(text()) : null)),
   microcodeStatus: t => withPut([t], (...a) => (ok(X.ftw_microcode_status(w, ...a)), JSON.parse(text()))),
   microcodeSent: (status, t) =>
     withPut([t], (p, n) => (ok(X.ftw_microcode_sent(w, status, p, n)), JSON.parse(text()))),
@@ -520,11 +525,11 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
   jpegBegin: r => [r.jpg], jpegEnd: r => [r.jpg],
   renderBegin: r => [r.jpg], renderMeasure: r => [r.jpg], renderRows: r => [r.jpg], renderEnd: r => [r.jpg],
   dngBegin: r => [r.head],
-  decodeTable: r => [r], darkOffsets: r => [r], stripProxy: r => [r],
+  decodeTable: r => [r], darkOffsets: r => [r], stripProxy: r => [r], dustRows: r => [r],
 };
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
-                       "sha256Update", "lookRows"]);
+                       "sha256Update", "lookRows", "dustRows"]);
 const QUICK_OPS = new Set(["queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",

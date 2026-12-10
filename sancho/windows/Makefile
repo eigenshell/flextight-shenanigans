@@ -51,7 +51,7 @@ SERVER = ftwebd.exe
 SIMULATED = ftwebd_simulated.exe
 DIST = dist/ftwebd
 PAGE = ../../quixote/www
-PAGE_WASM = $(PAGE)/ftweb.wasm
+PAGE_BUILT = $(PAGE)/ftweb.wasm $(PAGE)/dust_wgsl.js
 
 all: $(SERVER) $(SIMULATED)
 
@@ -101,10 +101,10 @@ $(SERVER): $(SHARED_OBJ) $(SCSI_DRIVER_OBJ) $(LIBFT_A) $(MBEDTLS_A)
 $(SIMULATED): $(SHARED_OBJ) $(SIMULATED_SCANNER_OBJ) $(LIBFT_A) $(MBEDTLS_A)
 	$(link_exe)
 
-$(PAGE_WASM):
+$(PAGE_BUILT):
 	$(MAKE) -C ../../quixote/engine www
 
-dist: $(SERVER) $(PAGE_WASM)
+dist: $(SERVER) $(PAGE_BUILT)
 	rm -rf $(DIST)
 	mkdir -p $(DIST)
 	cp $(SERVER) $(DIST)/

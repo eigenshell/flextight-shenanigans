@@ -254,7 +254,7 @@ async function edClean(openGeneration) {
       edSay("dust removal" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "") + " " +
             Math.floor((100 * Math.min(look.count, row + rowsPerBand)) / look.count) + " %");
     }
-    cleaner.end();
+    await cleaner.end();
   } finally {
     cleaner.free();
   }

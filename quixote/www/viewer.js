@@ -333,7 +333,7 @@ async function vwRenderNow(id, n, tell) {
       say((cleaner ? "dust removal and rendering " : "rendering ") + jpgPath + " " +
           Math.floor((100 * (row + want / layout.rowBytes)) / layout.rows) + " %");
     }
-    if (cleaner) cleaner.end();
+    if (cleaner) await cleaner.end();
     if (left) throw new Error("the engine still waits for " + left + " rows of " + f.raw.file);
     rendering = false;
     const e = await ft("renderEnd");
@@ -390,6 +390,14 @@ async function vwRecord(id, n, out, rawColumnsAndRows) {
     reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id && !!openScan,
     recorded = await libRule("record", { read: now, n, out, raw: rawColumnsAndRows, review_holds: reviewHoldsThisScan });
   if (recorded.why) throw new Error(recorded.why);
-  if (recorded.change) scanChange(recorded.change);
+  const changed = recorded.change ? scanChange(recorded.change) : null;
   await scanWrite(id, recorded.scan);
+  const r = await changed;
+  if (r && r.gone.length) {
+    const dir = await vwScanDir(id),
+      sub = (parent, name) => (parent ? parent.getDirectoryHandle(name).catch(() => null) : null),
+      out = await sub(dir, "out"),
+      folders = { raw: await sub(dir, "raw"), out, thumbs: await sub(out, "thumbs") };
+    await Promise.all(r.gone.map((path) => scanGone(folders, path)));
+  }
 }

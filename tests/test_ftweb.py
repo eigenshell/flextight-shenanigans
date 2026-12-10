@@ -1014,7 +1014,9 @@ needs_wasm = pytest.mark.skipif(
 
 WASI_IMPORTS_THE_PAGE_STUBS = {"clock_time_get", "fd_close", "fd_seek",
                                "fd_write"}
-GPU_IMPORTS = {"reduce_noise", "quantise_jpeg_blocks"}
+GPU_IMPORTS = {"reduce_noise", "quantise_jpeg_blocks", "dust_buffer",
+               "dust_write", "dust_bind", "dust_dispatch", "dust_copy",
+               "dust_submit", "dust_read", "dust_release"}
 
 
 WasmBuilds = collections.namedtuple(
@@ -2475,56 +2477,191 @@ def test_wasm_job_text_ops(wasm):
 
 
 
-OLD_DUST_JS_GAUSS_KERNELS_IN_NODE_JS = r"""
-const gauss = (sigma) => {
-  const r = (Math.round(sigma * 8 + 1) | 1) >> 1, k = [];
-  for (let i = -r; i <= r; i++) k.push(Math.exp((-i * i) / (2 * sigma * sigma)));
-  const s = k.reduce((a, b) => a + b, 0);
-  return k.map((x) => x / s);
+DUST_GPU_TRACE_IN_NODE_JS = r"""
+globalThis.require = require;
+""" + r"""const crypto = require("crypto");
+const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+const trace = [], created = [], firstUse = new Map();
+const idOf = o => (firstUse.has(o) ? firstUse.get(o) : (firstUse.set(o, firstUse.size), firstUse.size - 1));
+let reads = 0, groups = 0;
+class FakeBuffer {
+  constructor(d) {
+    this.data = new Uint8Array(d.size);
+    created.push([d.size, d.usage]);
+  }
+  async mapAsync(mode, at, n) {
+    trace.push(["map", idOf(this), at, n]);
+    for (let i = 0; i < n; i++) this.data[at + i] = (reads * 31 + i * 7 + (i >> 8)) & 255;
+    reads++;
+  }
+  getMappedRange(at, n) { return this.data.buffer.slice(at, at + n); }
+  unmap() {}
+  destroy() { trace.push(["destroy"]); }
+}
+const LAST_SAMPLE_PAD_BYTES = 2;
+const bytesOf = (data, at, n) => (data instanceof ArrayBuffer
+  ? new Uint8Array(data, at || 0, n === undefined ? data.byteLength - (at || 0) : n)
+  : new Uint8Array(data.buffer, data.byteOffset + (at || 0) * data.BYTES_PER_ELEMENT,
+                   (n === undefined ? data.length - (at || 0) : n) * data.BYTES_PER_ELEMENT));
+const pipelineOf = module => ({ code: module.code, getBindGroupLayout: () => module.code });
+const shaderNames = new Map();
+const device = {
+  limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30 },
+  lost: new Promise(() => {}),
+  createBuffer: d => new FakeBuffer(d),
+  createShaderModule: d => ({ code: d.code, getCompilationInfo: async () => ({ messages: [] }) }),
+  createComputePipelineAsync: async d => pipelineOf(d.compute.module),
+  createComputePipeline: d => pipelineOf(d.compute.module),
+  createBindGroup: d => {
+    if (!shaderNames.has(d.layout)) shaderNames.set(d.layout, shaderNames.size);
+    trace.push(["bind", shaderNames.get(d.layout), d.entries.map(e => [e.binding, idOf(e.resource.buffer),
+                                                                      e.resource.offset || 0, e.resource.size || 0])]);
+    return { n: groups++ };
+  },
+  createCommandEncoder: () => {
+    const commands = [];
+    return {
+      beginComputePass: () => ({
+        setPipeline: p => commands.push(["pipeline", shaderNames.get(p.code)]),
+        setBindGroup: (i, g) => commands.push(["group", g.n]),
+        dispatchWorkgroups: (x, y = 1, z = 1) => commands.push(["dispatch", x, y, z]),
+        end: () => commands.push(["end"]),
+      }),
+      copyBufferToBuffer: (a, ao, b, bo, n) => commands.push(["copy", idOf(a), ao, idOf(b), bo, n]),
+      finish: () => commands,
+    };
+  },
+  queue: {
+    writeBuffer(buffer, at, data, dataAt, n) {
+      const b = bytesOf(data, dataAt, n);
+      trace.push(["write", idOf(buffer), at, b.length, sha(b.subarray(0, b.length - LAST_SAMPLE_PAD_BYTES))]);
+      buffer.data.set(b, at);
+    },
+    submit: list => list.forEach(c => trace.push(["submit", c])),
+  },
+  pushErrorScope() {},
+  popErrorScope: async () => null,
 };
-console.log(JSON.stringify(Array.from(new Float32Array(
-  [4, 1.5, 1, 4].flatMap(gauss)))));
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { gpu: {
+  requestAdapter: async () => ({ info: { vendor: "nvidia", architecture: "ampere", description: "a fake GPU" },
+                                 limits: device.limits, requestDevice: async () => device }) } } });
+Object.assign(globalThis, { GPUBuffer: FakeBuffer, GPUMapMode: { READ: 1, WRITE: 2 },
+  GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 } });
+const DUST_CASES = [[1100, 1300, 3000, 100], [65, 65, 525, 65]];
+async function cleanTheCases(dustCleaner) {
+  const outputs = [];
+  for (const [n, [columns, rows, ppi, band]] of DUST_CASES.entries()) {
+    const samples = new Uint16Array(columns * rows * 3);
+    let x = n + 1;
+    for (let i = 0; i < samples.length; i++) samples[i] = 2000 + ((x = (x * 1664525 + 1013904223) >>> 0) >>> 16) % 50000;
+    const bytes = new Uint8Array(samples.buffer), rowBytes = columns * 6, cleaned = [];
+    const cleaner = await dustCleaner(columns, rows, ppi);
+    try {
+      for (let row = 0; row < rows; row += band)
+        cleaned.push(Buffer.from(await cleaner.pushCopyOf(bytes.slice(row * rowBytes, Math.min(rows, row + band) * rowBytes))));
+      await cleaner.end();
+    } finally {
+      await cleaner.free();
+    }
+    outputs.push(sha(Buffer.concat(cleaned)));
+  }
+  created.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  return { trace: sha(JSON.stringify(trace)), created: sha(JSON.stringify(created)), outputs,
+           submits: trace.filter(e => e[0] === "submit").length, binds: trace.filter(e => e[0] === "bind").length };
+}
+""" + r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm"), path = require("path");
+  const [www, wasmPath] = process.argv.slice(1);
+  const waits = new Map();
+  let next = 1;
+  globalThis.importScripts = name => vm.runInThisContext(fs.readFileSync(path.join(www, name), "utf8"));
+  globalThis.fetch = async url => new Response(fs.readFileSync(url === "ftweb.wasm" ? wasmPath : path.join(www, url)),
+    { headers: { "content-type": url === "ftweb.wasm" ? "application/wasm" : "application/octet-stream" } });
+  globalThis.self = globalThis;
+  globalThis.postMessage = m => {
+    const [done, refused] = waits.get(m.id);
+    waits.delete(m.id);
+    if (m.err) refused(new Error(m.err));
+    else done(m.r);
+  };
+  vm.runInThisContext(fs.readFileSync(path.join(www, "ftweb.js"), "utf8"));
+  globalThis.ft = (op, ...a) => new Promise((done, refused) => {
+    const id = next++;
+    waits.set(id, [done, refused]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  vm.runInThisContext(fs.readFileSync(path.join(www, "dust.js"), "utf8"));
+  const said = await cleanTheCases(vm.runInThisContext("dustCleaner"));
+  said.adapter = vm.runInThisContext("dustGpuAdapterName");
+  console.log(JSON.stringify(said));
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
 """
+OLD_DUST_JS_GPU_TRACE_SHA256 = ("ca89fa8658b73f6371244feb6ba6cd3895c1c7fabe5a0d"
+                                "42113aaa3cf1257ff4")
+OLD_DUST_JS_GPU_BUFFERS_SHA256 = ("0e6af7925df751e42e8633a84eb852e71440a76016"
+                                  "dc3845231a6ada7ea345f4")
 
 
 @needs_cc
 @needs_wasm
-def test_wasm_dust_model_op_pins_the_layout_and_refuses_other_files(wasm):
-    bin_path = ROOT / "quixote" / "www" / "dust.bin"
+def test_wasm_dust_drives_the_gpu_as_dust_js_did_before_the_engine_held_it(
+        wasm):
+    make("-C", FTWEB, "../www/dust_wgsl.js")
+    r = subprocess.run([NODE, "-e", DUST_GPU_TRACE_IN_NODE_JS,
+                        str(ROOT / "quixote" / "www"), str(wasm.page)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    said = json.loads(r.stdout)
+    assert (said["trace"], said["created"]) == \
+        (OLD_DUST_JS_GPU_TRACE_SHA256, OLD_DUST_JS_GPU_BUFFERS_SHA256)
+    assert (said["submits"], said["binds"]) == (24, 84)
+    assert said["adapter"] == "nvidia ampere a fake GPU"
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_dust_ops_refuse_a_frame_before_the_gpu_and_work_without_one(
+        wasm):
+    bin_path = json.dumps(str(ROOT / "quixote" / "www" / "dust.bin"))
     js = PAGE_WORKER_CALLS_IN_NODE_JS.replace(
         "for (const [op, args] of JSON.parse(calls))",
         "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
         "[o, a.map(x => x === 'DUST' ? new Uint8Array(fs.readFileSync("
-        + json.dumps(str(bin_path)) + ")) : x === 'OTHER' ? "
-        "new Uint8Array(fs.readFileSync(" + json.dumps(str(bin_path)) +
-        ")).map((b, i) => i === 99 ? b ^ 1 : b) : x)]))").replace(
-        "said.push(await ft(op, ...args)",
-        "said.push(await ft(op, ...args).then(r => r && r.data ? "
-        "Object.assign(r, { data: require('crypto').createHash('sha256')"
-        ".update(Buffer.from(r.data.buffer, r.data.byteOffset, "
-        "r.data.byteLength)).digest('hex') }) : r)")
+        + bin_path + ")) : x === 'OTHER' ? new Uint8Array(fs.readFileSync("
+        + bin_path + ")).map((b, i) => i === 99 ? b ^ 1 : b) : x)]))")
     r = subprocess.run([NODE, "-e", js,
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
                         str(wasm.page_with_cpu_noise_reduction_for_node),
-                        json.dumps([["dustModel", ["DUST"]],
-                                    ["dustModel", ["OTHER"]]])],
+                        json.dumps([["dustBegin", [640, 480, 525, True]],
+                                    ["dustBegin", [63, 900, 6300, True]],
+                                    ["dustBegin", [640, 480, 1000, True]],
+                                    ["dustBegin", [640, 480, 525, False]],
+                                    ["dustOpen", ["OTHER"]],
+                                    ["dustOpen", ["DUST"]],
+                                    ["dustRows", [1, []]],
+                                    ["dustEnd", [1]]])],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    net, other = json.loads(r.stdout)
-    assert net["data"] == ("417df30e54adc120eade8cd8a7c0b949cf80e1987db84e3"
-                           "f97e8dc9bc8df9a21")
-    assert net["widths"] == [16, 32, 48, 48, 48]
-    assert net["ellipse"] == [0, 186, 5242852]
-    assert net["k0"]["colour"] == {"at": 55, "r": 16}
-    g = subprocess.run([NODE, "-e", OLD_DUST_JS_GAUSS_KERNELS_IN_NODE_JS],
-                       capture_output=True, text=True)
-    assert g.returncode == 0, g.stderr
-    f32 = [struct.unpack("<f", struct.pack("<f", x))[0]
-           for x in net["kernels"]]
-    assert f32 == json.loads(g.stdout)
+    taken, small, ppi, no_network, other, no_gpu, rows, end = \
+        json.loads(r.stdout)
+    assert taken == 0
+    assert small == {"error": "a frame of 63 x 900 pixels is too small "
+                              "for dust removal"}
+    assert ppi == {"error": "dust removal is not measured at 1000 ppi "
+                            "(only 525, 1220, 1730, 2450, 3000, 3460, "
+                            "4000, 4800, 6300)"}
+    assert no_network == {"error": "dust removal: the network is not on the "
+                                   "GPU"}
     assert other["error"].startswith("dust.bin is not the dust network "
                                      "this page was measured with (SHA-256 ")
-
+    assert no_gpu == {"error": "dust removal: the GPU gave no buffer of "
+                               "1205008 bytes"}
+    assert rows == end == {"error": "dust removal: this frame's cleaner is "
+                                    "closed"}
 
 
 @needs_cc
@@ -2616,39 +2753,6 @@ def test_wasm_texts_ops(wasm):
     assert res["html"] == ("<b>6300</b><small>ppi · " + "%.1f" % res["mp"] +
                            " MP</small><small>Dmax: #N/A</small>")
     assert res["title"] == "Dmax: none measured (no burst)"
-
-
-
-@needs_cc
-@needs_wasm
-def test_wasm_dust_plan_ops(wasm):
-    widths = [16, 32, 48, 48, 48]
-    taken, small, ppi, plan = worker_ops(wasm, [
-        ["dustPlan", [640, 480, 525]],
-        ["dustPlan", [63, 900, 6300]],
-        ["dustPlan", [640, 480, 1000]],
-        ["dustPlan", [1100, 1300, 3000, widths]]])
-    assert taken is None
-    assert small == {"error": "a frame of 63 x 900 pixels is too small "
-                              "for dust removal"}
-    assert ppi == {"error": "dust removal is not measured at 1000 ppi "
-                            "(only 525, 1220, 1730, 2450, 3000, 3460, "
-                            "4000, 4800, 6300)"}
-    assert plan["buffers"]["band"] == 4118400
-    rows = plan["rows"]
-    assert [r["ready"] for r in rows] == [560, 1072, 1300]
-    assert [r["keep"] for r in rows] == [448, 960, 1472]
-    assert (rows[1]["top"], rows[1]["lift"], rows[1]["carry"]) == \
-        (448, 1, [448 * 8800, 64 * 8800])
-    prep = rows[1]["tiles"][2]["dispatches"][0]
-    scale_plane_float32_bits = struct.unpack(
-        "<I", struct.pack("<f", math.log2(6300 / 3000) / 4))[0]
-    assert prep["words"][-1] == scale_plane_float32_bits
-    assert prep == {"slot": "prep", "groups": [8, 38, 1],
-                    "words": [1100, 976, 16, 124, 608, 0, 0, 0, 1049166468]}
-    accept = rows[1]["subs"][0]["dispatches"][0]
-    assert accept == {"slot": "accept1", "groups": [69, 12, 1],
-                      "words": [1100, 192, 448, 1300, 448, 448, 480, 128]}
 
 
 

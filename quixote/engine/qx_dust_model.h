@@ -63,11 +63,12 @@ typedef struct qx_dust_kernel_span {
   uint32_t radius_taps;
 } qx_dust_kernel_span;
 
-void qx_dust_place_blur_kernels(qx_dust_kernel_span spans[QX_DUST_BLUR_COUNT]);
-
 void qx_dust_model_free(qx_dust_model* model);
 
-char* qx_dust_model_layout(const qx_dust_model* model);
+#define QX_DUST_BLUR_TAPS_MOST 256
+
+size_t qx_dust_blur_kernels(qx_dust_kernel_span spans[QX_DUST_BLUR_COUNT],
+                            float* taps_in_blur_order, size_t capacity);
 
 size_t qx_dust_make_gaussian_kernel(double sigma_pixels, double* taps,
                                     size_t tap_capacity);
