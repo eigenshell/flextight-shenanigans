@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup app pico browser windows simulated"
+components="core posix api setup app pico browser windows simulated emulated"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
@@ -23,14 +23,14 @@ components_includable_by() {
     api | setup) echo "$1 core" ;;
     app) echo "app core api setup" ;;
     posix | pico | browser | windows) echo "$1 core api setup app" ;;
-    simulated) echo "simulated core" ;;
+    simulated | emulated) echo "$1 core" ;;
   esac
 }
 is_platform() { case $1 in posix | pico | browser | windows) return 0 ;; *) return 1 ;; esac; }
 platform_allowlist="sc_app.h sc_platform.h sc_net.h sc_tls.h io_scsi.h"
 platform_allowlisted() { case " $platform_allowlist " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 may_include_libft_science() { case $1 in app | posix | pico) return 0 ;; *) return 1 ;; esac; }
-may_include_the_host_side() { case $1 in posix | browser | simulated) return 0 ;; *) return 1 ;; esac; }
+may_include_the_host_side() { case $1 in posix | browser | simulated | emulated) return 0 ;; *) return 1 ;; esac; }
 names_sancho_or_libft_file() {
   [ -f "$1" ] || [ -f "../$1" ] || [ -f "../libft/$1" ] \
     && return 0
@@ -131,7 +131,7 @@ for c in $components; do
       esac
       [ "$h" = "$header_made_by_each_build" ] && continue
       if [ "$h" = io_host.h ] && ! may_include_the_host_side $c; then
-        echo "layering: $name includes io_host.h ($c: io_host.h is the host side's: posix, browser and simulated only)"
+        echo "layering: $name includes io_host.h ($c: io_host.h is the host side's: posix, browser, simulated and emulated only)"
         bad=1; continue
       fi
       if is_platform $c; then

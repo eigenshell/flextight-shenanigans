@@ -126,7 +126,7 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"core/sc_layering_bad.c includes io_host.h" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
 	"api/sc_layering_bad.c includes setup/sc_setup.h" \
-	"app/sc_layering_bad.c includes io_host.h (app: io_host.h is the host side's: posix, browser and simulated only)" \
+	"app/sc_layering_bad.c includes io_host.h (app: io_host.h is the host side's: posix, browser, simulated and emulated only)" \
 	"app/sc_layering_bad.c includes posix/net_posix.h (app: app core api setup only)" \
 	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup only)" \
 	"posix/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
@@ -151,6 +151,7 @@ BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	$(SETUP_TESTS:=.c) $(SETUP_FUZZ:=.c) \
 	app: $(SANCHO_APP_UNITS) $(APP_TESTS:=.c) \
 	simulated: $(SANCHO_SIMULATED_SCANNER) \
+	emulated: $(SANCHO_EMULATED_SCANNER) \
 	posix: $$($(MAKE) -s --no-print-directory -C posix units) \
 	browser: $$($(MAKE) -s --no-print-directory -C browser units) \
 	$(BROWSER_TESTS:=.c) \
