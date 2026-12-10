@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "qx_cli_develop.h"
+#include "qx_cli_dust.h"
 #include "qx_cli_engine.h"
 #include "qx_cli_library.h"
 #include "qx_cli_recipe.h"
@@ -18,6 +19,7 @@
 
 #define RGBA_BYTES_PER_PIXEL 4
 #define RGB_BYTES_PER_PIXEL 3
+#define RGB16_BYTES_PER_PIXEL 6
 #define FOLDER_MODE 0755
 #define PATH_BYTES QX_CLI_LIBRARY_PATH_BYTES
 
@@ -40,6 +42,7 @@ typedef struct look_want {
   const qx_cli_print_settings* settings;
   const qx_json* reset_or_null;
   const qx_json* detail_or_null;
+  const char* dust_or_null;
 } look_want;
 
 typedef struct look_print {
@@ -105,7 +108,12 @@ static int32_t write_want(const void* context, ft_text_buffer* out,
   write_wanted_print(want, out);
   const qx_json* dust_from =
     want->reset_or_null != NULL ? want->reset_or_null : want->entry;
-  write_member_unless_missing("dust", qx_json_get(dust_from, "dust"), out);
+  if(want->dust_or_null != NULL) {
+    bool is_on = strcmp(want->dust_or_null, "on") == 0;
+    ft_append_text(out, is_on ? ",\"dust\":true" : ",\"dust\":false");
+  } else {
+    write_member_unless_missing("dust", qx_json_get(dust_from, "dust"), out);
+  }
   const qx_json* detail = want->detail_or_null != NULL
                             ? want->detail_or_null
                             : qx_json_get(want->entry, "detail");
@@ -224,7 +232,8 @@ static qx_json* keep_the_look(ftw* engine, const qx_cli_look_options* options,
                       opened->entry,
                       &options->settings,
                       reset,
-                      detail != NULL ? detail : qx_json_get(reset, "detail")};
+                      detail != NULL ? detail : qx_json_get(reset, "detail"),
+                      options->dust_or_null};
     text = qx_write_into_new_text(write_want, &want, error);
   }
   qx_json_free(reset);
@@ -498,14 +507,15 @@ static int32_t read_the_turn(ftw* engine, const turn_facts* facts,
 }
 
 static int32_t write_one_look_print(ftw* engine, ftw* looker, bool is_base,
-                                    int32_t long_side_px, const char* path,
-                                    ft_err* error) {
+                                    bool is_dust_removed, int32_t long_side_px,
+                                    const char* path, ft_err* error) {
   look_print print;
   memset(&print, 0, sizeof print);
-  int status = is_base ? ftw_look_print_base(looker, long_side_px,
-                                             &print.width_px, &print.height_px)
-                       : ftw_look_print(looker, 0, long_side_px,
-                                        &print.width_px, &print.height_px);
+  int status = is_base
+                 ? ftw_look_print_base(looker, long_side_px, &print.width_px,
+                                       &print.height_px)
+                 : ftw_look_print(looker, is_dust_removed ? 1 : 0, long_side_px,
+                                  &print.width_px, &print.height_px);
   if(status < 0) return ft_fail(error, "%s", ftw_error(looker));
   qx_json* fields = qx_cli_recipe_fields(looker, error);
   if(fields == NULL) return -1;
@@ -525,6 +535,65 @@ static int32_t write_one_look_print(ftw* engine, ftw* looker, bool is_base,
   return write_pixmap(path, &print, error);
 }
 
+static int32_t push_the_look_through_dust_removal(
+  ftw* engine, ftw* looker, const uint8_t* rows, uint32_t columns,
+  uint32_t row_count, double look_ppi, ft_err* error) {
+  uint32_t band_rows = 0;
+  if(qx_cli_engine_library_size(engine, "look_band_rows", &band_rows, error) !=
+     0) {
+    return -1;
+  }
+  qx_cli_dust dust;
+  if(qx_cli_dust_begin(&dust, engine, (int32_t)columns, (int32_t)row_count,
+                       look_ppi, error) != 0) {
+    qx_cli_dust_free(&dust);
+    return -1;
+  }
+  int32_t result = 0;
+  if(ftw_look_rows(looker, 1, NULL, 0) < 0) {
+    result = ft_fail(error, "%s", ftw_error(looker));
+  }
+  size_t row_bytes = (size_t)columns * RGB16_BYTES_PER_PIXEL;
+  for(uint32_t row = 0; result == 0 && row < row_count; row += band_rows) {
+    uint32_t count = row_count - row < band_rows ? row_count - row : band_rows;
+    const uint8_t* cleaned = NULL;
+    size_t cleaned_bytes = 0;
+    result = qx_cli_dust_push(&dust, rows + row * row_bytes, count * row_bytes,
+                              &cleaned, &cleaned_bytes, error);
+    if(result == 0 &&
+       cleaned_bytes > 0 &&
+       ftw_look_rows(looker, 1, cleaned, cleaned_bytes) < 0) {
+      result = ft_fail(error, "%s", ftw_error(looker));
+    }
+  }
+  if(result == 0) result = qx_cli_dust_end(&dust, error);
+  qx_cli_dust_free(&dust);
+  return result;
+}
+
+static int32_t clean_the_look(ftw* engine, ftw* looker, double look_ppi,
+                              ft_err* error) {
+  if(ftw_look_scanned_dng_rows(looker) < 0) {
+    return ft_fail(error, "%s", ftw_error(looker));
+  }
+  qx_json* fields = qx_cli_recipe_fields(looker, error);
+  if(fields == NULL) return -1;
+  uint32_t columns = (uint32_t)qx_cli_recipe_number_or_nan(fields, "columns");
+  uint32_t rows = (uint32_t)qx_cli_recipe_number_or_nan(fields, "rows");
+  qx_json_free(fields);
+  size_t length = ftw_out_len(looker);
+  if(length != (size_t)columns * rows * RGB16_BYTES_PER_PIXEL) {
+    return ft_fail(error, "look: the engine gave no rows as scanned");
+  }
+  uint8_t* scanned = malloc(length > 0 ? length : 1);
+  if(scanned == NULL) return ft_fail(error, "out of memory");
+  memcpy(scanned, ftw_out(looker), length);
+  int32_t result = push_the_look_through_dust_removal(
+    engine, looker, scanned, columns, rows, look_ppi, error);
+  free(scanned);
+  return result;
+}
+
 static int32_t write_the_compare(ftw* engine,
                                  const qx_cli_look_options* options,
                                  const qx_cli_recipe_frame* opened,
@@ -534,17 +603,18 @@ static int32_t write_the_compare(ftw* engine,
   if(mkdir(folder, FOLDER_MODE) != 0 && errno != EEXIST) {
     return ft_fail(error, "%s: %s", folder, strerror(errno));
   }
-  if(qx_json_is_js_truthy(qx_json_get(entry, "dust"))) {
-    qx_cli_develop_tell(options->is_json, options->frame,
-                        "dust removal needs the GPU, which qx has not yet: "
-                        "the look is without it",
-                        true);
-  }
   ftw* looker = ftw_new();
   if(looker == NULL) return ft_fail(error, "out of memory for the engine");
   qx_json* layout = NULL;
   int32_t result =
     begin_the_look(engine, opened, scan, entry, looker, &layout, error);
+  bool is_dust_removed = qx_json_is_js_truthy(qx_json_get(entry, "dust"));
+  if(result == 0 && is_dust_removed) {
+    qx_cli_develop_tell(options->is_json, options->frame,
+                        "dust removal: starting the GPU", false);
+    result = clean_the_look(
+      engine, looker, qx_cli_recipe_number_or_nan(layout, "look_ppi"), error);
+  }
   int32_t width_px = (int32_t)qx_cli_recipe_number_or_nan(layout, "width");
   int32_t height_px = (int32_t)qx_cli_recipe_number_or_nan(layout, "height");
   int32_t long_side_px = width_px > height_px ? width_px : height_px;
@@ -552,8 +622,8 @@ static int32_t write_the_compare(ftw* engine,
   for(uint32_t index = 0; result == 0 && index < 2; index++) {
     char path[PATH_BYTES];
     snprintf(path, sizeof path, "%s/%s", folder, NAMES[index]);
-    result = write_one_look_print(engine, looker, index == 1, long_side_px,
-                                  path, error);
+    result = write_one_look_print(engine, looker, index == 1, is_dust_removed,
+                                  long_side_px, path, error);
     if(result == 0 && options->is_json) {
       qx_cli_json_field written = {"file", QX_CLI_FIELD_TEXT, path, 0, NULL};
       qx_cli_print_json_line("written", &written, 1);
@@ -568,6 +638,7 @@ static int32_t write_the_compare(ftw* engine,
 static bool has_changes(const qx_cli_look_options* options) {
   const qx_cli_print_settings* settings = &options->settings;
   return options->noise_reduction_or_null != NULL ||
+         options->dust_or_null != NULL ||
          options->is_reset ||
          settings->emulsion_or_null != NULL ||
          settings->paper_or_null != NULL ||
@@ -617,4 +688,25 @@ qx_cli_exit qx_cli_look(const qx_cli_look_options* options) {
     return QX_CLI_EXIT_FAILED;
   }
   return QX_CLI_EXIT_OK;
+}
+
+int32_t qx_cli_look_keep_dust_on(ftw* engine, const char* library_folder,
+                                 const char* scan_id, int32_t frame,
+                                 ft_err* error) {
+  qx_cli_look_options options;
+  memset(&options, 0, sizeof options);
+  options.library_folder = library_folder;
+  options.scan_id = scan_id;
+  options.frame = frame;
+  options.dust_or_null = "on";
+  qx_cli_recipe_frame opened;
+  if(qx_cli_recipe_open(&opened, engine, library_folder, scan_id, frame, NULL,
+                        error) != 0) {
+    return -1;
+  }
+  qx_json* merged = keep_the_look(engine, &options, &opened, error);
+  int32_t result = merged != NULL ? 0 : -1;
+  qx_json_free(merged);
+  qx_cli_recipe_close(&opened);
+  return result;
 }

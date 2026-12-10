@@ -6,6 +6,7 @@ LIBFT = ../../libft
 ENGINE = ../engine
 include $(LIBFT)/libft.mk
 include ../../mk/mbedtls.mk
+include ../../mk/wgpu.mk
 include ../../mk/archive.mk
 
 all: qx prefix
@@ -19,12 +20,21 @@ SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
 	qx_cli_preview qx_cli_library qx_cli_scan_file qx_cli_writer \
 	qx_cli_frames qx_cli_tasks qx_cli_develop qx_cli_scan \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
-	qx_cli_focusmap qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window
+	qx_cli_focusmap qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window \
+	qx_cli_dust qx_cli_dust_frames
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
 	$(SCAN_UNITS)
 include $(ENGINE)/qx_units.mk
-ENGINE_UNITS = ftweb $(QX_UNITS)
 BUILD = build
+ifdef HAS_WGPU
+ENGINE_UNITS = ftweb $(filter-out qx_dust_gpu_none,$(QX_UNITS))
+GPU_OBJ = $(BUILD)/qx_cli_gpu_wgpu.o $(BUILD)/qx_cli_dust_wgsl.o
+GPU_PREFIXES = |qx_dust_gpu_
+else
+ENGINE_UNITS = ftweb $(QX_UNITS)
+GPU_OBJ = $(BUILD)/qx_cli_gpu_none.o
+GPU_PREFIXES =
+endif
 CLI_OBJ = $(addprefix $(BUILD)/,$(CLI_UNITS:=.o))
 PARSER_OBJ = $(addprefix $(BUILD)/,$(PARSER_UNITS:=.o))
 ENGINE_OBJ = $(addprefix $(BUILD)/engine/,$(ENGINE_UNITS:=.o))
@@ -38,17 +48,36 @@ $(BUILD)/%.o: %.c | mbedtls-3.6
 	    $(INC) \
 	    -c -o $@ $<
 
+DUST_WGSL = $(sort $(wildcard $(ENGINE)/dust/*.wgsl))
+$(BUILD)/qx_cli_dust_wgsl.c: wgsl_c.sh $(DUST_WGSL)
+	@mkdir -p $(@D)
+	sh wgsl_c.sh $(DUST_WGSL) > $@
+
+$(BUILD)/qx_cli_dust_wgsl.o: $(BUILD)/qx_cli_dust_wgsl.c
+	$(CC) $(CFLAGS) -I. -c -o $@ $<
+
+$(BUILD)/qx_cli_gpu_wgpu.o: qx_cli_gpu_wgpu.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(WGPU_CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(INC) \
+	    -c -o $@ $<
+
 $(BUILD)/engine/%.o: $(ENGINE)/%.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(INC) -c -o $@ $<
 
-qx: $(BUILD)/qx.o $(CLI_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a \
-		$(MBEDTLS_ARCHIVES)
-	$(CC) $(CFLAGS) $(THREADS) -o $@ $(BUILD)/qx.o $(CLI_OBJ) $(ENGINE_OBJ) \
-	    $(LIBFT)/libft.a $(TLS_LIBS) -lm
+GPU_CHOICE = $(if $(HAS_WGPU),wgpu-native $(WGPU_NATIVE_VERSION) $(WGPU_LIBS),none)
+$(BUILD)/gpu_choice: FORCE
+	@mkdir -p $(@D)
+	@echo '$(GPU_CHOICE)' | cmp -s - $@ || echo '$(GPU_CHOICE)' > $@
 
-prefix: $(CLI_OBJ)
-	@sh $(LIBFT)/test/prefix.sh 'qx_cli_|QX_CLI_' $(CLI_OBJ)
+qx: $(BUILD)/qx.o $(CLI_OBJ) $(GPU_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a \
+		$(MBEDTLS_ARCHIVES) $(BUILD)/gpu_choice
+	$(CC) $(CFLAGS) $(THREADS) -o $@ $(BUILD)/qx.o $(CLI_OBJ) $(GPU_OBJ) \
+	    $(ENGINE_OBJ) $(LIBFT)/libft.a $(TLS_LIBS) $(WGPU_LIBS) -lm
+
+prefix: $(CLI_OBJ) $(GPU_OBJ)
+	@sh $(LIBFT)/test/prefix.sh 'qx_cli_|QX_CLI_$(GPU_PREFIXES)' $(CLI_OBJ) \
+	    $(GPU_OBJ)
 
 PARSER_TESTS = test/test_qx_cli_http test/test_qx_cli_sse \
 	test/test_qx_cli_trust test/test_qx_cli_record
@@ -65,6 +94,13 @@ $(FRAME_TESTS): test/%: test/%.c $(FRAME_UNITS_ON_TLS_HASHES:=.c) \
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I$(LIBFT) -o $@ $< \
 	    $(FRAME_UNITS_ON_TLS_HASHES:=.c) $(LIBFT)/libft.a $(TLS_LIBS) -lm
 
+ENGINE_OBJ_ON_A_FAKE_GPU = $(addprefix $(BUILD)/engine/,$(addsuffix .o,ftweb \
+	$(filter-out qx_dust_gpu_none,$(QX_UNITS))))
+test/qx_cli_dust_trace: test/qx_cli_dust_trace.c $(ENGINE_OBJ_ON_A_FAKE_GPU) \
+		$(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(INC) -o $@ $< $(ENGINE_OBJ_ON_A_FAKE_GPU) \
+	    $(LIBFT)/libft.a -lm
+
 test: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 
@@ -74,9 +110,9 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -rf qx $(BUILD) $(TESTS)
+	rm -rf qx $(BUILD) $(TESTS) test/qx_cli_dust_trace
 
 FORCE:
 .PHONY: all prefix test clean FORCE
 
--include $(CLI_OBJ:.o=.d) $(BUILD)/qx.d $(ENGINE_OBJ:.o=.d)
+-include $(CLI_OBJ:.o=.d) $(BUILD)/qx.d $(ENGINE_OBJ:.o=.d) $(GPU_OBJ:.o=.d)

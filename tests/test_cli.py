@@ -19,7 +19,9 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
-from tests.test_ftweb import NODE, needs_wasm, wasm, worker_ops
+from tests.test_ftweb import (NODE, OLD_DUST_JS_GPU_BUFFERS_SHA256,
+                              OLD_DUST_JS_GPU_TRACE_SHA256, needs_wasm, wasm,
+                              worker_ops)
 from tests.test_ftwebd import (PHOTO_FRAME_COLOURS, Server,
                                controller_stream_keeping_the_session_alive,
                                fake, has_the_first_open_sent_its_inquiry,
@@ -826,16 +828,41 @@ def test_look_turns_noise_reduction_and_resets_as_the_editor_does(
     def frame_two():
         return [f for f in scan_record(at)["frames"] if f["n"] == 2][0]
     r = qx_offline(tools, folder, "look", at.name, "--frame", "2", "--nr",
-                   "off", "--clicks", "1,0,0,0", config=tmp_path)
-    assert r.returncode == 0 and "noise reduction: off" in r.stdout, r.stderr
-    assert (frame_two()["cmyd"], frame_two()["detail"]) == \
-        ([1, 0, 0, 0], {"nr_sensor": 0, "nr_chroma": 0})
+                   "off", "--dust", "on", "--clicks", "1,0,0,0",
+                   config=tmp_path)
+    assert r.returncode == 0 and "dust removal: on, noise reduction: off" \
+        in r.stdout, r.stderr
+    assert (frame_two()["cmyd"], frame_two()["detail"], frame_two()["dust"]) \
+        == ([1, 0, 0, 0], {"nr_sensor": 0, "nr_chroma": 0}, True)
     r = qx_offline(tools, folder, "look", at.name, "--frame", "2", "--reset",
                    config=tmp_path)
     assert r.returncode == 0 and "noise reduction: on" in r.stdout, r.stderr
     two = frame_two()
     assert (two["cmyd"], two["detail"], two["dust"]) == \
         ([0, 0, 0, 0], {"nr_sensor": 1, "nr_chroma": 2}, False)
+
+
+def test_dust_without_wgpu_native_says_why_and_changes_nothing(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+    before = scan_record(at)
+    r = qx_offline(tools, folder, "dust", at.name, config=tmp_path)
+    assert r.returncode == EXIT_FAILED, r.stderr
+    assert "dust removal needs the GPU and this qx was built without " \
+        "wgpu-native" in r.stderr
+    assert scan_record(at) == before
+
+
+def test_qx_drives_the_dust_gpu_seam_as_the_page_did(tools):
+    r = run_make("-C", CLI, "test/qx_cli_dust_trace")
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([str(CLI / "test" / "qx_cli_dust_trace"),
+                        str(ROOT / "quixote" / "www" / "dust.bin")],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {
+        "trace": OLD_DUST_JS_GPU_TRACE_SHA256,
+        "created": OLD_DUST_JS_GPU_BUFFERS_SHA256, "submits": 24, "binds": 84}
 
 
 def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):

@@ -301,14 +301,13 @@ static void finish_frame(qx_cli_writer* writer, qx_cli_writer_frame* frame) {
       say(writer, frame->n, true, "%s", error.message);
     }
   }
-  if(frame->is_jpeg_left_for_dust_removal) {
-    snprintf(frame->why, sizeof frame->why,
-             "out/%s.jpg waits for dust removal, which qx does not do yet",
-             frame->base);
-  }
   char jpeg[JPEG_WORDS_BYTES] = "";
   if(is_out) {
     snprintf(jpeg, sizeof jpeg, ", out/%s.jpg and its thumb", frame->base);
+  }
+  if(frame->is_jpeg_left_for_dust_removal && frame->why[0] == '\0') {
+    snprintf(jpeg, sizeof jpeg,
+             "; its JPEG follows from the DNG, with dust removal");
   }
   bool has_why = frame->why[0] != '\0';
   say(writer, frame->n, has_why, "wrote %s/raw/%s.dng%s%s%s",
@@ -1003,6 +1002,18 @@ uint32_t qx_cli_writer_frames_done(const qx_cli_writer* writer,
   uint32_t count = 0;
   for(uint32_t index = 0; index < writer->frame_count; index++) {
     if(writer->frames[index].is_done) done[count++] = writer->frames[index].n;
+  }
+  return count;
+}
+
+uint32_t qx_cli_writer_frames_left_for_dust_removal(
+  const qx_cli_writer* writer, int32_t left[QX_CLI_WRITER_FRAMES_MAX]) {
+  uint32_t count = 0;
+  for(uint32_t index = 0; index < writer->frame_count; index++) {
+    const qx_cli_writer_frame* frame = &writer->frames[index];
+    if(frame->is_done && frame->is_jpeg_left_for_dust_removal) {
+      left[count++] = frame->n;
+    }
   }
   return count;
 }

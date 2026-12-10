@@ -18,6 +18,7 @@ typedef struct qx_cli_frames_choice {
   const char* job_file_or_null;
   bool is_fastest;
   bool is_probe_on;
+  bool is_dust_removed;
   double scan_ppi;
 } qx_cli_frames_choice;
 
@@ -28,6 +29,7 @@ typedef struct qx_cli_frames {
   uint32_t chosen_count;
   bool is_fastest;
   bool is_probe_on;
+  bool is_dust_removed;
   double scan_ppi;
   double scan_px;
 } qx_cli_frames;

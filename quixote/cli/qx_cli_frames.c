@@ -389,6 +389,16 @@ static void write_json_or_empty_object(const qx_json* value,
   }
 }
 
+static void write_dust_removal_on_for_the_chosen(const qx_cli_frames* frames,
+                                                 ft_text_buffer* out) {
+  ft_append_text(out, "{");
+  for(uint32_t index = 0; index < frames->chosen_count; index++) {
+    ft_append_format(out, "%s\"%d\":true", index > 0 ? "," : "",
+                     (int)frames->chosen[index]);
+  }
+  ft_append_text(out, "}");
+}
+
 static int32_t write_sync_facts(const void* context, ft_text_buffer* out,
                                 ft_err* error) {
   (void)error;
@@ -406,7 +416,11 @@ static int32_t write_sync_facts(const void* context, ft_text_buffer* out,
                    frames->is_probe_on ? 1 : 0);
   write_fastest(frames, out);
   ft_append_text(out, ",\"dust\":");
-  write_json_or_empty_object(qx_json_get(call->decoded, "dust"), out);
+  if(frames->is_dust_removed) {
+    write_dust_removal_on_for_the_chosen(frames, out);
+  } else {
+    write_json_or_empty_object(qx_json_get(call->decoded, "dust"), out);
+  }
   ft_append_text(out, ",\"detail\":");
   write_json_or_empty_object(qx_json_get(call->decoded, "detail"), out);
   ft_append_text(out, ",\"print\":");
@@ -496,6 +510,7 @@ int32_t qx_cli_frames_set_up(ftw* engine, qx_cli_scan_file* scan,
   memset(frames, 0, sizeof *frames);
   frames->is_fastest = choice->is_fastest;
   frames->is_probe_on = choice->is_probe_on;
+  frames->is_dust_removed = choice->is_dust_removed;
   frames->scan_ppi = choice->scan_ppi;
   if(write_the_strip_proxy(engine, scan, error) != 0) return -1;
   if(choice->job_file_or_null != NULL &&
