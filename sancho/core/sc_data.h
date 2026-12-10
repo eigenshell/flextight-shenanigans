@@ -16,6 +16,8 @@
 #define SC_DATA_RECORD_MAX (SC_DATA_HEAD_BYTES + SC_DATA_PAYLOAD_MAX)
 #define SC_DATA_ABORT_POLL_MS 250
 #define SC_DATA_READER_TIMEOUT_MS ((uint32_t)11 * 60 * 1000)
+#define SC_DATA_URGENT_FILL_BYTES (SC_DATA_RING_BYTES / 4)
+#define SC_DATA_DRAINING_READER_MS 250u
 #define SC_DATA_NO_READER "no reader"
 #define SC_DATA_PUSH_GAVE_UP (-2)
 #define SC_DATA_NO_TASK 0
@@ -114,6 +116,8 @@ int64_t sc_data_push_or_give_up(sc_data* data, uint32_t task, sc_data_type type,
 void sc_data_fail(sc_data* data, uint32_t task, const char* text);
 
 bool sc_data_ack(sc_data* data, uint32_t task, uint32_t free_below_record);
+
+bool sc_data_is_drain_urgent(sc_data* data);
 
 void sc_data_drop(sc_data* data);
 

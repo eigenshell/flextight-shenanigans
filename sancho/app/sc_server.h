@@ -42,6 +42,8 @@ struct sc_server_slot {
   sc_conn http;
 };
 
+typedef bool sc_server_is_drain_urgent(void* context);
+
 typedef struct sc_server_config {
   const sc_net* net;
   const sc_conn_config* connection;
@@ -61,12 +63,18 @@ typedef struct sc_server_config {
 typedef struct sc_server {
   const sc_server_config* config;
   uint32_t waiting_count;
+  sc_server_is_drain_urgent* is_drain_urgent_or_null;
+  void* drain_context;
 } sc_server;
 
 size_t sc_server_slot_bytes(void);
 
 void sc_server_init(sc_server* server,
                     const sc_server_config* config_outliving_the_server);
+
+void sc_server_hold_full_handshakes_while(
+  sc_server* server, sc_server_is_drain_urgent* is_drain_urgent,
+  void* drain_context);
 
 bool sc_server_poll_is_busy(sc_server* server, uint32_t now_ms);
 

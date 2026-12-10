@@ -904,11 +904,23 @@ static bool is_a_peer_close_with_or_without_close_notify(int code) {
          code == MBEDTLS_ERR_SSL_CONN_EOF;
 }
 
-int32_t sc_tls_session_handshake(sc_tls_session* session, bool* wants_write) {
-  int code = mbedtls_ssl_handshake(&session->ssl);
+static bool is_the_next_step_curve_work(const mbedtls_ssl_context* ssl) {
+  int state = ssl->MBEDTLS_PRIVATE(state);
+  return state == MBEDTLS_SSL_SERVER_KEY_EXCHANGE ||
+         state == MBEDTLS_SSL_CLIENT_KEY_EXCHANGE;
+}
+
+int32_t sc_tls_session_handshake(sc_tls_session* session,
+                                 bool is_curve_work_held, bool* wants_write) {
+  mbedtls_ssl_context* ssl = &session->ssl;
   *wants_write = false;
-  if(code == 0) return 0;
-  return again_or_failed(code, wants_write);
+  while(mbedtls_ssl_is_handshake_over(ssl) == false) {
+    if(is_curve_work_held && is_the_next_step_curve_work(ssl))
+      return SC_TLS_AGAIN;
+    int code = mbedtls_ssl_handshake_step(ssl);
+    if(code != 0) return again_or_failed(code, wants_write);
+  }
+  return 0;
 }
 
 int32_t sc_tls_session_read(sc_tls_session* session, char* bytes, size_t n,

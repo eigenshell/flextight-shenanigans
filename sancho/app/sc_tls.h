@@ -64,7 +64,8 @@ typedef struct sc_tls_session {
 
 int32_t sc_tls_session_start(sc_tls_session* session, const sc_tls_bio* bio);
 
-int32_t sc_tls_session_handshake(sc_tls_session* session, bool* wants_write);
+int32_t sc_tls_session_handshake(sc_tls_session* session,
+                                 bool is_curve_work_held, bool* wants_write);
 
 int32_t sc_tls_session_read(sc_tls_session* session, char* bytes, size_t n,
                             bool* wants_write);

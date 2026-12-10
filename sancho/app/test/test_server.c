@@ -793,6 +793,32 @@ static void test_a_tls_request_is_answered_after_the_handshake(void) {
   end_the_server();
 }
 
+static bool g_is_drain_urgent;
+
+static bool is_the_fake_drain_urgent(void* context) {
+  (void)context;
+  return g_is_drain_urgent;
+}
+
+static void test_a_full_handshake_waits_while_the_data_drain_is_urgent(void) {
+  set_up_tls_once();
+  start_a_server(true);
+  sc_server_hold_full_handshakes_while(&g_server, is_the_fake_drain_urgent,
+                                       NULL);
+  g_is_drain_urgent = true;
+  tls_client browser;
+  connect_a_tls_client(&browser);
+  CHECK(shake_hands(&browser) == false);
+  CHECK(in_use() == 1);
+  g_is_drain_urgent = false;
+  CHECK(shake_hands(&browser));
+  tls_client_sends(&browser, "GET /secure HTTP/1.1\r\nHost: x\r\n\r\n");
+  poll_the_server();
+  CHECK(has(what_the_tls_client_got(&browser), "served /secure"));
+  end_the_tls_client(&browser);
+  end_the_server();
+}
+
 static void
 test_plain_http_on_a_tls_listener_gets_a_302_to_https_same_host_and_port(void) {
   set_up_tls_once();
@@ -1264,6 +1290,7 @@ int main(void) {
   test_a_silent_preconnect_does_not_hold_up_a_waiting_request();
   test_a_silent_preconnect_in_the_only_slot_yields_it_to_a_request();
   test_a_tls_request_is_answered_after_the_handshake();
+  test_a_full_handshake_waits_while_the_data_drain_is_urgent();
   test_plain_http_on_a_tls_listener_gets_a_302_to_https_same_host_and_port();
   test_six_connections_at_once_on_four_slots_are_all_served_in_order();
   test_a_tls_connection_before_its_first_request_is_not_evicted_for_a_silent_waiter();
