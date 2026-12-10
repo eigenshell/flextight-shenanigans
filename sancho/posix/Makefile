@@ -14,6 +14,7 @@ SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c 
 	$(SANCHO_APP_SETUP_UNITS)) $(PORTAL_PAGE)
 SCSI_DRIVER = io_scsi_posix.c io_host_posix.c sgio.c
 SIMULATED_SCANNER = $(SANCHO)/$(SANCHO_SIMULATED_SCANNER)
+EMULATED_SCANNER = $(SANCHO)/$(SANCHO_EMULATED_SCANNER)
 LIBSANCHO = $(SANCHO)/libsancho.a
 CHECKED_THREAD = $(SANCHO)/posix/sc_thread_checked.o
 SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
@@ -40,6 +41,10 @@ ftwebd_simulated: $(DEPS) $(SIMULATED_MAIN) $(SIMULATED_SCANNER) $(SETUP_FAKE) s
 		$(CHECKED_THREAD) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -o $@ $(SIMULATED_MAIN) $(SRC) \
 		$(SETUP_FAKE) $(SIMULATED_SCANNER) $(CHECKED_THREAD) $(LIBS)
+
+ftwebd_emulated: $(DEPS) main.c $(EMULATED_SCANNER) | mbedtls-3.6
+	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ main.c $(SRC) \
+		$(EMULATED_SCANNER) $(LIBS)
 
 $(PORTAL_PAGE): FORCE
 	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
@@ -90,7 +95,7 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -f ftwebd ftwebd_simulated sc_version.h $(TESTS)
+	rm -f ftwebd ftwebd_simulated ftwebd_emulated sc_version.h $(TESTS)
 
 FORCE:
 .PHONY: all test clean ram-budget units FORCE

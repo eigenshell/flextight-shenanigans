@@ -15,6 +15,7 @@ The scan server runs the scanner and serves the scan client. It sends the comman
 | `pico/` | the Pico platform: Wi-Fi radio, USB, flash, the SCSI bus | RP2350 |
 | `browser/` | the browser platform: a worker's scan server (`ftwebd_browser.wasm`), its connections carried over the page bridge, records in memory, threads as fibers, the WASI runtime | browser (wasm) |
 | `simulated/` | the simulated scanner: answers like the real one, for the tests, `ftwebd_simulated` and the browser | Linux, Windows, browser |
+| `emulated/` | the emulated scanner: each SCSI command, and the clock, go over the Unix socket in `FTIO_EMU_SOCKET` to a scanner emulator, for `ftwebd_emulated` | Linux |
 
 `core` may include only itself; `api` and `setup` include `core`; `app` includes `core`, `api` and `setup`.
 
