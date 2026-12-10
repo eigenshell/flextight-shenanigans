@@ -49,8 +49,7 @@
 #include "ft_stream_detect.h"
 #include "ft_version.h"
 #include "qx_box_average.h"
-#include "qx_dust_model.h"
-#include "qx_dust_plan.h"
+#include "qx_dust.h"
 #include "qx_estimate.h"
 #include "qx_exposure.h"
 #include "qx_fields.h"
@@ -156,6 +155,8 @@ typedef struct edge_joined_strips {
   uint32_t next_slot;
 } edge_joined_strips;
 
+#define DUST_FRAMES_AT_ONCE 4
+
 struct ftw {
   ft_lens lens;
   ft_dmax_table measured_dmax;
@@ -174,6 +175,8 @@ struct ftw {
   edge_joined_strips edge_joined;
   qx_output output;
   editor_look* look;
+  qx_dust_network dust_network;
+  qx_dust* dust_cleaners[DUST_FRAMES_AT_ONCE];
   qx_out out;
   char* fields_json;
   char text[FT_FRAME_PRINT_TEXT_BYTES];
@@ -274,6 +277,9 @@ void ftw_free(ftw* w) {
   look_free(w->look);
   proxy_free(&w->proxy);
   qx_print_free(&w->print);
+  for(int handle = 0; handle < DUST_FRAMES_AT_ONCE; handle++)
+    qx_dust_free(w->dust_cleaners[handle]);
+  qx_dust_network_close(&w->dust_network);
   qx_out_free(&w->out);
   free(w->fields_json);
   free(w);
@@ -2145,22 +2151,53 @@ int ftw_job_with_probes(ftw* w, const char* text, size_t n, const int* probes,
                                default_probe));
 }
 
-int ftw_dust_model(ftw* w, const unsigned char* bytes, size_t n, int part) {
-  qx_dust_model model;
+int ftw_dust_open(ftw* w, const unsigned char* dust_bin, size_t n) {
   ft_err error;
-  if(qx_dust_model_read(bytes, n, &model, &error) != 0)
-    return fail_e(w, &error);
-  int rc = 0;
-  if(part == 0) {
-    rc = out_take_owned_text(w, qx_dust_model_layout(&model));
-  } else {
-    size_t length = model.shader_float_count *
-                    sizeof *model.malloced_shader_weights_and_biases;
-    rc = out_copy_little_endian_host_bytes(
-      w, model.malloced_shader_weights_and_biases, length);
+  qx_dust_network_close(&w->dust_network);
+  return status_or_fail(
+    w, qx_dust_network_open(dust_bin, n, &w->dust_network, &error), &error);
+}
+
+int ftw_dust_begin(ftw* w, int columns, int rows, double ppi,
+                   int is_check_before_the_gpu_opens) {
+  ft_err error;
+  if(is_check_before_the_gpu_opens)
+    return status_or_fail(w, qx_dust_check(columns, rows, ppi, &error), &error);
+  int slot = 0;
+  while(slot < DUST_FRAMES_AT_ONCE && w->dust_cleaners[slot] != NULL) slot++;
+  if(slot == DUST_FRAMES_AT_ONCE) {
+    return status_or_fail(
+      w, ft_fail(&error, "dust removal: more frames at once than it holds"),
+      &error);
   }
-  qx_dust_model_free(&model);
-  return rc;
+  w->dust_cleaners[slot] =
+    qx_dust_begin(&w->dust_network, columns, rows, ppi, &error);
+  return w->dust_cleaners[slot] != NULL ? slot + 1 : fail_e(w, &error);
+}
+
+static qx_dust* dust_cleaner_or_null(ftw* w, int handle) {
+  return handle >= 1 && handle <= DUST_FRAMES_AT_ONCE
+           ? w->dust_cleaners[handle - 1]
+           : NULL;
+}
+
+int ftw_dust_rows(ftw* w, int handle, const unsigned char* rows, size_t n) {
+  ft_err error;
+  qx_out_clear(&w->out);
+  return status_or_fail(
+    w, qx_dust_push(dust_cleaner_or_null(w, handle), rows, n, &w->out, &error),
+    &error);
+}
+
+int ftw_dust_end(ftw* w, int handle) {
+  ft_err error;
+  qx_dust* cleaner = dust_cleaner_or_null(w, handle);
+  int32_t status = qx_dust_end(cleaner, &error);
+  if(cleaner != NULL) {
+    qx_dust_free(cleaner);
+    w->dust_cleaners[handle - 1] = NULL;
+  }
+  return status_or_fail(w, status, &error);
 }
 
 int ftw_keymaps(ftw* w) { return out_take_owned_text(w, qx_keymap_json()); }
@@ -2286,25 +2323,6 @@ int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
   int32_t rc = qx_texts_resolutions(list, strlen(list), why, &text, &error);
   free(list);
   return texts_out(w, rc, text, &error);
-}
-
-int ftw_dust_plan(ftw* w, int columns, int rows, double ppi, const int* widths,
-                  int count) {
-  ft_err error;
-  if(count == 0) {
-    if(qx_dust_plan_check(columns, rows, ppi, &error) != 0)
-      return fail_e(w, &error);
-    qx_out_clear(&w->out);
-    return 0;
-  }
-  if(count != QX_DUST_LEVELS) return fail(w, "dust: not the network's widths");
-  uint32_t levels[QX_DUST_LEVELS];
-  for(int k = 0; k < QX_DUST_LEVELS; k++) {
-    if(widths[k] < 0) return fail(w, "dust: not the network's widths");
-    levels[k] = (uint32_t)widths[k];
-  }
-  return out_take_owned_text_or_fail(
-    w, qx_dust_plan(columns, rows, ppi, levels, &error), &error);
 }
 
 int ftw_microcode_status(ftw* w, const char* status, size_t n) {

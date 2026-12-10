@@ -53,7 +53,7 @@ def write_comparison(out):
 
 
 PLAYGROUND_OWN_FILES = ["index.html", "model.js", "negative.js", "playground.js"]
-PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT = ["ftweb.js", "gpu.js", "dust.js", "ftweb.wasm"]
+PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT = ["ftweb.js", "gpu.js", "dust.js", "dust_wgsl.js", "ftweb.wasm"]
 DUST_MODEL = "dust.bin"
 DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN = "dust.bin.txt"
 

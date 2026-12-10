@@ -70,6 +70,7 @@ quixote/engine/wasm/
 quixote/engine/test/test_*
 !quixote/engine/test/test_*.c
 quixote/www/ftweb.wasm
+quixote/www/dust_wgsl.js
 quixote/cli/qx
 quixote/cli/build/
 quixote/cli/test/test_*

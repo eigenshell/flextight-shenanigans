@@ -41,15 +41,11 @@ static void test_the_measured_network_reads_and_lays_out(void) {
   CHECK(model.conv_shapes[QX_DUST_CONVS - 1].kernel_side == 1);
   CHECK(model.weights_offset_floats[QX_DUST_CONVS - 1] == 301200);
   CHECK(model.biases_offset_floats[QX_DUST_CONVS - 1] == 301248);
-  char* layout = qx_dust_model_layout(&model);
-  CHECK(layout != NULL);
-  CHECK(strstr(layout, "\"widths\":[16,32,48,48,48],\"shapes\":[[16,7,3],") ==
-        layout + 1);
-  CHECK(strstr(layout,
-               "\"k0\":{\"input\":{\"at\":0,\"r\":16},\"gate\":{\"at\":33,"
-               "\"r\":6},\"weight\":{\"at\":46,\"r\":4},\"colour\":{\"at\":"
-               "55,\"r\":16}},\"ellipse\":[0,186,5242852]}") != NULL);
-  free(layout);
+  CHECK(model.conv_shapes[0].input_channels == 7 &&
+        model.conv_shapes[0].kernel_side == 3);
+  CHECK(qx_dust_ellipse_bits_row_major(0) == 0 &&
+        qx_dust_ellipse_bits_row_major(1) == 186 &&
+        qx_dust_ellipse_bits_row_major(2) == 5242852);
   qx_dust_model_free(&model);
   qx_dust_model_free(&model);
   free(bytes);
@@ -131,24 +127,27 @@ static void test_placing_convs_leaves_data_as_it_is(void) {
   CHECK(model.shader_float_count == 301252);
 }
 
-static void test_layout_lists_offsets_in_floats_and_every_kernel_tap(void) {
+static void test_offsets_are_in_floats_and_the_kernels_hold_every_tap(void) {
   qx_dust_model model;
   memset(&model, 0, sizeof model);
   qx_dust_model_place_convs(MEASURED_CHANNELS, &model);
-  char* layout = qx_dust_model_layout(&model);
-  CHECK(layout != NULL);
-  CHECK(strstr(layout, "\"at\":[{\"w\":0,\"b\":1008},{\"w\":1024,") != NULL);
-  const char* kernels = strstr(layout, "\"kernels\":[");
-  CHECK(kernels != NULL);
-  size_t taps = 1;
-  for(const char* at = kernels; *at != ']'; at++) taps += *at == ',';
-  CHECK(taps == 33 + 13 + 9 + 33);
-  free(layout);
+  CHECK(model.weights_offset_floats[0] == 0 &&
+        model.biases_offset_floats[0] == 1008 &&
+        model.weights_offset_floats[1] == 1024);
+  float taps[QX_DUST_BLUR_TAPS_MOST];
+  qx_dust_kernel_span spans[QX_DUST_BLUR_COUNT];
+  CHECK(qx_dust_blur_kernels(spans, taps, QX_DUST_BLUR_TAPS_MOST) ==
+        33 + 13 + 9 + 33);
+  CHECK(qx_dust_blur_kernels(spans, taps, 33 + 13 + 9 + 32) == 0);
+  double input[64];
+  CHECK(qx_dust_make_gaussian_kernel(4, input, 64) == 33);
+  CHECK(taps[16] == (float)input[16]);
 }
 
 static void test_blur_kernels_follow_one_another_in_blur_order(void) {
   qx_dust_kernel_span spans[QX_DUST_BLUR_COUNT];
-  qx_dust_place_blur_kernels(spans);
+  float taps[QX_DUST_BLUR_TAPS_MOST];
+  qx_dust_blur_kernels(spans, taps, QX_DUST_BLUR_TAPS_MOST);
   CHECK(spans[QX_DUST_BLUR_NETWORK_INPUT].first_tap_index == 0);
   CHECK(spans[QX_DUST_BLUR_NETWORK_INPUT].radius_taps == 16);
   CHECK(spans[QX_DUST_BLUR_GATE_EDGE].first_tap_index == 33);
@@ -360,7 +359,7 @@ int main(void) {
   test_convs_run_down_levels_0_to_4_then_up_3_to_0_then_a_1x1();
   test_every_conv_starts_on_a_whole_vec4();
   test_placing_convs_leaves_data_as_it_is();
-  test_layout_lists_offsets_in_floats_and_every_kernel_tap();
+  test_offsets_are_in_floats_and_the_kernels_hold_every_tap();
   test_blur_kernels_follow_one_another_in_blur_order();
   test_header_refusals();
   test_a_conv_too_many_is_refused_by_count_or_by_bytes_past();
