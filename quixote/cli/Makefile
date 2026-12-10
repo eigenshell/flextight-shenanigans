@@ -22,8 +22,9 @@ SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
 	qx_cli_focusmap qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window \
 	qx_cli_dust qx_cli_dust_frames
+SETUP_UNITS = qx_cli_microcode qx_cli_setup
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
-	$(SCAN_UNITS)
+	$(SCAN_UNITS) $(SETUP_UNITS)
 include $(ENGINE)/qx_units.mk
 BUILD = build
 ifdef HAS_WGPU
@@ -101,6 +102,21 @@ test/qx_cli_dust_trace: test/qx_cli_dust_trace.c $(ENGINE_OBJ_ON_A_FAKE_GPU) \
 	$(CC) $(CFLAGS) $(INC) -o $@ $< $(ENGINE_OBJ_ON_A_FAKE_GPU) \
 	    $(LIBFT)/libft.a -lm
 
+QX_ON_THE_SYNTHETIC_MICROCODE_LIST = test/qx_on_the_synthetic_microcode_list
+MICROCODE_CHECK_WITHOUT_ITS_LIST = $(BUILD)/test/ft_microcode_without_its_list.o
+$(MICROCODE_CHECK_WITHOUT_ITS_LIST): $(LIBFT)/core/ft_microcode.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INC) -Dft_microcode_tested=ft_microcode_list_left_out \
+	    -Dft_microcode_tested_count=ft_microcode_list_left_out_count \
+	    -c -o $@ $<
+
+$(QX_ON_THE_SYNTHETIC_MICROCODE_LIST): test/qx_cli_synthetic_microcode_list.c \
+		$(MICROCODE_CHECK_WITHOUT_ITS_LIST) $(BUILD)/qx.o $(CLI_OBJ) \
+		$(GPU_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a $(MBEDTLS_ARCHIVES)
+	$(CC) $(CFLAGS) $(THREADS) $(INC) -o $@ $(BUILD)/qx.o $(CLI_OBJ) \
+	    $(GPU_OBJ) $(ENGINE_OBJ) $(MICROCODE_CHECK_WITHOUT_ITS_LIST) $< \
+	    $(LIBFT)/libft.a $(TLS_LIBS) $(WGPU_LIBS) -lm
+
 test: $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
 
@@ -110,7 +126,8 @@ $(LIBFT)/libft.a: FORCE
 endif
 
 clean:
-	rm -rf qx $(BUILD) $(TESTS) test/qx_cli_dust_trace
+	rm -rf qx $(BUILD) $(TESTS) test/qx_cli_dust_trace \
+	    $(QX_ON_THE_SYNTHETIC_MICROCODE_LIST)
 
 FORCE:
 .PHONY: all prefix test clean FORCE

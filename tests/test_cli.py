@@ -22,7 +22,8 @@ from tests.conftest import run_make
 from tests.test_ftweb import (NODE, OLD_DUST_JS_GPU_BUFFERS_SHA256,
                               OLD_DUST_JS_GPU_TRACE_SHA256, needs_wasm, wasm,
                               worker_ops)
-from tests.test_ftwebd import (PHOTO_FRAME_COLOURS, Server,
+from tests.test_ftwebd import (PHOTO_FRAME_COLOURS,
+                               SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST, Server,
                                controller_stream_keeping_the_session_alive,
                                fake, has_the_first_open_sent_its_inquiry,
                                ledger_as_viewer, photo_frames_file, preview,
@@ -1041,3 +1042,95 @@ def test_scan_window_refused_as_unsafe_says_why(tools, srv, tmp_path):
         "holder area" in r.stderr, r.stderr
     assert not list(out.iterdir())
     assert ledger_as_viewer(srv) == []
+
+
+@pytest.fixture(scope="module")
+def qx_knowing_the_synthetic_microcode(tools):
+    r = run_make("-C", CLI, "test/qx_on_the_synthetic_microcode_list")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return CLI / "test" / "qx_on_the_synthetic_microcode_list"
+
+
+def microcode_state(s):
+    code, body = s.req("GET", "/setup/microcode", token="")
+    assert code == 200
+    return body
+
+
+def test_microcode_status_and_send_check_and_post_as_the_page_does(
+        tools, qx_knowing_the_synthetic_microcode, tmp_path):
+    image = tmp_path / "MICROCOD.3XX"
+    image.write_bytes(SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST)
+    short = tmp_path / "short.bin"
+    short.write_bytes(SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST[:-1])
+    s = fake(tools[0], tmp_path, devs="loader-up")
+    try:
+        s.wait_for(lambda: microcode_state(s)["state"] == "failed")
+        r = qx(tools, s, "--json", "microcode", "status", config=tmp_path)
+        assert r.returncode == 0, r.stderr
+        assert json_lines(r.stdout) == [{
+            "event": "microcode", "scanner": "loader", "state": "failed",
+            "stored": None, "needed": True, "outcome": "failed",
+            "version": "none stored", "step": "the last upload failed: no "
+            "microcode to upload: none stored (pick MICROCOD.3XX on the "
+            "page). Pick the file again to retry."}]
+        r = qx(tools, s, "microcode", "send", str(short), config=tmp_path)
+        assert r.returncode == EXIT_FAILED
+        assert "qx: short.bin is 65535 bytes, not 65536 (sha256 " in r.stderr
+        r = qx(tools, s, "microcode", "send", str(image), config=tmp_path)
+        assert r.returncode == EXIT_FAILED
+        assert "qx: MICROCOD.3XX is not a microcode this page knows " \
+            "(sha256 %s): not sent" % hashlib.sha256(
+                SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST).hexdigest() in r.stderr
+        assert "in control" not in r.stderr
+        assert microcode_state(s)["stored"] is None
+        r = subprocess.run(
+            [str(qx_knowing_the_synthetic_microcode), *address_options(s),
+             "--json", "microcode", "send", str(image)],
+            capture_output=True, text=True, timeout=60,
+            env=environment(tmp_path))
+        assert r.returncode == 0, r.stderr
+        assert json_lines(r.stdout) == [{
+            "event": "microcode", "outcome": "runs",
+            "text": "the microcode runs: synthetic (tests only)"}]
+        assert "control released" in r.stderr
+        state = microcode_state(s)
+        assert (state["scanner"], state["stored"]["version"]) == (
+            "microcode", "synthetic (tests only)")
+    finally:
+        s.close()
+
+
+def setup_wifi(tools, s, *args, config):
+    return subprocess.run(
+        [str(tools[1]), "--sancho", "http://127.0.0.1:%d" % s.port, *args],
+        capture_output=True, text=True, timeout=30,
+        env=environment(config), stdin=subprocess.DEVNULL)
+
+
+def test_setup_wifi_lists_joins_and_hands_off_as_the_portal_does(
+        tools, srv, tmp_path):
+    r = setup_wifi(tools, srv, "--json", "setup", "wifi", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    networks = json_lines(r.stdout)
+    assert {n["event"] for n in networks} == {"network"}
+    assert {"Home", "Neighbour 5G"} <= {n["ssid"] for n in networks}
+    password = tmp_path / "password"
+    password.write_text("wrong-and-long\n")
+    r = setup_wifi(tools, srv, "setup", "wifi", "--ssid", "Home",
+                   "--password-file", str(password), config=tmp_path)
+    assert r.returncode == EXIT_FAILED
+    assert 'qx: joining "Home" failed: password' in r.stderr
+    password.write_text("a fine long passphrase\n")
+    r = setup_wifi(tools, srv, "--json", "setup", "wifi", "--ssid", "Home",
+                   "--password-file", str(password), config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    [joined] = json_lines(r.stdout)
+    assert re.fullmatch(r"https://[0-9.]+/", joined["url"])
+    assert joined["fingerprint"] == "5ac0de00" * 8
+    assert re.fullmatch(r"[0-9a-f]{32,}", joined["pairing"])
+    assert joined["page"] == joined["url"] + "#pair=" + joined["pairing"]
+    assert "--sancho %s --fingerprint %s status" % (
+        joined["url"], joined["fingerprint"]) in r.stderr
+    assert "passphrase" not in r.stdout + r.stderr + srv.output()
+    assert 'setup joins "Home"' in srv.output()

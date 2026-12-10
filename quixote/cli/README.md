@@ -8,7 +8,9 @@ to 4: status, watch, stop, a library, a whole scan and developing a
 kept spool again; from phase 5 the focus probe, the focus map, Dmax and
 the Library's commands: `ls`, `render`, `rm`, `print` and `look`;
 phase 6 a raw window (`scan --window`); phase 7 dust removal on the GPU
-(`dust`, and in `scan`, `render`, `print` and `look`).
+(`dust`, and in `scan`, `render`, `print` and `look`); phase 8 the
+scanner's microcode (`microcode`) and the scan server's Wi-Fi setup
+(`setup wifi`).
 
 ```
 make -C quixote/cli            # ./qx (needs mbedTLS 3.6, as ftwebd does)
@@ -26,6 +28,10 @@ QX_LIBRARY=~/Film qx ls
 QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 90
 QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 QX_LIBRARY=~/Film qx dust 2026-12-09_001 --frame 3
+qx microcode status            # the scanner's microcode
+qx microcode send ~/FlexColor/Firmware/MICROCOD.3XX
+qx setup wifi                  # on the scan server's own Wi-Fi: its networks
+qx setup wifi --ssid MyNetwork # asks the password, joins, says the address
 ```
 
 | command | API | |
@@ -47,6 +53,9 @@ QX_LIBRARY=~/Film qx dust 2026-12-09_001 --frame 3
 | `print SCAN` | none | the print changed as the scan screen changes it, then the frame (or every scanned frame) rendered again |
 | `look SCAN --frame N` | none | the Library editor's choices for the frame, changed and kept; `--compare DIR` its looks |
 | `dust SCAN [--frame N]` | none | dust removal on for frame N (or every scanned frame) and each JPEG made without it rendered again |
+| `microcode status` | `GET /setup/microcode` | the scanner's microcode and whether it waits for one; a viewer, no session |
+| `microcode send FILE` | `POST /api/session`, `POST /setup/microcode`, `GET /setup/microcode`, `DELETE /api/session` | FILE checked as the page checks it, handed over, and the scanner's upload waited for |
+| `setup wifi [--ssid S]` | `GET /setup/status`, `POST`/`GET /setup/scan`, `POST /setup/join`, `POST /setup/done` | the networks the scan server sees, or S joined and the handoff |
 
 The Library's commands run without a scanner and ask the engine what
 the page asks it. `ls` reads each scan as the Library does (the engine's
@@ -139,6 +148,64 @@ control (409: another page or client is in control, exit 3, unless
 and releases it at the end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks
 again (each request keeps the session alive) for up to 10 s.
 
+## Microcode and Wi-Fi setup
+
+`microcode status` asks the scan server what the scanner answers as and
+which image it keeps, and says it in the engine's words, as the page's
+step and Settings do (`--json`: one `microcode` event). `microcode send
+FILE` checks FILE with the engine as the page's file picker does
+(65536 bytes, its SHA-256 on libft's known list): a file the engine
+refuses is never sent, its size and SHA-256 are said, exit 1. A file it
+takes is posted while `qx` holds the session (`--take-over` as for
+`scan`); the scan server's answer is said in the engine's words, and
+when the scanner takes it now, `qx` asks again until the upload ended:
+exit 0 once the microcode runs (or is only stored, a scanner already
+running one), else 1.
+
+`setup wifi` is for a scan server on its own Wi-Fi (the label's
+network), before it is on yours: it speaks plain http to
+`http://192.168.4.1` (or `--sancho http://...`; never https, and
+`SANCHO_URL` is not used), the setup page's routes only. Without
+`--ssid` it lists the networks the scan server sees (name, signal,
+security; `network` events with `--json`). `--ssid S` joins S: the
+password comes from `--password-file F` (its first line; with it, no
+scan first, so a hidden network joins the same way) or is asked on the
+terminal without echo; an open network needs none. It is never on the
+command line, never printed and wiped from memory once posted. `qx`
+waits for the join as the setup page does, says a failure's reason
+(exit 1), then finishes the setup and prints the scan server's new
+address (`url`), its certificate's SHA-256 (`fingerprint`, none for a
+certificate browsers trust) and the page's link with its pairing secret
+(`page`), and the command that pins it: `qx --sancho URL --fingerprint
+SHA status`. Run again while the scan server's own Wi-Fi is still up
+(10 s after setup), it prints the same handoff.
+
+The tests check the file with a `qx` built with a synthetic microcode's
+SHA-256 as its only known one (`make test/qx_on_the_synthetic_microcode_list`,
+libft's list left out at link time), as `ftwebd_simulated` knows it; the
+`qx` you build knows only libft's list.
+
+### On the bench: a Pico over Wi-Fi
+
+`tests/test_cli.py` runs these against `ftwebd_simulated`; on the Pico
+(its data ring 96 KiB) they are a hand check:
+
+1. Flash a Pico with no saved network (or wipe its networks); join this
+   machine to the Wi-Fi named on its label.
+2. `qx setup wifi`: the list shows your network. `qx setup wifi --ssid
+   <yours>` (type the password): it prints `url`, `fingerprint`, `page`.
+   A wrong password says `failed: password` and leaves the Pico's Wi-Fi
+   up; run it again.
+3. Back on your own Wi-Fi: `qx --sancho <url> --fingerprint <fingerprint>
+   status` answers the version and keeps the certificate.
+4. Scanner powered up in its loader, nothing stored: `qx --sancho <url>
+   microcode status` says it waits for its microcode; `qx --sancho <url>
+   microcode send <your MICROCOD.3XX>` ends with `the microcode runs`;
+   `microcode status` then names it.
+5. A whole scan over Wi-Fi: `qx --sancho <url> scan --emulsion
+   generic-neg --ppi 3200 --frames 1` writes its frames, no `page fell
+   behind`.
+
 `--json` writes one event per line on stdout (`{"event":"queue","id":12,
 "data":{...}}`, `{"event":"stop","id":7,"was":"stopping"}`); what `qx` is
 doing goes to stderr. Exit codes: 0 done, 1 failed, 2 bad command line, 3
@@ -203,7 +270,8 @@ and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest.
 `qx_cli_viewer` lists and deletes as the Library does, `qx_cli_recipe`
 opens a frame's files and sets its print on an engine, `qx_cli_render`
 renders a frame, `qx_cli_print` and `qx_cli_look` change prints,
-`qx_cli_window` scans a raw window, `qx_cli_dust` takes a frame's rows
+`qx_cli_window` scans a raw window, `qx_cli_microcode` is the
+microcode step and `qx_cli_setup` the Wi-Fi setup, `qx_cli_dust` takes a frame's rows
 through dust removal, `qx_cli_dust_frames` is `dust`, and
 `qx_cli_gpu_wgpu` (or `qx_cli_gpu_none`) is the GPU. `make test` runs the
 readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);

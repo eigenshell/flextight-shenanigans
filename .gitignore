@@ -75,6 +75,7 @@ quixote/cli/qx
 quixote/cli/build/
 quixote/cli/test/test_*
 quixote/cli/test/qx_cli_dust_trace
+quixote/cli/test/qx_on_the_synthetic_microcode_list
 !quixote/cli/test/test_*.c
 
 *.o

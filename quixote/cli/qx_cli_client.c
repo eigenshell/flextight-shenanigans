@@ -10,7 +10,7 @@
 #define SEND_TIMEOUT_MS 10000
 #define READ_CHUNK_BYTES 16384
 #define FIRST_BODY_CAPACITY 1024
-#define REQUEST_BYTES_MAX 2048
+#define REQUEST_HEAD_BYTES_MAX 2048
 #define ATTEMPTS_A_STALE_KEPT_CONNECTION_MAY_COST 2
 #define HTTP_OK 200
 #define NOTICE_WORDS_BYTES 128
@@ -130,19 +130,32 @@ static const request_body NO_BODY = {NULL, 0};
 static int32_t send_request(qx_cli_client* client, const char* method,
                             const char* path, const char* token_or_empty,
                             const request_body* body, ft_err* error) {
-  char request_text[REQUEST_BYTES_MAX];
+  if(body->length > QX_CLI_REQUEST_BODY_BYTES_MAX) {
+    return ft_fail(error, "%s %s: a body over %d bytes", method, path,
+                   QX_CLI_REQUEST_BODY_BYTES_MAX);
+  }
+  size_t capacity = REQUEST_HEAD_BYTES_MAX + body->length;
+  char* request_text = malloc(capacity);
+  if(request_text == NULL) {
+    return ft_fail(error, "%s %s: out of memory for the request", method, path);
+  }
   qx_cli_http_request request = {method,
                                  path,
                                  client->address.authority,
                                  token_or_empty,
                                  body->bytes_or_null,
                                  body->length};
-  int32_t length =
-    qx_cli_http_format_request(&request, request_text, sizeof request_text);
-  if(length < 0) return ft_fail(error, "%s %s: request too long", method, path);
-  return qx_cli_connection_write_all(&client->connection,
-                                     (const uint8_t*)request_text,
-                                     (size_t)length, SEND_TIMEOUT_MS, error);
+  int32_t length = qx_cli_http_format_request(&request, request_text, capacity);
+  int32_t result = -1;
+  if(length < 0) {
+    ft_fail(error, "%s %s: request too long", method, path);
+  } else {
+    result = qx_cli_connection_write_all(
+      &client->connection, (const uint8_t*)request_text, (size_t)length,
+      SEND_TIMEOUT_MS, error);
+  }
+  free(request_text);
+  return result;
 }
 
 static exchange_try read_reply(qx_cli_client* client,
@@ -258,6 +271,17 @@ qx_cli_exchange qx_cli_client_send(qx_cli_client* client, const char* method,
                                    const char* json_body, qx_cli_reply* reply,
                                    ft_err* error) {
   request_body sent = {json_body, strlen(json_body)};
+  return exchange_with_body(client, method, path, token_or_empty, &sent, reply,
+                            error);
+}
+
+qx_cli_exchange qx_cli_client_send_bytes(qx_cli_client* client,
+                                         const char* method, const char* path,
+                                         const char* token_or_empty,
+                                         const uint8_t* body_bytes,
+                                         size_t body_length,
+                                         qx_cli_reply* reply, ft_err* error) {
+  request_body sent = {(const char*)body_bytes, body_length};
   return exchange_with_body(client, method, path, token_or_empty, &sent, reply,
                             error);
 }
