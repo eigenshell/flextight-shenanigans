@@ -12,6 +12,7 @@
 #include "qx_cli_client.h"
 #include "qx_cli_command.h"
 #include "qx_cli_develop.h"
+#include "qx_cli_engine.h"
 #include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
 #include "qx_cli_look.h"
@@ -73,6 +74,7 @@ typedef struct options {
   const char* name_or_null;
   const char* paper_or_null;
   const char* compare_or_null;
+  const char* noise_reduction_or_null;
   const char* focusmap_action_or_null;
   const char* focusmap_file_or_null;
   bool is_plain_http_allowed;
@@ -85,6 +87,7 @@ typedef struct options {
   bool is_fastest;
   bool is_most_dmax;
   bool is_probe_on;
+  bool is_reset;
 } options;
 
 typedef struct watch_state {
@@ -136,7 +139,8 @@ static void print_usage(FILE* out) {
           "       qx [--library DIR] [--json] look SCAN --frame N "
           "[--emulsion E] [--paper P|own]\n"
           "              [--clicks c,m,y,d] [--rotate 0|90|180|270] "
-          "[--compare DIR]\n"
+          "[--nr on|off] [--reset]\n"
+          "              [--compare DIR]\n"
           "\n"
           "  %s URL         the scanner, https://host[:port] (or %s)\n"
           "  --fingerprint SHA  trust only the certificate with this SHA-256\n"
@@ -182,8 +186,11 @@ static void print_usage(FILE* out) {
           "         --name need --frame\n"
           "look     the frame's choices in the Library's editor; --emulsion, "
           "--paper,\n"
-          "         --clicks, --rotate keep new ones (not rendered); "
-          "--compare DIR writes\n"
+          "         --clicks, --rotate, --nr (noise reduction) keep new ones "
+          "(not rendered);\n"
+          "         --reset sets clicks, noise reduction and dust removal "
+          "back, as the\n"
+          "         editor's Reset does; --compare DIR writes\n"
           "         its look and the base look as DIR/current.ppm and "
           "DIR/base.ppm\n"
           "\n"
@@ -389,8 +396,16 @@ static const char* print_option_mistake_or_null(const options* chosen) {
   if(chosen->name_or_null != NULL && chosen->chosen != COMMAND_PRINT) {
     return "--name is for print";
   }
-  if(chosen->compare_or_null != NULL && chosen->chosen != COMMAND_LOOK) {
-    return "--compare is for look";
+  bool has_look_options = chosen->compare_or_null != NULL ||
+                          chosen->noise_reduction_or_null != NULL ||
+                          chosen->is_reset;
+  if(has_look_options && chosen->chosen != COMMAND_LOOK) {
+    return "--compare, --nr and --reset are for look";
+  }
+  if(chosen->noise_reduction_or_null != NULL &&
+     strcmp(chosen->noise_reduction_or_null, "on") != 0 &&
+     strcmp(chosen->noise_reduction_or_null, "off") != 0) {
+    return "--nr: on or off";
   }
   bool needs_a_frame = chosen->chosen == COMMAND_LOOK ||
                        chosen->clicks_or_null != NULL ||
@@ -515,6 +530,9 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_option_value(argc, argv, &at, "--paper", &chosen->paper_or_null) ||
       takes_option_value(argc, argv, &at, "--compare",
                          &chosen->compare_or_null) ||
+      takes_option_value(argc, argv, &at, "--nr",
+                         &chosen->noise_reduction_or_null) ||
+      takes_flag(argument, "--reset", &chosen->is_reset) ||
       takes_positional(argument, chosen);
     if(strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0) {
       chosen->chosen = COMMAND_HELP;
@@ -955,9 +973,10 @@ static qx_cli_exit print_again(const options* chosen) {
 
 static qx_cli_exit look_at_a_frame(const options* chosen) {
   qx_cli_look_options look = {
-    chosen->library_folder_or_null, chosen->scan_or_null,
-    chosen_frame_or_0(chosen),      {0},
-    chosen->compare_or_null,        chosen->is_json};
+    chosen->library_folder_or_null,  chosen->scan_or_null,
+    chosen_frame_or_0(chosen),       {0},
+    chosen->noise_reduction_or_null, chosen->is_reset,
+    chosen->compare_or_null,         chosen->is_json};
   ft_err error = {""};
   if(read_print_settings(chosen, &look.settings, &error) != 0) {
     return refuse_command_line(error.message);
@@ -965,23 +984,41 @@ static qx_cli_exit look_at_a_frame(const options* chosen) {
   return qx_cli_look(&look);
 }
 
-static bool is_task_scanning_the_strip(const qx_json* task,
-                                       const char* scan_id) {
-  static const char* const ENDED_STATES_THE_PAGES_DELETE_ALLOWS[] = {
-    "done", "failed", "stopped"};
-  if(strcmp(qx_cli_text_member_or_empty(task, "strip"), scan_id) != 0) {
-    return false;
+static int32_t write_delete_facts(const void* context, ft_text_buffer* out,
+                                  ft_err* error) {
+  (void)error;
+  const void* const* parts = context;
+  ft_append_text(out, "{\"strip\":");
+  qx_json_write_string(parts[0], out);
+  ft_append_text(out, ",\"tasks\":");
+  qx_json_write(parts[1], out);
+  ft_append_text(out, "}");
+  return 0;
+}
+
+static qx_cli_exit refuse_while_a_task_scans(const char* scan_id,
+                                             const qx_json* tasks) {
+  ftw* engine = ftw_new();
+  if(engine == NULL) {
+    fprintf(stderr, "qx: out of memory for the engine\n");
+    return QX_CLI_EXIT_FAILED;
   }
-  const char* state = qx_cli_text_member_or_empty(task, "state");
-  for(size_t index = 0;
-      index < sizeof ENDED_STATES_THE_PAGES_DELETE_ALLOWS /
-                sizeof ENDED_STATES_THE_PAGES_DELETE_ALLOWS[0];
-      index++) {
-    if(strcmp(state, ENDED_STATES_THE_PAGES_DELETE_ALLOWS[index]) == 0) {
-      return false;
-    }
+  ft_err error = {""};
+  const void* parts[] = {scan_id, tasks};
+  qx_json* refusal = qx_cli_engine_queue(engine, "deleteRefusal",
+                                         write_delete_facts, parts, &error);
+  ftw_free(engine);
+  const char* why = qx_cli_text_member_or_empty(refusal, "why");
+  qx_cli_exit result = QX_CLI_EXIT_OK;
+  if(refusal == NULL) {
+    fprintf(stderr, "qx: delete %s: %s\n", scan_id, error.message);
+    result = QX_CLI_EXIT_FAILED;
+  } else if(why[0] != '\0') {
+    fprintf(stderr, "qx: delete %s: %s\n", scan_id, why);
+    result = QX_CLI_EXIT_FAILED;
   }
-  return true;
+  qx_json_free(refusal);
+  return result;
 }
 
 static qx_cli_exit check_no_task_scans(qx_cli_client* client,
@@ -1000,15 +1037,8 @@ static qx_cli_exit check_no_task_scans(qx_cli_client* client,
      tasks->type != QX_JSON_ARRAY) {
     result = qx_cli_say_unexpected_reply("GET /api/tasks", &reply);
   }
-  for(const qx_json* task = result == QX_CLI_EXIT_OK ? tasks->first : NULL;
-      task != NULL && result == QX_CLI_EXIT_OK; task = task->next) {
-    if(is_task_scanning_the_strip(task, scan_id)) {
-      fprintf(stderr, "qx: delete %s: %s has a %s %s: stop it first\n", scan_id,
-              scan_id, qx_cli_text_member_or_empty(task, "kind"),
-              qx_cli_text_member_or_empty(task, "state"));
-      result = QX_CLI_EXIT_FAILED;
-    }
-  }
+  if(result == QX_CLI_EXIT_OK)
+    result = refuse_while_a_task_scans(scan_id, tasks);
   qx_json_free(queue);
   qx_cli_reply_free(&reply);
   return result;

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import hashlib
+import http.server
 import json
 import os
 import queue
@@ -134,6 +135,8 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--library", "x", "print", "s", "--frame", "1", "--clicks", "1,0,0"],
     ["--library", "x", "ls", "--paper", "own"],
     ["--library", "x", "look", "s", "--frame", "1", "--name", "n"],
+    ["--library", "x", "look", "s", "--frame", "1", "--nr", "maybe"],
+    ["--library", "x", "print", "s", "--reset"],
     ["--library", "x", "render", "s", "--frame", "0"],
     ["--sancho", "https://127.0.0.1:1", "focusmap", "put"],
     ["--sancho", "https://127.0.0.1:1", "focusmap", "get", "f"],
@@ -144,6 +147,7 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
         "develop-no-spool", "negative-ppi", "holder-for-status",
         "library-make", "render-no-scan", "look-no-frame",
         "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
+        "nr-maybe", "reset-for-print",
         "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
         "probe-for-status"])
 def test_command_line_mistakes(tools, tmp_path, args):
@@ -811,6 +815,54 @@ def test_rm_deletes_the_scans_folder_and_nothing_else(
     assert r.returncode == EXIT_FAILED and "not in the library" in r.stderr
     r = qx_offline(tools, folder, "rm", "..", config=tmp_path)
     assert r.returncode == EXIT_FAILED and "not a scan's name" in r.stderr
+
+
+def test_look_turns_noise_reduction_and_resets_as_the_editor_does(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+
+    def frame_two():
+        return [f for f in scan_record(at)["frames"] if f["n"] == 2][0]
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "2", "--nr",
+                   "off", "--clicks", "1,0,0,0", config=tmp_path)
+    assert r.returncode == 0 and "noise reduction: off" in r.stdout, r.stderr
+    assert (frame_two()["cmyd"], frame_two()["detail"]) == \
+        ([1, 0, 0, 0], {"nr_sensor": 0, "nr_chroma": 0})
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "2", "--reset",
+                   config=tmp_path)
+    assert r.returncode == 0 and "noise reduction: on" in r.stdout, r.stderr
+    two = frame_two()
+    assert (two["cmyd"], two["detail"], two["dust"]) == \
+        ([0, 0, 0, 0], {"nr_sensor": 1, "nr_chroma": 2}, False)
+
+
+def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
+    body = json.dumps({"tasks": [
+        {"id": 1, "strip": "other", "kind": "scan", "state": "running"},
+        {"id": 2, "strip": "s", "kind": "preview", "state": "done"},
+        {"id": 3, "strip": "s", "kind": "scan", "state": "queued"}]}).encode()
+
+    class Tasks(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tasks) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        r = subprocess.run(
+            [str(tools[1]), "--sancho",
+             "http://127.0.0.1:%d" % server.server_port, "--no-tls",
+             "--library", str(tmp_path / "library"), "rm", "s"],
+            capture_output=True, text=True, timeout=30,
+            env=environment(tmp_path))
+        server.shutdown()
+    assert r.returncode == EXIT_FAILED
+    assert "qx: delete s: s has a scan queued: stop it first\n" == r.stderr
 
 
 def one_frame_scan(tools, tmp_path, server_env, *args):

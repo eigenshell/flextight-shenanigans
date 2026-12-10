@@ -16,23 +16,21 @@
 #include "qx_cli_viewer.h"
 #include "qx_text.h"
 
-#define LOOK_LONG_SIDE_PX_AS_THE_EDITOR_OPENS 2048
-#define DNG_ROWS_PER_BAND_AS_THE_EDITOR_READS 256
 #define RGBA_BYTES_PER_PIXEL 4
 #define RGB_BYTES_PER_PIXEL 3
 #define FOLDER_MODE 0755
 #define PATH_BYTES QX_CLI_LIBRARY_PATH_BYTES
 
-typedef enum exif_orientation {
-  EXIF_AS_STORED = 1,
-  EXIF_MIRRORED_ACROSS = 2,
-  EXIF_TURNED_HALF = 3,
-  EXIF_MIRRORED_UP_DOWN = 4,
-  EXIF_TRANSPOSED = 5,
-  EXIF_TURNED_RIGHT = 6,
-  EXIF_TRANSVERSED = 7,
-  EXIF_TURNED_LEFT = 8
-} exif_orientation;
+#define TURN_PARTS 6
+
+typedef enum turn_part {
+  TURN_ACROSS_X,
+  TURN_ACROSS_Y,
+  TURN_DOWN_X,
+  TURN_DOWN_Y,
+  TURN_SHIFT_X,
+  TURN_SHIFT_Y
+} turn_part;
 
 typedef struct look_want {
   const char* scan_id;
@@ -40,19 +38,22 @@ typedef struct look_want {
   const qx_json* scan;
   const qx_json* entry;
   const qx_cli_print_settings* settings;
+  const qx_json* reset_or_null;
+  const qx_json* detail_or_null;
 } look_want;
 
 typedef struct look_print {
   int32_t width_px;
   int32_t height_px;
-  exif_orientation orientation;
+  int64_t turn[TURN_PARTS];
   const uint8_t* rgba;
 } look_print;
 
-typedef struct pixel_place {
-  uint32_t column;
-  uint32_t row;
-} pixel_place;
+typedef struct turn_facts {
+  const qx_json* orientation_or_null;
+  int32_t width_px;
+  int32_t height_px;
+} turn_facts;
 
 static void write_member_unless_missing(const char* key, const qx_json* value,
                                         ft_text_buffer* out) {
@@ -80,6 +81,9 @@ static void write_wanted_print(const look_want* want, ft_text_buffer* out) {
     const int32_t* clicks = settings->cmyd_clicks;
     ft_append_format(out, ",\"cmyd\":[%d,%d,%d,%d]", (int)clicks[0],
                      (int)clicks[1], (int)clicks[2], (int)clicks[3]);
+  } else if(want->reset_or_null != NULL) {
+    write_member_unless_missing("cmyd",
+                                qx_json_get(want->reset_or_null, "cmyd"), out);
   } else {
     write_member_unless_missing("cmyd", qx_json_get(want->entry, "cmyd"), out);
   }
@@ -99,8 +103,12 @@ static int32_t write_want(const void* context, ft_text_buffer* out,
   qx_json_write_string(want->scan_id, out);
   ft_append_format(out, ",\"n\":%d", (int)want->frame);
   write_wanted_print(want, out);
-  write_member_unless_missing("dust", qx_json_get(want->entry, "dust"), out);
-  const qx_json* detail = qx_json_get(want->entry, "detail");
+  const qx_json* dust_from =
+    want->reset_or_null != NULL ? want->reset_or_null : want->entry;
+  write_member_unless_missing("dust", qx_json_get(dust_from, "dust"), out);
+  const qx_json* detail = want->detail_or_null != NULL
+                            ? want->detail_or_null
+                            : qx_json_get(want->entry, "detail");
   ft_append_text(out, ",\"detail\":");
   if(qx_json_is_object(detail)) {
     qx_json_write(detail, out);
@@ -177,12 +185,50 @@ static int32_t save_the_merged(ftw* engine, const qx_cli_look_options* options,
   return result;
 }
 
+static int32_t write_noise_reduction_facts(const void* context,
+                                           ft_text_buffer* out, ft_err* error) {
+  (void)error;
+  const qx_cli_look_options* options = context;
+  bool is_on = strcmp(options->noise_reduction_or_null, "on") == 0;
+  ft_append_text(out, is_on ? "{\"on\":true}" : "{\"on\":false}");
+  return 0;
+}
+
+static int32_t ask_the_print_rules(ftw* engine,
+                                   const qx_cli_look_options* options,
+                                   qx_json** reset, qx_json** detail,
+                                   ft_err* error) {
+  if(options->is_reset) {
+    *reset = qx_cli_engine_print_rule(engine, "reset", qx_cli_engine_write_text,
+                                      "{}", error);
+    if(*reset == NULL) return -1;
+  }
+  if(options->noise_reduction_or_null != NULL) {
+    *detail = qx_cli_engine_print_rule(
+      engine, "detail", write_noise_reduction_facts, options, error);
+    if(*detail == NULL) return -1;
+  }
+  return 0;
+}
+
 static qx_json* keep_the_look(ftw* engine, const qx_cli_look_options* options,
                               const qx_cli_recipe_frame* opened,
                               ft_err* error) {
-  look_want want = {options->scan_id, options->frame, opened->scan,
-                    opened->entry, &options->settings};
-  char* text = qx_write_into_new_text(write_want, &want, error);
+  qx_json* reset = NULL;
+  qx_json* detail = NULL;
+  char* text = NULL;
+  if(ask_the_print_rules(engine, options, &reset, &detail, error) == 0) {
+    look_want want = {options->scan_id,
+                      options->frame,
+                      opened->scan,
+                      opened->entry,
+                      &options->settings,
+                      reset,
+                      detail != NULL ? detail : qx_json_get(reset, "detail")};
+    text = qx_write_into_new_text(write_want, &want, error);
+  }
+  qx_json_free(reset);
+  qx_json_free(detail);
   qx_json* wanted =
     text != NULL ? qx_json_parse(text, strlen(text), error) : NULL;
   free(text);
@@ -299,37 +345,20 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
   return 0;
 }
 
-static pixel_place place_as_shown(uint32_t column, uint32_t row,
-                                  uint32_t width_px, uint32_t height_px,
-                                  exif_orientation orientation) {
-  uint32_t last_column = width_px - 1;
-  uint32_t last_row = height_px - 1;
-  switch(orientation) {
-    case EXIF_AS_STORED:
-      return (pixel_place){column, row};
-    case EXIF_MIRRORED_ACROSS:
-      return (pixel_place){last_column - column, row};
-    case EXIF_TURNED_HALF:
-      return (pixel_place){last_column - column, last_row - row};
-    case EXIF_MIRRORED_UP_DOWN:
-      return (pixel_place){column, last_row - row};
-    case EXIF_TRANSPOSED:
-      return (pixel_place){row, column};
-    case EXIF_TURNED_RIGHT:
-      return (pixel_place){last_row - row, column};
-    case EXIF_TRANSVERSED:
-      return (pixel_place){last_row - row, last_column - column};
-    case EXIF_TURNED_LEFT:
-      return (pixel_place){row, last_column - column};
-  }
-  return (pixel_place){column, row};
+static int64_t shown_place(const int64_t turn[TURN_PARTS], turn_part across,
+                           turn_part down, turn_part shift, uint32_t column,
+                           uint32_t row) {
+  int64_t twice_the_centre = turn[across] * (2 * (int64_t)column + 1) +
+                             turn[down] * (2 * (int64_t)row + 1) +
+                             2 * turn[shift];
+  return (twice_the_centre - 1) / 2;
 }
 
 static int32_t write_pixmap(const char* path, const look_print* print,
                             ft_err* error) {
   uint32_t width_px = (uint32_t)print->width_px;
   uint32_t height_px = (uint32_t)print->height_px;
-  bool is_side_swapped = print->orientation >= EXIF_TRANSPOSED;
+  bool is_side_swapped = print->turn[TURN_ACROSS_X] == 0;
   uint32_t shown_width_px = is_side_swapped ? height_px : width_px;
   uint32_t shown_height_px = is_side_swapped ? width_px : height_px;
   size_t shown_bytes =
@@ -338,12 +367,21 @@ static int32_t write_pixmap(const char* path, const look_print* print,
   if(shown == NULL) return ft_fail(error, "out of memory");
   for(uint32_t row = 0; row < height_px; row++) {
     for(uint32_t column = 0; column < width_px; column++) {
-      pixel_place place =
-        place_as_shown(column, row, width_px, height_px, print->orientation);
+      int64_t shown_column = shown_place(
+        print->turn, TURN_ACROSS_X, TURN_DOWN_X, TURN_SHIFT_X, column, row);
+      int64_t shown_row = shown_place(print->turn, TURN_ACROSS_Y, TURN_DOWN_Y,
+                                      TURN_SHIFT_Y, column, row);
+      if(shown_column < 0 ||
+         shown_column >= shown_width_px ||
+         shown_row < 0 ||
+         shown_row >= shown_height_px) {
+        free(shown);
+        return ft_fail(error, "look: the turn puts a pixel off the picture");
+      }
       const uint8_t* from =
         print->rgba + ((size_t)row * width_px + column) * RGBA_BYTES_PER_PIXEL;
       uint8_t* to =
-        shown + ((size_t)place.row * shown_width_px + place.column) *
+        shown + ((size_t)shown_row * shown_width_px + (size_t)shown_column) *
                   RGB_BYTES_PER_PIXEL;
       memcpy(to, from, RGB_BYTES_PER_PIXEL);
     }
@@ -361,9 +399,15 @@ static int32_t write_pixmap(const char* path, const look_print* print,
   return 0;
 }
 
-static int32_t read_the_scanned_rows(const qx_cli_recipe_frame* opened,
+static int32_t read_the_scanned_rows(ftw* engine,
+                                     const qx_cli_recipe_frame* opened,
                                      ftw* looker, const qx_json* layout,
                                      ft_err* error) {
+  uint32_t band_rows = 0;
+  if(qx_cli_engine_library_size(engine, "look_band_rows", &band_rows, error) !=
+     0) {
+    return -1;
+  }
   uint32_t rows = (uint32_t)qx_cli_recipe_number_or_nan(layout, "rows");
   uint32_t row_step = (uint32_t)qx_cli_recipe_number_or_nan(layout, "row_step");
   size_t row_bytes = (size_t)qx_cli_recipe_number_or_nan(layout, "row_bytes");
@@ -372,14 +416,12 @@ static int32_t read_the_scanned_rows(const qx_cli_recipe_frame* opened,
     return ft_fail(error, "look: the engine gave no row layout");
   }
   uint32_t kept_rows = (rows + row_step - 1) / row_step;
-  uint8_t* band = malloc(DNG_ROWS_PER_BAND_AS_THE_EDITOR_READS * row_bytes);
+  uint8_t* band = malloc(band_rows * row_bytes);
   if(band == NULL) return ft_fail(error, "out of memory");
   int32_t result = 0;
-  for(uint32_t kept = 0; result == 0 && kept < kept_rows;
-      kept += DNG_ROWS_PER_BAND_AS_THE_EDITOR_READS) {
-    uint32_t count = kept_rows - kept < DNG_ROWS_PER_BAND_AS_THE_EDITOR_READS
-                       ? kept_rows - kept
-                       : DNG_ROWS_PER_BAND_AS_THE_EDITOR_READS;
+  for(uint32_t kept = 0; result == 0 && kept < kept_rows; kept += band_rows) {
+    uint32_t count =
+      kept_rows - kept < band_rows ? kept_rows - kept : band_rows;
     for(uint32_t index = 0; result == 0 && index < count; index++) {
       uint64_t at = data + (uint64_t)(kept + index) * row_step * row_bytes;
       result = qx_cli_recipe_read_rows(opened, at, band + index * row_bytes,
@@ -393,9 +435,14 @@ static int32_t read_the_scanned_rows(const qx_cli_recipe_frame* opened,
   return result;
 }
 
-static int32_t begin_the_look(const qx_cli_recipe_frame* opened,
+static int32_t begin_the_look(ftw* engine, const qx_cli_recipe_frame* opened,
                               const qx_json* scan, const qx_json* entry,
                               ftw* looker, qx_json** layout, ft_err* error) {
+  uint32_t long_side_px = 0;
+  if(qx_cli_engine_library_size(engine, "look_long_side_px", &long_side_px,
+                                error) != 0) {
+    return -1;
+  }
   qx_cli_recipe recipe;
   qx_cli_recipe_of_the_frame(scan, entry, &recipe);
   recipe.detail_or_null = NULL;
@@ -407,16 +454,50 @@ static int32_t begin_the_look(const qx_cli_recipe_frame* opened,
   uint8_t* head = qx_cli_recipe_read_head(opened, &head_bytes, error);
   if(head == NULL) return -1;
   int status = ftw_look_begin(looker, opened->frame, head, head_bytes,
-                              (size_t)opened->raw_bytes,
-                              LOOK_LONG_SIDE_PX_AS_THE_EDITOR_OPENS);
+                              (size_t)opened->raw_bytes, (int)long_side_px);
   free(head);
   if(status < 0) return ft_fail(error, "%s", ftw_error(looker));
   *layout = qx_cli_recipe_fields(looker, error);
   if(*layout == NULL) return -1;
-  return read_the_scanned_rows(opened, looker, *layout, error);
+  return read_the_scanned_rows(engine, opened, looker, *layout, error);
 }
 
-static int32_t write_one_look_print(ftw* looker, bool is_base,
+static int32_t write_turn_facts(const void* context, ft_text_buffer* out,
+                                ft_err* error) {
+  (void)error;
+  const turn_facts* facts = context;
+  ft_append_text(out, "{\"orientation\":");
+  if(facts->orientation_or_null != NULL) {
+    qx_json_write(facts->orientation_or_null, out);
+  } else {
+    ft_append_text(out, "null");
+  }
+  ft_append_format(out, ",\"width\":%d,\"height\":%d}", (int)facts->width_px,
+                   (int)facts->height_px);
+  return 0;
+}
+
+static int32_t read_the_turn(ftw* engine, const turn_facts* facts,
+                             int64_t turn[TURN_PARTS], ft_err* error) {
+  qx_json* answer =
+    qx_cli_engine_library(engine, "turn", write_turn_facts, facts, error);
+  if(answer == NULL) return -1;
+  const qx_json* transform = qx_json_get(answer, "transform");
+  const qx_json* part = transform != NULL && transform->type == QX_JSON_ARRAY
+                          ? transform->first
+                          : NULL;
+  uint32_t count = 0;
+  for(; part != NULL && part->type == QX_JSON_NUMBER && count < TURN_PARTS;
+      part = part->next) {
+    turn[count++] = (int64_t)part->number;
+  }
+  qx_json_free(answer);
+  if(count != TURN_PARTS)
+    return ft_fail(error, "look: the engine gave no turn");
+  return 0;
+}
+
+static int32_t write_one_look_print(ftw* engine, ftw* looker, bool is_base,
                                     int32_t long_side_px, const char* path,
                                     ft_err* error) {
   look_print print;
@@ -428,12 +509,11 @@ static int32_t write_one_look_print(ftw* looker, bool is_base,
   if(status < 0) return ft_fail(error, "%s", ftw_error(looker));
   qx_json* fields = qx_cli_recipe_fields(looker, error);
   if(fields == NULL) return -1;
-  double orientation = qx_cli_recipe_number_or_nan(fields, "orientation");
+  turn_facts facts = {qx_json_get(fields, "orientation"), print.width_px,
+                      print.height_px};
+  int32_t turned = read_the_turn(engine, &facts, print.turn, error);
   qx_json_free(fields);
-  print.orientation =
-    orientation >= EXIF_AS_STORED && orientation <= EXIF_TURNED_LEFT
-      ? (exif_orientation)orientation
-      : EXIF_AS_STORED;
+  if(turned != 0) return -1;
   print.rgba = ftw_out(looker);
   size_t wanted_bytes =
     (size_t)print.width_px * print.height_px * RGBA_BYTES_PER_PIXEL;
@@ -445,7 +525,8 @@ static int32_t write_one_look_print(ftw* looker, bool is_base,
   return write_pixmap(path, &print, error);
 }
 
-static int32_t write_the_compare(const qx_cli_look_options* options,
+static int32_t write_the_compare(ftw* engine,
+                                 const qx_cli_look_options* options,
                                  const qx_cli_recipe_frame* opened,
                                  const qx_json* scan, const qx_json* entry,
                                  ft_err* error) {
@@ -462,7 +543,8 @@ static int32_t write_the_compare(const qx_cli_look_options* options,
   ftw* looker = ftw_new();
   if(looker == NULL) return ft_fail(error, "out of memory for the engine");
   qx_json* layout = NULL;
-  int32_t result = begin_the_look(opened, scan, entry, looker, &layout, error);
+  int32_t result =
+    begin_the_look(engine, opened, scan, entry, looker, &layout, error);
   int32_t width_px = (int32_t)qx_cli_recipe_number_or_nan(layout, "width");
   int32_t height_px = (int32_t)qx_cli_recipe_number_or_nan(layout, "height");
   int32_t long_side_px = width_px > height_px ? width_px : height_px;
@@ -470,8 +552,8 @@ static int32_t write_the_compare(const qx_cli_look_options* options,
   for(uint32_t index = 0; result == 0 && index < 2; index++) {
     char path[PATH_BYTES];
     snprintf(path, sizeof path, "%s/%s", folder, NAMES[index]);
-    result =
-      write_one_look_print(looker, index == 1, long_side_px, path, error);
+    result = write_one_look_print(engine, looker, index == 1, long_side_px,
+                                  path, error);
     if(result == 0 && options->is_json) {
       qx_cli_json_field written = {"file", QX_CLI_FIELD_TEXT, path, 0, NULL};
       qx_cli_print_json_line("written", &written, 1);
@@ -483,8 +565,11 @@ static int32_t write_the_compare(const qx_cli_look_options* options,
   return result;
 }
 
-static bool has_changes(const qx_cli_print_settings* settings) {
-  return settings->emulsion_or_null != NULL ||
+static bool has_changes(const qx_cli_look_options* options) {
+  const qx_cli_print_settings* settings = &options->settings;
+  return options->noise_reduction_or_null != NULL ||
+         options->is_reset ||
+         settings->emulsion_or_null != NULL ||
          settings->paper_or_null != NULL ||
          settings->has_clicks ||
          settings->has_rotate;
@@ -502,7 +587,7 @@ static int32_t look_at_the_frame(ftw* engine,
     qx_cli_recipe_open(&opened, engine, options->library_folder,
                        options->scan_id, options->frame, NULL, error);
   qx_json* merged = NULL;
-  if(result == 0 && has_changes(&options->settings)) {
+  if(result == 0 && has_changes(options)) {
     merged = keep_the_look(engine, options, &opened, error);
     if(merged == NULL) result = -1;
   }
@@ -511,7 +596,7 @@ static int32_t look_at_the_frame(ftw* engine,
   const qx_json* entry = qx_cli_viewer_frame_or_null(scan, options->frame);
   if(result == 0) result = show_the_view(engine, options, scan, entry, error);
   if(result == 0 && options->compare_folder_or_null != NULL) {
-    result = write_the_compare(options, &opened, scan, entry, error);
+    result = write_the_compare(engine, options, &opened, scan, entry, error);
   }
   qx_json_free(merged);
   qx_cli_recipe_close(&opened);

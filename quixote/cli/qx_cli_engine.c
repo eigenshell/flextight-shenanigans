@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "qx_cli_engine.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +61,36 @@ qx_json* qx_cli_engine_queue(ftw* engine, const char* name,
                              qx_write_function* write, const void* context,
                              ft_err* error) {
   return qx_cli_engine_ask(engine, ftw_queue, name, write, context, error);
+}
+
+qx_json* qx_cli_engine_library(ftw* engine, const char* name,
+                               qx_write_function* write, const void* context,
+                               ft_err* error) {
+  return qx_cli_engine_ask(engine, ftw_library_rules, name, write, context,
+                           error);
+}
+
+qx_json* qx_cli_engine_print_rule(ftw* engine, const char* name,
+                                  qx_write_function* write, const void* context,
+                                  ft_err* error) {
+  return qx_cli_engine_ask(engine, ftw_print_rules, name, write, context,
+                           error);
+}
+
+int32_t qx_cli_engine_library_size(ftw* engine, const char* key, uint32_t* size,
+                                   ft_err* error) {
+  qx_json* sizes = qx_cli_engine_library(engine, "sizes",
+                                         qx_cli_engine_write_text, "{}", error);
+  if(sizes == NULL) return -1;
+  const qx_json* value = qx_json_get(sizes, key);
+  bool is_size = value != NULL &&
+                 value->type == QX_JSON_NUMBER &&
+                 value->number >= 1 &&
+                 value->number <= UINT32_MAX;
+  if(is_size) *size = (uint32_t)value->number;
+  qx_json_free(sizes);
+  if(is_size == false) return ft_fail(error, "sizes: no %s", key);
+  return 0;
 }
 
 int32_t qx_cli_engine_write_text(const void* text, ft_text_buffer* buffer,
