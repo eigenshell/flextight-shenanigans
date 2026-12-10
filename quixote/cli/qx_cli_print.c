@@ -96,6 +96,33 @@ static void say_dropped_clicks(int dropped, bool is_json) {
   qx_cli_develop_tell(is_json, 0, words, true);
 }
 
+static int32_t write_name_facts(const void* context, ft_text_buffer* out,
+                                ft_err* error) {
+  (void)error;
+  const qx_cli_print_options* options = context;
+  ft_append_text(out, "{\"strip\":");
+  qx_json_write_string(options->scan_id, out);
+  ft_append_format(out, ",\"n\":%d,\"typed\":",
+                   (int)options->frame_or_0_for_every_scanned_frame);
+  qx_json_write_string(options->settings.name_or_null, out);
+  ft_append_text(out, "}");
+  return 0;
+}
+
+static int32_t set_the_name(ftw* engine, const qx_cli_print_options* options,
+                            ft_err* error) {
+  qx_json* named =
+    qx_cli_engine_print_rule(engine, "name", write_name_facts, options, error);
+  if(named == NULL) return -1;
+  int32_t result = engine_step(
+    engine,
+    ftw_print_set_name(engine, options->frame_or_0_for_every_scanned_frame,
+                       qx_cli_text_member_or_empty(named, "name")),
+    "--name", error);
+  qx_json_free(named);
+  return result;
+}
+
 static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
                              ft_err* error) {
   const qx_cli_print_settings* settings = &options->settings;
@@ -125,9 +152,7 @@ static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
       "--rotate", error);
   }
   if(result == 0 && settings->name_or_null != NULL) {
-    result = engine_step(
-      engine, ftw_print_set_name(engine, frame, settings->name_or_null),
-      "--name", error);
+    result = set_the_name(engine, options, error);
   }
   return result;
 }

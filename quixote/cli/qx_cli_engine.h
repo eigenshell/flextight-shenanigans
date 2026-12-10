@@ -35,6 +35,17 @@ qx_json* qx_cli_engine_queue(ftw* engine, const char* name,
                              qx_write_function* write, const void* context,
                              ft_err* error);
 
+qx_json* qx_cli_engine_library(ftw* engine, const char* name,
+                               qx_write_function* write, const void* context,
+                               ft_err* error);
+
+qx_json* qx_cli_engine_print_rule(ftw* engine, const char* name,
+                                  qx_write_function* write, const void* context,
+                                  ft_err* error);
+
+int32_t qx_cli_engine_library_size(ftw* engine, const char* key, uint32_t* size,
+                                   ft_err* error);
+
 int32_t qx_cli_engine_write_text(const void* text, ft_text_buffer* buffer,
                                  ft_err* error);
 

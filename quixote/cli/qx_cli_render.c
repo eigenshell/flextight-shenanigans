@@ -2,7 +2,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "qx_cli_render.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,8 +16,6 @@
 #include "qx_cli_viewer.h"
 #include "qx_text.h"
 
-#define RAW_ROWS_PER_BAND_AS_THE_PAGE_READS 64
-#define CHROME_STAGED_WRITE_SUFFIX_THE_PAGES_LISTING_SKIPS ".crswap"
 #define BEING_WRITTEN_SUFFIX ".tmp"
 #define FOLDER_MODE 0755
 #define PATH_BYTES QX_CLI_LIBRARY_PATH_BYTES
@@ -46,6 +43,7 @@ typedef struct render_run {
   bool is_json;
   qx_cli_recipe_frame opened;
   render_layout layout;
+  uint32_t band_rows;
   staged_file jpeg;
   staged_file thumb;
   char version[WORDS_BYTES];
@@ -56,6 +54,13 @@ typedef struct out_change {
   int32_t frame;
   const qx_json* out;
 } out_change;
+
+typedef struct record_facts {
+  const qx_json* read;
+  int32_t frame;
+  const qx_json* out;
+  const render_layout* layout;
+} record_facts;
 
 static void tell(const render_run* run, const char* text, bool is_bad) {
   qx_cli_develop_tell(run->is_json, run->frame, text, is_bad);
@@ -72,49 +77,6 @@ static int32_t make_folder_unless_there(const char* path, ft_err* error) {
   if(stat(path, &seen) == 0 && S_ISDIR(seen.st_mode)) return 0;
   if(mkdir(path, FOLDER_MODE) == 0) return 0;
   return ft_fail(error, "%s: %s", path, strerror(errno));
-}
-
-static bool is_listed_by_the_page(const char* name) {
-  size_t length = strlen(name);
-  size_t suffix = sizeof CHROME_STAGED_WRITE_SUFFIX_THE_PAGES_LISTING_SKIPS - 1;
-  bool is_staged_write =
-    length >= suffix &&
-    strcmp(name + length - suffix,
-           CHROME_STAGED_WRITE_SUFFIX_THE_PAGES_LISTING_SKIPS) == 0;
-  return strcmp(name, ".") != 0 &&
-         strcmp(name, "..") != 0 &&
-         is_staged_write == false;
-}
-
-static int32_t write_folder_names(const void* context, ft_text_buffer* out,
-                                  ft_err* error) {
-  (void)error;
-  DIR* opened = opendir(context);
-  ft_append_text(out, "[");
-  bool is_first = true;
-  for(struct dirent* entry = opened != NULL ? readdir(opened) : NULL;
-      entry != NULL; entry = readdir(opened)) {
-    if(is_listed_by_the_page(entry->d_name) == false) continue;
-    if(is_first == false) ft_append_text(out, ",");
-    qx_json_write_string(entry->d_name, out);
-    is_first = false;
-  }
-  if(opened != NULL) closedir(opened);
-  ft_append_text(out, "]");
-  return 0;
-}
-
-static qx_json* read_out_folder_names(const char* out_folder, ft_err* error) {
-  for(uint32_t attempt = 0; attempt < 2; attempt++) {
-    ft_err ignored = {""};
-    char* text = qx_write_into_new_text(write_folder_names, out_folder,
-                                        attempt == 0 ? &ignored : error);
-    if(text == NULL) continue;
-    qx_json* names = qx_json_parse(text, strlen(text), error);
-    free(text);
-    return names;
-  }
-  return NULL;
 }
 
 static int32_t read_the_layout(render_run* run, ft_err* error) {
@@ -153,6 +115,10 @@ static int32_t begin_the_render(render_run* run, ft_err* error) {
                      (size_t)run->opened.raw_bytes, ftw_thumb_long_side_px());
   free(head);
   if(status < 0) return ft_fail(error, "%s", ftw_error(run->render_engine));
+  if(qx_cli_engine_library_size(run->engine, "render_band_rows",
+                                &run->band_rows, error) != 0) {
+    return -1;
+  }
   return read_the_layout(run, error);
 }
 
@@ -198,9 +164,7 @@ static void abort_staged(staged_file* staged) {
 static int32_t read_band(render_run* run, uint32_t row, uint8_t* band,
                          size_t* band_bytes, ft_err* error) {
   uint32_t rows_left = run->layout.rows - row;
-  uint32_t rows = rows_left < RAW_ROWS_PER_BAND_AS_THE_PAGE_READS
-                    ? rows_left
-                    : RAW_ROWS_PER_BAND_AS_THE_PAGE_READS;
+  uint32_t rows = rows_left < run->band_rows ? rows_left : run->band_rows;
   size_t want = (size_t)rows * run->layout.row_bytes;
   uint64_t at =
     run->layout.data_offset_bytes + (uint64_t)row * run->layout.row_bytes;
@@ -213,14 +177,13 @@ static int32_t read_band(render_run* run, uint32_t row, uint8_t* band,
 
 static int32_t pass_over_the_rows(render_run* run, bool is_measuring,
                                   int32_t* rows_left, ft_err* error) {
-  size_t band_room =
-    (size_t)RAW_ROWS_PER_BAND_AS_THE_PAGE_READS * run->layout.row_bytes;
+  size_t band_room = (size_t)run->band_rows * run->layout.row_bytes;
   uint8_t* band = malloc(band_room);
   if(band == NULL) return ft_fail(error, "out of memory");
   ftw* engine = run->render_engine;
   int32_t result = 0;
   for(uint32_t row = 0; result == 0 && row < run->layout.rows;
-      row += RAW_ROWS_PER_BAND_AS_THE_PAGE_READS) {
+      row += run->band_rows) {
     size_t band_bytes = 0;
     result = read_band(run, row, band, &band_bytes, error);
     if(result != 0) break;
@@ -286,41 +249,35 @@ static int32_t render_the_jpeg(render_run* run, ft_err* error) {
   return 0;
 }
 
-static void write_copy_unless_missing(const char* key, const qx_json* value,
-                                      ft_text_buffer* out) {
-  if(value == NULL) return;
-  ft_append_format(out, ",\"%s\":", key);
-  qx_json_write(value, out);
-}
-
-static int32_t write_out_record(const void* context, ft_text_buffer* out,
-                                ft_err* error) {
+static int32_t write_out_facts(const void* context, ft_text_buffer* out,
+                               ft_err* error) {
   (void)error;
   const render_run* run = context;
-  ft_append_text(out, "{\"file\":");
+  ft_append_text(out, "{\"scan\":");
+  qx_json_write(run->opened.scan, out);
+  ft_append_format(out, ",\"n\":%d,\"file\":", (int)run->frame);
   qx_json_write(qx_json_get(run->opened.check, "jpg_path"), out);
   ft_append_text(out, ",\"thumb\":");
   qx_json_write(qx_json_get(run->opened.check, "thumb_path"), out);
   ft_append_text(out, ",\"libft\":");
   qx_json_write_string(run->version, out);
-  write_copy_unless_missing("emulsion",
-                            qx_json_get(run->opened.scan, "emulsion"), out);
-  write_copy_unless_missing("paper", qx_json_get(run->opened.scan, "paper"),
-                            out);
-  write_copy_unless_missing("cmyd", qx_json_get(run->opened.entry, "cmyd"),
-                            out);
-  write_copy_unless_missing("rotate", qx_json_get(run->opened.entry, "rotate"),
-                            out);
-  write_copy_unless_missing("dust", qx_json_get(run->opened.entry, "dust"),
-                            out);
-  const qx_json* detail = qx_json_get(run->opened.entry, "detail");
-  ft_append_text(out, ",\"detail\":");
-  if(qx_json_is_object(detail)) {
-    qx_json_write(detail, out);
-  } else {
-    ft_append_text(out, "{}");
-  }
   ft_append_text(out, "}");
+  return 0;
+}
+
+static int32_t write_record_facts(const void* context, ft_text_buffer* out,
+                                  ft_err* error) {
+  (void)error;
+  const record_facts* facts = context;
+  ft_append_text(out, "{\"read\":");
+  qx_json_write(facts->read, out);
+  ft_append_format(out, ",\"n\":%d,\"out\":", (int)facts->frame);
+  qx_json_write(facts->out, out);
+  ft_append_format(out,
+                   ",\"raw\":{\"columns\":%u,\"rows\":%u},"
+                   "\"review_holds\":false}",
+                   (unsigned)facts->layout->columns,
+                   (unsigned)facts->layout->rows);
   return 0;
 }
 
@@ -335,66 +292,54 @@ static int32_t write_out_change(const void* context, ft_text_buffer* out,
   return 0;
 }
 
-static int32_t fill_raw_size_as_the_pages_library_render_does(
-  qx_cli_scan_file* file, int32_t frame, const render_layout* layout,
-  ft_err* error) {
+static int32_t take_the_raw_size_the_record_filled(qx_cli_scan_file* file,
+                                                   const qx_json* recorded,
+                                                   int32_t frame,
+                                                   ft_err* error) {
   qx_json* entry = (qx_json*)qx_cli_viewer_frame_or_null(file->scan, frame);
-  qx_json* raw = qx_json_get(entry, "raw");
-  if(qx_json_is_js_truthy(raw) == false || qx_json_is_object(raw) == false) {
-    return 0;
-  }
-  const qx_json* known = qx_json_get(raw, "columns");
-  if(known != NULL && known->type != QX_JSON_NULL) return 0;
-  if(qx_json_set(raw, "columns", qx_json_new_number(layout->columns)) != 0 ||
-     qx_json_set(raw, "rows", qx_json_new_number(layout->rows)) != 0) {
+  const qx_json* filled = qx_json_get(
+    qx_cli_viewer_frame_or_null(qx_json_get(recorded, "scan"), frame), "raw");
+  if(entry == NULL || filled == NULL) return 0;
+  if(qx_json_set(entry, "raw", qx_json_new_copy(filled)) != 0) {
     return ft_fail(error, "out of memory");
   }
   return 0;
 }
 
 static int32_t record_the_render(render_run* run, ft_err* error) {
-  const char* jpeg = qx_cli_text_member_or_empty(run->opened.check, "jpg_path");
   qx_json* now = qx_cli_viewer_read_scan(run->engine, run->library_folder,
                                          run->scan_id, error);
   if(now == NULL) return -1;
-  int32_t result = 0;
-  if(qx_json_string_is(qx_json_get(now, "state"), "ok") == false) {
-    result = ft_fail(error, "scan.json %s: %s: %s not recorded",
-                     qx_cli_text_member_or_empty(now, "state"),
-                     qx_cli_text_member_or_empty(now, "why"), jpeg);
-  } else if(qx_cli_viewer_frame_or_null(qx_json_get(now, "scan"), run->frame) ==
-            NULL) {
-    result = ft_fail(error,
-                     "frame %d is no longer in scan.json: %s not "
-                     "recorded",
-                     (int)run->frame, jpeg);
-  }
+  qx_json* out =
+    qx_cli_engine_library(run->engine, "out", write_out_facts, run, error);
+  record_facts facts = {now, run->frame, out, &run->layout};
+  qx_json* recorded =
+    out != NULL ? qx_cli_engine_library(run->engine, "record",
+                                        write_record_facts, &facts, error)
+                : NULL;
+  int32_t result = recorded != NULL ? 0 : -1;
+  const char* why = qx_cli_text_member_or_empty(recorded, "why");
+  if(result == 0 && why[0] != '\0') result = ft_fail(error, "%s", why);
   char* scan_text =
     result == 0 ? qx_json_to_text(qx_json_get(now, "scan")) : NULL;
-  char* out_text =
-    result == 0 ? qx_write_into_new_text(write_out_record, run, error) : NULL;
-  qx_json* out =
-    out_text != NULL ? qx_json_parse(out_text, strlen(out_text), error) : NULL;
+  if(result == 0 && scan_text == NULL) result = ft_fail(error, "out of memory");
   qx_cli_scan_file file;
   memset(&file, 0, sizeof file);
-  if(result == 0 && (scan_text == NULL || out == NULL)) {
-    result = ft_fail(error, "out of memory");
-  }
   if(result == 0) {
     result = qx_cli_scan_file_take(&file, run->engine, run->library_folder,
                                    run->scan_id, scan_text, error);
   }
   if(result == 0) {
-    result = fill_raw_size_as_the_pages_library_render_does(
-      &file, run->frame, &run->layout, error);
+    result =
+      take_the_raw_size_the_record_filled(&file, recorded, run->frame, error);
   }
   if(result == 0) {
     out_change change = {run->frame, out};
     result = qx_cli_scan_file_change(&file, write_out_change, &change, error);
   }
   qx_cli_scan_file_free(&file);
+  qx_json_free(recorded);
   qx_json_free(out);
-  free(out_text);
   free(scan_text);
   qx_json_free(now);
   return result;
@@ -424,12 +369,12 @@ static int32_t check_and_open(render_run* run, ft_err* error) {
     return ft_fail(error, "scan %s: not in the library", run->scan_id);
   }
   if(make_folder_unless_there(out_folder, error) != 0) return -1;
-  qx_json* names = read_out_folder_names(out_folder, error);
-  if(names == NULL) return -1;
-  int32_t result =
-    qx_cli_recipe_open(&run->opened, run->engine, run->library_folder,
-                       run->scan_id, run->frame, names, error);
-  qx_json_free(names);
+  qx_json* listed = qx_cli_library_listed_names(run->engine, out_folder, error);
+  if(listed == NULL) return -1;
+  int32_t result = qx_cli_recipe_open(
+    &run->opened, run->engine, run->library_folder, run->scan_id, run->frame,
+    qx_json_get(listed, "names"), error);
+  qx_json_free(listed);
   if(result != 0) return -1;
   if(qx_json_is_js_truthy(qx_json_get(run->opened.entry, "dust"))) {
     return ft_fail(error,

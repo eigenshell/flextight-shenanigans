@@ -13,6 +13,8 @@ typedef struct qx_cli_look_options {
   const char* scan_id;
   int32_t frame;
   qx_cli_print_settings settings;
+  const char* noise_reduction_or_null;
+  bool is_reset;
   const char* compare_folder_or_null;
   bool is_json;
 } qx_cli_look_options;

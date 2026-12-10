@@ -56,9 +56,10 @@ drops the clicks a film cannot take, `--paper own` is the stock's own
 print, `--name ""` the automatic name) and keeps them in `scan.json`
 as the scan screen does, then renders. `look` shows the editor's film,
 paper, clicks, turn and state for a frame; `--emulsion`, `--paper`,
-`--clicks` and `--rotate` change them as the editor does (checked by the
-engine, kept in `scan.json`, not rendered: `render --frame N` does
-that); `--compare DIR` writes the editor's look (`current.ppm`) and its
+`--clicks`, `--rotate` and `--nr on|off` (noise reduction) change them
+as the editor does and `--reset` sets clicks, noise reduction and dust
+removal back as its Reset does (checked by the engine, kept in
+`scan.json`, not rendered: `render --frame N` does that); `--compare DIR` writes the editor's look (`current.ppm`) and its
 base without clicks (`base.ppm`), turned as shown.
 
 `scan` checks `--holder` (`auto` by default), `--emulsion` and `--ppi`

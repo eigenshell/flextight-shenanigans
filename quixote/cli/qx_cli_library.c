@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "qx_cli_engine.h"
 #include "qx_json.h"
 #include "qx_text.h"
 
@@ -201,6 +202,23 @@ char* qx_cli_library_scan_names_json(const char* folder, ft_err* error) {
   char* names = qx_write_into_new_text(write_names, &listing, error);
   if(listing.folder != NULL) closedir(listing.folder);
   return names;
+}
+
+static int32_t write_names_as_facts(const void* context, ft_text_buffer* buffer,
+                                    ft_err* error) {
+  ft_append_text(buffer, "{\"names\":");
+  int32_t result = write_names(context, buffer, error);
+  ft_append_text(buffer, "}");
+  return result;
+}
+
+qx_json* qx_cli_library_listed_names(ftw* engine, const char* folder_path,
+                                     ft_err* error) {
+  names_listing listing = {opendir(folder_path)};
+  qx_json* listed = qx_cli_engine_library(
+    engine, "listed", write_names_as_facts, &listing, error);
+  if(listing.folder != NULL) closedir(listing.folder);
+  return listed;
 }
 
 static void remove_new_scan_folder(const char* scan_path) {
