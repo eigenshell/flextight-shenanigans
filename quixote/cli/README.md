@@ -7,10 +7,12 @@ It never reaches the scanner any other way: no scan server code, no SCSI
 to 4: status, watch, stop, a library, a whole scan and developing a
 kept spool again; from phase 5 the focus probe, the focus map, Dmax and
 the Library's commands: `ls`, `render`, `rm`, `print` and `look`;
-phase 6 a raw window (`scan --window`).
+phase 6 a raw window (`scan --window`); phase 7 dust removal on the GPU
+(`dust`, and in `scan`, `render`, `print` and `look`).
 
 ```
 make -C quixote/cli            # ./qx (needs mbedTLS 3.6, as ftwebd does)
+make -C quixote/cli WGPU_NATIVE_DIR=$HOME/.local/opt/wgpu-native-v29.0.1.1  # with dust removal
 qx --sancho https://scanner.local:8080 status
 qx watch                       # address from SANCHO_URL
 qx --take-over stop 7          # stop task 7, taking control from a page
@@ -23,6 +25,7 @@ QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001/w01.02_h1a2b3c4d@7
 QX_LIBRARY=~/Film qx ls
 QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 90
 QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
+QX_LIBRARY=~/Film qx dust 2026-12-09_001 --frame 3
 ```
 
 | command | API | |
@@ -43,6 +46,7 @@ QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 | `rm SCAN` | `GET /api/tasks` when a scanner is named | the scan's folder, as the page's Delete scan removes it |
 | `print SCAN` | none | the print changed as the scan screen changes it, then the frame (or every scanned frame) rendered again |
 | `look SCAN --frame N` | none | the Library editor's choices for the frame, changed and kept; `--compare DIR` its looks |
+| `dust SCAN [--frame N]` | none | dust removal on for frame N (or every scanned frame) and each JPEG made without it rendered again |
 
 The Library's commands run without a scanner and ask the engine what
 the page asks it. `ls` reads each scan as the Library does (the engine's
@@ -50,19 +54,23 @@ look and tiles). `render` writes a frame's JPEG and thumb from its DNG as
 the Library's Render button does: the frame's print from `scan.json`, the
 strip's balance (`raw/strip.dng`), a new name (`out/03-2.jpg`) when one
 is there already, the older one kept in `earlier`, and `scan.json`'s
-`out`. A frame with dust removal on is refused: dust removal needs the
-GPU (phase 7). `rm` deletes the scan's folder and all in it, as the
+`out`. A frame with dust removal on is cleaned on the GPU between its
+rows and the JPEG, as the Library's Render does (see "Dust removal").
+`rm` deletes the scan's folder and all in it, as the
 page does; with `--sancho` or `SANCHO_URL` it first refuses a scan a task
 still scans. `print` takes the scan screen's print rules (`--emulsion`
 drops the clicks a film cannot take, `--paper own` is the stock's own
 print, `--name ""` the automatic name) and keeps them in `scan.json`
 as the scan screen does, then renders. `look` shows the editor's film,
 paper, clicks, turn and state for a frame; `--emulsion`, `--paper`,
-`--clicks`, `--rotate` and `--nr on|off` (noise reduction) change them
-as the editor does and `--reset` sets clicks, noise reduction and dust
+`--clicks`, `--rotate`, `--nr on|off` (noise reduction) and `--dust
+on|off` (dust removal) change them as the editor does and `--reset` sets clicks, noise reduction and dust
 removal back as its Reset does (checked by the engine, kept in
-`scan.json`, not rendered: `render --frame N` does that); `--compare DIR` writes the editor's look (`current.ppm`) and its
-base without clicks (`base.ppm`), turned as shown.
+`scan.json`, not rendered: `render --frame N` does that); `--compare DIR` writes the editor's look (`current.ppm`, cleaned of dust
+when dust removal is on) and its base without clicks or dust removal
+(`base.ppm`), turned as shown. `dust` turns dust removal on as the
+editor's toggle does and renders each frame whose JPEG was made
+without it (frame N always).
 
 `scan` checks `--holder` (`auto` by default), `--emulsion` and `--ppi`
 against the engine's lists, claims control, keeps the session alive on
@@ -137,6 +145,36 @@ doing goes to stderr. Exit codes: 0 done, 1 failed, 2 bad command line, 3
 another page or client is in control, 4 the scan server unreachable or its
 certificate refused.
 
+## Dust removal
+
+Dust removal runs the page's own WGSL (`quixote/engine/dust/*.wgsl`,
+built into `qx`) through wgpu-native, WebGPU's C API, on the graphics
+card; the engine's `qx_dust` holds every rule and drives the GPU through
+the eight calls of `qx_dust_gpu.h`, which `qx_cli_gpu_wgpu.c` answers as
+the page's `gpu.js` does. Nothing is computed on the CPU instead: with
+no GPU adapter, a CPU one (llvmpipe, lavapipe, SwiftShader) or a `qx`
+built without wgpu-native, a frame with dust removal on says why and is
+not rendered. On Linux wgpu-native needs a Vulkan driver for the card
+(`vulkaninfo --summary`).
+
+wgpu-native is optional and pinned to release v29.0.1.1
+(`mk/wgpu.mk`): fetch `wgpu-linux-x86_64-release.zip` (or your
+platform's) from
+https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1, unzip it
+into a folder of its own and build with `WGPU_NATIVE_DIR=<that folder>`
+(it links `lib/libwgpu_native.a`); a `wgpu-native` pkg-config package
+of the same version is found without it. The build never downloads it.
+
+The dust network, `dust.bin`, is checked against the SHA-256 the page
+was measured with and is never fetched: `qx` takes `$QX_DUST_BIN`, else
+`dust.bin` beside `qx` (copy `quixote/www/dust.bin` there when
+installing), else `../www/dust.bin` from `qx` in the source tree.
+
+`scan --dust on` turns dust removal on for each frame it scans, as the
+scan screen's toggle does: those frames' JPEGs are rendered from their
+DNGs, with dust removal, once the frames are written (`develop` does the
+same for a frame with dust removal on).
+
 ## Trust
 
 The scan server's certificate is self-signed. The first connection to a host keeps
@@ -165,6 +203,8 @@ and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest.
 `qx_cli_viewer` lists and deletes as the Library does, `qx_cli_recipe`
 opens a frame's files and sets its print on an engine, `qx_cli_render`
 renders a frame, `qx_cli_print` and `qx_cli_look` change prints,
-`qx_cli_window` scans a raw window. `make test` runs the
+`qx_cli_window` scans a raw window, `qx_cli_dust` takes a frame's rows
+through dust removal, `qx_cli_dust_frames` is `dust`, and
+`qx_cli_gpu_wgpu` (or `qx_cli_gpu_none`) is the GPU. `make test` runs the
 readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);
 `tests/test_cli.py` runs `qx` against ftwebd_simulated.

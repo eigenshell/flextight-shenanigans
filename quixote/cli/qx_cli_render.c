@@ -3,12 +3,14 @@
 #include "qx_cli_render.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "qx_cli_develop.h"
+#include "qx_cli_dust.h"
 #include "qx_cli_engine.h"
 #include "qx_cli_library.h"
 #include "qx_cli_recipe.h"
@@ -20,6 +22,7 @@
 #define FOLDER_MODE 0755
 #define PATH_BYTES QX_CLI_LIBRARY_PATH_BYTES
 #define WORDS_BYTES 512
+#define RGB16_BYTES_PER_PIXEL 6
 
 typedef struct staged_file {
   FILE* file;
@@ -48,6 +51,8 @@ typedef struct render_run {
   staged_file thumb;
   char version[WORDS_BYTES];
   bool is_written;
+  bool is_dusted;
+  qx_cli_dust dust;
 } render_run;
 
 typedef struct out_change {
@@ -175,6 +180,14 @@ static int32_t read_band(render_run* run, uint32_t row, uint8_t* band,
   return 0;
 }
 
+static int32_t clean_unless_measuring(render_run* run, bool is_measuring,
+                                      const uint8_t** rows, size_t* row_bytes,
+                                      ft_err* error) {
+  if(is_measuring || run->is_dusted == false) return 0;
+  return qx_cli_dust_push(&run->dust, *rows, *row_bytes, rows, row_bytes,
+                          error);
+}
+
 static int32_t pass_over_the_rows(render_run* run, bool is_measuring,
                                   int32_t* rows_left, ft_err* error) {
   size_t band_room = (size_t)run->band_rows * run->layout.row_bytes;
@@ -185,10 +198,15 @@ static int32_t pass_over_the_rows(render_run* run, bool is_measuring,
   for(uint32_t row = 0; result == 0 && row < run->layout.rows;
       row += run->band_rows) {
     size_t band_bytes = 0;
+    const uint8_t* rows = band;
     result = read_band(run, row, band, &band_bytes, error);
-    if(result != 0) break;
-    int left = is_measuring ? ftw_render_measure(engine, band, band_bytes)
-                            : ftw_render_rows(engine, band, band_bytes);
+    if(result == 0) {
+      result =
+        clean_unless_measuring(run, is_measuring, &rows, &band_bytes, error);
+    }
+    if(result != 0 || band_bytes == 0) continue;
+    int left = is_measuring ? ftw_render_measure(engine, rows, band_bytes)
+                            : ftw_render_rows(engine, rows, band_bytes);
     if(left < 0) {
       result = ft_fail(error, "%s", ftw_error(engine));
     } else {
@@ -218,11 +236,32 @@ static int32_t open_the_files(render_run* run, ft_err* error) {
   return open_staged(&run->thumb, thumb, error);
 }
 
+static double frame_ppi(const render_run* run) {
+  double ppi = qx_cli_recipe_number_or_nan(run->opened.entry, "ppi");
+  bool has_own_ppi = isnan(ppi) == false && ppi != 0;
+  return has_own_ppi ? ppi
+                     : qx_cli_recipe_number_or_nan(run->opened.scan, "ppi");
+}
+
+static int32_t begin_dust_removal(render_run* run, ft_err* error) {
+  if(run->layout.row_bytes != run->layout.columns * RGB16_BYTES_PER_PIXEL) {
+    return ft_fail(error, "%s: rows of %u bytes; dust removal reads 16-bit RGB",
+                   qx_cli_text_member_or_empty(run->opened.check, "raw"),
+                   (unsigned)run->layout.row_bytes);
+  }
+  tell(run, "dust removal: starting the GPU", false);
+  return qx_cli_dust_begin(&run->dust, run->engine,
+                           (int32_t)run->layout.columns,
+                           (int32_t)run->layout.rows, frame_ppi(run), error);
+}
+
 static int32_t render_the_jpeg(render_run* run, ft_err* error) {
   if(open_the_files(run, error) != 0) return -1;
   int32_t rows_left = 0;
   if(pass_over_the_rows(run, true, &rows_left, error) != 0 ||
-     pass_over_the_rows(run, false, &rows_left, error) != 0) {
+     (run->is_dusted && begin_dust_removal(run, error) != 0) ||
+     pass_over_the_rows(run, false, &rows_left, error) != 0 ||
+     qx_cli_dust_end(&run->dust, error) != 0) {
     return -1;
   }
   if(rows_left > 0) {
@@ -383,12 +422,7 @@ static int32_t check_and_open(render_run* run, ft_err* error) {
     qx_json_get(listed, "names"), error);
   qx_json_free(listed);
   if(result != 0) return -1;
-  if(qx_json_is_js_truthy(qx_json_get(run->opened.entry, "dust"))) {
-    return ft_fail(error,
-                   "frame %d asks for dust removal, which needs the GPU: "
-                   "qx has no dust removal yet",
-                   (int)run->frame);
-  }
+  run->is_dusted = qx_json_is_js_truthy(qx_json_get(run->opened.entry, "dust"));
   return 0;
 }
 
@@ -399,8 +433,9 @@ static void say_rendered(const render_run* run) {
                              nr_sensor->type == QX_JSON_NUMBER &&
                              nr_sensor->number > 0;
   char words[WORDS_BYTES + PATH_BYTES];
-  snprintf(words, sizeof words, "rendered %s%s with libft %s",
+  snprintf(words, sizeof words, "rendered %s%s%s with libft %s",
            qx_cli_text_member_or_empty(run->opened.check, "jpg_path"),
+           run->is_dusted ? " with dust removal" : "",
            has_noise_reduction ? "" : " without noise reduction", run->version);
   tell(run, words, false);
   qx_cli_develop_tell_written(
@@ -443,6 +478,7 @@ int32_t qx_cli_render_frame(ftw* engine, const char* library_folder,
   if(result == 0) result = render_the_jpeg(&run, &error);
   if(result == 0) result = read_the_version(&run, &error);
   if(result == 0) result = record_the_render(&run, &error);
+  qx_cli_dust_free(&run.dust);
   abort_staged(&run.jpeg);
   abort_staged(&run.thumb);
   if(result == 0) {

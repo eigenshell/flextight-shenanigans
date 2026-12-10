@@ -12,6 +12,7 @@
 #include "qx_cli_client.h"
 #include "qx_cli_command.h"
 #include "qx_cli_develop.h"
+#include "qx_cli_dust_frames.h"
 #include "qx_cli_engine.h"
 #include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
@@ -51,6 +52,7 @@ typedef enum command {
   COMMAND_DELETE,
   COMMAND_PRINT,
   COMMAND_LOOK,
+  COMMAND_DUST,
   COMMAND_FOCUSMAP,
   COMMAND_HELP
 } command;
@@ -76,6 +78,7 @@ typedef struct options {
   const char* paper_or_null;
   const char* compare_or_null;
   const char* noise_reduction_or_null;
+  const char* dust_or_null;
   const char* focusmap_action_or_null;
   const char* focusmap_file_or_null;
   const char* window_or_null;
@@ -129,7 +132,7 @@ static void print_usage(FILE* out) {
           "              [--library DIR] [--preview-only | --frames LIST]\n"
           "              [--fastest | --most-dmax] [--probe-focus] "
           "[--job FILE]\n"
-          "              [--keep-spool] [--no-jpeg]\n"
+          "              [--keep-spool] [--no-jpeg] [--dust on]\n"
           "       qx [options] [--take-over] scan --window x,y,w,h --ppi N "
           "[--bin B] [--keep-spool]\n"
           "       qx [options] [--take-over] focusmap get | put FILE\n"
@@ -144,8 +147,9 @@ static void print_usage(FILE* out) {
           "       qx [--library DIR] [--json] look SCAN --frame N "
           "[--emulsion E] [--paper P|own]\n"
           "              [--clicks c,m,y,d] [--rotate 0|90|180|270] "
-          "[--nr on|off] [--reset]\n"
-          "              [--compare DIR]\n"
+          "[--nr on|off] [--dust on|off]\n"
+          "              [--reset] [--compare DIR]\n"
+          "       qx [--library DIR] [--json] dust SCAN [--frame N]\n"
           "\n"
           "  %s URL         the scanner, https://host[:port] (or %s)\n"
           "  --fingerprint SHA  trust only the certificate with this SHA-256\n"
@@ -171,7 +175,9 @@ static void print_usage(FILE* out) {
           "         --fastest bins on the sensor, --most-dmax (the default) "
           "does not;\n"
           "         --probe-focus takes focus crops before each window's "
-          "first frame\n"
+          "first frame;\n"
+          "         --dust on: dust removal on for each frame, its JPEG made "
+          "from its DNG\n"
           "scan --window  one raw window, no preview and no library: x,y,w,h "
           "in um on\n"
           "         the holder (the API's window), at --ppi and --bin (0: "
@@ -198,13 +204,18 @@ static void print_usage(FILE* out) {
           "         --name need --frame\n"
           "look     the frame's choices in the Library's editor; --emulsion, "
           "--paper,\n"
-          "         --clicks, --rotate, --nr (noise reduction) keep new ones "
-          "(not rendered);\n"
+          "         --clicks, --rotate, --nr (noise reduction), --dust (dust "
+          "removal)\n"
+          "         keep new ones (not rendered);\n"
           "         --reset sets clicks, noise reduction and dust removal "
           "back, as the\n"
           "         editor's Reset does; --compare DIR writes\n"
           "         its look and the base look as DIR/current.ppm and "
           "DIR/base.ppm\n"
+          "dust     dust removal on for frame N (or every scanned frame), "
+          "kept, and each\n"
+          "         JPEG made without it rendered again with it, on the GPU "
+          "(wgpu-native)\n"
           "\n"
           "exit: 0 done, 1 failed, 2 bad command line, 3 another is in "
           "control,\n"
@@ -231,6 +242,7 @@ static command command_named(const char* name) {
   if(strcmp(name, "rm") == 0) return COMMAND_DELETE;
   if(strcmp(name, "print") == 0) return COMMAND_PRINT;
   if(strcmp(name, "look") == 0) return COMMAND_LOOK;
+  if(strcmp(name, "dust") == 0) return COMMAND_DUST;
   if(strcmp(name, "focusmap") == 0) return COMMAND_FOCUSMAP;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
   return COMMAND_NONE;
@@ -262,7 +274,8 @@ static bool is_library_viewer_command(command chosen) {
          chosen == COMMAND_RENDER ||
          chosen == COMMAND_DELETE ||
          chosen == COMMAND_PRINT ||
-         chosen == COMMAND_LOOK;
+         chosen == COMMAND_LOOK ||
+         chosen == COMMAND_DUST;
 }
 
 static bool is_print_command(command chosen) {
@@ -423,6 +436,10 @@ static bool is_frame_number(const char* text) {
   return end != text && *end == '\0' && frame > 0 && frame <= INT32_MAX;
 }
 
+static bool is_on_or_off(const char* text) {
+  return strcmp(text, "on") == 0 || strcmp(text, "off") == 0;
+}
+
 static const char* print_option_mistake_or_null(const options* chosen) {
   bool has_print_options = chosen->clicks_or_null != NULL ||
                            chosen->rotate_or_null != NULL ||
@@ -435,14 +452,24 @@ static const char* print_option_mistake_or_null(const options* chosen) {
   }
   bool has_look_options = chosen->compare_or_null != NULL ||
                           chosen->noise_reduction_or_null != NULL ||
+                          chosen->dust_or_null != NULL ||
                           chosen->is_reset;
-  if(has_look_options && chosen->chosen != COMMAND_LOOK) {
-    return "--compare, --nr and --reset are for look";
+  if(has_look_options &&
+     chosen->chosen != COMMAND_LOOK &&
+     (chosen->chosen != COMMAND_SCAN ||
+      chosen->compare_or_null != NULL ||
+      chosen->noise_reduction_or_null != NULL ||
+      chosen->is_reset)) {
+    return "--compare, --nr and --reset are for look, --dust for scan and "
+           "look";
   }
   if(chosen->noise_reduction_or_null != NULL &&
-     strcmp(chosen->noise_reduction_or_null, "on") != 0 &&
-     strcmp(chosen->noise_reduction_or_null, "off") != 0) {
+     is_on_or_off(chosen->noise_reduction_or_null) == false) {
     return "--nr: on or off";
+  }
+  if(chosen->dust_or_null != NULL &&
+     is_on_or_off(chosen->dust_or_null) == false) {
+    return "--dust: on or off";
   }
   bool needs_a_frame = chosen->chosen == COMMAND_LOOK ||
                        chosen->clicks_or_null != NULL ||
@@ -458,8 +485,9 @@ static const char* viewer_mistake_or_null(const options* chosen) {
   bool is_viewer = is_library_viewer_command(chosen->chosen);
   if(chosen->frame_or_null != NULL &&
      chosen->chosen != COMMAND_RENDER &&
+     chosen->chosen != COMMAND_DUST &&
      is_print_command(chosen->chosen) == false) {
-    return "--frame is for render, print and look";
+    return "--frame is for render, print, look and dust";
   }
   if(chosen->frame_or_null != NULL &&
      is_frame_number(chosen->frame_or_null) == false) {
@@ -468,7 +496,8 @@ static const char* viewer_mistake_or_null(const options* chosen) {
   const char* mistake = print_option_mistake_or_null(chosen);
   if(mistake != NULL || is_viewer == false) return mistake;
   if(chosen->chosen != COMMAND_LIST && chosen->scan_or_null == NULL) {
-    return "render, rm, print and look need a SCAN (its name in scans/)";
+    return "render, rm, print, look and dust need a SCAN (its name in "
+           "scans/)";
   }
   if(chosen->library_folder_or_null == NULL ||
      chosen->library_folder_or_null[0] == '\0') {
@@ -572,6 +601,7 @@ static bool read_command_line(int argc, char** argv, options* chosen,
                          &chosen->compare_or_null) ||
       takes_option_value(argc, argv, &at, "--nr",
                          &chosen->noise_reduction_or_null) ||
+      takes_option_value(argc, argv, &at, "--dust", &chosen->dust_or_null) ||
       takes_flag(argument, "--reset", &chosen->is_reset) ||
       takes_positional(argument, chosen);
     if(strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0) {
@@ -977,6 +1007,7 @@ static qx_cli_exit scan(qx_cli_client* client, const options* chosen) {
     chosen->job_file_or_null,
     chosen->is_fastest,
     chosen->is_probe_on,
+    chosen->dust_or_null != NULL && strcmp(chosen->dust_or_null, "on") == 0,
     chosen->is_jpeg_skipped == false,
     chosen->is_spool_kept,
     chosen->is_json,
@@ -1028,11 +1059,15 @@ static qx_cli_exit print_again(const options* chosen) {
 }
 
 static qx_cli_exit look_at_a_frame(const options* chosen) {
-  qx_cli_look_options look = {
-    chosen->library_folder_or_null,  chosen->scan_or_null,
-    chosen_frame_or_0(chosen),       {0},
-    chosen->noise_reduction_or_null, chosen->is_reset,
-    chosen->compare_or_null,         chosen->is_json};
+  qx_cli_look_options look = {chosen->library_folder_or_null,
+                              chosen->scan_or_null,
+                              chosen_frame_or_0(chosen),
+                              {0},
+                              chosen->noise_reduction_or_null,
+                              chosen->dust_or_null,
+                              chosen->is_reset,
+                              chosen->compare_or_null,
+                              chosen->is_json};
   ft_err error = {""};
   if(read_print_settings(chosen, &look.settings, &error) != 0) {
     return refuse_command_line(error.message);
@@ -1144,6 +1179,8 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
       return print_again(chosen);
     case COMMAND_LOOK:
       return look_at_a_frame(chosen);
+    case COMMAND_DUST:
+      return qx_cli_dust_frames(&render);
     case COMMAND_NONE:
     case COMMAND_STATUS:
     case COMMAND_WATCH:
@@ -1186,6 +1223,7 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
     case COMMAND_DELETE:
     case COMMAND_PRINT:
     case COMMAND_LOOK:
+    case COMMAND_DUST:
     case COMMAND_NONE:
     case COMMAND_HELP:
       break;

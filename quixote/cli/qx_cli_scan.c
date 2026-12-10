@@ -20,6 +20,7 @@
 #include "qx_cli_library.h"
 #include "qx_cli_preview.h"
 #include "qx_cli_probe.h"
+#include "qx_cli_render.h"
 #include "qx_cli_scan_file.h"
 #include "qx_cli_spool.h"
 #include "qx_cli_tasks.h"
@@ -69,6 +70,8 @@ typedef struct scan_run {
   uint32_t frames_written;
   char holder_type[HOLDER_TYPE_BYTES];
   qx_cli_follow* following;
+  int32_t frames_left_for_dust_removal[QX_CLI_RENDER_FRAMES_MAX];
+  uint32_t frames_left_for_dust_removal_count;
 } scan_run;
 
 typedef struct new_scan_arguments {
@@ -735,6 +738,13 @@ static void write_one_window(scan_run* run, uint32_t index,
   free(follow);
   int32_t done[QX_CLI_WRITER_FRAMES_MAX];
   run->frames_written += qx_cli_writer_frames_done(writer, done);
+  uint32_t left = qx_cli_writer_frames_left_for_dust_removal(writer, done);
+  for(uint32_t at = 0; at < left && run->frames_left_for_dust_removal_count <
+                                      QX_CLI_RENDER_FRAMES_MAX;
+      at++) {
+    run->frames_left_for_dust_removal
+      [run->frames_left_for_dust_removal_count++] = done[at];
+  }
   bool is_whole = qx_cli_writer_is_whole(writer);
   qx_cli_writer_free(writer);
   free(writer);
@@ -863,9 +873,12 @@ static int32_t read_holder_type(scan_run* run, ft_err* error) {
 
 static qx_cli_exit post_and_write(scan_run* run) {
   ft_err error = {""};
-  qx_cli_frames_choice choice = {
-    run->options->frames_or_null_for_all, run->options->job_file_or_null,
-    run->options->is_fastest, run->options->is_probe_on, run->options->ppi};
+  qx_cli_frames_choice choice = {run->options->frames_or_null_for_all,
+                                 run->options->job_file_or_null,
+                                 run->options->is_fastest,
+                                 run->options->is_probe_on,
+                                 run->options->is_dust_removed,
+                                 run->options->ppi};
   if(qx_cli_frames_set_up(run->engine, &run->scan, run->meta, &choice,
                           &run->frames, &error) != 0 ||
      read_holder_type(run, &error) != 0) {
@@ -901,6 +914,14 @@ static void say_scan_done(const scan_run* run) {
           chosen == 1 ? "" : "s");
 }
 
+static qx_cli_exit render_the_frames_left_for_dust_removal(scan_run* run) {
+  if(run->frames_left_for_dust_removal_count == 0) return QX_CLI_EXIT_OK;
+  return qx_cli_render_frames(
+    run->engine, run->options->library_folder, scan_id_of(run),
+    run->frames_left_for_dust_removal, run->frames_left_for_dust_removal_count,
+    run->options->is_json);
+}
+
 static qx_cli_exit scan_in_control(scan_run* run) {
   load_scanner_file(run, "/api/focus.txt", ftw_lens);
   load_scanner_file(run, "/api/dmax.txt", ftw_dmax_load);
@@ -919,6 +940,9 @@ static qx_cli_exit scan_in_control(scan_run* run) {
     result = post_and_write(run);
     if(result == QX_CLI_EXIT_OK) say_scan_done(run);
     if(run->frames_written < run->frames.chosen_count) {
+      result = QX_CLI_EXIT_FAILED;
+    }
+    if(render_the_frames_left_for_dust_removal(run) != QX_CLI_EXIT_OK) {
       result = QX_CLI_EXIT_FAILED;
     }
   }

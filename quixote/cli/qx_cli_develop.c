@@ -10,6 +10,7 @@
 
 #include "qx_cli_engine.h"
 #include "qx_cli_preview.h"
+#include "qx_cli_render.h"
 #include "qx_cli_spool.h"
 #include "qx_cli_tasks.h"
 #include "qx_cli_writer.h"
@@ -239,11 +240,21 @@ static qx_cli_exit write_the_window(develop_run* run) {
   qx_cli_writer_write_spool(writer, NULL, run->options->spool_path, NULL,
                             &lost);
   bool is_whole = qx_cli_writer_is_whole(writer);
+  int32_t left[QX_CLI_WRITER_FRAMES_MAX];
+  uint32_t left_count =
+    qx_cli_writer_frames_left_for_dust_removal(writer, left);
   qx_cli_writer_free(writer);
   free(writer);
   qx_cli_develop_remove_spool(run->options->spool_path,
                               run->options->is_spool_kept, is_whole);
-  return is_whole ? QX_CLI_EXIT_OK : QX_CLI_EXIT_FAILED;
+  qx_cli_exit dusted =
+    left_count > 0
+      ? qx_cli_render_frames(run->engine, run->options->library_folder,
+                             run->named.strip, left, left_count,
+                             run->options->is_json)
+      : QX_CLI_EXIT_OK;
+  return is_whole && dusted == QX_CLI_EXIT_OK ? QX_CLI_EXIT_OK
+                                              : QX_CLI_EXIT_FAILED;
 }
 
 static int32_t prepare(develop_run* run, ft_err* error) {

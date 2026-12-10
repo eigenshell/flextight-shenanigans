@@ -98,6 +98,9 @@ void qx_cli_writer_write_spool(qx_cli_writer* writer,
                                qx_cli_stop_flag* stop_or_null,
                                const ft_err* lost_or_null);
 
+uint32_t qx_cli_writer_frames_left_for_dust_removal(
+  const qx_cli_writer* writer, int32_t left[QX_CLI_WRITER_FRAMES_MAX]);
+
 bool qx_cli_writer_is_whole(const qx_cli_writer* writer);
 
 void qx_cli_writer_free(qx_cli_writer* writer);
