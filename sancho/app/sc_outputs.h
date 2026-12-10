@@ -33,4 +33,6 @@ sc_queue_outputs sc_outputs_for_queue(void);
 
 sc_message_target sc_outputs_message_target(void);
 
+bool sc_outputs_take_the_stall_status_wish(void);
+
 #endif
