@@ -59,3 +59,13 @@ RUN uvx "clang-format==$CLANG_FORMAT_VERSION" --version
 
 COPY tools/site/deps.sh /tmp/deps.sh
 RUN VDS_SITE_DEPS="$(dirname "$WASI_SDK")" /tmp/deps.sh && rm /tmp/deps.sh
+
+ARG WGPU_NATIVE_VERSION=v29.0.1.1
+ARG WGPU_NATIVE_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+RUN dir="/opt/wgpu-native-$WGPU_NATIVE_VERSION" \
+ && curl -sSfL -o /tmp/wgpu-native.zip \
+      "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_NATIVE_VERSION/wgpu-linux-x86_64-release.zip" \
+ && echo "$WGPU_NATIVE_SHA256  /tmp/wgpu-native.zip" | sha256sum -c - \
+ && python3 -m zipfile -e /tmp/wgpu-native.zip "$dir" \
+ && rm /tmp/wgpu-native.zip "$dir/lib/libwgpu_native.so" \
+ && grep -qx "$WGPU_NATIVE_VERSION" "$dir/wgpu-native-meta/wgpu-native-git-tag"

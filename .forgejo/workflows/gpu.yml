@@ -13,7 +13,7 @@ jobs:
     if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     env:
       FT_TEST_GPU: "1"
     steps:
@@ -21,6 +21,10 @@ jobs:
       - run: uv sync --extra test
       - name: The iGPU's WebGPU adapter, never SwiftShader, matches libft's C
         run: uv run --extra test pytest -n 0 tests/test_gpu.py
+      - name: qx removes dust on the iGPU through wgpu-native as the page does
+        env:
+          WGPU_NATIVE_DIR: /opt/wgpu-native-v29.0.1.1
+        run: uv run --extra test pytest -n 0 -m dust -rs tests/test_gpu.py
       - name: The page end to end on the iGPU, dust network included
         run: |
           limit=$(cat /sys/fs/cgroup/memory.max)
