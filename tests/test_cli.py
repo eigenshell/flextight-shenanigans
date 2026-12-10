@@ -141,6 +141,8 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--sancho", "https://127.0.0.1:1", "focusmap", "put"],
     ["--sancho", "https://127.0.0.1:1", "focusmap", "get", "f"],
     ["--sancho", "https://127.0.0.1:1", "--probe-focus", "status"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--window", "1,2,3",
+     "--ppi", "1000"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
         "unknown", "frames-of-a-preview", "fastest-and-most-dmax",
@@ -149,7 +151,7 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
         "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
         "nr-maybe", "reset-for-print",
         "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
-        "probe-for-status"])
+        "probe-for-status", "window-of-three-numbers"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
                        timeout=30, env=environment(tmp_path))
@@ -840,7 +842,7 @@ def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
     body = json.dumps({"tasks": [
         {"id": 1, "strip": "other", "kind": "scan", "state": "running"},
         {"id": 2, "strip": "s", "kind": "preview", "state": "done"},
-        {"id": 3, "strip": "s", "kind": "scan", "state": "queued"}]}).encode()
+        {"id": 3, "strip": "s", "state": "queued"}]}).encode()
 
     class Tasks(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -862,7 +864,7 @@ def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
             env=environment(tmp_path))
         server.shutdown()
     assert r.returncode == EXIT_FAILED
-    assert "qx: delete s: s has a scan queued: stop it first\n" == r.stderr
+    assert "qx: delete s: s has a  queued: stop it first\n" == r.stderr
 
 
 def one_frame_scan(tools, tmp_path, server_env, *args):
@@ -952,3 +954,63 @@ def test_a_probe_sweeps_then_focuses_and_records_the_focus(tools, tmp_path):
         assert [x for x in lines if x.split()[2:3] == ["peaks"]], lines
     finally:
         s.close()
+
+
+SAFE_WINDOW_UM = "5000,5000,2000,1000"
+WINDOW_PAST_THE_HOLDERS_WIDTH_UM = "30000,5000,4000,1000"
+TIFF_IMAGE_WIDTH = 256
+
+
+def scan_a_window(tools, s, tmp_path, window, *args):
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    r = subprocess.run(
+        [str(tools[1]), *address_options(s), "--json", "scan", "--window",
+         window, "--ppi", "1000", *args],
+        capture_output=True, text=True, timeout=30, cwd=out,
+        env=dict(environment(tmp_path),
+                 XDG_CACHE_HOME=str(tmp_path / "cache")))
+    return r, out
+
+
+def test_scan_window_writes_its_spool_and_its_dng(tools, tmp_path):
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip"})
+    try:
+        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+        r, out = scan_a_window(tools, s, tmp_path, SAFE_WINDOW_UM,
+                               "--keep-spool")
+        assert r.returncode == 0, r.stderr
+        events = json_lines(r.stdout)
+        [task] = [e for e in events if e["event"] == "task"]
+        [written] = [e for e in events if e["event"] == "written"]
+        assert written["file"] == task["name"] + ".dng"
+        [spool] = (tmp_path / "cache" / "qx" / "spool" / "window").glob(
+            "%s@*.%d.rec" % (task["name"], task["id"]))
+        records = spooled_records(spool)
+        assert {HEADER, CAL, IMAGE, END} <= {k for k, _ in records}
+        header = dict(line.split("=", 1) for line in
+                      records[0][1].decode().splitlines() if "=" in line)
+        assert header["ppi"] == "1000"
+        dng = (out / written["file"]).read_bytes()
+        assert dng[:4] == b"II*\0"
+        ifd = struct.unpack_from("<I", dng, 4)[0]
+        widths = [struct.unpack_from("<HHII", dng, ifd + 2 + 12 * at)[3]
+                  for at in range(struct.unpack_from("<H", dng, ifd)[0])
+                  if struct.unpack_from("<H", dng, ifd + 2 + 12 * at)[0] ==
+                  TIFF_IMAGE_WIDTH]
+        assert widths == [int(header["px"])]
+        assert [(t["id"], t["result"]) for t in ledger_as_viewer(s)] == \
+            [(task["id"], "done")]
+    finally:
+        s.close()
+
+
+def test_scan_window_refused_as_unsafe_says_why(tools, srv, tmp_path):
+    r, out = scan_a_window(tools, srv, tmp_path,
+                           WINDOW_PAST_THE_HOLDERS_WIDTH_UM)
+    assert r.returncode == EXIT_FAILED
+    assert "qx: the scan server refused the window: window: outside the " \
+        "holder area" in r.stderr, r.stderr
+    assert not list(out.iterdir())
+    assert ledger_as_viewer(srv) == []

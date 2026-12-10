@@ -55,6 +55,12 @@ qx_json* qx_cli_engine_json_answer(ftw* engine, int status, const char* what,
 int32_t qx_cli_engine_open_print(ftw* engine, const char* scan_json,
                                  ft_err* error);
 
+int32_t qx_cli_engine_write_missing_texts_as_empty(const qx_json* value,
+                                                   const char* const* keys,
+                                                   size_t key_count,
+                                                   ft_text_buffer* buffer,
+                                                   ft_err* error);
+
 void qx_cli_engine_local_clock(int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS]);
 
 #endif

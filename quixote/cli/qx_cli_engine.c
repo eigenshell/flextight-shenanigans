@@ -100,6 +100,42 @@ int32_t qx_cli_engine_write_text(const void* text, ft_text_buffer* buffer,
   return 0;
 }
 
+static int32_t fill_missing_texts(qx_json* object, const char* const* keys,
+                                  size_t key_count) {
+  if(qx_json_is_object(object) == false) return 0;
+  for(size_t index = 0; index < key_count; index++) {
+    if(qx_json_get(object, keys[index]) != NULL) continue;
+    static const char EMPTY_TEXT[] = "\"\"";
+    qx_json* empty = qx_json_parse(EMPTY_TEXT, sizeof EMPTY_TEXT - 1, NULL);
+    if(qx_json_set(object, keys[index], empty) != 0) return -1;
+  }
+  return 0;
+}
+
+int32_t qx_cli_engine_write_missing_texts_as_empty(const qx_json* value,
+                                                   const char* const* keys,
+                                                   size_t key_count,
+                                                   ft_text_buffer* buffer,
+                                                   ft_err* error) {
+  qx_json* copy = value != NULL ? qx_json_new_copy(value) : NULL;
+  if(value != NULL && copy == NULL) return ft_fail(error, "out of memory");
+  int32_t result = fill_missing_texts(copy, keys, key_count);
+  bool is_array = copy != NULL && copy->type == QX_JSON_ARRAY;
+  for(qx_json* item = is_array ? copy->first : NULL;
+      item != NULL && result == 0; item = item->next) {
+    result = fill_missing_texts(item, keys, key_count);
+  }
+  if(result == 0) {
+    if(copy != NULL) {
+      qx_json_write(copy, buffer);
+    } else {
+      ft_append_text(buffer, "null");
+    }
+  }
+  qx_json_free(copy);
+  return result == 0 ? 0 : ft_fail(error, "out of memory");
+}
+
 void qx_cli_engine_local_clock(int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS]) {
   time_t now = time(NULL);
   struct tm local;

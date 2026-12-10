@@ -23,6 +23,7 @@
 #include "qx_cli_sse.h"
 #include "qx_cli_trust.h"
 #include "qx_cli_viewer.h"
+#include "qx_cli_window.h"
 #include "qx_json.h"
 
 #define ADDRESS_OPTION "--sancho"
@@ -77,6 +78,8 @@ typedef struct options {
   const char* noise_reduction_or_null;
   const char* focusmap_action_or_null;
   const char* focusmap_file_or_null;
+  const char* window_or_null;
+  const char* bin_or_null;
   bool is_plain_http_allowed;
   bool is_json;
   bool is_take_over;
@@ -127,6 +130,8 @@ static void print_usage(FILE* out) {
           "              [--fastest | --most-dmax] [--probe-focus] "
           "[--job FILE]\n"
           "              [--keep-spool] [--no-jpeg]\n"
+          "       qx [options] [--take-over] scan --window x,y,w,h --ppi N "
+          "[--bin B] [--keep-spool]\n"
           "       qx [options] [--take-over] focusmap get | put FILE\n"
           "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL\n"
           "       qx [--library DIR] [--json] ls\n"
@@ -167,7 +172,14 @@ static void print_usage(FILE* out) {
           "does not;\n"
           "         --probe-focus takes focus crops before each window's "
           "first frame\n"
-          "focusmap get     the scanner's focus map, as it holds it\n"
+          "scan --window  one raw window, no preview and no library: x,y,w,h "
+          "in um on\n"
+          "         the holder (the API's window), at --ppi and --bin (0: "
+          "the scan server\n"
+          "         picks), focus offset 0; writes window-<date>-<time>.dng "
+          "here; the\n"
+          "         scan server refuses an unsafe window\n"
+          "focusmap get    the scanner's focus map, as it holds it\n"
           "focusmap put FILE  merge FILE's focus map lines into the "
           "scanner's map\n"
           "develop  write a kept window spool's frames into its scan "
@@ -324,6 +336,26 @@ static const char* develop_mistake_or_null(const options* chosen) {
   return NULL;
 }
 
+static const char* window_mistake_or_null(const options* chosen) {
+  if(chosen->window_or_null == NULL) return "--bin is for scan --window";
+  if(chosen->is_preview_only ||
+     chosen->is_jpeg_skipped ||
+     has_frame_choices(chosen) ||
+     chosen->holder_or_null != NULL ||
+     chosen->emulsion_or_null != NULL) {
+    return "scan --window scans one raw window: --preview-only, --frames, "
+           "--job, --fastest, --most-dmax, --probe-focus, --no-jpeg, "
+           "--holder and --emulsion are for a scan of frames";
+  }
+  static ft_err error;
+  qx_cli_window_options window;
+  if(qx_cli_window_read(chosen->window_or_null, chosen->ppi_or_null,
+                        chosen->bin_or_null, &window, &error) != 0) {
+    return error.message;
+  }
+  return NULL;
+}
+
 static const char* scan_mistake_or_null(const options* chosen) {
   if(chosen->chosen != COMMAND_SCAN) {
     if(chosen->is_preview_only ||
@@ -332,15 +364,20 @@ static const char* scan_mistake_or_null(const options* chosen) {
        chosen->holder_or_null != NULL ||
        (chosen->emulsion_or_null != NULL &&
         is_print_command(chosen->chosen) == false) ||
-       chosen->ppi_or_null != NULL) {
+       chosen->ppi_or_null != NULL ||
+       chosen->window_or_null != NULL ||
+       chosen->bin_or_null != NULL) {
       return "--preview-only, --frames, --job, --fastest, --most-dmax, "
-             "--probe-focus, --no-jpeg, --holder and --ppi are for scan, "
-             "--emulsion for scan, print and look";
+             "--probe-focus, --no-jpeg, --holder, --ppi, --window and --bin "
+             "are for scan, --emulsion for scan, print and look";
     }
     if(chosen->is_spool_kept && chosen->chosen != COMMAND_DEVELOP) {
       return "--keep-spool is for scan and develop";
     }
     return develop_mistake_or_null(chosen);
+  }
+  if(chosen->window_or_null != NULL || chosen->bin_or_null != NULL) {
+    return window_mistake_or_null(chosen);
   }
   if(chosen->is_preview_only && has_frame_choices(chosen)) {
     return "--preview-only scans no frames: --frames, --job, --fastest, "
@@ -512,6 +549,9 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_option_value(argc, argv, &at, "--emulsion",
                          &chosen->emulsion_or_null) ||
       takes_option_value(argc, argv, &at, "--ppi", &chosen->ppi_or_null) ||
+      takes_option_value(argc, argv, &at, "--window",
+                         &chosen->window_or_null) ||
+      takes_option_value(argc, argv, &at, "--bin", &chosen->bin_or_null) ||
       takes_flag(argument, "--preview-only", &chosen->is_preview_only) ||
       takes_flag(argument, "--keep-spool", &chosen->is_spool_kept) ||
       takes_flag(argument, "--no-jpeg", &chosen->is_jpeg_skipped) ||
@@ -910,7 +950,23 @@ static qx_cli_exit develop(const options* chosen) {
   return qx_cli_develop(&develop_options);
 }
 
+static qx_cli_exit scan_a_window(qx_cli_client* client, const options* chosen) {
+  qx_cli_window_options window;
+  memset(&window, 0, sizeof window);
+  ft_err error = {""};
+  if(qx_cli_window_read(chosen->window_or_null, chosen->ppi_or_null,
+                        chosen->bin_or_null, &window, &error) != 0) {
+    return refuse_command_line(error.message);
+  }
+  window.is_spool_kept = chosen->is_spool_kept;
+  window.is_json = chosen->is_json;
+  window.is_take_over = chosen->is_take_over;
+  window.stop = &g_stop_requested;
+  return qx_cli_window(client, &window);
+}
+
 static qx_cli_exit scan(qx_cli_client* client, const options* chosen) {
+  if(chosen->window_or_null != NULL) return scan_a_window(client, chosen);
   qx_cli_scan_options scan = {
     chosen->library_folder_or_null,
     chosen->holder_or_null != NULL ? chosen->holder_or_null : "auto",
@@ -986,12 +1042,19 @@ static qx_cli_exit look_at_a_frame(const options* chosen) {
 
 static int32_t write_delete_facts(const void* context, ft_text_buffer* out,
                                   ft_err* error) {
-  (void)error;
+  static const char* const TASK_WORDS_SAID_EMPTY_WHEN_MISSING[] = {"kind",
+                                                                   "state"};
   const void* const* parts = context;
   ft_append_text(out, "{\"strip\":");
   qx_json_write_string(parts[0], out);
   ft_append_text(out, ",\"tasks\":");
-  qx_json_write(parts[1], out);
+  if(qx_cli_engine_write_missing_texts_as_empty(
+       parts[1], TASK_WORDS_SAID_EMPTY_WHEN_MISSING,
+       sizeof TASK_WORDS_SAID_EMPTY_WHEN_MISSING /
+         sizeof TASK_WORDS_SAID_EMPTY_WHEN_MISSING[0],
+       out, error) != 0) {
+    return -1;
+  }
   ft_append_text(out, "}");
   return 0;
 }
