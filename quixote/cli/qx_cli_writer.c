@@ -273,8 +273,10 @@ static void drop_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   bool had_file = jpeg->file != NULL;
   abort_sink(writer, jpeg, ftw_jpeg_abort);
   if(had_file == false) return;
-  snprintf(frame->why, sizeof frame->why, "JPEG: %s: out/%s.jpg not kept", why,
+  char said[sizeof frame->why];
+  snprintf(said, sizeof said, "JPEG: %s: out/%s.jpg not kept", why,
            frame->base);
+  memcpy(frame->why, said, sizeof said);
 }
 
 static int32_t write_out_change(const void* context, ft_text_buffer* out,
