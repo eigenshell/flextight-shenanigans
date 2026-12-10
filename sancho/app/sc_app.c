@@ -117,11 +117,23 @@ static int32_t store_the_focus_map(void* context, const char* text,
   return written;
 }
 
+static char* allocate_the_focus_map_text_or_null(void* context, size_t bytes) {
+  (void)context;
+  return malloc(bytes);
+}
+
+static void release_the_focus_map_text(void* context, char* bytes) {
+  (void)context;
+  free(bytes);
+}
+
 static void flush_the_focus_map(void) {
-  char* text = malloc(FT_FOCUSMAP_TEXT_BYTES);
-  if(text == NULL) log_line("the focus map is not stored (out of memory)");
-  sc_focusmap_flush(&g_focusmap, text, FT_FOCUSMAP_TEXT_BYTES);
-  free(text);
+  const sc_focusmap_buffer buffer = {allocate_the_focus_map_text_or_null,
+                                     release_the_focus_map_text, NULL};
+  if(sc_focusmap_flush(&g_focusmap, &buffer) ==
+     SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY) {
+    log_line("the focus map is not stored (out of memory)");
+  }
 }
 
 static void set_the_record_aside(const char* name) {

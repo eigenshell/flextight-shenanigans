@@ -72,8 +72,27 @@ ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
   return result;
 }
 
-int32_t sc_focusmap_flush(sc_focusmap* focusmap, char* text_or_null,
-                          size_t text_capacity) {
+static size_t measure_the_text(const ft_focusmap* map) {
+  char piece[FT_FOCUSMAP_PIECE_BYTES];
+  size_t length = 0;
+  for(uint32_t index = 0; index <= map->trust_count; index++) {
+    length += ft_format_focusmap_piece(map, index, piece);
+  }
+  return length;
+}
+
+static char* format_the_text_or_null(const ft_focusmap* map,
+                                     const sc_focusmap_buffer* buffer,
+                                     size_t* length) {
+  size_t capacity = measure_the_text(map) + 1;
+  char* text = buffer->allocate_or_null(buffer->context, capacity);
+  if(text == NULL) return NULL;
+  *length = ft_format_focusmap(map, text, capacity);
+  return text;
+}
+
+int32_t sc_focusmap_flush(sc_focusmap* focusmap,
+                          const sc_focusmap_buffer* buffer) {
   sc_lock_take(&focusmap->lock);
   while(focusmap->is_flushing) {
     sc_lock_wait(&focusmap->lock, SC_FOCUSMAP_FLUSH_RECHECK_MS);
@@ -84,17 +103,19 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap, char* text_or_null,
     return 0;
   }
   size_t length = 0;
-  bool is_text_whole = false;
-  if(text_or_null != NULL) {
-    length = ft_format_focusmap(&focusmap->map, text_or_null, text_capacity);
-    is_text_whole = length < text_capacity;
+  char* text = format_the_text_or_null(&focusmap->map, buffer, &length);
+  if(text == NULL) {
+    focusmap->is_store_failed = true;
+    sc_lock_give(&focusmap->lock);
+    return SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY;
   }
   focusmap->is_dirty = false;
   focusmap->is_flushing = true;
   sc_focusmap_store* store = focusmap->store;
   void* context = focusmap->store_context;
   sc_lock_give(&focusmap->lock);
-  int32_t result = is_text_whole ? store(context, text_or_null, length) : -1;
+  int32_t result = store(context, text, length);
+  buffer->release(buffer->context, text);
   sc_lock_take(&focusmap->lock);
   focusmap->is_flushing = false;
   focusmap->is_store_failed = result != 0;
