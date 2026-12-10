@@ -162,6 +162,38 @@ def test_command_line_mistakes(tools, tmp_path, args):
     assert "usage: qx" in r.stderr
 
 
+UNTESTED_ON_A_SCANNER = [
+    ("probe-focus", "--probe-focus", ["scan", "--emulsion", "generic-neg",
+                                      "--ppi", "1000", "--library", "x",
+                                      "--probe-focus"]),
+    ("window", "--window", ["scan", "--window", "1,2,3,4", "--ppi", "1000"]),
+    ("microcode-send", "microcode send", ["microcode", "send", "f"]),
+    ("setup-wifi", "setup wifi", ["setup", "wifi"]),
+    ("focusmap-put", "focusmap put", ["focusmap", "put", "f"]),
+]
+
+
+def test_untested_features_are_refused_until_each_is_named(tools, tmp_path):
+    nothing = "http://127.0.0.1:%d" % a_port_nothing_listens_on()
+
+    def run(args, untested):
+        return subprocess.run(
+            [str(tools[1]), "--sancho", nothing, *args] +
+            (["--no-tls"] if args[0] != "setup" else []),
+            capture_output=True, text=True, timeout=30,
+            env=dict(environment(tmp_path), QX_UNTESTED=untested))
+    for name, shown, args in UNTESTED_ON_A_SCANNER:
+        r = run(args, "window" if name != "window" else "probe-focus")
+        assert (r.returncode, r.stderr) == (
+            EXIT_BAD_COMMAND_LINE,
+            "qx: %s is not yet tested on a scanner: see #258\n" % shown)
+        r = run(args, "window,%s" % name)
+        assert r.returncode != EXIT_BAD_COMMAND_LINE, r.stderr
+        assert r.stderr.startswith(
+            "qx: running %s, not yet tested on a scanner (QX_UNTESTED=%s): "
+            "see #258\n" % (shown, name)), r.stderr
+
+
 def test_nothing_listening_is_unreachable(tools, tmp_path):
     r = subprocess.run([str(tools[1]), "--sancho",
                         "http://127.0.0.1:%d" % a_port_nothing_listens_on(),
@@ -895,14 +927,15 @@ def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
     assert "qx: delete s: s has a  queued: stop it first\n" == r.stderr
 
 
-def one_frame_scan(tools, tmp_path, server_env, *args):
+def one_frame_scan(tools, tmp_path, server_env, *args, untested=""):
     s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
                env=dict({"FTIO_FAKE_FILM": "strip"}, **server_env))
     s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
     folder = library(tools, tmp_path)
     r = qx(tools, s, "--json", "scan", "--frames", "1", "--emulsion",
            "generic-neg", "--ppi", "1000", "--library", str(folder), *args,
-           config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+           config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache"),
+                                 "QX_UNTESTED": untested})
     return s, r, folder
 
 
@@ -940,7 +973,8 @@ def test_a_scan_puts_dmax_and_edge_and_a_scan_again_redoes_it(
         assert [x for x in lines if x.split()[2:3] == ["edge"]], lines
         (tmp_path / "map.txt").write_text(text)
         r = qx(tools, s, "--json", "focusmap", "put",
-               str(tmp_path / "map.txt"), config=tmp_path)
+               str(tmp_path / "map.txt"), config=tmp_path,
+               env={"QX_UNTESTED": "focusmap-put"})
         assert r.returncode == 0, r.stderr
         assert json_lines(r.stdout) == [{"event": "focusmap", "changed": 1}]
         assert the_focus_map(tools, s, tmp_path) == text
@@ -961,7 +995,7 @@ def test_a_scan_puts_dmax_and_edge_and_a_scan_again_redoes_it(
 def test_a_probe_sweeps_then_focuses_and_records_the_focus(tools, tmp_path):
     s, r, folder = one_frame_scan(tools, tmp_path,
                                   {"FTIO_FAKE_FOCUS_STEPS": "4000"},
-                                  "--probe-focus")
+                                  "--probe-focus", untested="probe-focus")
     try:
         assert r.returncode == 0, r.stderr
         [task] = [e for e in json_lines(r.stdout) if e["event"] == "task"
@@ -996,7 +1030,7 @@ def scan_a_window(tools, s, tmp_path, window, *args):
         [str(tools[1]), *address_options(s), "--json", "scan", "--window",
          window, "--ppi", "1000", *args],
         capture_output=True, text=True, timeout=30, cwd=out,
-        env=dict(environment(tmp_path),
+        env=dict(environment(tmp_path), QX_UNTESTED="window",
                  XDG_CACHE_HOME=str(tmp_path / "cache")))
     return r, out
 
@@ -1074,10 +1108,13 @@ def test_microcode_status_and_send_check_and_post_as_the_page_does(
             "version": "none stored", "step": "the last upload failed: no "
             "microcode to upload: none stored (pick MICROCOD.3XX on the "
             "page). Pick the file again to retry."}]
-        r = qx(tools, s, "microcode", "send", str(short), config=tmp_path)
+        sending = {"QX_UNTESTED": "microcode-send"}
+        r = qx(tools, s, "microcode", "send", str(short), config=tmp_path,
+               env=sending)
         assert r.returncode == EXIT_FAILED
         assert "qx: short.bin is 65535 bytes, not 65536 (sha256 " in r.stderr
-        r = qx(tools, s, "microcode", "send", str(image), config=tmp_path)
+        r = qx(tools, s, "microcode", "send", str(image), config=tmp_path,
+               env=sending)
         assert r.returncode == EXIT_FAILED
         assert "qx: MICROCOD.3XX is not a microcode this page knows " \
             "(sha256 %s): not sent" % hashlib.sha256(
@@ -1088,7 +1125,7 @@ def test_microcode_status_and_send_check_and_post_as_the_page_does(
             [str(qx_knowing_the_synthetic_microcode), *address_options(s),
              "--json", "microcode", "send", str(image)],
             capture_output=True, text=True, timeout=60,
-            env=environment(tmp_path))
+            env=dict(environment(tmp_path), **sending))
         assert r.returncode == 0, r.stderr
         assert json_lines(r.stdout) == [{
             "event": "microcode", "outcome": "runs",
@@ -1105,7 +1142,8 @@ def setup_wifi(tools, s, *args, config):
     return subprocess.run(
         [str(tools[1]), "--sancho", "http://127.0.0.1:%d" % s.port, *args],
         capture_output=True, text=True, timeout=30,
-        env=environment(config), stdin=subprocess.DEVNULL)
+        env=dict(environment(config), QX_UNTESTED="setup-wifi"),
+        stdin=subprocess.DEVNULL)
 
 
 def test_setup_wifi_lists_joins_and_hands_off_as_the_portal_does(

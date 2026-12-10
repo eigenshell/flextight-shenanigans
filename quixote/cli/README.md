@@ -21,7 +21,7 @@ qx --take-over stop 7          # stop task 7, taking control from a page
 qx stop --queued --json        # drop the queued tasks, a JSON line out
 qx library init ~/Film         # a library the page opens too
 QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --frames 1-4,6
-QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --probe-focus
+QX_UNTESTED=probe-focus QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --probe-focus
 qx focusmap get > map.txt      # the scanner's focus map
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001/w01.02_h1a2b3c4d@7.3.rec
 QX_LIBRARY=~/Film qx ls
@@ -29,9 +29,9 @@ QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 9
 QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 QX_LIBRARY=~/Film qx dust 2026-12-09_001 --frame 3
 qx microcode status            # the scanner's microcode
-qx microcode send ~/FlexColor/Firmware/MICROCOD.3XX
-qx setup wifi                  # on the scan server's own Wi-Fi: its networks
-qx setup wifi --ssid MyNetwork # asks the password, joins, says the address
+QX_UNTESTED=microcode-send qx microcode send ~/FlexColor/Firmware/MICROCOD.3XX
+QX_UNTESTED=setup-wifi qx setup wifi                  # on the scan server's own Wi-Fi: its networks
+QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins, says the address
 ```
 
 | command | API | |
@@ -43,9 +43,9 @@ qx setup wifi --ssid MyNetwork # asks the password, joins, says the address
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
 | `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job, frames and focus |
-| `scan --window x,y,w,h --ppi N` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder |
+| `scan --window x,y,w,h --ppi N` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
 | `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
-| `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's |
+| `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
 | `develop SPOOL` | none | a kept window spool's frames written into its scan again |
 | `ls` | none | the library's scans, newest first, each frame as the page's Library tiles it |
 | `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
@@ -54,8 +54,21 @@ qx setup wifi --ssid MyNetwork # asks the password, joins, says the address
 | `look SCAN --frame N` | none | the Library editor's choices for the frame, changed and kept; `--compare DIR` its looks |
 | `dust SCAN [--frame N]` | none | dust removal on for frame N (or every scanned frame) and each JPEG made without it rendered again |
 | `microcode status` | `GET /setup/microcode` | the scanner's microcode and whether it waits for one; a viewer, no session |
-| `microcode send FILE` | `POST /api/session`, `POST /setup/microcode`, `GET /setup/microcode`, `DELETE /api/session` | FILE checked as the page checks it, handed over, and the scanner's upload waited for |
-| `setup wifi [--ssid S]` | `GET /setup/status`, `POST`/`GET /setup/scan`, `POST /setup/join`, `POST /setup/done` | the networks the scan server sees, or S joined and the handoff |
+| `microcode send FILE` | `POST /api/session`, `POST /setup/microcode`, `GET /setup/microcode`, `DELETE /api/session` | FILE checked as the page checks it, handed over, and the scanner's upload waited for (untested: see #258) |
+| `setup wifi [--ssid S]` | `GET /setup/status`, `POST`/`GET /setup/scan`, `POST /setup/join`, `POST /setup/done` | the networks the scan server sees, or S joined and the handoff (untested: see #258) |
+
+## Untested on a scanner
+
+What has not run on a real scanner yet is refused, so it never runs by
+accident: `scan --probe-focus`, `scan --window`, `microcode send`,
+`setup wifi` and `focusmap put` (untested: see #258) exit 2 with `qx:
+--probe-focus is not yet tested on a scanner: see #258`, before any
+session or request. A bench run names each one it means in
+`QX_UNTESTED`, comma-separated (`QX_UNTESTED=probe-focus,window`;
+`microcode-send`, `setup-wifi`, `focusmap-put`; no wildcard), and `qx`
+says on stderr that it runs an untested feature. Issue #258 lists each
+one's bench check; once it passes, its line leaves the table in
+`qx_cli_untested.c` and its mark leaves this README and the usage.
 
 The Library's commands run without a scanner and ask the engine what
 the page asks it. `ls` reads each scan as the Library does (the engine's
@@ -188,7 +201,8 @@ libft's list left out at link time), as `ftwebd_simulated` knows it; the
 ### On the bench: a Pico over Wi-Fi
 
 `tests/test_cli.py` runs these against `ftwebd_simulated`; on the Pico
-(its data ring 96 KiB) they are a hand check:
+(its data ring 96 KiB) they are a hand check (#258), with
+`QX_UNTESTED=setup-wifi,microcode-send` until it passes:
 
 1. Flash a Pico with no saved network (or wipe its networks); join this
    machine to the Wi-Fi named on its label.
@@ -271,7 +285,8 @@ and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest.
 opens a frame's files and sets its print on an engine, `qx_cli_render`
 renders a frame, `qx_cli_print` and `qx_cli_look` change prints,
 `qx_cli_window` scans a raw window, `qx_cli_microcode` is the
-microcode step and `qx_cli_setup` the Wi-Fi setup, `qx_cli_dust` takes a frame's rows
+microcode step and `qx_cli_setup` the Wi-Fi setup, `qx_cli_untested`
+the features not yet tested on a scanner, `qx_cli_dust` takes a frame's rows
 through dust removal, `qx_cli_dust_frames` is `dust`, and
 `qx_cli_gpu_wgpu` (or `qx_cli_gpu_none`) is the GPU. `make test` runs the
 readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);
