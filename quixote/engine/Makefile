@@ -126,7 +126,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue ftw_writer ftw_scan_rules \
 	ftw_window ftw_thumb_long_side_px ftw_print_open ftw_dmax_fresh \
-	ftw_focusmap_found ftw_edge_join_strip
+	ftw_focusmap_found ftw_edge_join_strip \
+	ftw_library_rules ftw_print_rules
 
 wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 

@@ -500,6 +500,10 @@ const ops = {
     withPut([call, input], (...a) => (ok(X.ftw_scan_rules(w, ...a)), JSON.parse(text()))),
   window: (call, input) =>
     withPut([call, input], (...a) => (ok(X.ftw_window(w, ...a)), JSON.parse(text()))),
+  libraryRules: (call, input) =>
+    withPut([call, input], (...a) => (ok(X.ftw_library_rules(w, ...a)), JSON.parse(text()))),
+  printRules: (call, input) =>
+    withPut([call, input], (...a) => (ok(X.ftw_print_rules(w, ...a)), JSON.parse(text()))),
   thumbPx: () => X.ftw_thumb_long_side_px(),
   printOpen: scan => withPut([JSON.stringify(scan)], (...p) => (ok(X.ftw_print_open(w, ...p)), JSON.parse(text()))),
   dmaxFresh: (calBytes, partHead, previewPx, takenDate) =>
@@ -521,7 +525,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows"]);
-const QUICK_OPS = new Set(["queue", "writer", "scanRules", "window", "thumbPx", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
+const QUICK_OPS = new Set(["queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);

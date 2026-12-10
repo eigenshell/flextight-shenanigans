@@ -275,4 +275,9 @@ int ftw_window(ftw* w, const char* call, size_t call_n, const char* text,
                size_t n);
 int ftw_thumb_long_side_px(void);
 
+int ftw_library_rules(ftw* w, const char* call, size_t call_n, const char* text,
+                      size_t n);
+int ftw_print_rules(ftw* w, const char* call, size_t call_n, const char* text,
+                    size_t n);
+
 #endif

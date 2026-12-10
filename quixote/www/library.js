@@ -9,7 +9,6 @@ const LIB_DB = "scans",
   LIB_STORE = "folders",
   LIB_KEY = "library",
   LIB_LEGACY_OUTPUT_FOLDER_KEY = "share";
-const CHROME_STAGED_WRITE_SUFFIX = ".crswap";
 function libDB() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(LIB_DB, 1);
@@ -46,10 +45,16 @@ function libErr(e) {
     return "the folder still holds files this browser does not list (raws on Android): delete it in a file manager";
   return (e && (e.message || e.name)) || String(e);
 }
+const libRule = (call, facts) => ft("libraryRules", call, JSON.stringify(facts));
+let libSizesAsked = null,
+  libMissingAsked = null;
+const libSizes = () => (libSizesAsked = libSizesAsked || libRule("sizes", {})),
+  libMissingScanJson = async () => Object.assign({}, await (libMissingAsked = libMissingAsked || libRule("missing", {})));
 async function libList(dir) {
   const entries = new Map();
-  for await (const [name, handle] of dir.entries()) if (!name.endsWith(CHROME_STAGED_WRITE_SUFFIX)) entries.set(name, handle);
-  return entries;
+  for await (const [name, handle] of dir.entries()) entries.set(name, handle);
+  const listed = (await libRule("listed", { names: [...entries.keys()] })).names;
+  return new Map(listed.map((name) => [name, entries.get(name)]));
 }
 async function libTree(dir, pathPrefix = "", filesByPath = new Map()) {
   for (const [name, handle] of await libList(dir))
@@ -297,8 +302,8 @@ async function libScans(dir = lib.dir) {
 async function scanLook(id, dir) {
   const files = await libTree(dir),
     scanJson = files.get("scan.json"),
-    look = { id, state: "broken", why: "no scan.json", scan: null, frames: [], proxy: "none",
-          unknown: [], frameFilesOnDisk: files.size };
+    look = Object.assign({ id }, await libMissingScanJson(), { frames: [], proxy: "none",
+                                                               unknown: [], frameFilesOnDisk: files.size });
   if (!scanJson) return look;
   const engineState = await scanState(await libText(scanJson));
   look.state = engineState.state;
@@ -332,7 +337,7 @@ async function scanRead(id, dir = lib.dir) {
   try {
     scanJsonHandle = await scanFolder.getFileHandle("scan.json");
   } catch (e) {
-    if (e.name === "NotFoundError") return { state: "broken", why: "no scan.json", scan: null };
+    if (e.name === "NotFoundError") return libMissingScanJson();
     throw e;
   }
   return scanState(await libText(scanJsonHandle));

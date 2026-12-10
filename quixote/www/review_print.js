@@ -129,7 +129,7 @@ function reset() {
   const n = sel;
   if (!frame(n)) return;
   if (!countEditOnlyOnceThePrintIsRead(n, "k")) return;
-  kk[n] = [0, 0, 0, 0];
+  kk[n] = PRINT_RESET.cmyd.slice();
   keys(kk[n]);
   ft("clicks", n, kk[n]).catch((e) => resync(n, e));
   redraw();
@@ -149,10 +149,11 @@ function turn(d) {
 }
 async function setName() {
   const n = sel,
-    v = $("name").value.trim();
+    typed = $("name").value;
   try {
-    await ft("setName", n, v === autoName(n) ? "" : v);
-    nm[n] = v === autoName(n) ? "" : v;
+    const named = await printRule("name", { strip: cur, n, typed });
+    await ft("setName", n, named.name);
+    nm[n] = named.name;
     jobs();
     scanSave();
     st("");

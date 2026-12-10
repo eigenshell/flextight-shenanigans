@@ -61,12 +61,14 @@
 #include "qx_job_text.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
+#include "qx_library_rules.h"
 #include "qx_library_view.h"
 #include "qx_meta.h"
 #include "qx_out.h"
 #include "qx_output.h"
 #include "qx_plan.h"
 #include "qx_print.h"
+#include "qx_print_rules.h"
 #include "qx_queue.h"
 #include "qx_scan.h"
 #include "qx_scan_record.h"
@@ -2577,3 +2579,19 @@ int ftw_window(ftw* w, const char* call, size_t call_n, const char* text,
 }
 
 int ftw_thumb_long_side_px(void) { return QX_OUTPUT_THUMB_LONG_SIDE_PX; }
+
+int ftw_library_rules(ftw* w, const char* call, size_t call_n, const char* text,
+                      size_t n) {
+  (void)call_n;
+  ft_err error;
+  return out_take_owned_text_or_fail(w, qx_library_rules(call, text, n, &error),
+                                     &error);
+}
+
+int ftw_print_rules(ftw* w, const char* call, size_t call_n, const char* text,
+                    size_t n) {
+  (void)call_n;
+  ft_err error;
+  return out_take_owned_text_or_fail(w, qx_print_rules(call, text, n, &error),
+                                     &error);
+}

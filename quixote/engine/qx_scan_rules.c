@@ -10,12 +10,11 @@
 #include "ft_render.h"
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_print_rules.h"
 #include "qx_text.h"
 
 #define STANDARD_PREVIEW_HEADER_AFTER_PX "\nx=2\nbin=12\n"
 #define HOLDER_CHOICE_LEFT_TO_THE_BARCODE "auto"
-#define DETAIL_WHEN_NONE_IS_NOISE_REDUCTION_ON \
-  "{\"nr_sensor\":1,\"nr_chroma\":2}"
 #define CMYD_CLICKS_WHEN_NONE "[0,0,0,0]"
 
 #define FOR_EACH_MEMBER(m, list)                                           \
@@ -243,7 +242,7 @@ static void write_frame_entry(const qx_json* in, const qx_json* frame,
   ft_append_text(out, qx_json_is_js_truthy(dust) ? "true" : "false");
   write_member("detail", out);
   write_copy_or(detail, qx_json_is_js_truthy(detail),
-                DETAIL_WHEN_NONE_IS_NOISE_REDUCTION_ON, out);
+                QX_PRINT_RULES_NOISE_REDUCTION_ON, out);
   if(qx_json_is_js_truthy(print)) write_print(print, frame, out);
   ft_append_text(out, "}");
 }
