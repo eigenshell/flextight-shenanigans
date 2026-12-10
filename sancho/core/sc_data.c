@@ -302,6 +302,18 @@ bool sc_data_ack(sc_data* data, uint32_t task, uint32_t free_below_record) {
   return is_own;
 }
 
+bool sc_data_is_drain_urgent(sc_data* data) {
+  sc_lock_take(&data->lock);
+  bool is_draining = ms_elapsed_across_clock_wrap(read_clock_locked(data),
+                                                  data->last_progress_ms) <
+                     SC_DATA_DRAINING_READER_MS;
+  bool is_urgent = data->is_scanning &&
+                   data->used_bytes > SC_DATA_URGENT_FILL_BYTES &&
+                   is_draining;
+  sc_lock_give(&data->lock);
+  return is_urgent;
+}
+
 void sc_data_drop(sc_data* data) {
   sc_lock_take(&data->lock);
   if(data->is_scanning == false && data->task != SC_DATA_NO_TASK) {

@@ -476,8 +476,14 @@ static uint32_t look_at_the_names_when_due(uint32_t now_ms) {
   return g_poll.names_look_period_ms;
 }
 
+static bool is_the_scans_drain_urgent(void* data_ring) {
+  return sc_data_is_drain_urgent(data_ring);
+}
+
 void sc_app_renew_the_handshakes_of(sc_server* tls_server) {
   g_tls_server_or_null = tls_server;
+  sc_server_hold_full_handshakes_while(tls_server, is_the_scans_drain_urgent,
+                                       sc_outputs_data_ring());
 }
 
 int32_t sc_app_import_microcode_if_none_stored(

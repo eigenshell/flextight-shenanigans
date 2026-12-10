@@ -556,6 +556,39 @@ static void test_wake_may_call_back_into_the_ring(void) {
   sc_data_destroy(&g_data);
 }
 
+static void push_lines_of_a_kib(uint32_t count) {
+  static const uint8_t line[1024];
+  for(uint32_t pushed = 0; pushed < count; pushed++) {
+    CHECK(sc_data_push(&g_data, 1, SC_DATA_IMAGE, line, sizeof line, NULL) >=
+          0);
+  }
+}
+
+static void test_the_drain_is_urgent_while_a_reader_races_a_filling_ring(void) {
+  const uint32_t record_bytes = SC_DATA_HEAD_BYTES + 1024;
+  const uint32_t records_in_a_quarter =
+    SC_DATA_URGENT_FILL_BYTES / record_bytes;
+  sc_data_init(&g_data);
+  watch_fake_clock_near_its_wrap();
+  CHECK(sc_data_is_drain_urgent(&g_data) == false);
+  CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
+  push_lines_of_a_kib(records_in_a_quarter);
+  CHECK(sc_data_is_drain_urgent(&g_data) == false);
+  push_lines_of_a_kib(2);
+  CHECK(sc_data_is_drain_urgent(&g_data));
+  advance_fake_clock_ms(SC_DATA_DRAINING_READER_MS);
+  CHECK(sc_data_is_drain_urgent(&g_data) == false);
+  CHECK(sc_data_ack(&g_data, 1, 1));
+  CHECK(sc_data_is_drain_urgent(&g_data));
+  CHECK(sc_data_ack(&g_data, 1, 3));
+  CHECK(sc_data_is_drain_urgent(&g_data) == false);
+  push_lines_of_a_kib(2);
+  CHECK(sc_data_is_drain_urgent(&g_data));
+  sc_data_close(&g_data, 1);
+  CHECK(sc_data_is_drain_urgent(&g_data) == false);
+  sc_data_destroy(&g_data);
+}
+
 int main(void) {
   test_wake_is_told_of_push_ack_and_drop();
   test_wake_may_call_back_into_the_ring();
@@ -573,5 +606,6 @@ int main(void) {
   test_ack_or_read_restarts_the_reader_timeout();
   test_next_task_takes_the_ring_once_nobody_reads_it();
   test_stalls_count_every_wait_across_the_clock_wrap();
+  test_the_drain_is_urgent_while_a_reader_races_a_filling_ring();
   return TEST_DONE();
 }

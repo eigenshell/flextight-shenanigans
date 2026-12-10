@@ -543,8 +543,9 @@ static void start_a_client(mbedtls_ssl_context* client,
   mbedtls_ssl_set_bio(client, NULL, client_send, client_receive, NULL);
 }
 
-static handshake_outcome shake_hands(mbedtls_ssl_context* client,
-                                     sc_tls_session* server) {
+static handshake_outcome shake_hands_holding_curve_work(
+  mbedtls_ssl_context* client, sc_tls_session* server,
+  bool is_curve_work_held) {
   handshake_outcome outcome;
   memset(&outcome, 0, sizeof outcome);
   for(uint32_t step = 0;
@@ -562,13 +563,26 @@ static handshake_outcome shake_hands(mbedtls_ssl_context* client,
     }
     if(outcome.is_server_done == false) {
       bool wants_write = false;
-      int32_t code = sc_tls_session_handshake(server, &wants_write);
+      int32_t code =
+        sc_tls_session_handshake(server, is_curve_work_held, &wants_write);
       CHECK(wants_write == false);
       outcome.is_server_done = code == 0;
       outcome.has_server_failed = code != 0 && code != SC_TLS_AGAIN;
     }
   }
   return outcome;
+}
+
+static handshake_outcome shake_hands(mbedtls_ssl_context* client,
+                                     sc_tls_session* server) {
+  return shake_hands_holding_curve_work(client, server, false);
+}
+
+static bool is_waiting(handshake_outcome outcome) {
+  return outcome.is_client_done == false &&
+         outcome.is_server_done == false &&
+         outcome.has_client_failed == false &&
+         outcome.has_server_failed == false;
 }
 
 static bool is_shaken(handshake_outcome outcome) {
@@ -1125,6 +1139,50 @@ static void test_resumption_by_ticket(void) {
   mbedtls_ssl_config_free(&client_config);
 }
 
+static void test_a_held_full_handshake_waits_then_finishes_when_let_go(void) {
+  start_on_the_scanner_names();
+  mbedtls_ssl_config client_config;
+  mbedtls_ssl_context client;
+  sc_tls_session server;
+  configure_a_client(&client_config, MBEDTLS_SSL_VERSION_TLS1_2, NULL);
+  empty_the_pipes();
+  start_a_client(&client, &client_config);
+  CHECK(sc_tls_session_start(&server, &g_server_bio) == 0);
+  CHECK(is_waiting(shake_hands_holding_curve_work(&client, &server, true)));
+  CHECK(is_shaken(shake_hands(&client, &server)));
+  echo_one_kib(&client, &server);
+  sc_tls_session_end(&server, true);
+  mbedtls_ssl_free(&client);
+  mbedtls_ssl_config_free(&client_config);
+}
+
+static void test_a_resumed_handshake_is_never_held(void) {
+  start_on_the_scanner_names();
+  mbedtls_ssl_config client_config;
+  mbedtls_ssl_context client;
+  mbedtls_ssl_session saved;
+  sc_tls_session server;
+  configure_a_client(&client_config, MBEDTLS_SSL_VERSION_TLS1_2, NULL);
+  empty_the_pipes();
+  start_a_client(&client, &client_config);
+  CHECK(sc_tls_session_start(&server, &g_server_bio) == 0);
+  CHECK(is_shaken(shake_hands(&client, &server)));
+  mbedtls_ssl_session_init(&saved);
+  CHECK(mbedtls_ssl_get_session(&client, &saved) == 0);
+  sc_tls_session_end(&server, true);
+  mbedtls_ssl_free(&client);
+  empty_the_pipes();
+  start_a_client(&client, &client_config);
+  CHECK(mbedtls_ssl_set_session(&client, &saved) == 0);
+  CHECK(sc_tls_session_start(&server, &g_server_bio) == 0);
+  CHECK(is_shaken(shake_hands_holding_curve_work(&client, &server, true)));
+  echo_one_kib(&client, &server);
+  sc_tls_session_end(&server, true);
+  mbedtls_ssl_free(&client);
+  mbedtls_ssl_session_free(&saved);
+  mbedtls_ssl_config_free(&client_config);
+}
+
 static void seed_the_test_random_bits(void) {
   static const char personal[] = "test_tls";
   mbedtls_entropy_init(&g_entropy);
@@ -1152,6 +1210,8 @@ int main(void) {
   test_a_client_offering_tls_1_2_to_1_3_gets_1_2();
   test_a_send_of_nothing_is_a_peer_close();
   test_resumption_by_ticket();
+  test_a_held_full_handshake_waits_then_finishes_when_let_go();
+  test_a_resumed_handshake_is_never_held();
   forget_the_record_and_the_log();
   mbedtls_ctr_drbg_free(&g_random);
   mbedtls_entropy_free(&g_entropy);

@@ -200,10 +200,16 @@ static void take_the_first_byte(const sc_server* server, sc_server_slot* slot,
   }
 }
 
+static bool is_drain_urgent(const sc_server* server) {
+  if(server->is_drain_urgent_or_null == NULL) return false;
+  return server->is_drain_urgent_or_null(server->drain_context);
+}
+
 static void shake_hands(const sc_server* server, sc_server_slot* slot,
                         uint32_t now) {
   bool wants_write = false;
-  int32_t code = sc_tls_session_handshake(&slot->tls, &wants_write);
+  int32_t code =
+    sc_tls_session_handshake(&slot->tls, is_drain_urgent(server), &wants_write);
   slot->is_tls_waiting_for_room_to_write = code == SC_TLS_AGAIN && wants_write;
   if(code == 0) {
     begin_http(server, slot, false, now);
@@ -443,10 +449,19 @@ void sc_server_init(sc_server* server,
                     const sc_server_config* config_outliving_the_server) {
   server->config = config_outliving_the_server;
   server->waiting_count = 0;
+  server->is_drain_urgent_or_null = NULL;
+  server->drain_context = NULL;
   for(uint32_t index = 0; index < config_outliving_the_server->slot_count;
       index++) {
     forget_the_slot(&config_outliving_the_server->slots[index]);
   }
+}
+
+void sc_server_hold_full_handshakes_while(
+  sc_server* server, sc_server_is_drain_urgent* is_drain_urgent,
+  void* drain_context) {
+  server->is_drain_urgent_or_null = is_drain_urgent;
+  server->drain_context = drain_context;
 }
 
 bool sc_server_poll_is_busy(sc_server* server, uint32_t now_ms) {
