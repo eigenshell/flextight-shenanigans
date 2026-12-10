@@ -22,7 +22,7 @@ SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
 	qx_cli_focusmap qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window \
 	qx_cli_dust qx_cli_dust_frames
-SETUP_UNITS = qx_cli_microcode qx_cli_setup
+SETUP_UNITS = qx_cli_microcode qx_cli_setup qx_cli_untested
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
 	$(SCAN_UNITS) $(SETUP_UNITS)
 include $(ENGINE)/qx_units.mk

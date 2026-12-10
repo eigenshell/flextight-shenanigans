@@ -25,6 +25,7 @@
 #include "qx_cli_setup.h"
 #include "qx_cli_sse.h"
 #include "qx_cli_trust.h"
+#include "qx_cli_untested.h"
 #include "qx_cli_viewer.h"
 #include "qx_cli_window.h"
 #include "qx_json.h"
@@ -192,7 +193,8 @@ static void print_usage(FILE* out) {
           "         --fastest bins on the sensor, --most-dmax (the default) "
           "does not;\n"
           "         --probe-focus takes focus crops before each window's "
-          "first frame;\n"
+          "first frame\n"
+          "         (untested: see #258);\n"
           "         --dust on: dust removal on for each frame, its JPEG made "
           "from its DNG\n"
           "scan --window  one raw window, no preview and no library: x,y,w,h "
@@ -201,10 +203,12 @@ static void print_usage(FILE* out) {
           "the scan server\n"
           "         picks), focus offset 0; writes window-<date>-<time>.dng "
           "here; the\n"
-          "         scan server refuses an unsafe window\n"
+          "         scan server refuses an unsafe window (untested: see "
+          "#258)\n"
           "focusmap get    the scanner's focus map, as it holds it\n"
           "focusmap put FILE  merge FILE's focus map lines into the "
           "scanner's map\n"
+          "         (untested: see #258)\n"
           "develop  write a kept window spool's frames into its scan "
           "again\n"
           "ls       the library's scans and frames, as the page's Library "
@@ -239,6 +243,7 @@ static void print_usage(FILE* out) {
           "the page does,\n"
           "         hand it to the scan server and wait for the scanner to "
           "run it\n"
+          "         (untested: see #258)\n"
           "setup wifi  on the scan server's own Wi-Fi (plain http, %s by "
           "default):\n"
           "         the networks it sees; --ssid S joins S (password from "
@@ -247,12 +252,16 @@ static void print_usage(FILE* out) {
           "address,\n"
           "         its certificate's SHA-256 for --fingerprint, and the "
           "page's link\n"
+          "         (untested: see #258)\n"
           "\n"
           "exit: 0 done, 1 failed, 2 bad command line, 3 another is in "
           "control,\n"
-          "      4 scanner unreachable or its certificate refused\n",
+          "      4 scanner unreachable or its certificate refused\n"
+          "\n"
+          "untested on a scanner: %s=probe-focus,window,microcode-send,\n"
+          "      setup-wifi,focusmap-put (each named) runs them anyway\n",
           QX_CLI_LIBRARY_VARIABLE, ADDRESS_OPTION, ADDRESS_VARIABLE,
-          QX_CLI_SETUP_ACCESS_POINT_URL);
+          QX_CLI_SETUP_ACCESS_POINT_URL, QX_CLI_UNTESTED_VARIABLE);
 }
 
 static qx_cli_exit refuse_command_line(const char* reason) {
@@ -725,6 +734,34 @@ static bool read_command_line(int argc, char** argv, options* chosen,
   }
   *mistake = command_line_mistake_or_null(chosen);
   return *mistake == NULL;
+}
+
+static bool is_action(const char* action_or_null, const char* action) {
+  return action_or_null != NULL && strcmp(action_or_null, action) == 0;
+}
+
+static bool may_run_the_untested_features_it_asks_for(const options* chosen) {
+  struct {
+    bool is_asked;
+    const char* feature;
+  } asked[] = {
+    {chosen->is_probe_on, "probe-focus"},
+    {chosen->window_or_null != NULL, "window"},
+    {chosen->chosen == COMMAND_MICROCODE &&
+       is_action(chosen->microcode_action_or_null, "send"),
+     "microcode-send"},
+    {chosen->chosen == COMMAND_SETUP, "setup-wifi"},
+    {chosen->chosen == COMMAND_FOCUSMAP &&
+       is_action(chosen->focusmap_action_or_null, "put"),
+     "focusmap-put"},
+  };
+  for(size_t at = 0; at < sizeof asked / sizeof asked[0]; at++) {
+    if(asked[at].is_asked &&
+       qx_cli_untested_may_run(asked[at].feature) == false) {
+      return false;
+    }
+  }
+  return true;
 }
 
 static void print_notice(void* context, const char* notice) {
@@ -1370,6 +1407,9 @@ int main(int argc, char** argv) {
   if(chosen.chosen == COMMAND_HELP) {
     print_usage(stdout);
     return QX_CLI_EXIT_OK;
+  }
+  if(may_run_the_untested_features_it_asks_for(&chosen) == false) {
+    return QX_CLI_EXIT_BAD_COMMAND_LINE;
   }
   if(chosen.chosen == COMMAND_LIBRARY) return init_library(&chosen);
   if(chosen.chosen == COMMAND_DEVELOP) return develop(&chosen);
