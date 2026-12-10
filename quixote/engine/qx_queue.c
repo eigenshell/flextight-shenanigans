@@ -1338,16 +1338,11 @@ static const char* const CALL_NAMES[CALL_COUNT] = {
   "undoTrim", "undoRefusal", "nearest", "post",   "redo",     "deleteRefusal",
 };
 
-typedef struct queue_call {
-  call_kind kind;
-  const qx_json* in;
-} queue_call;
-
 static int32_t write_call(const void* context, ft_text_buffer* out,
                           ft_err* error) {
-  const queue_call* call = context;
+  const qx_json_call* call = context;
   const qx_json* in = call->in;
-  switch(call->kind) {
+  switch((call_kind)call->kind) {
     case CALL_TABLE:
       return call_table(in, out);
     case CALL_STEP:
@@ -1380,19 +1375,6 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
 
 char* qx_queue(const char* call, const char* text, size_t length,
                ft_err* error) {
-  if(error != NULL) error->message[0] = 0;
-  size_t kind = 0;
-  while(kind < CALL_COUNT && strcmp(CALL_NAMES[kind], call) != 0) kind++;
-  if(kind == CALL_COUNT) {
-    ft_fail(error, "no queue call %s", call);
-    return NULL;
-  }
-  qx_json* in = qx_json_parse(text, length, error);
-  if(in == NULL) return NULL;
-  queue_call run = {(call_kind)kind, in};
-  char* said = qx_write_into_new_text(write_call, &run, error);
-  if(said == NULL && error != NULL && error->message[0] == 0)
-    ft_fail(error, "out of memory");
-  qx_json_free(in);
-  return said;
+  return qx_json_run_call(CALL_NAMES, CALL_COUNT, "queue call", call, text,
+                          length, write_call, error);
 }

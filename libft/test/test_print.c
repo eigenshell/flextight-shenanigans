@@ -9,6 +9,7 @@
 
 static ft_render* ref;
 static ft_print_render* pr;
+static ft_range_status range_status[3];
 
 static uint32_t rng = 7;
 static double urand(void) {
@@ -124,14 +125,14 @@ static void one_frame(const ft_emulsion* em, const ft_image* im, ft_cmyd k,
 
 static const ft_cmyd NONE = {0, 0, 0, 0};
 static const ft_image* one[1];
-static ft_image im, underexposed, out1, out2;
+static ft_image im, underexposed, flat, past_floor, out1, out2;
 static ft_recipe r, a;
 static ft_err e;
 
 static void test_the_classic_chain_is_estimate_recipe_bit_for_bit(void) {
   ft_init_recipe(&a, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&a, BASE);
-  CHECK(ft_estimate_recipe(one, 1, &a, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &a, range_status, &e) == 0);
   one_frame(&CLASSIC, &im, NONE, &r);
   CHECK(memcmp(&r, &a, sizeof r) == 0);
   CHECK(ft_compile_render(&a, ref, &e) == 0);
@@ -148,7 +149,7 @@ static void test_the_classic_slide_chain_is_estimate_recipe_too(void) {
   ft_print_roll roll;
   ft_init_recipe(&a, FT_RENDER_SLIDE);
   ft_set_recipe_base(&a, BLACK);
-  CHECK(ft_estimate_recipe(one, 1, &a, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &a, range_status, &e) == 0);
   CHECK(ft_measure_print_roll(&CLASSIC_SLIDE, BLACK, one, 1, &fr, &roll, &e) ==
         0);
   CHECK(ft_make_print_recipe(&CLASSIC_SLIDE, &roll, &fr, NONE, &r, NULL, NULL,
@@ -308,6 +309,65 @@ static void test_stock_film_gives_a_slide_roll_no_range(void) {
   CHECK(roll.has_roll_range == false);
 }
 
+static void fill_flat(ft_image* image, const float density[3]) {
+  for(size_t k = 0; k < (size_t)W * H * 3; k++)
+    image->pixels[k] = (float)pow(10, -density[k % 3]);
+}
+
+static const float ZERO[3] = {0, 0, 0};
+
+static void test_the_estimate_says_which_ranges_it_measured(void) {
+  const ft_image* frame[1] = {&im};
+  ft_range_status s[3];
+  ft_init_recipe(&a, FT_RENDER_NEGATIVE);
+  ft_set_recipe_base(&a, BASE);
+  CHECK(ft_estimate_recipe(frame, 1, &a, s, &e) == 0);
+  CHECK(s[0] == FT_RANGE_MEASURED &&
+        s[1] == FT_RANGE_MEASURED &&
+        s[2] == FT_RANGE_MEASURED);
+  frame[0] = &flat;
+  CHECK(ft_estimate_recipe(frame, 1, &a, s, &e) == 0);
+  CHECK(s[0] == FT_RANGE_AT_FLOOR &&
+        s[1] == FT_RANGE_AT_FLOOR &&
+        s[2] == FT_RANGE_AT_FLOOR);
+  frame[0] = &past_floor;
+  ft_init_recipe(&a, FT_RENDER_NEGATIVE);
+  CHECK(ft_estimate_recipe(frame, 1, &a, s, &e) == 0);
+  CHECK(s[1] == FT_RANGE_MEASURED && s[2] == FT_RANGE_AT_CEILING);
+  ft_init_recipe(&a, FT_RENDER_SLIDE);
+  CHECK(ft_estimate_recipe(frame, 1, &a, s, &e) == 0);
+  CHECK(s[0] == FT_RANGE_NOT_MEASURED && s[2] == FT_RANGE_NOT_MEASURED);
+}
+
+static void test_stock_leaves_a_frame_without_highlights_out_of_the_median(
+  void) {
+  const ft_image* three[3] = {&im, &flat, &underexposed};
+  ft_print_frame frames[3];
+  ft_print_roll with_flat;
+  CHECK(ft_measure_print_roll(&STOCK, BASE, roll2, 2, fr2, &roll, &e) == 0);
+  CHECK(ft_measure_print_roll(&STOCK, BASE, three, 3, frames, &with_flat, &e) ==
+        0);
+  CHECK(memcmp(roll.roll_range_density, with_flat.roll_range_density,
+               sizeof roll.roll_range_density) == 0);
+}
+
+static void test_a_range_never_measured_is_refused_not_guessed(void) {
+  const ft_image* frame[1] = {&flat};
+  ft_print_frame fr;
+  CHECK(ft_measure_print_roll(&STOCK, BASE, frame, 1, &fr, &roll, &e) == -1);
+  CHECK(strcmp(e.message, "print: no green highlight above the film base") ==
+        0);
+  CHECK(ft_measure_print_roll(&CLASSIC, BASE, frame, 1, &fr, &roll, &e) == 0);
+  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, NONE, &r, NULL, NULL, &e) ==
+        -1);
+  CHECK(strcmp(e.message, "print: no red highlight above the film base") == 0);
+  CHECK(ft_measure_print_roll(&STOCK_FIX, BASE, frame, 1, &fr, &roll, &e) == 0);
+  CHECK(ft_measure_print_roll(&BW, BASE, frame, 1, &fr, &roll, &e) == 0);
+  frame[0] = &past_floor;
+  CHECK(ft_measure_print_roll(&STOCK, ZERO, frame, 1, &fr, &roll, &e) == -1);
+  CHECK(strcmp(e.message, "print: blue highlight over 4.5 D") == 0);
+}
+
 static void test_a_roll_needs_at_least_one_frame(void) {
   ft_print_frame fr[1];
   CHECK(ft_measure_print_roll(&CLASSIC, BASE, one, 0, fr, &roll, &e) == -1);
@@ -353,6 +413,12 @@ int main(void) {
   CHECK(ft_allocate_image(&underexposed, W, H, &e) == 0);
   CHECK(ft_allocate_image(&out1, W, H, &e) == 0);
   CHECK(ft_allocate_image(&out2, W, H, &e) == 0);
+  ft_init_image(&flat);
+  ft_init_image(&past_floor);
+  CHECK(ft_allocate_image(&flat, W, H, &e) == 0);
+  CHECK(ft_allocate_image(&past_floor, W, H, &e) == 0);
+  fill_flat(&flat, BASE);
+  fill_flat(&past_floor, (const float[3]){1, 1, 5});
   fill_noisy_grey_ramp_negative(&im, 1);
   fill_noisy_grey_ramp_negative(&underexposed, 0.1);
   one[0] = &im;
@@ -372,6 +438,9 @@ int main(void) {
   test_a_fixed_ratio_gives_exactly_scale_times_ratio();
   test_bw_stock_has_a_luminance_base_one_range_and_no_tint();
   test_stock_film_gives_a_slide_roll_no_range();
+  test_the_estimate_says_which_ranges_it_measured();
+  test_stock_leaves_a_frame_without_highlights_out_of_the_median();
+  test_a_range_never_measured_is_refused_not_guessed();
   test_a_roll_needs_at_least_one_frame();
   test_the_stats_proxy_is_512_px_on_the_long_side_never_upscaled();
   test_median_of_odd_and_even_counts();
@@ -381,6 +450,8 @@ int main(void) {
   ft_free_image(&underexposed);
   ft_free_image(&out1);
   ft_free_image(&out2);
+  ft_free_image(&flat);
+  ft_free_image(&past_floor);
   ft_free_render(ref);
   ft_free_print_render(pr);
   return TEST_DONE();

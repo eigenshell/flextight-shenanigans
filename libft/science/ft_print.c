@@ -30,6 +30,17 @@ double ft_sort_and_get_print_median(double* values, uint32_t count) {
   return (values[count / 2 - 1] + values[count / 2]) / 2;
 }
 
+int32_t ft_fail_unmeasured_range(uint32_t channel, ft_range_status status,
+                                 ft_err* error) {
+  static const char* const CHANNEL_NAMES[3] = {"red", "green", "blue"};
+  if(status == FT_RANGE_AT_CEILING) {
+    return ft_fail(error, "print: %s highlight over 4.5 D",
+                   CHANNEL_NAMES[channel]);
+  }
+  return ft_fail(error, "print: no %s highlight above the film base",
+                 CHANNEL_NAMES[channel]);
+}
+
 void ft_get_print_proxy_size(uint32_t width, uint32_t height,
                              uint32_t* proxy_width, uint32_t* proxy_height) {
   uint32_t long_side = width > height ? width : height;
@@ -61,10 +72,12 @@ static int32_t measure_own_ranges(const ft_recipe* skeleton,
     const ft_image* one[1] = {stats_proxies[index]};
     memset(&frames[index], 0, sizeof frames[index]);
     ft_recipe recipe = *skeleton;
-    if(ft_estimate_recipe(one, 1, &recipe, error) != 0) return -1;
-    memcpy(frames[index].own_auto_range_density,
-           recipe.highlight_above_base_density,
-           sizeof frames[index].own_auto_range_density);
+    ft_own_range* own = &frames[index].own_auto_range;
+    if(ft_estimate_recipe(one, 1, &recipe, own->status, error) != 0) {
+      return -1;
+    }
+    memcpy(own->density_above_base, recipe.highlight_above_base_density,
+           sizeof own->density_above_base);
   }
   return 0;
 }
@@ -79,8 +92,10 @@ static int32_t measure_balance_means(const ft_emulsion* emulsion,
   const ft_balance_module* balance = emulsion->balance;
   for(uint32_t index = 0; index < frame_count; index++) {
     ft_recipe recipe = *skeleton;
-    film->set_recipe_range(emulsion->film_parameters, roll, &frames[index],
-                           &recipe);
+    if(film->set_recipe_range(emulsion->film_parameters, roll, &frames[index],
+                              &recipe, error) != 0) {
+      return -1;
+    }
     if(balance->measure_frame_means(emulsion->balance_parameters, &recipe,
                                     stats_proxies[index], &frames[index],
                                     error) != 0) {
@@ -179,8 +194,10 @@ int32_t ft_make_print_recipe(const ft_emulsion* emulsion,
   if(ft_check_print_clicks(emulsion, clicks, error) != 0) return -1;
   make_recipe_before_film_and_balance(
     emulsion, roll->base_or_slide_black_density, recipe);
-  emulsion->film->set_recipe_range(emulsion->film_parameters, roll, frame,
-                                   recipe);
+  if(emulsion->film->set_recipe_range(emulsion->film_parameters, roll, frame,
+                                      recipe, error) != 0) {
+    return -1;
+  }
   ft_print_auto auto_filtration;
   memset(&auto_filtration, 0, sizeof auto_filtration);
   emulsion->balance->set_frame_auto_filtration(

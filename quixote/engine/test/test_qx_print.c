@@ -108,6 +108,24 @@ static void test_a_slide_strip_refuses_a_negative_emulsion(void) {
                "the strip is slide film; the emulsion prints negatives") == 0);
 }
 
+static void test_a_frame_without_a_highlight_is_refused_not_guessed(void) {
+  const ft_emulsion* negative = find_emulsion_rendering(FT_RENDER_NEGATIVE);
+  ft_image proxy;
+  ft_print_roll roll;
+  ft_print_frame balance_frame;
+  ft_err error = {""};
+  ft_init_image(&proxy);
+  CHECK(ft_allocate_image(&proxy, SOURCE_LONG_EDGE, SOURCE_SHORT_EDGE, NULL) ==
+        0);
+  for(size_t k = 0; k < (size_t)SOURCE_LONG_EDGE * SOURCE_SHORT_EDGE * 3; k++)
+    proxy.pixels[k] = 0.3f;
+  CHECK(qx_print_measure_balance(NULL, negative, &proxy, &roll, &balance_frame,
+                                 &error) == -1);
+  CHECK(strcmp(error.message,
+               "print: no green highlight above the film base") == 0);
+  ft_free_image(&proxy);
+}
+
 static void test_a_shrink_never_makes_the_image_bigger(void) {
   ft_image source, shrunk;
   ft_init_image(&source);
@@ -134,6 +152,7 @@ int main(void) {
   test_details_forget_the_oldest_frame_when_full();
   test_the_whole_strip_prints_without_clicks_or_turn();
   test_a_slide_strip_refuses_a_negative_emulsion();
+  test_a_frame_without_a_highlight_is_refused_not_guessed();
   test_a_shrink_never_makes_the_image_bigger();
   return TEST_DONE();
 }

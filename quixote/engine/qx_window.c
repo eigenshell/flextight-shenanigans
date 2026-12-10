@@ -294,15 +294,10 @@ static const char* const CALL_NAMES[CALL_COUNT] = {
   "planned",
 };
 
-typedef struct window_call {
-  call_kind kind;
-  const qx_json* in;
-} window_call;
-
 static int32_t write_call(const void* context, ft_text_buffer* out,
                           ft_err* error) {
-  const window_call* call = context;
-  switch(call->kind) {
+  const qx_json_call* call = context;
+  switch((call_kind)call->kind) {
     case CALL_FRAMES:
       return call_frames(call->in, out);
     case CALL_FOLLOW:
@@ -319,19 +314,6 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
 
 char* qx_window(const char* call_name, const char* facts_json,
                 size_t facts_json_bytes, ft_err* error) {
-  if(error != NULL) error->message[0] = 0;
-  size_t kind = 0;
-  while(kind < CALL_COUNT && strcmp(CALL_NAMES[kind], call_name) != 0) kind++;
-  if(kind == CALL_COUNT) {
-    ft_fail(error, "no window call %s", call_name);
-    return NULL;
-  }
-  qx_json* in = qx_json_parse(facts_json, facts_json_bytes, error);
-  if(in == NULL) return NULL;
-  window_call run = {(call_kind)kind, in};
-  char* said = qx_write_into_new_text(write_call, &run, error);
-  if(said == NULL && error != NULL && error->message[0] == 0)
-    ft_fail(error, "out of memory");
-  qx_json_free(in);
-  return said;
+  return qx_json_run_call(CALL_NAMES, CALL_COUNT, "window call", call_name,
+                          facts_json, facts_json_bytes, write_call, error);
 }

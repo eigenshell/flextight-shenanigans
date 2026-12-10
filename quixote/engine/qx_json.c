@@ -769,3 +769,25 @@ void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
       return;
   }
 }
+
+char* qx_json_run_call(const char* const* call_names, size_t call_count,
+                       const char* unknown_call_words, const char* call_name,
+                       const char* json, size_t json_bytes,
+                       qx_write_function* write_call, ft_err* error_or_null) {
+  ft_err* error = error_or_null;
+  if(error != NULL) error->message[0] = 0;
+  size_t kind = 0;
+  while(kind < call_count && strcmp(call_names[kind], call_name) != 0) kind++;
+  if(kind == call_count) {
+    ft_fail(error, "no %s %s", unknown_call_words, call_name);
+    return NULL;
+  }
+  qx_json* in = qx_json_parse(json, json_bytes, error);
+  if(in == NULL) return NULL;
+  qx_json_call run = {kind, in};
+  char* said = qx_write_into_new_text(write_call, &run, error);
+  if(said == NULL && error != NULL && error->message[0] == 0)
+    ft_fail(error, "out of memory");
+  qx_json_free(in);
+  return said;
+}

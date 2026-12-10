@@ -298,15 +298,10 @@ static const char* const CALL_NAMES[CALL_COUNT] = {
   "listed", "missing", "sizes", "out", "record", "turn",
 };
 
-typedef struct library_call {
-  call_kind kind;
-  qx_json* in;
-} library_call;
-
 static int32_t write_call(const void* context, ft_text_buffer* out,
                           ft_err* error) {
-  const library_call* call = context;
-  switch(call->kind) {
+  const qx_json_call* call = context;
+  switch((call_kind)call->kind) {
     case CALL_LISTED:
       return call_listed(call->in, out);
     case CALL_MISSING:
@@ -327,19 +322,6 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
 
 char* qx_library_rules(const char* call_name, const char* facts_json,
                        size_t facts_json_bytes, ft_err* error) {
-  if(error != NULL) error->message[0] = 0;
-  size_t kind = 0;
-  while(kind < CALL_COUNT && strcmp(CALL_NAMES[kind], call_name) != 0) kind++;
-  if(kind == CALL_COUNT) {
-    ft_fail(error, "no library rule %s", call_name);
-    return NULL;
-  }
-  qx_json* in = qx_json_parse(facts_json, facts_json_bytes, error);
-  if(in == NULL) return NULL;
-  library_call run = {(call_kind)kind, in};
-  char* said = qx_write_into_new_text(write_call, &run, error);
-  if(said == NULL && error != NULL && error->message[0] == 0)
-    ft_fail(error, "out of memory");
-  qx_json_free(in);
-  return said;
+  return qx_json_run_call(CALL_NAMES, CALL_COUNT, "library rule", call_name,
+                          facts_json, facts_json_bytes, write_call, error);
 }
