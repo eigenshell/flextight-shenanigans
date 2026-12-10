@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -12,9 +13,7 @@ import struct
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,25 +68,53 @@ class Box:
         self.port = u.port or (443 if u.scheme == "https" else 80)
         self.tls = u.scheme == "https"
         self.token = ""
+        self.kept = None
+
+    def connection(self):
+        if self.kept is None:
+            if self.tls:
+                self.kept = http.client.HTTPSConnection(
+                    self.host, self.port, timeout=20, context=insecure())
+            else:
+                self.kept = http.client.HTTPConnection(self.host, self.port,
+                                                       timeout=20)
+        return self.kept
+
+    def exchange(self, method, path, data, headers):
+        c = self.connection()
+        c.request(method, path, body=data, headers=headers)
+        r = c.getresponse()
+        text = r.read()
+        if r.will_close:
+            self.forget_the_connection()
+        return r.status, text
+
+    def forget_the_connection(self):
+        if self.kept is not None:
+            self.kept.close()
+        self.kept = None
 
     def req(self, method, path, body=None, form=False, raw=False):
         data = None
+        headers = {}
         if form:
             data = urllib.parse.urlencode(body).encode()
         elif isinstance(body, (dict, list)):
             data = json.dumps(body).encode()
         elif isinstance(body, str):
             data = body.encode()
-        r = urllib.request.Request(self.url + path, data=data, method=method)
+        if data is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
         if self.token:
-            r.add_header("X-Scanner-Token", self.token)
+            headers["X-Scanner-Token"] = self.token
+        is_a_kept_connection = self.kept is not None
         try:
-            with urllib.request.urlopen(
-                    r, timeout=20,
-                    context=insecure() if self.tls else None) as f:
-                code, text = f.status, f.read()
-        except urllib.error.HTTPError as e:
-            code, text = e.code, e.read()
+            code, text = self.exchange(method, path, data, headers)
+        except (http.client.HTTPException, ConnectionError):
+            self.forget_the_connection()
+            if not is_a_kept_connection:
+                raise
+            code, text = self.exchange(method, path, data, headers)
         if raw:
             return code, text
         try:
