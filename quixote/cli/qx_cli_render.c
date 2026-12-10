@@ -267,10 +267,17 @@ static int32_t write_out_facts(const void* context, ft_text_buffer* out,
 
 static int32_t write_record_facts(const void* context, ft_text_buffer* out,
                                   ft_err* error) {
-  (void)error;
+  static const char* const READ_WORDS_SAID_EMPTY_WHEN_MISSING[] = {"state",
+                                                                   "why"};
   const record_facts* facts = context;
   ft_append_text(out, "{\"read\":");
-  qx_json_write(facts->read, out);
+  if(qx_cli_engine_write_missing_texts_as_empty(
+       facts->read, READ_WORDS_SAID_EMPTY_WHEN_MISSING,
+       sizeof READ_WORDS_SAID_EMPTY_WHEN_MISSING /
+         sizeof READ_WORDS_SAID_EMPTY_WHEN_MISSING[0],
+       out, error) != 0) {
+    return -1;
+  }
   ft_append_format(out, ",\"n\":%d,\"out\":", (int)facts->frame);
   qx_json_write(facts->out, out);
   ft_append_format(out,

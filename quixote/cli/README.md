@@ -6,7 +6,8 @@ It never reaches the scanner any other way: no scan server code, no SCSI
 (`quixote/sancho-only-over-http.sh` checks it). Issue #161, phases 1
 to 4: status, watch, stop, a library, a whole scan and developing a
 kept spool again; from phase 5 the focus probe, the focus map, Dmax and
-the Library's commands: `ls`, `render`, `rm`, `print` and `look`.
+the Library's commands: `ls`, `render`, `rm`, `print` and `look`;
+phase 6 a raw window (`scan --window`).
 
 ```
 make -C quixote/cli            # ./qx (needs mbedTLS 3.6, as ftwebd does)
@@ -33,6 +34,7 @@ QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
 | `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job, frames and focus |
+| `scan --window x,y,w,h --ppi N` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder |
 | `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
 | `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's |
 | `develop SPOOL` | none | a kept window spool's frames written into its scan again |
@@ -99,6 +101,21 @@ focus (`PUT /api/tasks/ID/focus`, kept in `scan.json`) or to drop the
 window, as the page's answer does, and posts the next windows once it
 is answered.
 
+`scan --window x,y,w,h --ppi N [--bin B]` (bench use, what `ft crop`
+was) scans one raw window with no preview, no library and no frames: x,
+y, w and h are the API's `window` field, in micrometres on the holder (x
+across the film, y along it), at `--ppi` and `--bin` (0 by default: the
+scan server picks the bin for the ppi), at the lens table's focus
+(offset 0), parking after. `qx` checks only that they are whole
+numbers; the scan server checks the window when it is posted and a 422
+(an unsafe window) is said and exits 1. The task's records go into a
+spool under the strip `window` as any task's do (kept with
+`--keep-spool` or when the window failed) and the engine writes the
+whole window as `window-<date>-<time>.dng` in the current folder: the
+calibrated window with its colour rows realigned (`ftw_dng_begin`
+frame 0). A window is not a frame, so it gets no
+`scan.json`, JPEG or print.
+
 `develop SPOOL` writes a kept window spool's frames that `scan.json` does
 not have yet, from the preview spool kept beside it, the scan's job and
 its print; nothing goes to the scanner. A window whose name changed
@@ -147,6 +164,7 @@ only) the preview and `qx_cli_writer` a window's frames;
 and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest.
 `qx_cli_viewer` lists and deletes as the Library does, `qx_cli_recipe`
 opens a frame's files and sets its print on an engine, `qx_cli_render`
-renders a frame, `qx_cli_print` and `qx_cli_look` change prints. `make test` runs the
+renders a frame, `qx_cli_print` and `qx_cli_look` change prints,
+`qx_cli_window` scans a raw window. `make test` runs the
 readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);
 `tests/test_cli.py` runs `qx` against ftwebd_simulated.
