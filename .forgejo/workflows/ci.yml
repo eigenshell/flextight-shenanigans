@@ -9,7 +9,7 @@ jobs:
   format:
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - name: Check out with CI_PUSH_TOKEN, so a pushed format fix starts its own checked run
         uses: https://github.com/actions/checkout@v7
@@ -43,7 +43,7 @@ jobs:
   hygiene:
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - name: Check out the whole history, for the paths each new commit added
         uses: https://github.com/actions/checkout@v7
@@ -77,7 +77,7 @@ jobs:
   lint:
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: ESLint on quixote/www
@@ -89,7 +89,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: Every feature in the page's feature map works in a real browser
@@ -100,7 +100,7 @@ jobs:
   model:
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: The page and Sancho never scan a frame twice or lose one
@@ -112,7 +112,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: Build everything, failing on any warning
@@ -130,7 +130,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: Sancho's browser platform builds to wasm without warnings; its fibers, its WASI runtime and the page bridge on the wasm scan server pass
@@ -149,7 +149,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: Sancho's Windows platform cross-builds, 32-bit as FlexColor's SCSI calls need, without warnings
@@ -168,7 +168,7 @@ jobs:
   pico:
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - name: Pico host tests over the SDK's lwIP, plain (the required sanitize job runs them sanitized)
@@ -209,7 +209,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     env:
       CFLAGS: &asan_ubsan_and_debians_default_fortify_spelled_out_for_local_runs >-
         -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
@@ -234,7 +234,7 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:0d7443207f23
+      image: ft-ci:0695d86c65ae
     steps:
       - uses: https://github.com/actions/checkout@v7
       - run: uv sync --extra test

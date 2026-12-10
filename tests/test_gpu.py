@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import run_make
 from tests.test_ftweb import WASI_SDK
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +22,7 @@ pytestmark = pytest.mark.skipif(
     CHROME is None or not (WASI_SDK / "bin" / "clang").exists(),
     reason="needs Chromium and the wasi-sdk (WASI_SDK)")
 ON_GPU = os.environ.get("FT_TEST_GPU") == "1"
+WGPU_NATIVE_DIR = os.environ.get("WGPU_NATIVE_DIR")
 GL_ON_ANGLE_ON_EGL_AS_ANGLE_ON_VULKAN_CRASHES_CHROMIUM_158_ON_RADV = [
     "--use-gl=angle", "--use-angle=gl-egl"]
 MACHINE_GPU_WEBGPU_FLAGS = [
@@ -49,7 +51,8 @@ def serve_on_localhost_collecting_posts(path_by_served_name, results):
             self.send_response(200)
             self.send_header("content-type", {
                 ".html": "text/html", ".js": "text/javascript",
-                ".wasm": "application/wasm"}[path.suffix])
+                ".wasm": "application/wasm",
+                ".bin": "application/octet-stream"}[path.suffix])
             self.end_headers()
             self.wfile.write(body)
 
@@ -101,11 +104,10 @@ def assert_adapter_never_silently_falls_back_to_the_cpu(adapter):
         assert adapter["architecture"] == "swiftshader", adapter
 
 
-def run_check_page_in_chromium(tmp_path, page, ref):
+def posted_by_page_in_chromium(tmp_path, page, path_by_served_name):
     results = []
-    server = serve_on_localhost_collecting_posts({
-        page: FIX / page, "ref.wasm": ref,
-        "gpu.js": ROOT / "quixote" / "www" / "gpu.js"}, results)
+    server = serve_on_localhost_collecting_posts(
+        dict(path_by_served_name, **{page: FIX / page}), results)
     profile = tempfile.mkdtemp(dir=tmp_path)
     chrome = subprocess.Popen(
         [CHROME, "--headless=new", *WEBGPU_FLAGS,
@@ -123,7 +125,13 @@ def run_check_page_in_chromium(tmp_path, page, ref):
         chrome.wait()
         server.shutdown()
     assert results, "no result from the page"
-    lines = results[0].splitlines()
+    return results[0]
+
+
+def run_check_page_in_chromium(tmp_path, page, ref):
+    lines = posted_by_page_in_chromium(tmp_path, page, {
+        "ref.wasm": ref,
+        "gpu.js": ROOT / "quixote" / "www" / "gpu.js"}).splitlines()
     assert not any(line.startswith("error") for line in lines), lines
     assert lines[0].startswith("adapter "), lines
     assert_adapter_never_silently_falls_back_to_the_cpu(
@@ -181,3 +189,69 @@ def test_gpu_jpeg_blocks_are_libft_c(tmp_path):
         assert int(differing) <= int(blocks) * \
             SHARE_OF_BLOCKS_F32_TRELLIS_ON_GPU_MAY_TIE_BREAK_OTHERWISE, line
         assert int(largest) <= LARGEST_STEP_A_TIE_BREAK_MOVES_A_COEFFICIENT, line
+
+
+WWW = ROOT / "quixote" / "www"
+CLI = ROOT / "quixote" / "cli"
+THE_GPU_DID_NOT_OPEN = 3
+QX_FOUND_NO_HARDWARE_ADAPTER = ("wgpu-native found no GPU",
+                                "wgpu-native runs on the CPU here")
+DUST_CASE_COUNT = 2
+LARGEST_STEP_TINT_AND_NAGA_ROUND_APART = 1
+SHARE_OF_SAMPLES_TINT_AND_NAGA_MAY_ROUND_APART = 0.005
+PAGE_FILES_THE_DUST_CHECK_LOADS = ("dust.js", "dust.bin", "ftweb.js",
+                                   "ftweb.wasm", "gpu.js", "dust_wgsl.js")
+
+
+def build_qx_dust_frames_on_wgpu_native(tmp_path):
+    build = tmp_path / "qx-build"
+    on_wgpu_native = ["-C", CLI, "BUILD=%s" % build,
+                      "WGPU_NATIVE_DIR=%s" % WGPU_NATIVE_DIR]
+    r = run_make("-s", *on_wgpu_native, "--eval",
+                 "qx-dust-link: ; @echo '$(INC)|$(BUILD)/qx_cli_dust.o "
+                 "$(GPU_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a|$(WGPU_LIBS)'",
+                 "qx-dust-link")
+    assert r.returncode == 0, r.stdout + r.stderr
+    include, inputs, libraries = r.stdout.strip().split("|")
+    r = run_make("-j2", *on_wgpu_native, *inputs.split())
+    assert r.returncode == 0, r.stdout + r.stderr
+    harness = tmp_path / "qx_dust_frames"
+    subprocess.run(["cc", "-std=c99", "-O2", "-pthread", *include.split(),
+                    "-o", str(harness), str(FIX / "qx_dust_frames.c"),
+                    *inputs.split(), *libraries.split(), "-lm"],
+                   cwd=CLI, check=True)
+    return harness
+
+
+@pytest.mark.dust
+@pytest.mark.skipif(not ON_GPU or not WGPU_NATIVE_DIR,
+                    reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
+                           "(wgpu-native v29.0.1.1, quixote/cli/README.md)")
+@pytest.mark.timeout(300)
+def test_qx_removes_dust_as_the_page_does_on_the_same_gpu(tmp_path):
+    harness = build_qx_dust_frames_on_wgpu_native(tmp_path)
+    cleaned = [tmp_path / ("qx_%d.bin" % n) for n in range(DUST_CASE_COUNT)]
+    r = subprocess.run([str(harness), *map(str, cleaned)],
+                       env=dict(os.environ, QX_DUST_BIN=str(WWW / "dust.bin")),
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode == THE_GPU_DID_NOT_OPEN and \
+            r.stderr.startswith(QX_FOUND_NO_HARDWARE_ADAPTER):
+        pytest.skip("qx has no hardware adapter: " + r.stderr.strip())
+    assert r.returncode == 0, r.stderr
+    qx_adapter = r.stdout.strip()
+    r = run_make("-C", ROOT / "quixote" / "engine", "www",
+                 "WASI_SDK=%s" % WASI_SDK)
+    assert r.returncode == 0, r.stdout + r.stderr
+    served = {name: WWW / name for name in PAGE_FILES_THE_DUST_CHECK_LOADS}
+    served.update({path.name: path for path in cleaned})
+    page = json.loads(posted_by_page_in_chromium(
+        tmp_path, "check_dust.html", served))
+    assert "error" not in page, page["error"]
+    print("qx on", qx_adapter, "| the page on", page["adapter"])
+    assert len(page["outputs"]) == DUST_CASE_COUNT, page
+    for case in page["outputs"]:
+        print(json.dumps(case))
+        assert case["qxSamples"] == case["samples"], case
+        assert case["largest"] <= LARGEST_STEP_TINT_AND_NAGA_ROUND_APART, case
+        assert case["differing"] <= case["samples"] * \
+            SHARE_OF_SAMPLES_TINT_AND_NAGA_MAY_ROUND_APART, case

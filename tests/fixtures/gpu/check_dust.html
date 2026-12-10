@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<script src="dust.js"></script>
+<script>
+"use strict";
+const worker = new Worker("ftweb.js"), waits = new Map();
+let nextId = 1;
+worker.onmessage = (e) => {
+  const [done, refused] = waits.get(e.data.id);
+  waits.delete(e.data.id);
+  if (e.data.err) refused(new Error(e.data.err));
+  else done(e.data.r);
+};
+const ft = (op, ...a) => new Promise((done, refused) => {
+  const id = nextId++;
+  waits.set(id, [done, refused]);
+  worker.postMessage({ id, op, a });
+});
+const DUST_CASES = [[1100, 1300, 3000, 100], [65, 65, 525, 65]];
+(async () => {
+  const said = { outputs: [] };
+  try {
+    for (const [n, [columns, rows, ppi, band]] of DUST_CASES.entries()) {
+      const samples = new Uint16Array(columns * rows * 3);
+      let x = n + 1;
+      for (let i = 0; i < samples.length; i++) samples[i] = 2000 + ((x = (x * 1664525 + 1013904223) >>> 0) >>> 16) % 50000;
+      const bytes = new Uint8Array(samples.buffer), rowBytes = columns * 6, cleaned = [];
+      const cleaner = await dustCleaner(columns, rows, ppi);
+      try {
+        for (let row = 0; row < rows; row += band)
+          cleaned.push(new Uint8Array(await cleaner.pushCopyOf(bytes.slice(row * rowBytes, Math.min(rows, row + band) * rowBytes))));
+        await cleaner.end();
+      } finally {
+        await cleaner.free();
+      }
+      const page = new Uint16Array(await new Blob(cleaned).arrayBuffer());
+      const qx = new Uint16Array(await (await fetch("qx_" + n + ".bin")).arrayBuffer());
+      let differing = 0, largest = 0, firstAt = -1, lastAt = -1;
+      for (let i = 0; i < Math.min(page.length, qx.length); i++)
+        if (page[i] !== qx[i]) {
+          differing++;
+          if (firstAt < 0) firstAt = i;
+          lastAt = i;
+          largest = Math.max(largest, Math.abs(page[i] - qx[i]));
+        }
+      said.outputs.push({ samples: page.length, qxSamples: qx.length, differing, largest, firstAt, lastAt });
+    }
+    said.adapter = dustGpuAdapterName;
+  } catch (e) {
+    said.error = String(e && e.stack || e);
+  }
+  fetch("/result", { method: "POST", body: JSON.stringify(said) });
+})();
+</script>
