@@ -17,10 +17,12 @@
 #include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
 #include "qx_cli_look.h"
+#include "qx_cli_microcode.h"
 #include "qx_cli_print.h"
 #include "qx_cli_render.h"
 #include "qx_cli_scan.h"
 #include "qx_cli_session.h"
+#include "qx_cli_setup.h"
 #include "qx_cli_sse.h"
 #include "qx_cli_trust.h"
 #include "qx_cli_viewer.h"
@@ -54,6 +56,8 @@ typedef enum command {
   COMMAND_LOOK,
   COMMAND_DUST,
   COMMAND_FOCUSMAP,
+  COMMAND_MICROCODE,
+  COMMAND_SETUP,
   COMMAND_HELP
 } command;
 
@@ -83,6 +87,11 @@ typedef struct options {
   const char* focusmap_file_or_null;
   const char* window_or_null;
   const char* bin_or_null;
+  const char* microcode_action_or_null;
+  const char* microcode_file_or_null;
+  const char* setup_action_or_null;
+  const char* ssid_or_null;
+  const char* password_file_or_null;
   bool is_plain_http_allowed;
   bool is_json;
   bool is_take_over;
@@ -150,6 +159,12 @@ static void print_usage(FILE* out) {
           "[--nr on|off] [--dust on|off]\n"
           "              [--reset] [--compare DIR]\n"
           "       qx [--library DIR] [--json] dust SCAN [--frame N]\n"
+          "       qx [options] microcode status\n"
+          "       qx [options] [--take-over] microcode send FILE\n"
+          "       qx [" ADDRESS_OPTION
+          " http://ADDRESS] [--json] setup wifi "
+          "[--ssid S]\n"
+          "              [--password-file F]\n"
           "\n"
           "  %s URL         the scanner, https://host[:port] (or %s)\n"
           "  --fingerprint SHA  trust only the certificate with this SHA-256\n"
@@ -157,7 +172,9 @@ static void print_usage(FILE* out) {
           "  --json             one JSON event per line on stdout\n"
           "  --take-over        take control from the page in control "
           "(its job ends)\n"
-          "\n"
+          "\n",
+          ADDRESS_OPTION, ADDRESS_VARIABLE);
+  fprintf(out,
           "status   the scanner software's version\n"
           "watch    the queue, the session and the tasks' lines, as they "
           "come\n"
@@ -216,12 +233,26 @@ static void print_usage(FILE* out) {
           "kept, and each\n"
           "         JPEG made without it rendered again with it, on the GPU "
           "(wgpu-native)\n"
+          "microcode status  the scanner's microcode, as the page's Settings "
+          "show it\n"
+          "microcode send FILE  check FILE (MICROCOD.3XX from FlexColor) as "
+          "the page does,\n"
+          "         hand it to the scan server and wait for the scanner to "
+          "run it\n"
+          "setup wifi  on the scan server's own Wi-Fi (plain http, %s by "
+          "default):\n"
+          "         the networks it sees; --ssid S joins S (password from "
+          "--password-file\n"
+          "         or asked on the terminal), then says the scan server's "
+          "address,\n"
+          "         its certificate's SHA-256 for --fingerprint, and the "
+          "page's link\n"
           "\n"
           "exit: 0 done, 1 failed, 2 bad command line, 3 another is in "
           "control,\n"
           "      4 scanner unreachable or its certificate refused\n",
-          ADDRESS_OPTION, ADDRESS_VARIABLE, QX_CLI_LIBRARY_VARIABLE,
-          ADDRESS_OPTION, ADDRESS_VARIABLE);
+          QX_CLI_LIBRARY_VARIABLE, ADDRESS_OPTION, ADDRESS_VARIABLE,
+          QX_CLI_SETUP_ACCESS_POINT_URL);
 }
 
 static qx_cli_exit refuse_command_line(const char* reason) {
@@ -244,6 +275,8 @@ static command command_named(const char* name) {
   if(strcmp(name, "look") == 0) return COMMAND_LOOK;
   if(strcmp(name, "dust") == 0) return COMMAND_DUST;
   if(strcmp(name, "focusmap") == 0) return COMMAND_FOCUSMAP;
+  if(strcmp(name, "microcode") == 0) return COMMAND_MICROCODE;
+  if(strcmp(name, "setup") == 0) return COMMAND_SETUP;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
   return COMMAND_NONE;
 }
@@ -306,6 +339,20 @@ static bool takes_positional(const char* argument, options* chosen) {
   if(chosen->chosen == COMMAND_FOCUSMAP &&
      chosen->focusmap_file_or_null == NULL) {
     chosen->focusmap_file_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_MICROCODE &&
+     chosen->microcode_action_or_null == NULL) {
+    chosen->microcode_action_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_MICROCODE &&
+     chosen->microcode_file_or_null == NULL) {
+    chosen->microcode_file_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_SETUP && chosen->setup_action_or_null == NULL) {
+    chosen->setup_action_or_null = argument;
     return true;
   }
   if(chosen->chosen == COMMAND_DEVELOP && chosen->spool_or_null == NULL) {
@@ -420,6 +467,49 @@ static const char* focusmap_mistake_or_null(const options* chosen) {
   return "focusmap get, or focusmap put FILE";
 }
 
+static const char* microcode_mistake_or_null(const options* chosen) {
+  if(chosen->chosen != COMMAND_MICROCODE) return NULL;
+  const char* action = chosen->microcode_action_or_null;
+  bool is_status = action != NULL && strcmp(action, "status") == 0;
+  bool is_send = action != NULL && strcmp(action, "send") == 0;
+  if(is_status && chosen->microcode_file_or_null == NULL) {
+    if(chosen->is_take_over) {
+      return "microcode status asks as a viewer: --take-over is for "
+             "microcode send";
+    }
+    return NULL;
+  }
+  if(is_send && chosen->microcode_file_or_null != NULL) return NULL;
+  return "microcode status, or microcode send FILE";
+}
+
+static const char* setup_mistake_or_null(const options* chosen) {
+  if(chosen->chosen != COMMAND_SETUP) {
+    if(chosen->ssid_or_null != NULL || chosen->password_file_or_null != NULL) {
+      return "--ssid and --password-file are for setup wifi";
+    }
+    return NULL;
+  }
+  if(chosen->setup_action_or_null == NULL ||
+     strcmp(chosen->setup_action_or_null, "wifi") != 0) {
+    return "setup wifi";
+  }
+  if(chosen->password_file_or_null != NULL && chosen->ssid_or_null == NULL) {
+    return "--password-file is for the network --ssid names";
+  }
+  if(chosen->ssid_or_null != NULL && chosen->ssid_or_null[0] == '\0') {
+    return "--ssid: a network name";
+  }
+  if(chosen->is_take_over || chosen->is_queued_only) {
+    return "--take-over and --queued are for the scanner's commands";
+  }
+  if(chosen->fingerprint_or_null != NULL || chosen->is_plain_http_allowed) {
+    return "setup wifi speaks plain http to the scan server's own Wi-Fi: "
+           "no --fingerprint or --no-tls";
+  }
+  return NULL;
+}
+
 static const char* library_mistake_or_null(const options* chosen) {
   if(chosen->chosen != COMMAND_LIBRARY) return NULL;
   if(chosen->library_action_or_null == NULL ||
@@ -524,11 +614,14 @@ static const char* command_line_mistake_or_null(const options* chosen) {
   if(chosen->is_take_over &&
      chosen->chosen != COMMAND_STOP &&
      chosen->chosen != COMMAND_SCAN &&
-     chosen->chosen != COMMAND_FOCUSMAP) {
+     chosen->chosen != COMMAND_FOCUSMAP &&
+     chosen->chosen != COMMAND_MICROCODE) {
     return "--take-over is for commands that take control (stop, scan, "
-           "focusmap)";
+           "focusmap, microcode send)";
   }
   const char* mistake = library_mistake_or_null(chosen);
+  if(mistake == NULL) mistake = microcode_mistake_or_null(chosen);
+  if(mistake == NULL) mistake = setup_mistake_or_null(chosen);
   if(mistake == NULL) mistake = focusmap_mistake_or_null(chosen);
   if(mistake == NULL) mistake = scan_mistake_or_null(chosen);
   if(mistake == NULL) mistake = viewer_mistake_or_null(chosen);
@@ -603,6 +696,9 @@ static bool read_command_line(int argc, char** argv, options* chosen,
                          &chosen->noise_reduction_or_null) ||
       takes_option_value(argc, argv, &at, "--dust", &chosen->dust_or_null) ||
       takes_flag(argument, "--reset", &chosen->is_reset) ||
+      takes_option_value(argc, argv, &at, "--ssid", &chosen->ssid_or_null) ||
+      takes_option_value(argc, argv, &at, "--password-file",
+                         &chosen->password_file_or_null) ||
       takes_positional(argument, chosen);
     if(strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0) {
       chosen->chosen = COMMAND_HELP;
@@ -614,6 +710,9 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       *mistake = unknown;
       return false;
     }
+  }
+  if(chosen->url_or_null == NULL && chosen->chosen == COMMAND_SETUP) {
+    chosen->url_or_null = QX_CLI_SETUP_ACCESS_POINT_URL;
   }
   if(chosen->url_or_null == NULL) {
     chosen->url_or_null = getenv(ADDRESS_VARIABLE);
@@ -635,6 +734,13 @@ static void print_notice(void* context, const char* notice) {
 
 static const char* address_mistake_or_null(const qx_cli_address* address,
                                            const options* chosen) {
+  if(chosen->chosen == COMMAND_SETUP) {
+    if(address->is_tls) {
+      return "setup wifi speaks plain http to the scan server's own Wi-Fi: "
+             "an http:// address";
+    }
+    return NULL;
+  }
   if(address->is_tls && chosen->is_plain_http_allowed) {
     return "--no-tls is for an http:// address only";
   }
@@ -1189,6 +1295,8 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
     case COMMAND_SCAN:
     case COMMAND_DEVELOP:
     case COMMAND_FOCUSMAP:
+    case COMMAND_MICROCODE:
+    case COMMAND_SETUP:
     case COMMAND_HELP:
       break;
   }
@@ -1204,6 +1312,24 @@ static qx_cli_exit exchange_the_focus_map(qx_cli_client* client,
   return qx_cli_focusmap(client, &focusmap);
 }
 
+static qx_cli_exit run_the_microcode_step(qx_cli_client* client,
+                                          const options* chosen) {
+  if(strcmp(chosen->microcode_action_or_null, "status") == 0) {
+    return qx_cli_microcode_status(client, chosen->is_json);
+  }
+  qx_cli_microcode_options microcode = {chosen->microcode_file_or_null,
+                                        chosen->is_take_over, chosen->is_json,
+                                        &g_stop_requested};
+  return qx_cli_microcode_send(client, &microcode);
+}
+
+static qx_cli_exit set_up_wifi(qx_cli_client* client, const options* chosen) {
+  qx_cli_setup_options setup = {ADDRESS_OPTION, chosen->ssid_or_null,
+                                chosen->password_file_or_null, chosen->is_json,
+                                &g_stop_requested};
+  return qx_cli_setup_wifi(client, &setup);
+}
+
 static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
   switch(chosen->chosen) {
     case COMMAND_STATUS:
@@ -1216,6 +1342,10 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
       return scan(client, chosen);
     case COMMAND_FOCUSMAP:
       return exchange_the_focus_map(client, chosen);
+    case COMMAND_MICROCODE:
+      return run_the_microcode_step(client, chosen);
+    case COMMAND_SETUP:
+      return set_up_wifi(client, chosen);
     case COMMAND_LIBRARY:
     case COMMAND_DEVELOP:
     case COMMAND_LIST:

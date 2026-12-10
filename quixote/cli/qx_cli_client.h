@@ -14,6 +14,7 @@
 
 #define QX_CLI_REPLY_BYTES_MAX (4 * 1024 * 1024)
 #define QX_CLI_TOKEN_BYTES 64
+#define QX_CLI_REQUEST_BODY_BYTES_MAX (1024 * 1024)
 
 typedef void qx_cli_notice_function(void* context, const char* notice);
 
@@ -50,6 +51,13 @@ qx_cli_exchange qx_cli_client_send(qx_cli_client* client, const char* method,
                                    const char* path, const char* token_or_empty,
                                    const char* json_body, qx_cli_reply* reply,
                                    ft_err* error);
+
+qx_cli_exchange qx_cli_client_send_bytes(qx_cli_client* client,
+                                         const char* method, const char* path,
+                                         const char* token_or_empty,
+                                         const uint8_t* body_bytes,
+                                         size_t body_length,
+                                         qx_cli_reply* reply, ft_err* error);
 
 qx_cli_exchange qx_cli_client_open(qx_cli_client* client, ft_err* error);
 
