@@ -221,6 +221,20 @@ void qx_json_write_js_number(double number, ft_text_buffer* buffer) {
   }
 }
 
+void qx_json_write_js_text(const qx_json* value_or_null_for_undefined,
+                           ft_text_buffer* buffer) {
+  const qx_json* value = value_or_null_for_undefined;
+  if(value == NULL) {
+    ft_append_text(buffer, "undefined");
+  } else if(value->type == QX_JSON_STRING) {
+    ft_append_text(buffer, value->string);
+  } else if(value->type == QX_JSON_NUMBER) {
+    qx_json_write_js_number(value->number, buffer);
+  } else {
+    qx_json_write(value, buffer);
+  }
+}
+
 bool qx_json_is_js_truthy(const qx_json* value_or_null_for_undefined) {
   const qx_json* value = value_or_null_for_undefined;
   if(value == NULL) return false;

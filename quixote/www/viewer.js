@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const VW_RAW_ROWS_PER_BAND = 64;
 const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false, scanIds: [] };
 const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0}
 #lib figure{margin:0;border:var(--b);background:var(--paper);display:flex;flex-direction:column;min-width:0}
@@ -161,8 +160,8 @@ async function vwDelete(s) {
   const say = $("vw-say");
   try {
     const tasks = (await api("/api/tasks")).tasks,
-      live = tasks.find((t) => t.strip === s.id && !/^(done|failed|stopped)$/.test(t.state));
-    if (live) throw new Error(s.id + " has a " + live.kind + " " + live.state + ": stop it first");
+      refusal = (await ft("queue", "deleteRefusal", JSON.stringify({ strip: s.id, tasks }))).why;
+    if (refusal) throw new Error(refusal);
     const files = s.frameFilesOnDisk;
     if (files && !(await vwAsk("Delete " + s.id + " and its " + files + (files === 1 ? " file" : " files") +
                                 " from the disk? This cannot be undone.")))
@@ -282,7 +281,8 @@ async function vwRenderNow(id, n, tell) {
       outDir = await dir.getDirectoryHandle("out", { create: true }),
       v = await vwCheck(r, n, null, [...(await libList(outDir)).keys()]),
       s = r.scan,
-      f = s.frames.find((answer) => answer.n === n);
+      f = s.frames.find((answer) => answer.n === n),
+      rowsPerBand = (await libSizes()).render_band_rows;
     const file = async (path) => {
         try {
           return await libScanFile(id, dir, path);
@@ -303,9 +303,9 @@ async function vwRenderNow(id, n, tell) {
       jpg = await vwStagedFile(outDir, v.jpg_name),
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
     open.push(jpg);
-    for (let row = 0; row < layout.rows; row += VW_RAW_ROWS_PER_BAND) {
+    for (let row = 0; row < layout.rows; row += rowsPerBand) {
       const at = layout.data + row * layout.rowBytes,
-        want = Math.min(VW_RAW_ROWS_PER_BAND, layout.rows - row) * layout.rowBytes,
+        want = Math.min(rowsPerBand, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
       if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
       const answer = await ft.t("renderMeasure", [band.buffer], band);
@@ -319,9 +319,9 @@ async function vwRenderNow(id, n, tell) {
       cleaner = await dustCleaner(layout.columns, layout.rows, f.ppi || s.ppi);
     }
     let left = layout.rows;
-    for (let row = 0; row < layout.rows; row += VW_RAW_ROWS_PER_BAND) {
+    for (let row = 0; row < layout.rows; row += rowsPerBand) {
       const at = layout.data + row * layout.rowBytes,
-        want = Math.min(VW_RAW_ROWS_PER_BAND, layout.rows - row) * layout.rowBytes,
+        want = Math.min(rowsPerBand, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
       if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
       const rows = cleaner ? await cleaner.pushCopyOf(band) : band;
@@ -347,9 +347,7 @@ async function vwRenderNow(id, n, tell) {
     open.length = 0;
     written = jpgPath + " and its thumb written";
     if (!vw.libftVersion) vw.libftVersion = await ft("version");
-    await vwRecord(id, n, { file: jpgPath, thumb: thumbPath, libft: vw.libftVersion,
-                           emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), rotate: f.rotate,
-                           dust: f.dust, detail: Object.assign({}, f.detail) },
+    await vwRecord(id, n, await libRule("out", { scan: s, n, file: jpgPath, thumb: thumbPath, libft: vw.libftVersion }),
                    { columns: layout.columns, rows: layout.rows });
     say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") +
         (f.detail.nr_sensor > 0 ? "" : " without noise reduction") + " with libft " + vw.libftVersion);
@@ -388,16 +386,10 @@ async function vwStagedFile(dir, name) {
 }
 async function vwRecord(id, n, out, rawColumnsAndRows) {
   await (scanWriteQueues.get(id) || Promise.resolve()).catch(() => {});
-  const now = await scanRead(id);
-  if (now.state !== "ok") throw new Error("scan.json " + now.state + ": " + now.why + ": " + out.file + " not recorded");
-  const frameEntry = now.scan.frames.find((x) => x.n === n);
-  if (!frameEntry) throw new Error("frame " + n + " is no longer in scan.json: " + out.file + " not recorded");
-  const earlierFile = frameEntry.out && frameEntry.out.file;
-  if (earlierFile && earlierFile !== out.file && !frameEntry.earlier.includes(earlierFile)) frameEntry.earlier.push(earlierFile);
-  frameEntry.out = out;
-  const reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id && openScan;
-  if (reviewHoldsThisScan) scanChange({ op: "out", n, out, existing: true, keeps_the_older_jpeg: true });
-  else if (frameEntry.raw && frameEntry.raw.columns == null)
-    Object.assign(frameEntry.raw, { columns: rawColumnsAndRows.columns, rows: rawColumnsAndRows.rows });
-  await scanWrite(id, now.scan);
+  const now = await scanRead(id),
+    reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id && !!openScan,
+    recorded = await libRule("record", { read: now, n, out, raw: rawColumnsAndRows, review_holds: reviewHoldsThisScan });
+  if (recorded.why) throw new Error(recorded.why);
+  if (recorded.change) scanChange(recorded.change);
+  await scanWrite(id, recorded.scan);
 }

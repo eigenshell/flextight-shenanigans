@@ -3286,6 +3286,68 @@ def test_wasm_page_rules_the_cli_shares(wasm):
     assert found_line == peak_line
 
 
+@needs_cc
+@needs_wasm
+def test_wasm_library_and_print_rules_the_cli_shares(wasm):
+    scan = {"emulsion": "e", "frames": [
+        {"n": 1, "cmyd": [1, 2, 3, 4], "rotate": 90,
+         "raw": {"file": "raw/a.dng", "columns": None},
+         "out": {"file": "out/old.jpg"}, "earlier": []}]}
+    tasks = [{"strip": "s", "kind": "scan", "state": "done"},
+             {"strip": "s", "kind": "preview", "state": "queued"}]
+    (listed, missing, sizes, out, turn, refusal, free, detail_on,
+     detail_off, reset, name, names, unknown) = worker_ops(wasm, [
+        ["libraryRules", ["listed", json.dumps(
+            {"names": ["a.jpg", "a.jpg.crswap", "scans"]})]],
+        ["libraryRules", ["missing", "{}"]],
+        ["libraryRules", ["sizes", "{}"]],
+        ["libraryRules", ["out", json.dumps(
+            {"scan": scan, "n": 1, "file": "out/a.jpg",
+             "thumb": "out/thumbs/a.jpg", "libft": "v"})]],
+        ["libraryRules", ["turn", json.dumps(
+            {"orientation": 6, "width": 30, "height": 20})]],
+        ["queue", ["deleteRefusal", json.dumps(
+            {"strip": "s", "tasks": tasks})]],
+        ["queue", ["deleteRefusal", json.dumps(
+            {"strip": "s", "tasks": tasks[:1]})]],
+        ["printRules", ["detail", json.dumps({"on": True})]],
+        ["printRules", ["detail", json.dumps({"on": False})]],
+        ["printRules", ["reset", "{}"]],
+        ["printRules", ["name", json.dumps(
+            {"strip": "roll", "n": 3, "typed": " roll_frame03 "})]],
+        ["printRules", ["names", json.dumps(
+            {"strip": "s", "frames": [1, 100]})]],
+        ["printRules", ["nothing", "{}"]]])
+    out_record = {"file": "out/a.jpg", "thumb": "out/thumbs/a.jpg",
+                  "libft": "v", "emulsion": "e", "cmyd": [1, 2, 3, 4],
+                  "rotate": 90, "detail": {}}
+    recorded, = worker_ops(wasm, [
+        ["libraryRules", ["record", json.dumps(
+            {"read": {"state": "ok", "why": "", "scan": scan}, "n": 1,
+             "out": out_record, "raw": {"columns": 30, "rows": 20},
+             "review_holds": False})]]])
+    assert listed == {"names": ["a.jpg", "scans"]}
+    assert missing == {"state": "broken", "why": "no scan.json",
+                       "scan": None}
+    assert sizes == {"render_band_rows": 64, "look_band_rows": 256,
+                     "look_long_side_px": 2048}
+    assert out == out_record
+    assert turn == {"transform": [0, 1, -1, 0, 20, 0]}
+    assert refusal == {"why": "s has a preview queued: stop it first"}
+    assert free == {"why": ""}
+    assert detail_on == {"nr_sensor": 1, "nr_chroma": 2}
+    assert detail_off == {"nr_sensor": 0, "nr_chroma": 0}
+    assert reset == {"cmyd": [0, 0, 0, 0], "detail": detail_on,
+                     "dust": False}
+    assert name == {"name": "", "auto": "roll_frame03"}
+    assert names == {"auto": ["s_frame01", "s_frame100"]}
+    assert unknown["error"] == "no print rule nothing"
+    frame = recorded["scan"]["frames"][0]
+    assert recorded["why"] == "" and recorded["change"] is None
+    assert frame["out"] == out_record and frame["earlier"] == ["out/old.jpg"]
+    assert frame["raw"] == {"file": "raw/a.dng", "columns": 30, "rows": 20}
+
+
 ENGINE_EXPORTS_IN_NODE_JS = r"""
 (async () => {
   const fs = require("fs");

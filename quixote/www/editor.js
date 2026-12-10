@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const ED_LOOK_LONG_SIDE_PX = 2048,
-  ED_DNG_ROWS_PER_BAND = 256;
 const ED_CSS = `#ed .ed-work{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:auto minmax(0,1fr);gap:10px 24px;height:calc(100dvh - var(--top,0px) - 14px);min-height:480px}
 #ed .ed-top{grid-area:1/1;margin:0;flex-wrap:nowrap}#ed-say{flex:1;min-width:0}
 #ed-bed{grid-area:2/1;min-height:0;background:var(--bed);border:var(--b);box-shadow:var(--s);display:flex;align-items:center;justify-content:center;gap:8px;overflow:hidden}
@@ -182,7 +180,7 @@ async function edOpen(id, n) {
     await vwCheck(r, n, raw.size);
     const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
       head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer());
-    const b = await ft.t("lookBegin", [proxy.buffer, head.buffer], edRecipe(), proxy, head, raw.size);
+    const b = await ft.t("lookBegin", [proxy.buffer, head.buffer], await edRecipe(), proxy, head, raw.size);
     if (openGeneration !== edLatestOpen) return;
     ed.rawFile = raw;
     ed.layout = b;
@@ -209,9 +207,9 @@ async function edOpen(id, n) {
   await edCtrls();
   edRedraw();
 }
-function edRecipe() {
+async function edRecipe() {
   return { frame: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(),
-           rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: ED_LOOK_LONG_SIDE_PX };
+           rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: (await libSizes()).look_long_side_px };
 }
 async function edReadRowsOneIn(rowStep, firstKeptRow, keptRowCount) {
   const layout = ed.layout,
@@ -228,10 +226,11 @@ async function edReadRowsOneIn(rowStep, firstKeptRow, keptRowCount) {
 async function edReadScanned(openGeneration) {
   const layout = ed.layout,
     frame = ed.frame,
-    keptRows = Math.ceil(layout.rows / layout.rowStep);
-  for (let kept = 0; kept < keptRows; kept += ED_DNG_ROWS_PER_BAND) {
+    keptRows = Math.ceil(layout.rows / layout.rowStep),
+    rowsPerBand = (await libSizes()).look_band_rows;
+  for (let kept = 0; kept < keptRows; kept += rowsPerBand) {
     if (openGeneration !== edLatestOpen) return false;
-    const count = Math.min(ED_DNG_ROWS_PER_BAND, keptRows - kept),
+    const count = Math.min(rowsPerBand, keptRows - kept),
       band = await edReadRowsOneIn(layout.rowStep, kept, count);
     if (band.length !== count * layout.rowBytes) throw new Error(frame.raw.file + " ended before its last row");
     await ft.t("lookRows", [band.buffer], 0, band);
@@ -241,18 +240,19 @@ async function edReadScanned(openGeneration) {
 }
 async function edClean(openGeneration) {
   const look = await ft("lookScannedRows"),
-    rowBytes = look.columns * 6;
+    rowBytes = look.columns * 6,
+    rowsPerBand = (await libSizes()).look_band_rows;
   edSay("dust removal: starting the GPU");
   const cleaner = await dustCleaner(look.columns, look.count, ed.layout.lookPpi);
   await ft("lookRows", 1, null);
   try {
-    for (let row = 0; row < look.count; row += ED_DNG_ROWS_PER_BAND) {
+    for (let row = 0; row < look.count; row += rowsPerBand) {
       if (openGeneration !== edLatestOpen) return false;
-      const band = look.rows.slice(row * rowBytes, Math.min(look.count, row + ED_DNG_ROWS_PER_BAND) * rowBytes),
+      const band = look.rows.slice(row * rowBytes, Math.min(look.count, row + rowsPerBand) * rowBytes),
         cleaned = await cleaner.pushCopyOf(band);
       if (cleaned.length) await ft.t("lookRows", [cleaned.buffer], 1, cleaned);
       edSay("dust removal" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "") + " " +
-            Math.floor((100 * Math.min(look.count, row + ED_DNG_ROWS_PER_BAND)) / look.count) + " %");
+            Math.floor((100 * Math.min(look.count, row + rowsPerBand)) / look.count) + " %");
     }
     cleaner.end();
   } finally {
@@ -279,11 +279,6 @@ function edRedraw() {
     }
   })();
 }
-function edApplyExifOrientation(context, exifOrientation, width, height) {
-  context.setTransform(...({ 2: [-1, 0, 0, 1, width, 0], 3: [-1, 0, 0, -1, width, height], 4: [1, 0, 0, -1, 0, height],
-                       5: [0, 1, 1, 0, 0, 0], 6: [0, 1, -1, 0, height, 0], 7: [0, -1, -1, 0, height, width],
-                       8: [0, -1, 1, 0, 0, width] }[exifOrientation] || [1, 0, 0, 1, 0, 0]));
-}
 async function edDrawNow() {
   if (!ed || !ed.ready || $("ed").hidden) return;
   const openGeneration = ed.openGeneration,
@@ -299,19 +294,21 @@ async function edDrawNow() {
   if (!ed || ed.openGeneration !== openGeneration) return;
   const prints = [a, b].filter((d) => d),
     sizes = await ft("editorCanvas", { width: fit.width, height: fit.height, dpr,
-                                       prints: prints.map((d) => ({ w: d.w, h: d.h, orientation: d.orientation })) });
+                                       prints: prints.map((d) => ({ w: d.w, h: d.h, orientation: d.orientation })) }),
+    turns = await Promise.all(prints.map((d) => libRule("turn", { orientation: d.orientation, width: d.w, height: d.h })));
   if (!ed || ed.openGeneration !== openGeneration) return;
   for (const [id, d] of [["ed-a", a], ["ed-b", b]]) {
     if (!d) continue;
     const canvas = $(id),
       canvasSize = sizes[prints.indexOf(d)],
+      turn = turns[prints.indexOf(d)].transform,
       bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h));
     canvas.width = canvasSize.width;
     canvas.height = canvasSize.height;
     canvas.style.width = canvasSize.css_width + "px";
     canvas.style.height = canvasSize.css_height + "px";
     const context = canvas.getContext("2d");
-    edApplyExifOrientation(context, d.orientation, d.w, d.h);
+    context.setTransform(...turn);
     context.drawImage(bitmap, 0, 0);
     context.setTransform(1, 0, 0, 1, 0, 0);
     bitmap.close();
@@ -325,10 +322,10 @@ async function edChange(applyChange) {
   const recipeBefore = JSON.stringify([ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate]);
   applyChange();
   try {
-    await ft("lookSet", edRecipe());
+    await ft("lookSet", await edRecipe());
   } catch (e) {
     [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate] = JSON.parse(recipeBefore);
-    await ft("lookSet", edRecipe()).catch(() => {});
+    await ft("lookSet", await edRecipe()).catch(() => {});
     await edCtrls();
     return edSay(e.message, true);
   }
@@ -340,9 +337,12 @@ async function edChange(applyChange) {
 }
 async function edReset() {
   if (!ed || !ed.ready) return;
-  ed.frame.detail = Object.assign({}, NR_ON);
-  await edChange(() => (ed.frame.cmyd = [0, 0, 0, 0]));
-  if (ed && ed.frame.dust) await edDust(false);
+  const opened = ed,
+    reset = await ft("printRules", "reset", "{}");
+  if (ed !== opened) return;
+  ed.frame.detail = reset.detail;
+  await edChange(() => (ed.frame.cmyd = reset.cmyd));
+  if (ed && !!ed.frame.dust !== reset.dust) await edDust(reset.dust);
 }
 const edClick = (cmydIndex, clicks) => edChange(() => (ed.frame.cmyd[cmydIndex] += clicks));
 const edTurn = (degrees) => edChange(() => (ed.frame.rotate = (ed.frame.rotate + degrees + 360) % 360));
@@ -370,7 +370,10 @@ async function edDust(on) {
 }
 async function edNr(on) {
   if (!ed || !ed.ready) return;
-  ed.frame.detail = Object.assign({}, on ? NR_ON : NR_OFF);
+  const opened = ed,
+    detail = await ft("printRules", "detail", JSON.stringify({ on }));
+  if (ed !== opened) return;
+  ed.frame.detail = detail;
   edSave();
   const drawn = edCtrls();
   edSay("noise reduction " + (on ? "on" : "off") + ": seen in the JPEG once rendered, at 1:1");

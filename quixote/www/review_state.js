@@ -28,8 +28,13 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   });
 let dusts = {};
 const dustOf = (n) => !!dusts[n];
-const NR_ON = { nr_sensor: 1, nr_chroma: 2 },
-  NR_OFF = { nr_sensor: 0, nr_chroma: 0 };
+let NR_ON = null,
+  NR_OFF = null,
+  PRINT_RESET = null;
+const printRule = (call, facts) => ft("printRules", call, JSON.stringify(facts));
+Promise.all([printRule("detail", { on: true }), printRule("detail", { on: false }), printRule("reset", {})])
+  .then(([on, off, reset]) => ([NR_ON, NR_OFF, PRINT_RESET] = [on, off, reset]))
+  .catch((e) => st(e.message, 1));
 let nrs = {};
 const nrOf = (n) => nrs[n] || NR_ON,
   nrOn = (n) => nrOf(n).nr_sensor > 0,
@@ -56,7 +61,29 @@ let streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 },
   jobWaitsForPreviewEnd = 0;
 const NN = (n) => String(n).padStart(2, "0"),
   frame = (n) => frames.find((f) => f.n === n);
-const autoName = (n) => cur + "_frame" + NN(n);
+let autoNames = { key: "", names: new Map() },
+  autoNamesRun = null;
+const autoNamesKey = () => JSON.stringify([cur, frames.map((f) => f.n)]);
+function autoNamesLate() {
+  if (autoNamesRun || autoNames.key === autoNamesKey()) return;
+  autoNamesRun = (async () => {
+    try {
+      for (let key = autoNamesKey(); key !== autoNames.key; key = autoNamesKey()) {
+        const numbers = frames.map((f) => f.n),
+          r = await printRule("names", { strip: cur, frames: numbers });
+        if (autoNamesKey() === key) autoNames = { key, names: new Map(numbers.map((n, i) => [n, r.auto[i]])) };
+      }
+    } finally {
+      autoNamesRun = null;
+    }
+    jobs();
+    if (frame(sel)) $("name").placeholder = autoName(sel);
+  })().catch((e) => st(e.message, 1));
+}
+const autoName = (n) => {
+  autoNamesLate();
+  return autoNames.names.get(n) || "";
+};
 const stateOf = (f) => queueTable.state[f.n];
 const started = (f) => /queued|scanning|done/.test(stateOf(f));
 let queueTable = { key: "", state: {}, todo: [], started: [], job_left: "", clear: false, decide: {} },

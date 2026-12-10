@@ -1273,6 +1273,50 @@ static int call_redo(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
+typedef struct delete_refusal {
+  const qx_json* strip;
+  const qx_json* live;
+} delete_refusal;
+
+static int32_t write_delete_refusal_words(const void* context,
+                                          ft_text_buffer* out, ft_err* error) {
+  (void)error;
+  const delete_refusal* refusal = context;
+  qx_json_write_js_text(refusal->strip, out);
+  ft_append_text(out, " has a ");
+  qx_json_write_js_text(get(refusal->live, "kind"), out);
+  ft_append_text(out, " ");
+  qx_json_write_js_text(get(refusal->live, "state"), out);
+  ft_append_text(out, ": stop it first");
+  return 0;
+}
+
+static int call_delete_refusal(const qx_json* in, ft_text_buffer* out,
+                               ft_err* error) {
+  const qx_json* strip = get(in, "strip");
+  const qx_json* live = NULL;
+  FOR_EACH_MEMBER(x, get(in, "tasks")) {
+    if(is_js_strictly_equal(get(x, "strip"), strip) &&
+       ended(get(x, "state")) == false) {
+      live = x;
+      break;
+    }
+  }
+  ft_append_text(out, "{\"why\":");
+  if(live == NULL) {
+    ft_append_text(out, "\"\"}");
+    return 0;
+  }
+  delete_refusal refusal = {strip, live};
+  char* why =
+    qx_write_into_new_text(write_delete_refusal_words, &refusal, error);
+  if(why == NULL) return ft_fail(error, "out of memory");
+  qx_json_write_string(why, out);
+  free(why);
+  ft_append_text(out, "}");
+  return 0;
+}
+
 typedef enum call_kind {
   CALL_TABLE,
   CALL_STEP,
@@ -1285,12 +1329,13 @@ typedef enum call_kind {
   CALL_NEAREST,
   CALL_POST,
   CALL_REDO,
+  CALL_DELETE_REFUSAL,
   CALL_COUNT
 } call_kind;
 
 static const char* const CALL_NAMES[CALL_COUNT] = {
   "table",    "step",        "recover", "ledger", "winFiles", "spoolSweep",
-  "undoTrim", "undoRefusal", "nearest", "post",   "redo",
+  "undoTrim", "undoRefusal", "nearest", "post",   "redo",     "deleteRefusal",
 };
 
 typedef struct queue_call {
@@ -1325,6 +1370,8 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
       return call_post(in, out);
     case CALL_REDO:
       return call_redo(in, out);
+    case CALL_DELETE_REFUSAL:
+      return call_delete_refusal(in, out, error);
     case CALL_COUNT:
       break;
   }

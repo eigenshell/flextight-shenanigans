@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdlib.h>
+#include <string.h>
+
+#include "qx_library_rules.h"
+#include "test/ftest.h"
+
+static int call_gives_exactly(const char* call, const char* input,
+                              const char* want) {
+  ft_err error;
+  char* got = qx_library_rules(call, input, strlen(input), &error);
+  int same = got != NULL && strcmp(got, want) == 0;
+  if(!same) fprintf(stderr, "%s gave %s\n", call, got ? got : error.message);
+  free(got);
+  return same;
+}
+
+static int call_is_refused_with(const char* call, const char* input,
+                                const char* why) {
+  ft_err error;
+  char* got = qx_library_rules(call, input, strlen(input), &error);
+  int refused = got == NULL && strncmp(error.message, why, strlen(why)) == 0;
+  if(!refused) fprintf(stderr, "%s gave %s\n", call, got ? got : "-");
+  free(got);
+  return refused;
+}
+
+static void test_listed_skips_chromes_staged_writes(void) {
+  CHECK(call_gives_exactly(
+    "listed", "{\"names\":[\"a.jpg\",\"a.jpg.crswap\",\".crswap\",\"scans\"]}",
+    "{\"names\":[\"a.jpg\",\"scans\"]}"));
+  CHECK(call_gives_exactly("listed", "{}", "{\"names\":[]}"));
+}
+
+static void test_missing_is_broken_with_no_scan_json(void) {
+  CHECK(call_gives_exactly(
+    "missing", "{}",
+    "{\"state\":\"broken\",\"why\":\"no scan.json\",\"scan\":null}"));
+}
+
+static void test_sizes_are_the_band_rows_and_the_look_side(void) {
+  CHECK(call_gives_exactly("sizes", "{}",
+                           "{\"render_band_rows\":64,\"look_band_rows\":256,"
+                           "\"look_long_side_px\":2048}"));
+}
+
+static void test_out_copies_the_scans_print_of_the_frame(void) {
+  CHECK(call_gives_exactly(
+    "out",
+    "{\"scan\":{\"emulsion\":\"e\",\"paper\":null,\"frames\":["
+    "{\"n\":2,\"cmyd\":[1,2,3,4],\"rotate\":90,\"dust\":true,"
+    "\"detail\":{\"nr_sensor\":0}}]},"
+    "\"n\":2,\"file\":\"out/a.jpg\",\"thumb\":\"out/thumbs/a.jpg\","
+    "\"libft\":\"1.0\"}",
+    "{\"file\":\"out/a.jpg\",\"thumb\":\"out/thumbs/a.jpg\",\"libft\":\"1.0\","
+    "\"emulsion\":\"e\",\"paper\":null,\"cmyd\":[1,2,3,4],\"rotate\":90,"
+    "\"dust\":true,\"detail\":{\"nr_sensor\":0}}"));
+  CHECK(call_gives_exactly(
+    "out",
+    "{\"scan\":{\"frames\":[{\"n\":1}]},\"n\":1,\"file\":\"f\","
+    "\"thumb\":\"t\",\"libft\":\"v\"}",
+    "{\"file\":\"f\",\"thumb\":\"t\",\"libft\":\"v\",\"detail\":{}}"));
+  CHECK(call_is_refused_with("out", "{\"scan\":{\"frames\":[]},\"n\":1}",
+                             "out: the frame is not in scan.json"));
+}
+
+static void test_record_refuses_a_broken_scan_or_a_gone_frame(void) {
+  CHECK(call_gives_exactly(
+    "record",
+    "{\"read\":{\"state\":\"broken\",\"why\":\"no scan.json\",\"scan\":null},"
+    "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"}}",
+    "{\"why\":\"scan.json broken: no scan.json: out/a.jpg not recorded\","
+    "\"scan\":null,\"change\":null}"));
+  CHECK(call_gives_exactly(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":2}]}},"
+    "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"}}",
+    "{\"why\":\"frame 1 is no longer in scan.json: out/a.jpg not recorded\","
+    "\"scan\":null,\"change\":null}"));
+}
+
+static void test_record_keeps_the_earlier_jpeg_and_fills_the_raw_size(void) {
+  CHECK(call_gives_exactly(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"file\":\"raw/a.dng\",\"columns\":null},"
+    "\"out\":{\"file\":\"out/old.jpg\"},\"earlier\":[]}]}},"
+    "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"},"
+    "\"raw\":{\"columns\":30,\"rows\":20},\"review_holds\":false}",
+    "{\"why\":\"\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"file\":\"raw/a.dng\",\"columns\":30,\"rows\":20},"
+    "\"out\":{\"file\":\"out/a.jpg\"},\"earlier\":[\"out/old.jpg\"]}]},"
+    "\"change\":null}"));
+  CHECK(call_gives_exactly(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"columns\":5,\"rows\":6},"
+    "\"out\":{\"file\":\"out/a.jpg\"},\"earlier\":[\"out/x.jpg\"]}]}},"
+    "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"},"
+    "\"raw\":{\"columns\":30,\"rows\":20},\"review_holds\":false}",
+    "{\"why\":\"\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"columns\":5,\"rows\":6},"
+    "\"out\":{\"file\":\"out/a.jpg\"},\"earlier\":[\"out/x.jpg\"]}]},"
+    "\"change\":null}"));
+}
+
+static void test_record_gives_the_review_its_change_when_it_holds(void) {
+  CHECK(call_gives_exactly(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"columns\":null}}]}},"
+    "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"},"
+    "\"raw\":{\"columns\":30,\"rows\":20},\"review_holds\":true}",
+    "{\"why\":\"\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"columns\":null},\"out\":{\"file\":\"out/a.jpg\"}}]},"
+    "\"change\":{\"op\":\"out\",\"n\":1,\"out\":{\"file\":\"out/a.jpg\"},"
+    "\"existing\":true,\"keeps_the_older_jpeg\":true}}"));
+}
+
+static void test_turn_is_the_canvas_transform_of_each_orientation(void) {
+  static const char* const WANT[] = {
+    "{\"transform\":[1,0,0,1,0,0]}",   "{\"transform\":[1,0,0,1,0,0]}",
+    "{\"transform\":[-1,0,0,1,30,0]}", "{\"transform\":[-1,0,0,-1,30,20]}",
+    "{\"transform\":[1,0,0,-1,0,20]}", "{\"transform\":[0,1,1,0,0,0]}",
+    "{\"transform\":[0,1,-1,0,20,0]}", "{\"transform\":[0,-1,-1,0,20,30]}",
+    "{\"transform\":[0,-1,1,0,0,30]}", "{\"transform\":[1,0,0,1,0,0]}",
+  };
+  for(int orientation = 0; orientation <= 9; orientation++) {
+    char input[96];
+    snprintf(input, sizeof input,
+             "{\"orientation\":%d,\"width\":30,\"height\":20}", orientation);
+    CHECK(call_gives_exactly("turn", input, WANT[orientation]));
+  }
+  CHECK(call_gives_exactly("turn", "{\"width\":30,\"height\":20}", WANT[1]));
+}
+
+static void test_an_unknown_call_or_bad_json_is_refused(void) {
+  CHECK(call_is_refused_with("nothing", "{}", "no library rule nothing"));
+  CHECK(call_is_refused_with("listed", "{", ""));
+}
+
+int main(void) {
+  test_listed_skips_chromes_staged_writes();
+  test_missing_is_broken_with_no_scan_json();
+  test_sizes_are_the_band_rows_and_the_look_side();
+  test_out_copies_the_scans_print_of_the_frame();
+  test_record_refuses_a_broken_scan_or_a_gone_frame();
+  test_record_keeps_the_earlier_jpeg_and_fills_the_raw_size();
+  test_record_gives_the_review_its_change_when_it_holds();
+  test_turn_is_the_canvas_transform_of_each_orientation();
+  test_an_unknown_call_or_bad_json_is_refused();
+  return TEST_DONE();
+}
