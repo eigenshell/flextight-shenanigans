@@ -170,7 +170,7 @@ static void write_probe_band_check(const qx_json* task, ft_text_buffer* out) {
 
 static int32_t call_follow(const qx_json* in, ft_text_buffer* out) {
   const qx_json* task = qx_json_get(in, "task");
-  uint32_t frames[QX_WINDOW_FRAMES_MAX];
+  uint32_t frames[QX_WINDOW_FRAMES_MAX] = {0};
   int32_t count = frames_of_name_member(task, frames);
   bool is_window = count != QX_WINDOW_NOT_A_WINDOW_NAME;
   ft_append_text(out, "{\"frames\":");
