@@ -18,7 +18,6 @@
 #include "qx_text.h"
 
 #define RAW_ROWS_PER_BAND_AS_THE_PAGE_READS 64
-#define THUMB_LONG_SIDE_PX_AS_THE_PAGE_WRITES 512
 #define CHROME_STAGED_WRITE_SUFFIX_THE_PAGES_LISTING_SKIPS ".crswap"
 #define BEING_WRITTEN_SUFFIX ".tmp"
 #define FOLDER_MODE 0755
@@ -149,9 +148,9 @@ static int32_t begin_the_render(render_run* run, ft_err* error) {
   size_t head_bytes = 0;
   uint8_t* head = qx_cli_recipe_read_head(&run->opened, &head_bytes, error);
   if(head == NULL) return -1;
-  int status = ftw_render_begin(run->render_engine, run->frame, head,
-                                head_bytes, (size_t)run->opened.raw_bytes,
-                                THUMB_LONG_SIDE_PX_AS_THE_PAGE_WRITES);
+  int status =
+    ftw_render_begin(run->render_engine, run->frame, head, head_bytes,
+                     (size_t)run->opened.raw_bytes, ftw_thumb_long_side_px());
   free(head);
   if(status < 0) return ft_fail(error, "%s", ftw_error(run->render_engine));
   return read_the_layout(run, error);

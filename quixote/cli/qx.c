@@ -12,6 +12,7 @@
 #include "qx_cli_client.h"
 #include "qx_cli_command.h"
 #include "qx_cli_develop.h"
+#include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
 #include "qx_cli_look.h"
 #include "qx_cli_print.h"
@@ -48,6 +49,7 @@ typedef enum command {
   COMMAND_DELETE,
   COMMAND_PRINT,
   COMMAND_LOOK,
+  COMMAND_FOCUSMAP,
   COMMAND_HELP
 } command;
 
@@ -71,6 +73,8 @@ typedef struct options {
   const char* name_or_null;
   const char* paper_or_null;
   const char* compare_or_null;
+  const char* focusmap_action_or_null;
+  const char* focusmap_file_or_null;
   bool is_plain_http_allowed;
   bool is_json;
   bool is_take_over;
@@ -80,6 +84,7 @@ typedef struct options {
   bool is_jpeg_skipped;
   bool is_fastest;
   bool is_most_dmax;
+  bool is_probe_on;
 } options;
 
 typedef struct watch_state {
@@ -116,8 +121,10 @@ static void print_usage(FILE* out) {
           "       qx [options] [--take-over] scan --emulsion E --ppi N "
           "[--holder H]\n"
           "              [--library DIR] [--preview-only | --frames LIST]\n"
-          "              [--fastest | --most-dmax] [--job FILE] "
-          "[--keep-spool] [--no-jpeg]\n"
+          "              [--fastest | --most-dmax] [--probe-focus] "
+          "[--job FILE]\n"
+          "              [--keep-spool] [--no-jpeg]\n"
+          "       qx [options] [--take-over] focusmap get | put FILE\n"
           "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL\n"
           "       qx [--library DIR] [--json] ls\n"
           "       qx [--library DIR] [--json] render SCAN [--frame N]\n"
@@ -153,7 +160,12 @@ static void print_usage(FILE* out) {
           "         after the preview; --job FILE takes the job text "
           "--preview-only wrote;\n"
           "         --fastest bins on the sensor, --most-dmax (the default) "
-          "does not\n"
+          "does not;\n"
+          "         --probe-focus takes focus crops before each window's "
+          "first frame\n"
+          "focusmap get     the scanner's focus map, as it holds it\n"
+          "focusmap put FILE  merge FILE's focus map lines into the "
+          "scanner's map\n"
           "develop  write a kept window spool's frames into its scan "
           "again\n"
           "ls       the library's scans and frames, as the page's Library "
@@ -200,6 +212,7 @@ static command command_named(const char* name) {
   if(strcmp(name, "rm") == 0) return COMMAND_DELETE;
   if(strcmp(name, "print") == 0) return COMMAND_PRINT;
   if(strcmp(name, "look") == 0) return COMMAND_LOOK;
+  if(strcmp(name, "focusmap") == 0) return COMMAND_FOCUSMAP;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
   return COMMAND_NONE;
 }
@@ -253,6 +266,16 @@ static bool takes_positional(const char* argument, options* chosen) {
     chosen->task_id_or_null = argument;
     return true;
   }
+  if(chosen->chosen == COMMAND_FOCUSMAP &&
+     chosen->focusmap_action_or_null == NULL) {
+    chosen->focusmap_action_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_FOCUSMAP &&
+     chosen->focusmap_file_or_null == NULL) {
+    chosen->focusmap_file_or_null = argument;
+    return true;
+  }
   if(chosen->chosen == COMMAND_DEVELOP && chosen->spool_or_null == NULL) {
     chosen->spool_or_null = argument;
     return true;
@@ -280,7 +303,8 @@ static bool has_frame_choices(const options* chosen) {
   return chosen->frames_or_null != NULL ||
          chosen->job_file_or_null != NULL ||
          chosen->is_fastest ||
-         chosen->is_most_dmax;
+         chosen->is_most_dmax ||
+         chosen->is_probe_on;
 }
 
 static const char* develop_mistake_or_null(const options* chosen) {
@@ -303,8 +327,8 @@ static const char* scan_mistake_or_null(const options* chosen) {
         is_print_command(chosen->chosen) == false) ||
        chosen->ppi_or_null != NULL) {
       return "--preview-only, --frames, --job, --fastest, --most-dmax, "
-             "--no-jpeg, --holder and --ppi are for scan, --emulsion for "
-             "scan, print and look";
+             "--probe-focus, --no-jpeg, --holder and --ppi are for scan, "
+             "--emulsion for scan, print and look";
     }
     if(chosen->is_spool_kept && chosen->chosen != COMMAND_DEVELOP) {
       return "--keep-spool is for scan and develop";
@@ -312,8 +336,8 @@ static const char* scan_mistake_or_null(const options* chosen) {
     return develop_mistake_or_null(chosen);
   }
   if(chosen->is_preview_only && has_frame_choices(chosen)) {
-    return "--preview-only scans no frames: --frames, --job, --fastest and "
-           "--most-dmax are for a whole scan";
+    return "--preview-only scans no frames: --frames, --job, --fastest, "
+           "--most-dmax and --probe-focus are for a whole scan";
   }
   if(chosen->is_fastest && chosen->is_most_dmax) {
     return "--fastest or --most-dmax, not both";
@@ -327,6 +351,16 @@ static const char* scan_mistake_or_null(const options* chosen) {
     return "scan needs a library: --library DIR or " QX_CLI_LIBRARY_VARIABLE;
   }
   return NULL;
+}
+
+static const char* focusmap_mistake_or_null(const options* chosen) {
+  if(chosen->chosen != COMMAND_FOCUSMAP) return NULL;
+  const char* action = chosen->focusmap_action_or_null;
+  bool is_get = action != NULL && strcmp(action, "get") == 0;
+  bool is_put = action != NULL && strcmp(action, "put") == 0;
+  if(is_get && chosen->focusmap_file_or_null == NULL) return NULL;
+  if(is_put && chosen->focusmap_file_or_null != NULL) return NULL;
+  return "focusmap get, or focusmap put FILE";
 }
 
 static const char* library_mistake_or_null(const options* chosen) {
@@ -408,10 +442,13 @@ static const char* command_line_mistake_or_null(const options* chosen) {
   if(chosen->chosen == COMMAND_HELP) return NULL;
   if(chosen->is_take_over &&
      chosen->chosen != COMMAND_STOP &&
-     chosen->chosen != COMMAND_SCAN) {
-    return "--take-over is for commands that take control (stop, scan)";
+     chosen->chosen != COMMAND_SCAN &&
+     chosen->chosen != COMMAND_FOCUSMAP) {
+    return "--take-over is for commands that take control (stop, scan, "
+           "focusmap)";
   }
   const char* mistake = library_mistake_or_null(chosen);
+  if(mistake == NULL) mistake = focusmap_mistake_or_null(chosen);
   if(mistake == NULL) mistake = scan_mistake_or_null(chosen);
   if(mistake == NULL) mistake = viewer_mistake_or_null(chosen);
   if(mistake != NULL) return mistake;
@@ -468,6 +505,7 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_option_value(argc, argv, &at, "--job", &chosen->job_file_or_null) ||
       takes_flag(argument, "--fastest", &chosen->is_fastest) ||
       takes_flag(argument, "--most-dmax", &chosen->is_most_dmax) ||
+      takes_flag(argument, "--probe-focus", &chosen->is_probe_on) ||
       takes_option_value(argc, argv, &at, "--frame", &chosen->frame_or_null) ||
       takes_option_value(argc, argv, &at, "--clicks",
                          &chosen->clicks_or_null) ||
@@ -864,6 +902,7 @@ static qx_cli_exit scan(qx_cli_client* client, const options* chosen) {
     chosen->frames_or_null,
     chosen->job_file_or_null,
     chosen->is_fastest,
+    chosen->is_probe_on,
     chosen->is_jpeg_skipped == false,
     chosen->is_spool_kept,
     chosen->is_json,
@@ -1019,10 +1058,20 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
     case COMMAND_LIBRARY:
     case COMMAND_SCAN:
     case COMMAND_DEVELOP:
+    case COMMAND_FOCUSMAP:
     case COMMAND_HELP:
       break;
   }
   return QX_CLI_EXIT_BAD_COMMAND_LINE;
+}
+
+static qx_cli_exit exchange_the_focus_map(qx_cli_client* client,
+                                          const options* chosen) {
+  qx_cli_focusmap_options focusmap = {
+    strcmp(chosen->focusmap_action_or_null, "put") == 0 ? QX_CLI_FOCUSMAP_PUT
+                                                        : QX_CLI_FOCUSMAP_GET,
+    chosen->focusmap_file_or_null, chosen->is_take_over, chosen->is_json};
+  return qx_cli_focusmap(client, &focusmap);
 }
 
 static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
@@ -1035,6 +1084,8 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
       return stop_tasks(client, chosen);
     case COMMAND_SCAN:
       return scan(client, chosen);
+    case COMMAND_FOCUSMAP:
+      return exchange_the_focus_map(client, chosen);
     case COMMAND_LIBRARY:
     case COMMAND_DEVELOP:
     case COMMAND_LIST:

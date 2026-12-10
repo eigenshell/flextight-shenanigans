@@ -142,7 +142,7 @@ static int32_t take_image(qx_cli_parts* parts, const qx_cli_record* record,
      find_dark_offsets(parts, part, error) != 0) {
     return -1;
   }
-  if(parts->current_crop != QX_CLI_PART_WINDOW_CROP) return 0;
+  if(parts->current_crop != parts->lines_crop) return 0;
   return take_window_line(parts, part, record, error);
 }
 
@@ -183,6 +183,11 @@ void qx_cli_parts_begin(qx_cli_parts* parts, ftw* engine) {
   memset(parts, 0, sizeof *parts);
   parts->engine = engine;
   parts->current_crop = NO_CROP;
+  parts->lines_crop = QX_CLI_PART_WINDOW_CROP;
+}
+
+void qx_cli_parts_keep_lines_of(qx_cli_parts* parts, int32_t crop) {
+  parts->lines_crop = crop;
 }
 
 bool qx_cli_parts_record_needs_lines_fed_first(const qx_cli_record* record) {

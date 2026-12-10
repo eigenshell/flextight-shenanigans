@@ -26,10 +26,11 @@
    WORDS_BYTES_MAX)
 #define RANDOM_SOURCE "/dev/urandom"
 #define STALL_LOOKS_FOR_A_STOP_EVERY_MS 10
+#define MORE_TASKS_LOOK_FOR_A_STOP_EVERY_MS 100
 #define NS_PER_MS 1000000
 
 typedef struct socket_reading {
-  const qx_cli_data_tasks* tasks;
+  qx_cli_data_tasks* tasks;
   qx_cli_data_task* task;
   qx_cli_connection* connection;
   int random_descriptor;
@@ -303,7 +304,7 @@ static qx_cli_data_outcome outcome_of_a_refused_open(qx_cli_exchange exchange) {
 static bool connect_and_greet(socket_reading* reading,
                               qx_cli_websocket_reader* frames,
                               qx_cli_data_task* task) {
-  const qx_cli_data_tasks* tasks = reading->tasks;
+  qx_cli_data_tasks* tasks = reading->tasks;
   qx_cli_exchange exchange = qx_cli_client_open(tasks->client, &task->error);
   if(exchange != QX_CLI_EXCHANGED) {
     task->outcome = outcome_of_a_refused_open(exchange);
@@ -340,17 +341,91 @@ static void read_one_task(socket_reading* reading,
   task->outcome = read_records(reading, frames, &task->error);
 }
 
-static void stop_the_tasks_left(const qx_cli_data_tasks* tasks, uint32_t from,
+void qx_cli_data_tasks_begin(qx_cli_data_tasks* tasks, qx_cli_client* client,
+                             const char* token, qx_cli_data_task* list,
+                             uint32_t capacity) {
+  memset(tasks, 0, sizeof *tasks);
+  tasks->client = client;
+  tasks->token = token;
+  tasks->tasks = list;
+  tasks->capacity = capacity;
+  tasks->is_list_open = true;
+  pthread_mutex_init(&tasks->lock, NULL);
+  pthread_cond_init(&tasks->grown, NULL);
+}
+
+int32_t qx_cli_data_tasks_add(qx_cli_data_tasks* tasks, uint32_t task_id,
+                              qx_cli_spool* spool, ft_err* error) {
+  pthread_mutex_lock(&tasks->lock);
+  int32_t result = 0;
+  if(tasks->count >= tasks->capacity || tasks->is_list_open == false) {
+    result =
+      ft_fail(error, "data socket: no room for task %u", (unsigned)task_id);
+  } else {
+    qx_cli_data_task* task = &tasks->tasks[tasks->count];
+    memset(task, 0, sizeof *task);
+    task->task_id = task_id;
+    task->spool = spool;
+    tasks->count++;
+    pthread_cond_broadcast(&tasks->grown);
+  }
+  pthread_mutex_unlock(&tasks->lock);
+  return result;
+}
+
+void qx_cli_data_tasks_close(qx_cli_data_tasks* tasks) {
+  pthread_mutex_lock(&tasks->lock);
+  tasks->is_list_open = false;
+  pthread_cond_broadcast(&tasks->grown);
+  pthread_mutex_unlock(&tasks->lock);
+}
+
+uint32_t qx_cli_data_tasks_count(qx_cli_data_tasks* tasks) {
+  pthread_mutex_lock(&tasks->lock);
+  uint32_t count = tasks->count;
+  pthread_mutex_unlock(&tasks->lock);
+  return count;
+}
+
+void qx_cli_data_tasks_end(qx_cli_data_tasks* tasks) {
+  pthread_cond_destroy(&tasks->grown);
+  pthread_mutex_destroy(&tasks->lock);
+}
+
+static qx_cli_data_task* wait_for_task_or_null(qx_cli_data_tasks* tasks,
+                                               uint32_t index) {
+  pthread_mutex_lock(&tasks->lock);
+  while(index >= tasks->count &&
+        tasks->is_list_open &&
+        qx_cli_is_stop_asked(tasks->client->stop_or_null) == false) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)MORE_TASKS_LOOK_FOR_A_STOP_EVERY_MS * NS_PER_MS;
+    if(until.tv_nsec >= 1000L * NS_PER_MS) {
+      until.tv_sec++;
+      until.tv_nsec -= 1000L * NS_PER_MS;
+    }
+    pthread_cond_timedwait(&tasks->grown, &tasks->lock, &until);
+  }
+  qx_cli_data_task* task = index < tasks->count ? &tasks->tasks[index] : NULL;
+  pthread_mutex_unlock(&tasks->lock);
+  return task;
+}
+
+static void stop_the_tasks_left(qx_cli_data_tasks* tasks, uint32_t from,
                                 qx_cli_data_outcome outcome,
                                 const ft_err* error) {
+  pthread_mutex_lock(&tasks->lock);
   for(uint32_t index = from; index < tasks->count; index++) {
     tasks->tasks[index].outcome = outcome;
     tasks->tasks[index].error = *error;
     qx_cli_spool_finish(tasks->tasks[index].spool);
   }
+  tasks->is_list_open = false;
+  pthread_mutex_unlock(&tasks->lock);
 }
 
-void qx_cli_data_read_tasks(const qx_cli_data_tasks* tasks) {
+void qx_cli_data_read_tasks(qx_cli_data_tasks* tasks) {
   socket_reading reading;
   memset(&reading, 0, sizeof reading);
   reading.tasks = tasks;
@@ -364,8 +439,13 @@ void qx_cli_data_read_tasks(const qx_cli_data_tasks* tasks) {
   }
   qx_cli_websocket_reader frames;
   bool is_connected = false;
-  for(uint32_t index = 0; index < tasks->count; index++) {
-    qx_cli_data_task* task = &tasks->tasks[index];
+  for(uint32_t index = 0;; index++) {
+    qx_cli_data_task* task = wait_for_task_or_null(tasks, index);
+    if(task == NULL) {
+      ft_err error = {"stopped"};
+      stop_the_tasks_left(tasks, index, QX_CLI_DATA_STOPPED, &error);
+      break;
+    }
     if(is_connected == false) {
       is_connected = connect_and_greet(&reading, &frames, task);
     }

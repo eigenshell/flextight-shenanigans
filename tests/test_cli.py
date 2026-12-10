@@ -135,13 +135,17 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--library", "x", "ls", "--paper", "own"],
     ["--library", "x", "look", "s", "--frame", "1", "--name", "n"],
     ["--library", "x", "render", "s", "--frame", "0"],
+    ["--sancho", "https://127.0.0.1:1", "focusmap", "put"],
+    ["--sancho", "https://127.0.0.1:1", "focusmap", "get", "f"],
+    ["--sancho", "https://127.0.0.1:1", "--probe-focus", "status"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
         "unknown", "frames-of-a-preview", "fastest-and-most-dmax",
         "develop-no-spool", "negative-ppi", "holder-for-status",
         "library-make", "render-no-scan", "look-no-frame",
         "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
-        "frame-zero"])
+        "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
+        "probe-for-status"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
                        timeout=30, env=environment(tmp_path))
@@ -285,8 +289,8 @@ def test_tls_trusts_on_first_use_refuses_a_new_certificate_and_pins(
         s.close()
 
 
-ENGINE_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 3000
-READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 4000
+ENGINE_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 2000
+READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 2000
 READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS = 900
 SCAN_OPTIONS = ("scan", "--preview-only", "--emulsion", "generic-neg",
                 "--ppi", "1730")
@@ -418,7 +422,8 @@ def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
     assert film.req("POST", "/api/session", token="")[0] == 200
 
 
-WHOLE_SCAN_OPTIONS = ("scan", "--frames", "all", "--emulsion", "generic-neg",
+SCANNED_FRAMES = [1, 2]
+WHOLE_SCAN_OPTIONS = ("scan", "--frames", "1-2", "--emulsion", "generic-neg",
                       "--ppi", "1000")
 DNG_DATE = rb"\d{4}:\d\d:\d\d \d\d:\d\d:\d\d"
 TIFF_IMAGE_DESCRIPTION = 270
@@ -467,15 +472,15 @@ def spool_as_files(spool, base, keys=b""):
 def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
     tmp_path, at, events, spools, ledger = scanned
     sj = json.loads((at / "scan.json").read_text())
-    numbers = [f["n"] for f in sj["frames"]]
-    assert numbers == list(range(1, 7)) and sj["job"].startswith("[strip]")
+    numbers = [f["n"] for f in sj["frames"] if f["raw"]]
+    assert numbers == SCANNED_FRAMES and sj["job"].startswith("[strip]")
     assert sj["proxy"] == "raw/strip.dng" and (at / "raw/strip.dng").exists()
     [task] = [e for e in events if e["event"] == "task" and
               e["kind"] == "scan"]
     assert [(t["id"], t["result"]) for t in ledger][-1] == \
         (task["id"], "done")
-    assert events[-1] == {"event": "done", "id": at.name, "frames": 6,
-                          "written": 6}
+    assert events[-1] == {"event": "done", "id": at.name, "frames": 2,
+                          "written": 2}
     [strip] = spools.glob("strip@*.rec")
     [window] = spools.glob("w*@*.%d.rec" % task["id"])
     work = tmp_path / "ftdev"
@@ -488,7 +493,7 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
     assert keys.returncode == 0, keys.stderr
     spool_as_files(strip, work / "pv")
     spool_as_files(window, work / "win", keys.stdout)
-    for f in sj["frames"]:
+    for f in sj["frames"][:len(numbers)]:
         n, raw, out = f["n"], f["raw"], f["out"]
         dng = (at / raw["file"]).read_bytes()
         assert (raw["task"], raw["bytes"]) == (task["id"], len(dng))
@@ -525,13 +530,15 @@ def test_the_pages_library_reads_the_scan(wasm, scanned):
                                                .read_text()]]])
     assert (state["state"], state["why"]) == ("ok", "")
     sizes = {f["raw"]["file"]: f["raw"]["bytes"]
-             for f in state["scan"]["frames"]}
+             for f in state["scan"]["frames"] if f["raw"]}
     [look] = worker_ops(wasm, [["libraryLook", [{
         "scan": state["scan"],
         "files": [[p, sizes.get(p)] for p in files]}]]])
     assert (look["proxy"], look["unknown"]) == ("ok", [])
-    assert look["frames"] == [{"n": n, "raw": "ok", "out": "rendered"}
-                              for n in range(1, 7)]
+    assert look["frames"] == [
+        {"n": n, "raw": "ok", "out": "rendered"} if n in SCANNED_FRAMES
+        else {"n": n, "raw": "none", "out": "not rendered"}
+        for n in range(1, 7)]
 
 
 def without_the_date(dng):
@@ -546,27 +553,44 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     sj = json.loads((again / "scan.json").read_text())
     for f in sj["frames"]:
         f["raw"] = f["out"] = None
+    sj["job"] = re.sub(
+        r"(\[frame (\d+)\]\n(?:[^[]*\n)*?)include = yes",
+        lambda m: m[1] + "include = " + (
+            "yes" if int(m[2]) in SCANNED_FRAMES else "no"), sj["job"])
     (again / "scan.json").write_text(json.dumps(sj))
     for p in [*again.glob("raw/0*.dng"), *again.rglob("*.jpg")]:
         p.unlink()
     [window] = spools.glob("w*@*.rec")
+    name, rest = window.name.split("@", 1)
+    renamed = tmp_path / "spool" / at.name / (
+        "%s_h00000000@%s" % (name.split("_h")[0], rest))
+    renamed.parent.mkdir(parents=True)
+    shutil.copy(window, renamed)
+    [strip] = spools.glob("strip@*.rec")
+    shutil.copy(strip, renamed.parent)
     r = subprocess.run([str(tools[1]), "--json", "--library", str(folder),
-                        "--keep-spool", "develop", str(window)],
+                        "--keep-spool", "develop", str(renamed)],
                        capture_output=True, text=True, timeout=120,
                        env=environment(tmp_path))
     assert r.returncode == 0, r.stderr
-    assert window.exists()
+    assert "its frames are planned as %s now" % name in r.stderr, r.stderr
+    assert renamed.exists()
     written = [e["file"] for e in json_lines(r.stdout)
                if e["event"] == "written"]
-    assert len(written) == 6 * 3
+    assert len(written) == 2 * 3
     for name in written:
         inside = name.split("/", 2)[2]
         a, b = (at / inside).read_bytes(), (again / inside).read_bytes()
         assert without_the_date(a) == without_the_date(b), inside
     frames = json.loads((again / "scan.json").read_text())["frames"]
-    assert [(f["raw"]["file"], f["out"]) for f in frames] == \
-        [(f["raw"]["file"], f["out"]) for f in json.loads(
+    assert [(f["raw"] and f["raw"]["file"], f["out"]) for f in frames] == \
+        [(f["raw"] and f["raw"]["file"], f["out"]) for f in json.loads(
             (at / "scan.json").read_text())["frames"]]
+
+
+def is_running(s, task_id):
+    tasks = s.req("GET", "/api/tasks", token="")[1]["tasks"]
+    return [t["state"] for t in tasks if t["id"] == task_id] == ["running"]
 
 
 def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
@@ -583,8 +607,9 @@ def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         lines = lines_as_they_come(scan.stdout)
-        seen = events_until(lines, lambda e: e["event"] == "say")
-        [task] = [e for e in seen if e.get("kind") == "scan"]
+        [*_, task] = events_until(
+            lines, lambda e: e["event"] == "task" and e["kind"] == "scan")
+        s.wait_for(lambda: is_running(s, task["id"]))
         scan.send_signal(signal.SIGINT)
         assert scan.wait(timeout=20) == EXIT_FAILED
         stderr = scan.stderr.read()
@@ -636,6 +661,7 @@ def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
     assert (scan["id"], scan["state"], scan["bad"]) == (at.name, "ok", False)
     assert [(t["label"], t["state"], t["thumb"]) for t in scan["tiles"]] == \
         [("%02d" % n, "rendered", "out/thumbs/%02d.jpg" % n)
+         if n in SCANNED_FRAMES else ("%02d" % n, "not scanned", None)
          for n in range(1, 7)]
     r = qx_offline(tools, folder, "ls", config=tmp_path)
     assert r.returncode == 0 and "  01  rendered  1000 ppi" in r.stdout, \
@@ -744,7 +770,7 @@ def test_render_and_print_write_the_jpegs_the_pages_library_writes(
 def test_look_keeps_the_editors_choices_and_draws_its_looks(
         tools, scanned, tmp_path):
     folder, at = library_copy(scanned, tmp_path)
-    r = qx_offline(tools, folder, "--json", "look", at.name, "--frame", "3",
+    r = qx_offline(tools, folder, "--json", "look", at.name, "--frame", "2",
                    config=tmp_path)
     assert r.returncode == 0, r.stderr
     [look] = json_lines(r.stdout)
@@ -753,18 +779,18 @@ def test_look_keeps_the_editors_choices_and_draws_its_looks(
     assert [f["id"] for f in look["view"]["films"] if f["selected"]] == \
         ["generic-neg"]
     before = scan_record(at)
-    r = qx_offline(tools, folder, "look", at.name, "--frame", "3",
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "2",
                    "--rotate", "45", config=tmp_path)
     assert r.returncode == EXIT_FAILED and "not kept" in r.stderr, r.stderr
     assert scan_record(at) == before
-    r = qx_offline(tools, folder, "look", at.name, "--frame", "3",
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "2",
                    "--clicks", "0,2,0,0", "--rotate", "270", "--compare",
                    str(tmp_path / "looks"), config=tmp_path)
     assert r.returncode == 0, r.stderr
-    three = [f for f in scan_record(at)["frames"] if f["n"] == 3][0]
+    three = [f for f in scan_record(at)["frames"] if f["n"] == 2][0]
     assert (three["cmyd"], three["rotate"]) == ([0, 2, 0, 0], 270)
     assert three["out"] == [f for f in before["frames"]
-                            if f["n"] == 3][0]["out"]
+                            if f["n"] == 2][0]["out"]
     current, base = [(tmp_path / "looks" / name).read_bytes()
                      for name in ("current.ppm", "base.ppm")]
     assert current.startswith(b"P6\n") and base.startswith(b"P6\n")
@@ -785,3 +811,92 @@ def test_rm_deletes_the_scans_folder_and_nothing_else(
     assert r.returncode == EXIT_FAILED and "not in the library" in r.stderr
     r = qx_offline(tools, folder, "rm", "..", config=tmp_path)
     assert r.returncode == EXIT_FAILED and "not a scan's name" in r.stderr
+
+
+def one_frame_scan(tools, tmp_path, server_env, *args):
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env=dict({"FTIO_FAKE_FILM": "strip"}, **server_env))
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    folder = library(tools, tmp_path)
+    r = qx(tools, s, "--json", "scan", "--frames", "1", "--emulsion",
+           "generic-neg", "--ppi", "1000", "--library", str(folder), *args,
+           config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+    return s, r, folder
+
+
+def the_focus_map(tools, s, tmp_path):
+    r = qx(tools, s, "focusmap", "get", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_a_scan_puts_dmax_and_edge_and_a_scan_again_redoes_it(
+        tools, ftdev, tmp_path):
+    s, scan, folder = one_frame_scan(tools, tmp_path,
+                                     {"FTIO_FAKE_DARK_NOISE": "1"},
+                                     "--keep-spool")
+    try:
+        assert scan.returncode == 0, scan.stderr
+        assert "Dmax not measured" not in scan.stderr
+        [made] = (folder / "scans").iterdir()
+        spools = tmp_path / "cache" / "qx" / "spool" / made.name
+        known = []
+        for spool in (*spools.glob("strip@*.rec"), *spools.glob("w*@*.rec")):
+            spool_as_files(spool, tmp_path / spool.stem)
+            r = subprocess.run(
+                [str(ftdev), "--dmax-measure",
+                 str(tmp_path / spool.stem) + ".raw",
+                 time.strftime("%Y-%m-%d"), *known],
+                capture_output=True, text=True, timeout=60)
+            assert r.returncode == 0, r.stderr
+            table = r.stdout
+            known = [str(tmp_path / (spool.stem + ".dmax.txt"))]
+            Path(known[0]).write_text(table)
+        assert (s.cwd / "dmax.txt").read_text() == table
+        text = the_focus_map(tools, s, tmp_path)
+        lines = text.splitlines()
+        assert [x for x in lines if x.split()[2:3] == ["edge"]], lines
+        (tmp_path / "map.txt").write_text(text)
+        r = qx(tools, s, "--json", "focusmap", "put",
+               str(tmp_path / "map.txt"), config=tmp_path)
+        assert r.returncode == 0, r.stderr
+        assert json_lines(r.stdout) == [{"event": "focusmap", "changed": 1}]
+        assert the_focus_map(tools, s, tmp_path) == text
+        [first] = [e["id"] for e in json_lines(scan.stdout)
+                   if e["event"] == "task" and e["kind"] == "preview"]
+        r = qx(tools, s, "--library", str(folder), "rm", made.name,
+               config=tmp_path)
+        assert r.returncode == 0, r.stderr
+        r = qx(tools, s, *SCAN_OPTIONS, "--library", str(folder),
+               config=tmp_path,
+               env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+        assert r.returncode == 0, r.stderr
+        assert "ended task %d deleted to scan it again" % first in r.stderr
+    finally:
+        s.close()
+
+
+def test_a_probe_sweeps_then_focuses_and_records_the_focus(tools, tmp_path):
+    s, r, folder = one_frame_scan(tools, tmp_path,
+                                  {"FTIO_FAKE_FOCUS_STEPS": "4000"},
+                                  "--probe-focus")
+    try:
+        assert r.returncode == 0, r.stderr
+        [task] = [e for e in json_lines(r.stdout) if e["event"] == "task"
+                  and e["kind"] == "scan"]
+        assert task["probe"] == 1
+        assert "focus found" in r.stderr
+        [made] = (folder / "scans").iterdir()
+        sj = scan_record(made)
+        focus = sj["frames"][0]["focus"]
+        assert focus["source"] == "probe"
+        assert len(focus["crops"]) == 3
+        assert abs(focus["offset"] - 4000) < 1000, focus
+        assert isinstance(focus["check"], float)
+        [line] = [x for x in sj["focus"].splitlines()
+                  if x.startswith("frame 1 = ")]
+        assert line.split()[5] == str(focus["offset"])
+        lines = the_focus_map(tools, s, tmp_path).splitlines()
+        assert [x for x in lines if x.split()[2:3] == ["peaks"]], lines
+    finally:
+        s.close()

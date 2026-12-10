@@ -2,6 +2,8 @@
 #ifndef QX_CLI_DATA_H
 #define QX_CLI_DATA_H
 
+#include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "ft.h"
@@ -31,10 +33,27 @@ typedef struct qx_cli_data_tasks {
   qx_cli_client* client;
   const char* token;
   qx_cli_data_task* tasks;
+  uint32_t capacity;
   uint32_t count;
+  bool is_list_open;
+  pthread_mutex_t lock;
+  pthread_cond_t grown;
   uint32_t test_stall_before_the_first_image_ack_ms;
 } qx_cli_data_tasks;
 
-void qx_cli_data_read_tasks(const qx_cli_data_tasks* tasks);
+void qx_cli_data_tasks_begin(qx_cli_data_tasks* tasks, qx_cli_client* client,
+                             const char* token, qx_cli_data_task* list,
+                             uint32_t capacity);
+
+int32_t qx_cli_data_tasks_add(qx_cli_data_tasks* tasks, uint32_t task_id,
+                              qx_cli_spool* spool, ft_err* error);
+
+void qx_cli_data_tasks_close(qx_cli_data_tasks* tasks);
+
+uint32_t qx_cli_data_tasks_count(qx_cli_data_tasks* tasks);
+
+void qx_cli_data_tasks_end(qx_cli_data_tasks* tasks);
+
+void qx_cli_data_read_tasks(qx_cli_data_tasks* tasks);
 
 #endif

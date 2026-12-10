@@ -12,11 +12,14 @@
 #include "ftweb.h"
 #include "qx_cli_data.h"
 #include "qx_cli_develop.h"
+#include "qx_cli_dmax.h"
 #include "qx_cli_engine.h"
+#include "qx_cli_follow.h"
 #include "qx_cli_frames.h"
 #include "qx_cli_keeper.h"
 #include "qx_cli_library.h"
 #include "qx_cli_preview.h"
+#include "qx_cli_probe.h"
 #include "qx_cli_scan_file.h"
 #include "qx_cli_spool.h"
 #include "qx_cli_tasks.h"
@@ -34,6 +37,7 @@
 #define PATH_BYTES 64
 #define DATE_BYTES 48
 #define FIRST_YEAR_OF_STRUCT_TM 1900
+#define HOLDER_TYPE_BYTES 64
 
 typedef struct reading_thread {
   qx_cli_client client;
@@ -60,8 +64,11 @@ typedef struct scan_run {
   qx_cli_frames frames;
   qx_cli_posted posted;
   qx_cli_spool spools[QX_CLI_TASKS_MAX];
+  uint32_t spools_made;
   bool is_task_over[QX_CLI_TASKS_MAX];
   uint32_t frames_written;
+  char holder_type[HOLDER_TYPE_BYTES];
+  qx_cli_follow* following;
 } scan_run;
 
 typedef struct new_scan_arguments {
@@ -385,6 +392,11 @@ static int32_t write_preview_task(const void* context, ft_text_buffer* buffer,
 
 static qx_cli_exit post_the_preview(scan_run* run) {
   ft_err error = {""};
+  if(qx_cli_tasks_redo(run->client, run->session.token, run->engine,
+                       scan_id_of(run), PREVIEW_SPOOL_NAME, &error) != 0) {
+    fprintf(stderr, "qx: %s\n", error.message);
+    return QX_CLI_EXIT_FAILED;
+  }
   char* body = qx_write_into_new_text(write_preview_task, run, &error);
   if(body == NULL) {
     fprintf(stderr, "qx: out of memory\n");
@@ -445,25 +457,19 @@ static void* read_the_data_socket(void* context) {
 }
 
 static int32_t start_reading(scan_run* run, reading_thread* reading,
-                             qx_cli_spool* spools, const uint32_t* task_ids,
-                             uint32_t count, ft_err* error) {
+                             ft_err* error) {
   memset(reading, 0, sizeof *reading);
   reading->client = *run->client;
   memset(&reading->client.connection, 0, sizeof reading->client.connection);
   reading->client.stop_or_null = &reading->is_stop_asked;
   reading->client.on_notice = NULL;
-  for(uint32_t index = 0; index < count; index++) {
-    reading->list[index].task_id = task_ids[index];
-    reading->list[index].spool = &spools[index];
-  }
-  reading->tasks.client = &reading->client;
-  reading->tasks.token = run->session.token;
-  reading->tasks.tasks = reading->list;
-  reading->tasks.count = count;
+  qx_cli_data_tasks_begin(&reading->tasks, &reading->client, run->session.token,
+                          reading->list, QX_CLI_TASKS_MAX);
   reading->tasks.test_stall_before_the_first_image_ack_ms =
     run->options->test_reader_stall_ms;
   if(pthread_create(&reading->thread, NULL, read_the_data_socket, reading) !=
      0) {
+    qx_cli_data_tasks_end(&reading->tasks);
     return ft_fail(error, "no thread to read the data socket");
   }
   reading->is_running = true;
@@ -472,8 +478,10 @@ static int32_t start_reading(scan_run* run, reading_thread* reading,
 
 static void stop_reading(reading_thread* reading, bool is_asked) {
   if(reading->is_running == false) return;
+  qx_cli_data_tasks_close(&reading->tasks);
   if(is_asked) qx_cli_ask_to_stop(&reading->is_stop_asked);
   pthread_join(reading->thread, NULL);
+  qx_cli_data_tasks_end(&reading->tasks);
   reading->is_running = false;
 }
 
@@ -607,6 +615,13 @@ static qx_cli_exit judge_the_preview(scan_run* run,
   return QX_CLI_EXIT_OK;
 }
 
+static void measure_the_previews_dmax(void* context, const qx_cli_parts* parts,
+                                      const qx_cli_part* part) {
+  scan_run* run = context;
+  qx_cli_dmax_measure_fresh(run->client, run->session.token, run->engine, parts,
+                            part);
+}
+
 static qx_cli_exit stream_the_preview(scan_run* run) {
   ft_err error = {""};
   qx_cli_spool spool;
@@ -619,18 +634,26 @@ static qx_cli_exit stream_the_preview(scan_run* run) {
     return QX_CLI_EXIT_FAILED;
   }
   reading_thread* reading = malloc(sizeof *reading);
-  if(reading == NULL || start_reading(run, reading, &spool,
-                                      &run->preview_task_id, 1, &error) != 0) {
-    fprintf(stderr, "qx: %s\n",
-            reading == NULL ? "out of memory" : error.message);
+  int32_t started = reading != NULL ? start_reading(run, reading, &error)
+                                    : ft_fail(&error, "out of memory");
+  if(started == 0 &&
+     qx_cli_data_tasks_add(&reading->tasks, run->preview_task_id, &spool,
+                           &error) != 0) {
+    stop_reading(reading, true);
+    started = -1;
+  }
+  if(started != 0) {
+    fprintf(stderr, "qx: %s\n", error.message);
     free(reading);
     qx_cli_spool_close(&spool);
     delete_task(run, run->preview_task_id);
     return QX_CLI_EXIT_FAILED;
   }
   qx_cli_preview preview;
+  qx_cli_data_tasks_close(&reading->tasks);
   qx_cli_preview_begin(&preview, run->engine, run->is_slide, print_frames_found,
                        run);
+  qx_cli_preview_on_first_image(&preview, measure_the_previews_dmax, run);
   preview.test_stall_before_the_image_ms = run->options->test_engine_stall_ms;
   qx_cli_replay_outcome outcome = qx_cli_preview_replay(
     &preview, &spool, run->strip_spool_path, run->options->stop, &error);
@@ -668,6 +691,11 @@ static void writer_stops_task(void* context, uint32_t task_id) {
 
 static bool writer_asks_stop(void* context) { return is_stop_asked(context); }
 
+static void writer_saw_record(void* context, const qx_cli_record* record) {
+  scan_run* run = context;
+  if(run->following != NULL) qx_cli_follow_take(run->following, record);
+}
+
 static void write_one_window(scan_run* run, uint32_t index,
                              const reading_thread* reading) {
   const qx_cli_posted_task* posted = &run->posted.tasks[index];
@@ -679,17 +707,32 @@ static void write_one_window(scan_run* run, uint32_t index,
   memcpy(task.frames, posted->frames, sizeof task.frames);
   task.frame_count = posted->frame_count;
   task.keys = posted->keys;
-  qx_cli_writer_hooks hooks = {run, writer_says, writer_wrote,
-                               writer_stops_task, writer_asks_stop};
+  qx_cli_writer_hooks hooks = {run,
+                               writer_says,
+                               writer_wrote,
+                               writer_stops_task,
+                               writer_asks_stop,
+                               writer_saw_record};
   qx_cli_writer* writer = malloc(sizeof *writer);
-  if(writer == NULL) {
+  qx_cli_follow* follow = malloc(sizeof *follow);
+  if(writer == NULL || follow == NULL) {
     fprintf(stderr, "qx: %s: out of memory\n", posted->name);
+    free(writer);
+    free(follow);
     return;
   }
+  qx_cli_follow_facts facts = {
+    run->engine, run->client, run->session.token, &run->scan, run->holder_type,
+    run->meta,   posted};
+  qx_cli_follow_begin(follow, &facts);
+  run->following = follow;
   qx_cli_writer_begin(writer, run->engine, &run->scan, &task, &hooks);
   qx_cli_spool* spool = &run->spools[index];
   qx_cli_writer_write_spool(writer, spool, spool->path, run->options->stop,
                             &reading->list[index].error);
+  run->following = NULL;
+  qx_cli_follow_free(follow);
+  free(follow);
   int32_t done[QX_CLI_WRITER_FRAMES_MAX];
   run->frames_written += qx_cli_writer_frames_done(writer, done);
   bool is_whole = qx_cli_writer_is_whole(writer);
@@ -699,17 +742,23 @@ static void write_one_window(scan_run* run, uint32_t index,
                               is_whole);
 }
 
-static int32_t make_window_spools(scan_run* run, uint32_t* made,
-                                  ft_err* error) {
-  for(*made = 0; *made < run->posted.count; (*made)++) {
-    const qx_cli_posted_task* task = &run->posted.tasks[*made];
+static int32_t read_new_tasks(scan_run* run, reading_thread* reading,
+                              ft_err* error) {
+  for(uint32_t index = run->spools_made; index < run->posted.count; index++) {
+    const qx_cli_posted_task* task = &run->posted.tasks[index];
     char path[QX_CLI_SPOOL_PATH_BYTES];
     if(qx_cli_spool_path(scan_id_of(run), task->name, run->boot, task->id, path,
                          error) != 0 ||
-       qx_cli_spool_create(&run->spools[*made], path, error) != 0) {
+       qx_cli_spool_create(&run->spools[index], path, error) != 0) {
+      return -1;
+    }
+    run->spools_made++;
+    if(qx_cli_data_tasks_add(&reading->tasks, task->id, &run->spools[index],
+                             error) != 0) {
       return -1;
     }
   }
+  if(run->posted.is_probing == false) qx_cli_data_tasks_close(&reading->tasks);
   return 0;
 }
 
@@ -721,31 +770,74 @@ static void delete_the_tasks_left(scan_run* run) {
   }
 }
 
-static qx_cli_exit write_the_windows(scan_run* run) {
+static qx_cli_exit fail_with(const ft_err* error) {
+  fprintf(stderr, "qx: %s\n", error->message);
+  return QX_CLI_EXIT_FAILED;
+}
+
+typedef enum probe_turn {
+  PROBE_TURN_WRITE,
+  PROBE_TURN_SKIP,
+  PROBE_TURN_STOP
+} probe_turn;
+
+static probe_turn answer_the_probe(scan_run* run, uint32_t index,
+                                   reading_thread* reading,
+                                   const qx_cli_tasks_poster* poster) {
+  qx_cli_posted_task* task = &run->posted.tasks[index];
+  qx_cli_probe_facts facts = {
+    run->engine, run->client,         run->session.token, &run->scan,
+    task,        &run->spools[index], run->options->stop};
+  qx_cli_probe_outcome outcome = qx_cli_probe_answer(&facts);
+  run->posted.is_probing = false;
   ft_err error = {""};
-  uint32_t made = 0;
-  uint32_t ids[QX_CLI_TASKS_MAX];
+  probe_turn turn = PROBE_TURN_WRITE;
+  if(outcome == QX_CLI_PROBE_STOPPED) {
+    turn = PROBE_TURN_STOP;
+  } else if(outcome == QX_CLI_PROBE_DROPPED) {
+    run->is_task_over[index] = true;
+    qx_cli_develop_remove_spool(run->spools[index].path,
+                                run->options->is_spool_kept, true);
+    turn = PROBE_TURN_SKIP;
+  } else if(qx_cli_tasks_post(poster, &run->posted, &error) != 0) {
+    fail_with(&error);
+  }
+  if(read_new_tasks(run, reading, &error) != 0) {
+    fail_with(&error);
+    turn = PROBE_TURN_STOP;
+  }
+  return turn;
+}
+
+static void write_each_window(scan_run* run, reading_thread* reading,
+                              const qx_cli_tasks_poster* poster) {
   for(uint32_t index = 0; index < run->posted.count; index++) {
-    ids[index] = run->posted.tasks[index].id;
+    if(is_stop_asked(run)) break;
+    probe_turn turn = PROBE_TURN_WRITE;
+    if(run->posted.tasks[index].is_probe) {
+      turn = answer_the_probe(run, index, reading, poster);
+    }
+    if(turn == PROBE_TURN_STOP) break;
+    if(turn == PROBE_TURN_WRITE) write_one_window(run, index, reading);
   }
+}
+
+static qx_cli_exit write_the_windows(scan_run* run,
+                                     const qx_cli_tasks_poster* poster) {
+  ft_err error = {""};
   reading_thread* reading = malloc(sizeof *reading);
-  int32_t result = reading != NULL ? make_window_spools(run, &made, &error)
+  int32_t result = reading != NULL ? start_reading(run, reading, &error)
                                    : ft_fail(&error, "out of memory");
-  if(result == 0) {
-    result =
-      start_reading(run, reading, run->spools, ids, run->posted.count, &error);
-  }
+  if(result == 0) result = read_new_tasks(run, reading, &error);
   if(result != 0) {
     fprintf(stderr, "qx: %s\n", error.message);
-    delete_the_tasks_left(run);
-  }
-  for(uint32_t index = 0; result == 0 && index < run->posted.count; index++) {
-    if(is_stop_asked(run)) break;
-    write_one_window(run, index, reading);
+  } else {
+    write_each_window(run, reading, poster);
   }
   if(reading != NULL) {
     stop_reading(reading, true);
-    for(uint32_t index = 0; result == 0 && index < run->posted.count; index++) {
+    uint32_t read_count = run->spools_made;
+    for(uint32_t index = 0; result == 0 && index < read_count; index++) {
       if(reading->list[index].outcome == QX_CLI_DATA_ENDED) {
         run->is_task_over[index] = true;
       }
@@ -753,25 +845,30 @@ static qx_cli_exit write_the_windows(scan_run* run) {
   }
   if(is_stop_asked(run)) fprintf(stderr, "qx: stopped\n");
   delete_the_tasks_left(run);
-  for(uint32_t index = 0; index < made; index++) {
+  for(uint32_t index = 0; index < run->spools_made; index++) {
     qx_cli_spool_close(&run->spools[index]);
   }
   free(reading);
   return result == 0 ? QX_CLI_EXIT_OK : QX_CLI_EXIT_FAILED;
 }
 
-static qx_cli_exit fail_with(const ft_err* error) {
-  fprintf(stderr, "qx: %s\n", error->message);
-  return QX_CLI_EXIT_FAILED;
+static int32_t read_holder_type(scan_run* run, ft_err* error) {
+  qx_json* facts = qx_cli_scan_file_facts(&run->scan, error);
+  if(facts == NULL) return -1;
+  snprintf(run->holder_type, sizeof run->holder_type, "%s",
+           qx_cli_text_member_or_empty(facts, "holder"));
+  qx_json_free(facts);
+  return 0;
 }
 
 static qx_cli_exit post_and_write(scan_run* run) {
   ft_err error = {""};
-  qx_cli_frames_choice choice = {run->options->frames_or_null_for_all,
-                                 run->options->job_file_or_null,
-                                 run->options->is_fastest, run->options->ppi};
+  qx_cli_frames_choice choice = {
+    run->options->frames_or_null_for_all, run->options->job_file_or_null,
+    run->options->is_fastest, run->options->is_probe_on, run->options->ppi};
   if(qx_cli_frames_set_up(run->engine, &run->scan, run->meta, &choice,
-                          &run->frames, &error) != 0) {
+                          &run->frames, &error) != 0 ||
+     read_holder_type(run, &error) != 0) {
     return fail_with(&error);
   }
   qx_cli_tasks_poster poster = {
@@ -787,7 +884,7 @@ static qx_cli_exit post_and_write(scan_run* run) {
     delete_the_tasks_left(run);
     return QX_CLI_EXIT_FAILED;
   }
-  return write_the_windows(run);
+  return write_the_windows(run, &poster);
 }
 
 static void say_scan_done(const scan_run* run) {

@@ -147,10 +147,9 @@ static int32_t own_the_job(develop_run* run, ft_err* error) {
   }
   char* text = qx_cli_scan_file_text(&run->scan);
   if(text == NULL) return ft_fail(error, "out of memory");
-  status = ftw_print_from(engine, text, strlen(text));
+  int32_t opened = qx_cli_engine_open_print(engine, text, error);
   free(text);
-  if(status < 0) return ft_fail(error, "print: %s", ftw_error(engine));
-  return 0;
+  return opened;
 }
 
 static int32_t find_the_window(develop_run* run, ft_err* error) {
@@ -228,7 +227,8 @@ static qx_cli_exit write_the_window(develop_run* run) {
             run->task.name);
     return QX_CLI_EXIT_OK;
   }
-  qx_cli_writer_hooks hooks = {run, develop_says, develop_wrote, NULL, NULL};
+  qx_cli_writer_hooks hooks = {run,  develop_says, develop_wrote,
+                               NULL, NULL,         NULL};
   qx_cli_writer* writer = malloc(sizeof *writer);
   if(writer == NULL) {
     fprintf(stderr, "qx: out of memory\n");
@@ -287,7 +287,7 @@ qx_cli_exit qx_cli_develop(const qx_cli_develop_options* options) {
   } else {
     result = write_the_window(run);
   }
-  free(run->task.keys);
+  qx_cli_tasks_free_task(&run->task);
   if(run->has_scan) qx_cli_scan_file_free(&run->scan);
   if(run->engine != NULL) ftw_free(run->engine);
   free(run);

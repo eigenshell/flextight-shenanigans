@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "qx_cli_engine.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -78,4 +79,18 @@ void qx_cli_engine_local_clock(int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS]) {
   clock[3] = local.tm_hour;
   clock[4] = local.tm_min;
   clock[5] = local.tm_sec;
+}
+
+int32_t qx_cli_engine_open_print(ftw* engine, const char* scan_json,
+                                 ft_err* error) {
+  qx_json* opened = qx_cli_engine_json_answer(
+    engine, ftw_print_open(engine, scan_json, strlen(scan_json)), "print",
+    error);
+  if(opened == NULL) return -1;
+  const qx_json* why = qx_json_get(opened, "why");
+  if(why != NULL && why->type == QX_JSON_STRING && why->string_length > 0) {
+    fprintf(stderr, "qx: print: %s\n", why->string);
+  }
+  qx_json_free(opened);
+  return 0;
 }

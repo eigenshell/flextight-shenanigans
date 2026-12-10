@@ -33,6 +33,8 @@ bool qx_cli_record_read_whole(const uint8_t* bytes, size_t length,
 
 bool qx_cli_record_ends_task_data(const qx_cli_record* record);
 
+bool qx_cli_record_ends_crop(const qx_cli_record* record, uint32_t crop);
+
 bool qx_cli_record_header_word(const char* text, size_t length, const char* key,
                                char value[QX_CLI_RECORD_WORD_BYTES]);
 

@@ -4,9 +4,9 @@
 (`sancho/posix/README.md`, "API"), so a script can do what the page does.
 It never reaches the scanner any other way: no scan server code, no SCSI
 (`quixote/sancho-only-over-http.sh` checks it). Issue #161, phases 1
-to 4: status, watch, stop, a library, a whole scan without a focus probe,
-and developing a kept spool again; from phase 5 the Library's commands:
-`ls`, `render`, `rm`, `print` and `look`.
+to 4: status, watch, stop, a library, a whole scan and developing a
+kept spool again; from phase 5 the focus probe, the focus map, Dmax and
+the Library's commands: `ls`, `render`, `rm`, `print` and `look`.
 
 ```
 make -C quixote/cli            # ./qx (needs mbedTLS 3.6, as ftwebd does)
@@ -16,6 +16,8 @@ qx --take-over stop 7          # stop task 7, taking control from a page
 qx stop --queued --json        # drop the queued tasks, a JSON line out
 qx library init ~/Film         # a library the page opens too
 QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --frames 1-4,6
+QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --probe-focus
+qx focusmap get > map.txt      # the scanner's focus map
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001/w01.02_h1a2b3c4d@7.3.rec
 QX_LIBRARY=~/Film qx ls
 QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 90
@@ -30,7 +32,9 @@ QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 | `stop --queued` | `DELETE /api/tasks?state=queued` | the queued tasks |
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
-| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job and frames |
+| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job, frames and focus |
+| `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
+| `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's |
 | `develop SPOOL` | none | a kept window spool's frames written into its scan again |
 | `ls` | none | the library's scans, newest first, each frame as the page's Library tiles it |
 | `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
@@ -79,14 +83,31 @@ there), then one data socket reads the tasks in turn, each into its own
 spool, while the engine writes each frame's DNG and, unless `--no-jpeg`,
 its JPEG and thumb. A spool is deleted once its frames are written, kept
 (and said) when one failed or with `--keep-spool`. Exit 0 when every
-frame asked for was written, else 1. A frame that needs a focus probe is
-refused: scan it from the page for now.
+frame asked for was written, else 1. Before each post, an ended task of
+the same strip and name is deleted, as the page does to scan it again.
+
+Each window's first image measures Dmax from its calibration, as the
+preview's does, and puts the table the engine makes (`PUT
+/api/dmax.txt`); a calibration that measures nothing is said, never
+fatal. While a window scans, the engine checks its film edge against the
+focus map and its band against the probe's peak, and each line it
+learns goes to the scanner (`PUT /api/focusmap`). `--probe-focus` posts
+a focus probe before each window's frames: `qx` waits for the probe's
+crops, measures each, asks the engine for a sweep (more crops), the
+focus (`PUT /api/tasks/ID/focus`, kept in `scan.json`) or to drop the
+window, as the page's answer does, and posts the next windows once it
+is answered.
 
 `develop SPOOL` writes a kept window spool's frames that `scan.json` does
 not have yet, from the preview spool kept beside it, the scan's job and
-its print; nothing goes to the scanner.
+its print; nothing goes to the scanner. A window whose name changed
+since (new Dmax advice changes the plan) is found by its frames.
 
-`stop` and `scan` hold a session for as long as they run: each claims
+`focusmap get` writes the scanner's focus map to stdout; `focusmap put
+FILE` merges FILE's lines into it (a backup put back, or another
+scanner's map), as the scanner merges the lines a scan learns.
+
+`stop`, `scan` and `focusmap` hold a session for as long as they run: each claims
 control (409: another page or client is in control, exit 3, unless
 `--take-over`, which ends that one's job as the page's Take over does),
 and releases it at the end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks
