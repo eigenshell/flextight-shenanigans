@@ -27,6 +27,7 @@ typedef struct qx_cli_writer_hooks {
                        const char* inside_the_scan);
   void (*stop_task)(void* context, uint32_t task_id);
   bool (*is_stop_pressed)(void* context);
+  void (*saw_record)(void* context, const qx_cli_record* record);
 } qx_cli_writer_hooks;
 
 typedef struct qx_cli_writer_task {

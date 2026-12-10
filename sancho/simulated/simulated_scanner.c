@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_preview.h"
 #include "io_host.h"
 #include "io_scsi.h"
 
@@ -319,6 +321,33 @@ static void remember_film_window(const uint8_t* data, uint32_t data_len) {
   g_is_film_window_new = true;
 }
 
+#define FOCUS_STEPS_VARIABLE "FTIO_FAKE_FOCUS_STEPS"
+#define BLUR_PIXELS_PER_DEPTH_OF_FIELD 2.0
+#define BLUR_PIXELS_MAX 32.0
+
+static uint32_t g_blur_pixels;
+
+static void remember_the_blur(const uint8_t* data, uint32_t data_len) {
+  g_blur_pixels = 0;
+  const char* text = getenv(FOCUS_STEPS_VARIABLE);
+  if(text == NULL || data_len < FT_SET_WINDOW_CCD_BE32_OFFSET + 4) return;
+  double scale_ppi = g_film_window.ppi * g_film_window.bin;
+  int64_t curve_ccd = 0;
+  int64_t curve_lens = 0;
+  if(ft_find_optics_positions(&ft_lens_default, scale_ppi, &curve_ccd,
+                              &curve_lens) != 0) {
+    return;
+  }
+  double ccd = read_big_endian32_at(data + FT_SET_WINDOW_CCD_BE32_OFFSET);
+  double away = fabs(ccd - (double)curve_ccd - atof(text));
+  double depth = ft_estimate_depth_of_field95_steps(&ft_lens_default, scale_ppi,
+                                                    (int32_t)g_film_window.bin);
+  if(depth > 0) {
+    g_blur_pixels = (uint32_t)fmin(
+      BLUR_PIXELS_MAX, away / depth * BLUR_PIXELS_PER_DEPTH_OF_FIELD);
+  }
+}
+
 int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
                         int32_t cdb_len, uint8_t dir, uint8_t* data,
                         uint32_t data_len, uint32_t timeout_ms) {
@@ -391,7 +420,10 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
       g_last_scan_has_no_calibration = 1;
       g_lead_lines_to_send = uncalibrated_lead_lines_before_the_image(bin);
     }
-    if(g_state == FAKE_STATE_SCANNING) remember_film_window(data, data_len);
+    if(g_state == FAKE_STATE_SCANNING) {
+      remember_film_window(data, data_len);
+      remember_the_blur(data, data_len);
+    }
     if(data_len >= DESCRIPTOR_DRUM_OFFSET + 4) {
       long drum = read_drum_position_big_endian(data);
       if(drum < DRUM_STEPS_BELOW_WHICH_SCANS_START_AT_HOLDER_LOADING_END)
@@ -1671,6 +1703,34 @@ static void write_little_endian16(uint8_t* bytes, uint16_t value) {
   bytes[1] = (uint8_t)(value >> 8);
 }
 
+static uint16_t read_little_endian16(const uint8_t* bytes) {
+  return (uint16_t)(bytes[0] | (bytes[1] << 8));
+}
+
+static void blur_the_line(uint8_t* buf, uint32_t pixels) {
+  int64_t radius = g_blur_pixels;
+  size_t values = (size_t)pixels * CHANNELS;
+  uint16_t* sharp = radius > 0 ? malloc(values * sizeof *sharp) : NULL;
+  if(sharp == NULL) return;
+  for(size_t at = 0; at < values; at++) {
+    sharp[at] = read_little_endian16(buf + at * 2);
+  }
+  for(int64_t pixel = 0; pixel < (int64_t)pixels; pixel++) {
+    int64_t from = pixel - radius < 0 ? 0 : pixel - radius;
+    int64_t to =
+      pixel + radius >= (int64_t)pixels ? (int64_t)pixels - 1 : pixel + radius;
+    for(uint32_t channel = 0; channel < CHANNELS; channel++) {
+      uint32_t sum = 0;
+      for(int64_t near = from; near <= to; near++) {
+        sum += sharp[(size_t)near * CHANNELS + channel];
+      }
+      write_little_endian16(buf + ((size_t)pixel * CHANNELS + channel) * 2,
+                            (uint16_t)(sum / (uint32_t)(to - from + 1)));
+    }
+  }
+  free(sharp);
+}
+
 static void draw_film_line(uint8_t* buf, uint16_t len) {
   long k = g_image_lines_since_set_window++;
   if(k < g_holder_lead_lines) {
@@ -1692,6 +1752,7 @@ static void draw_film_line(uint8_t* buf, uint16_t len) {
     write_little_endian16(bytes + 2, green_row[at + 1]);
     write_little_endian16(bytes + 4, blue_row[at + 2]);
   }
+  blur_the_line(buf, pixels);
 }
 
 static bool is_film_strip_mode(void) {
@@ -1704,10 +1765,31 @@ static bool is_film_strip_mode(void) {
   return is_strip_or_minus_one_when_unread == 1;
 }
 
+#define DARK_NOISE_VARIABLE "FTIO_FAKE_DARK_NOISE"
+#define DARK_NOISE_STEPS 5
+#define DARK_NOISE_MIDDLE 2
+
+static void fill_dark_line(uint8_t* buf, uint16_t len) {
+  static uint32_t lines_filled;
+  if(getenv(DARK_NOISE_VARIABLE) == NULL) {
+    fill_little_endian_counts(buf, len, DARK_COUNTS);
+    return;
+  }
+  for(uint16_t at = 0; at + 1 < len; at += 2) {
+    uint32_t pixel = at / BYTES_PER_PIXEL;
+    unsigned counts = DARK_COUNTS -
+                      DARK_NOISE_MIDDLE +
+                      (pixel * 3 + lines_filled) % DARK_NOISE_STEPS;
+    buf[at] = (uint8_t)(counts & 0xff);
+    buf[at + 1] = (uint8_t)(counts >> 8);
+  }
+  lines_filled++;
+}
+
 static void fill_full_line(flood_kind kind, uint8_t* buf, uint16_t len) {
   switch(kind) {
     case FLOOD_DARK:
-      fill_little_endian_counts(buf, len, DARK_COUNTS);
+      fill_dark_line(buf, len);
       break;
     case FLOOD_WHITE:
       fill_little_endian_counts(buf, len, WHITE_COUNTS);

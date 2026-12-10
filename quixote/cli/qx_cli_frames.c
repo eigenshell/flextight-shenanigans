@@ -125,8 +125,10 @@ void qx_cli_frames_write_plan_spec(const qx_cli_frames_plan* plan,
   qx_json_write_js_number(frames->scan_ppi, out);
   ft_append_text(out, ",");
   qx_json_write_js_number(frames->scan_px, out);
-  ft_append_text(out,
-                 "]],\"focus_probe\":{},\"focus_probe_on\":0,\"fastest\":");
+  ft_append_format(out,
+                   "]],\"focus_probe\":{},\"focus_probe_on\":%d,"
+                   "\"fastest\":",
+                   frames->is_probe_on ? 1 : 0);
   write_fastest(frames, out);
   ft_append_text(out, "}");
 }
@@ -398,9 +400,10 @@ static int32_t write_sync_facts(const void* context, ft_text_buffer* out,
   qx_cli_frames_write_decisions(frames, out);
   ft_append_text(out, ",\"scan_ppi\":");
   qx_json_write_js_number(frames->scan_ppi, out);
-  ft_append_text(out,
-                 ",\"ppi\":{},\"focus_probe\":{},\"focus_probe_on\":0,"
-                 "\"fastest\":");
+  ft_append_format(out,
+                   ",\"ppi\":{},\"focus_probe\":{},\"focus_probe_on\":%d,"
+                   "\"fastest\":",
+                   frames->is_probe_on ? 1 : 0);
   write_fastest(frames, out);
   ft_append_text(out, ",\"dust\":");
   write_json_or_empty_object(qx_json_get(call->decoded, "dust"), out);
@@ -481,10 +484,9 @@ static int32_t load_the_print(ftw* engine, qx_cli_scan_file* scan,
                               ft_err* error) {
   char* text = qx_cli_scan_file_text(scan);
   if(text == NULL) return ft_fail(error, "out of memory");
-  int status = ftw_print_from(engine, text, strlen(text));
+  int32_t status = qx_cli_engine_open_print(engine, text, error);
   free(text);
-  if(status < 0) return ft_fail(error, "print: %s", ftw_error(engine));
-  return 0;
+  return status;
 }
 
 int32_t qx_cli_frames_set_up(ftw* engine, qx_cli_scan_file* scan,
@@ -493,6 +495,7 @@ int32_t qx_cli_frames_set_up(ftw* engine, qx_cli_scan_file* scan,
                              qx_cli_frames* frames, ft_err* error) {
   memset(frames, 0, sizeof *frames);
   frames->is_fastest = choice->is_fastest;
+  frames->is_probe_on = choice->is_probe_on;
   frames->scan_ppi = choice->scan_ppi;
   if(write_the_strip_proxy(engine, scan, error) != 0) return -1;
   if(choice->job_file_or_null != NULL &&

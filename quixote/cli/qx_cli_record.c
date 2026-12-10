@@ -77,6 +77,21 @@ bool qx_cli_record_ends_task_data(const qx_cli_record* record) {
   return true;
 }
 
+bool qx_cli_record_ends_crop(const qx_cli_record* record, uint32_t crop) {
+  if(record->type != QX_CLI_RECORD_END) return false;
+  const char* text = (const char*)record->body;
+  size_t prefix = sizeof END_CROP_PREFIX - 1;
+  if(record->length <= prefix || memcmp(text, END_CROP_PREFIX, prefix) != 0) {
+    return false;
+  }
+  size_t digits = 0;
+  while(prefix + digits < record->length && is_digit(text[prefix + digits])) {
+    digits++;
+  }
+  uint32_t number = 0;
+  return read_whole_number(text + prefix, digits, &number) && number == crop;
+}
+
 static bool read_line_value(const char* line, size_t length, const char* key,
                             const char** value, size_t* value_length) {
   size_t at = 0;

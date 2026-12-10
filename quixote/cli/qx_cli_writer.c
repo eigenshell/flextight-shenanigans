@@ -13,7 +13,6 @@
 #include "qx_cli_replay.h"
 #include "qx_text.h"
 
-#define THUMB_LONG_SIDE_PX_AS_THE_PAGE_WRITES 512
 #define CMYD_CLICKS 4
 #define INSIDE_THE_SCAN_BYTES \
   (QX_CLI_WRITER_BASE_BYTES + sizeof "out/thumbs/" ".jpg")
@@ -563,8 +562,7 @@ static int32_t begin_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
     writer->engine, frame->n,
     (const unsigned short*)(const void*)calibrated->cal, calibrated->cal_length,
     window->has_faul ? (const char*)window->faul : NULL, window->faul_length,
-    writer->meta, strlen(writer->meta), NULL, 0,
-    THUMB_LONG_SIDE_PX_AS_THE_PAGE_WRITES);
+    writer->meta, strlen(writer->meta), NULL, 0, ftw_thumb_long_side_px());
   if(handle < 0) return ft_fail(error, "%s", ftw_error(writer->engine));
   frame->jpeg.handle = handle;
   char inside[INSIDE_THE_SCAN_BYTES];
@@ -1023,6 +1021,9 @@ static qx_cli_replay_step take_into_the_writer(void* context,
                                                ft_err* error) {
   (void)error;
   qx_cli_writer* writer = context;
+  if(writer->hooks.saw_record != NULL) {
+    writer->hooks.saw_record(writer->hooks.context, record);
+  }
   qx_cli_writer_take(writer, record);
   return writer->is_finished ? QX_CLI_REPLAY_ENOUGH : QX_CLI_REPLAY_MORE;
 }

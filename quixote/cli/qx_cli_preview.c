@@ -68,6 +68,10 @@ static int32_t begin_stream(qx_cli_preview* preview, ft_err* error) {
   if(calibrated->cal_length == 0) {
     return ft_fail(error, "preview frames: no calibration before the image");
   }
+  if(preview->on_first_image != NULL) {
+    preview->on_first_image(preview->first_image_context, &preview->parts,
+                            window);
+  }
   free(preview->header);
   preview->header =
     qx_cli_preview_header_or_standard(preview->engine, window->header, error);
@@ -121,6 +125,13 @@ void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
   qx_cli_parts_begin(&preview->parts, engine);
   preview->on_frames = on_frames;
   preview->frames_context = frames_context;
+}
+
+void qx_cli_preview_on_first_image(qx_cli_preview* preview,
+                                   qx_cli_preview_part_function* on_part,
+                                   void* context) {
+  preview->on_first_image = on_part;
+  preview->first_image_context = context;
 }
 
 int32_t qx_cli_preview_take(qx_cli_preview* preview,

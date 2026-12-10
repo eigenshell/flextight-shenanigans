@@ -16,6 +16,10 @@ typedef void qx_cli_preview_frames_function(void* context,
                                             const char* sealed_json,
                                             size_t length);
 
+typedef void qx_cli_preview_part_function(void* context,
+                                          const qx_cli_parts* parts,
+                                          const qx_cli_part* part);
+
 typedef struct qx_cli_preview {
   ftw* engine;
   bool is_slide;
@@ -25,12 +29,18 @@ typedef struct qx_cli_preview {
   uint32_t frames_found;
   qx_cli_preview_frames_function* on_frames;
   void* frames_context;
+  qx_cli_preview_part_function* on_first_image;
+  void* first_image_context;
   uint32_t test_stall_before_the_image_ms;
 } qx_cli_preview;
 
 void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
                           qx_cli_preview_frames_function* on_frames,
                           void* frames_context);
+
+void qx_cli_preview_on_first_image(qx_cli_preview* preview,
+                                   qx_cli_preview_part_function* on_part,
+                                   void* context);
 
 int32_t qx_cli_preview_take(qx_cli_preview* preview,
                             const qx_cli_record* record, ft_err* error);

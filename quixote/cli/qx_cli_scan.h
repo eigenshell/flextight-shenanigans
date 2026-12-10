@@ -18,6 +18,7 @@ typedef struct qx_cli_scan_options {
   const char* frames_or_null_for_all;
   const char* job_file_or_null;
   bool is_fastest;
+  bool is_probe_on;
   bool is_jpeg;
   bool is_spool_kept;
   bool is_json;

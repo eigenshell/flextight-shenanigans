@@ -254,10 +254,9 @@ static int32_t change_the_print(ftw* engine,
                                 qx_cli_scan_file* file, ft_err* error) {
   char* text = qx_cli_scan_file_text(file);
   if(text == NULL) return ft_fail(error, "out of memory");
-  int status = ftw_print_from(engine, text, strlen(text));
+  int32_t status = qx_cli_engine_open_print(engine, text, error);
   free(text);
-  if(engine_step(engine, status, "print", error) != 0 ||
-     set_the_print(engine, options, error) != 0) {
+  if(status != 0 || set_the_print(engine, options, error) != 0) {
     return -1;
   }
   return keep_the_print(engine, file, error);
