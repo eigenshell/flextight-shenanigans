@@ -214,7 +214,7 @@ static void test_changing_an_emulsion_or_a_paper_needs_a_new_rev(void) {
   if(hash != 0x6600dfb92c8e55edull) {
     fprintf(stderr, "tables hash %016llx\n", (unsigned long long)hash);
   }
-  CHECK(FT_EMULSION_REV == 2 && hash == 0x6600dfb92c8e55edull);
+  CHECK(FT_EMULSION_REV == 3 && hash == 0x6600dfb92c8e55edull);
 }
 
 int main(void) {

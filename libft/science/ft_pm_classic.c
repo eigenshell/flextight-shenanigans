@@ -5,14 +5,21 @@
 #include "ft_pm.h"
 #include "ft_render_auto.h"
 
-static void set_frame_own_range(const void* parameters,
-                                const ft_print_roll* roll,
-                                const ft_print_frame* frame,
-                                ft_recipe* recipe) {
+static int32_t set_frame_own_range(const void* parameters,
+                                   const ft_print_roll* roll,
+                                   const ft_print_frame* frame,
+                                   ft_recipe* recipe, ft_err* error) {
   (void)parameters;
-  (void)roll;
-  memcpy(recipe->highlight_above_base_density, frame->own_auto_range_density,
+  if(roll->mode == FT_RENDER_SLIDE) return 0;
+  const ft_own_range* own = &frame->own_auto_range;
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    if(own->status[channel] != FT_RANGE_MEASURED) {
+      return ft_fail_unmeasured_range(channel, own->status[channel], error);
+    }
+  }
+  memcpy(recipe->highlight_above_base_density, own->density_above_base,
          sizeof recipe->highlight_above_base_density);
+  return 0;
 }
 
 const ft_film_module ft_film_module_classic = {

@@ -101,6 +101,9 @@ typedef struct ft_output_matrix_parameters {
 
 extern const ft_output_module ft_output_module_classic;
 
+int32_t ft_fail_unmeasured_range(uint32_t channel, ft_range_status status,
+                                 ft_err* error);
+
 double ft_sort_and_get_print_median(double* values, uint32_t count_at_least_1);
 
 #endif

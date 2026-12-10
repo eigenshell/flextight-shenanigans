@@ -96,7 +96,8 @@ PREVIEW_FRAMES_START_LENGTH_MM = [(4, 36), (42, 36), (80, 36), (118, 36),
 
 
 def write_synthetic_preview(d, frames=PREVIEW_FRAMES_START_LENGTH_MM,
-                            px=666, lines=4797, extra_density_by_frame=None):
+                            px=666, lines=4797, extra_density_by_frame=None,
+                            scene_colour=(1.0, 0.9, 0.8)):
     np = pytest.importorskip("numpy")
     ym = 25.4 / 525
     dens = np.zeros((lines, px, 3))
@@ -107,7 +108,7 @@ def write_synthetic_preview(d, frames=PREVIEW_FRAMES_START_LENGTH_MM,
         cc = np.arange(60, 560)[None, :]
         pat = 0.5 + 0.4 * np.sin(ll * 0.05 + y0) * np.cos(cc * 0.03)
         dens[l0:l1, 60:560] += (0.3 + 0.9 * pat)[..., None] * \
-            np.array([1.0, 0.9, 0.8])
+            np.array(scene_colour)
         dens[l0:l1, 60:560] += (extra_density_by_frame or {}).get(number, 0)
     raw = PREVIEW_DARK + 10 ** -dens * (PREVIEW_WHITE - PREVIEW_DARK)
     cal = np.concatenate([np.full((200, px, 3), PREVIEW_DARK),
@@ -1110,6 +1111,28 @@ def test_wasm_makes_the_native_bytes(
             got.append((r.stdout, r.stderr,
                         {p.name: p.read_bytes() for p in out.iterdir()}))
         assert got[0][2] and got[0] == got[1], args[0]
+
+
+@needs_cc
+@needs_wasm
+def test_wasm_and_native_refuse_a_frame_without_a_highlight_alike(
+        wasm, tools, synthetic_share_window_scan, tmp_path):
+    pv = write_synthetic_preview(tmp_path / "pv", scene_colour=(1, 0, 0.8))
+    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
+    wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
+            str(wasm.ftdev), str(tmp_path)]
+    said = []
+    for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
+        out = tmp_path / name
+        out.mkdir()
+        r = subprocess.run([*cmd, "--quick", str(pv), "--print",
+                            str(wins[0].parent / "strip.print"), "-o",
+                            str(out), str(wins[0])], capture_output=True,
+                           text=True)
+        said.append((r.returncode, r.stderr, list(out.iterdir())))
+    assert said[0] == said[1]
+    assert said[0][0] == 1, said[0]
+    assert "print: no green highlight above the film base" in said[0][1]
 
 
 @needs_cc

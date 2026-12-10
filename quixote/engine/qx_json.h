@@ -7,6 +7,7 @@
 
 #include "ft.h"
 #include "ft_text.h"
+#include "qx_text.h"
 
 #define QX_JSON_JS_NUMBER_TEXT_BYTES 32
 
@@ -75,5 +76,15 @@ void qx_json_write_string(const char* text, ft_text_buffer* buffer);
 
 void qx_json_write_string_bytes(const char* bytes, size_t length,
                                 ft_text_buffer* buffer);
+
+typedef struct qx_json_call {
+  size_t kind;
+  qx_json* in;
+} qx_json_call;
+
+char* qx_json_run_call(const char* const* call_names, size_t call_count,
+                       const char* unknown_call_words, const char* call_name,
+                       const char* json, size_t json_bytes,
+                       qx_write_function* write_call, ft_err* error_or_null);
 
 #endif

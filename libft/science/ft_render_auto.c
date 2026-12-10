@@ -260,11 +260,13 @@ int32_t ft_estimate_base_from_frames(const ft_image* const* pooled_frames,
 
 int32_t ft_estimate_recipe(const ft_image* const* pooled_frames,
                            uint32_t frame_count, ft_recipe* recipe,
-                           ft_err* error) {
+                           ft_range_status range_status_out[3], ft_err* error) {
   uint32_t histogram[HISTOGRAM_BINS];
   bool is_bw = recipe->mode == FT_RENDER_BW;
-  for(uint32_t channel = 0; channel < 3; channel++)
+  for(uint32_t channel = 0; channel < 3; channel++) {
     recipe->filtration_cc[channel] = 0;
+    range_status_out[channel] = FT_RANGE_NOT_MEASURED;
+  }
   if(recipe->mode == FT_RENDER_SLIDE) {
     recipe->print_exposure_stops = 0;
     return 0;
@@ -307,8 +309,15 @@ int32_t ft_estimate_recipe(const ft_image* const* pooled_frames,
       }
     }
     double range = density - recipe->base_or_slide_black_density[channel];
-    if(!(range > MIN_RANGE_DENSITY)) range = MIN_RANGE_DENSITY;
-    if(range > MAX_ESTIMATE_DENSITY) range = MAX_ESTIMATE_DENSITY;
+    range_status_out[channel] = FT_RANGE_MEASURED;
+    if(!(range > MIN_RANGE_DENSITY)) {
+      range = MIN_RANGE_DENSITY;
+      range_status_out[channel] = FT_RANGE_AT_FLOOR;
+    }
+    if(range > MAX_ESTIMATE_DENSITY) {
+      range = MAX_ESTIMATE_DENSITY;
+      range_status_out[channel] = FT_RANGE_AT_CEILING;
+    }
     recipe->highlight_above_base_density[channel] = (float)range;
   }
   if(is_bw) {
@@ -316,6 +325,8 @@ int32_t ft_estimate_recipe(const ft_image* const* pooled_frames,
       recipe->highlight_above_base_density[0];
     recipe->highlight_above_base_density[2] =
       recipe->highlight_above_base_density[0];
+    range_status_out[1] = range_status_out[0];
+    range_status_out[2] = range_status_out[0];
   }
   recipe->print_exposure_stops = ft_estimate_auto_exposure(recipe);
   return 0;

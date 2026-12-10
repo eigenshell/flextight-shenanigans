@@ -9,6 +9,7 @@
 #include "ft.h"
 #include "ft_image.h"
 #include "ft_render.h"
+#include "ft_render_auto.h"
 
 #define FT_PRINT_CLICK_DENSITY 0.025
 #define FT_PRINT_CLICKS_MAX 99
@@ -21,8 +22,13 @@ typedef struct ft_cmyd {
   int32_t density;
 } ft_cmyd;
 
+typedef struct ft_own_range {
+  float density_above_base[3];
+  ft_range_status status[3];
+} ft_own_range;
+
 typedef struct ft_print_frame {
-  float own_auto_range_density[3];
+  ft_own_range own_auto_range;
   double mean_green_referenced_density_above_base[3];
 } ft_print_frame;
 
@@ -46,8 +52,9 @@ typedef struct ft_film_module {
                                 const ft_print_frame* frames,
                                 uint32_t frame_count, ft_print_roll* roll,
                                 ft_err* error);
-  void (*set_recipe_range)(const void* parameters, const ft_print_roll* roll,
-                           const ft_print_frame* frame, ft_recipe* recipe);
+  int32_t (*set_recipe_range)(const void* parameters, const ft_print_roll* roll,
+                              const ft_print_frame* frame, ft_recipe* recipe,
+                              ft_err* error);
 } ft_film_module;
 
 typedef struct ft_balance_module {

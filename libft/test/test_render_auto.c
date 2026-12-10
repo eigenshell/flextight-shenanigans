@@ -7,6 +7,7 @@
 #include "test/ftest.h"
 
 static ft_render* cr;
+static ft_range_status range_status[3];
 
 static uint32_t rng = 99;
 static double urand(void) {
@@ -110,7 +111,7 @@ static void test_auto_resets_tint_and_ranges_follow_the_dye_gammas(void) {
   ft_init_recipe(&r, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&r, ORANGE_MASK_DENSITY);
   r.filtration_cc[0] = 7;
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0);
   CHECK(r.filtration_cc[0] == 0);
   for(c = 0; c < 3; c++)
     CHECK_NEAR(r.highlight_above_base_density[c],
@@ -192,7 +193,8 @@ static void test_opaque_metal_at_the_floor_is_not_the_slide_black(void) {
 static void test_auto_leaves_a_slide_exposure_at_0(void) {
   ft_init_recipe(&r, FT_RENDER_SLIDE);
   r.print_exposure_stops = 2;
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0 && r.print_exposure_stops == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0 &&
+        r.print_exposure_stops == 0);
 }
 
 static void test_bw_has_one_luminance_range_above_the_folded_base(void) {
@@ -200,7 +202,7 @@ static void test_bw_has_one_luminance_range_above_the_folded_base(void) {
   negative(&im);
   ft_init_recipe(&r, FT_RENDER_BW);
   ft_set_recipe_base(&r, ORANGE_MASK_DENSITY);
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0);
   CHECK(r.highlight_above_base_density[0] ==
           r.highlight_above_base_density[1] &&
         r.highlight_above_base_density[1] == r.highlight_above_base_density[2]);
@@ -218,7 +220,7 @@ static void test_the_same_frame_twice_pools_to_the_same_range(void) {
   const ft_image* two[2];
   ft_recipe a = r;
   two[0] = two[1] = &im;
-  CHECK(ft_estimate_recipe(two, 2, &a, &e) == 0);
+  CHECK(ft_estimate_recipe(two, 2, &a, range_status, &e) == 0);
   CHECK_NEAR(a.highlight_above_base_density[1],
              r.highlight_above_base_density[1], 0.005);
 }
@@ -241,7 +243,7 @@ static void test_noisy_holder_metal_off_the_block_grid_is_not_the_highlight(
   mp[0] = &mt;
   ft_init_recipe(&t, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&t, ORANGE_MASK_DENSITY);
-  CHECK(ft_estimate_recipe(mp, 1, &t, &e) == 0);
+  CHECK(ft_estimate_recipe(mp, 1, &t, range_status, &e) == 0);
   for(c = 0; c < 3; c++)
     CHECK_NEAR(t.highlight_above_base_density[c], 1.0, 0.01);
   ft_free_image(&mt);
@@ -263,7 +265,7 @@ test_a_thin_highlight_without_a_same_area_neighbour_uses_the_percentile(void) {
   sp[0] = &st;
   ft_init_recipe(&t, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&t, ORANGE_MASK_DENSITY);
-  CHECK(ft_estimate_recipe(sp, 1, &t, &e) == 0);
+  CHECK(ft_estimate_recipe(sp, 1, &t, range_status, &e) == 0);
   for(c = 0; c < 3; c++)
     CHECK_NEAR(t.highlight_above_base_density[c], 2.0, 0.01);
   ft_free_image(&st);
@@ -291,10 +293,10 @@ test_pooled_frames_take_the_brightest_highlight_and_empty_frames_add_nothing(
   with_empty[0] = &im;
   with_empty[1] = &without_pixels;
   dp[0] = &dim;
-  CHECK(ft_estimate_recipe(dp, 1, &rb, &e) == 0);
-  CHECK(ft_estimate_recipe(one, 1, &ra, &e) == 0);
-  CHECK(ft_estimate_recipe(pair, 2, &rp, &e) == 0);
-  CHECK(ft_estimate_recipe(with_empty, 2, &rn, &e) == 0);
+  CHECK(ft_estimate_recipe(dp, 1, &rb, range_status, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &ra, range_status, &e) == 0);
+  CHECK(ft_estimate_recipe(pair, 2, &rp, range_status, &e) == 0);
+  CHECK(ft_estimate_recipe(with_empty, 2, &rn, range_status, &e) == 0);
   for(c = 0; c < 3; c++) {
     CHECK(rb.highlight_above_base_density[c] <
           ra.highlight_above_base_density[c] - 0.3);
@@ -317,7 +319,7 @@ static void test_a_noisy_holder_band_does_not_drive_the_range(void) {
         im.pixels[3 * (y * W + x) + c] = read_noisy_holder_metal_pixel();
   ft_init_recipe(&r, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&r, ORANGE_MASK_DENSITY);
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0);
   for(c = 0; c < 3; c++)
     CHECK_NEAR(r.highlight_above_base_density[c],
                DYE_LAYER_GAMMA[c] * log10(1 / 0.002), 0.06);
@@ -348,14 +350,15 @@ static void test_thin_paper_and_grade_0_give_a_finite_exposure(void) {
   ft_set_recipe_base(&r, ORANGE_MASK_DENSITY);
   r.paper_black_density = 0.02f;
   r.paper_white_density = 0;
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0);
   CHECK(isfinite(r.print_exposure_stops) &&
         r.print_exposure_stops >= -6 &&
         r.print_exposure_stops <= 6);
   ft_init_recipe(&r, FT_RENDER_NEGATIVE);
   ft_set_recipe_base(&r, ORANGE_MASK_DENSITY);
   r.paper_grade = 0;
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0 && r.print_exposure_stops == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0 &&
+        r.print_exposure_stops == 0);
 }
 
 static void test_a_dense_2_55_d_bw_highlight_is_not_taken_for_metal(void) {
@@ -370,7 +373,7 @@ static void test_a_dense_2_55_d_bw_highlight_is_not_taken_for_metal(void) {
   ft_init_recipe(&r, FT_RENDER_BW);
   r.base_or_slide_black_density[0] = r.base_or_slide_black_density[1] =
     r.base_or_slide_black_density[2] = 0.2f;
-  CHECK(ft_estimate_recipe(one, 1, &r, &e) == 0);
+  CHECK(ft_estimate_recipe(one, 1, &r, range_status, &e) == 0);
   CHECK_NEAR(r.highlight_above_base_density[1], 2.55 - 0.2, 0.06);
 }
 
@@ -424,7 +427,7 @@ test_metal_with_resize_ringing_is_never_the_highlight_for_any_noise_seed(void) {
         }
     ft_init_recipe(&t, FT_RENDER_NEGATIVE);
     ft_set_recipe_base(&t, ORANGE_MASK_DENSITY);
-    CHECK(ft_estimate_recipe(np, 1, &t, &e) == 0);
+    CHECK(ft_estimate_recipe(np, 1, &t, range_status, &e) == 0);
     for(c = 0; c < 3; c++)
       CHECK_NEAR(t.highlight_above_base_density[c], 1.8, 0.02);
   }
@@ -439,7 +442,7 @@ static void test_no_pixels_is_an_error_saying_so_not_a_crash(void) {
   z[0] = &empty;
   CHECK(ft_estimate_base_from_frames(z, 1, FT_RENDER_NEGATIVE, d, &e) == -1);
   CHECK(strcmp(e.message, "auto: no pixels for a film base estimate") == 0);
-  CHECK(ft_estimate_recipe(z, 1, &r, &e) == -1);
+  CHECK(ft_estimate_recipe(z, 1, &r, range_status, &e) == -1);
   CHECK(strcmp(e.message, "auto: no pixels to estimate from") == 0);
 }
 
