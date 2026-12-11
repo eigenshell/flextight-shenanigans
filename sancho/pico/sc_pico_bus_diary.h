@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "sc_pico_scsi.h"
+
 #define SC_PICO_DIARY_COMMANDS 8
 #define SC_PICO_DIARY_CDB_BYTES 10
 #define SC_PICO_DIARY_OUTCOMES 7
@@ -33,6 +35,7 @@ typedef struct sc_pico_diary_entry {
   uint32_t moved_bytes;
   uint32_t elapsed_us;
   uint32_t asserted_lines_at_the_end;
+  sc_pico_scsi_drain drain;
 } sc_pico_diary_entry;
 
 typedef struct sc_pico_diary {
@@ -42,9 +45,12 @@ typedef struct sc_pico_diary {
   bool is_wedge_kept_since_a_good_command;
 } sc_pico_diary;
 
-bool sc_pico_diary_note_is_a_new_wedge(sc_pico_diary* diary,
-                                       const sc_pico_diary_entry* entry,
-                                       bool is_bus_still_busy);
+bool sc_pico_diary_note_is_worth_keeping(sc_pico_diary* diary,
+                                         const sc_pico_diary_entry* entry,
+                                         bool is_bus_still_busy);
+
+size_t sc_pico_diary_write_drain_text(const sc_pico_scsi_drain* drain,
+                                      char* out, size_t capacity);
 
 size_t sc_pico_diary_write_counts(const sc_pico_diary* diary, char* out,
                                   size_t capacity);

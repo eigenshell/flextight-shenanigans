@@ -47,9 +47,8 @@ void tud_event_hook_cb(uint8_t rhport, uint32_t event_id, bool in_isr) {
   if(sc_pico_wifi_is_on()) {
     async_context_set_work_pending(cyw43_arch_async_context(),
                                    &usb_event_ends_the_radio_wait);
-  } else {
+  } else
     sc_pico_runtime_wake(NULL);
-  }
 }
 
 static void wake_on_usb_events_while_the_radio_sleeps_the_loop(void) {
@@ -107,11 +106,10 @@ static void run(void) {
     }
     uint32_t sleep_ms =
       is_busy ? LOOP_MAX_SLEEP_WHILE_BUSY_MS : LOOP_MAX_SLEEP_WHILE_IDLE_MS;
-    if(sc_pico_wifi_is_on()) {
+    if(sc_pico_wifi_is_on())
       cyw43_arch_wait_for_work_until(make_timeout_time_ms(sleep_ms));
-    } else {
+    else
       best_effort_wfe_or_timeout(make_timeout_time_ms(sleep_ms));
-    }
   }
 }
 

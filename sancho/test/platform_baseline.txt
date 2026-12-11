@@ -77,6 +77,6 @@ include windows/platform_windows.c sc_server.h
 include windows/platform_windows.h sc_server.h
 include windows/sc_thread_windows.c sc_thread.h
 lines posix 2492
-lines pico 4992
+lines pico 4990
 lines browser 1190
 lines windows 1984

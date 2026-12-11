@@ -55,6 +55,13 @@ def binary():
     return SRC / "ftwebd_emulated"
 
 
+@pytest.fixture(scope="module")
+def pico_binary():
+    r = run_make("-C", SRC, "ftwebd_pico_emulated")
+    assert r.returncode == 0, r.stdout + r.stderr
+    return SRC / "ftwebd_pico_emulated"
+
+
 def environment_without_this_virtual_env():
     return {name: value for name, value in os.environ.items()
             if name != "VIRTUAL_ENV"}
@@ -62,7 +69,7 @@ def environment_without_this_virtual_env():
 
 class Emulator:
 
-    def __init__(self, cwd, microcode=None):
+    def __init__(self, cwd, microcode=None, extra=()):
         self.socket_path = Path(cwd) / "scsi.sock"
         self.log_path = Path(cwd) / "emulator.err"
         self.log = open(self.log_path, "wb")
@@ -72,7 +79,7 @@ class Emulator:
         self.p = subprocess.Popen(
             ["uv", "run", "--project", EMULATOR_DIRECTORY, "python", "-m",
              "flexemu.server", "--socket", str(self.socket_path),
-             *UNDUMPED_BOOT_FLASH_READS_AS_ERASED, *warm],
+             *UNDUMPED_BOOT_FLASH_READS_AS_ERASED, *warm, *extra],
             cwd=EMULATOR_DIRECTORY, env=environment_without_this_virtual_env(),
             stdout=self.log, stderr=subprocess.STDOUT,
             start_new_session=True)
@@ -291,3 +298,38 @@ def test_short_set_window_data_out_is_padded_to_the_cdb_count(binary,
     finally:
         s.close()
         fake.close()
+
+
+ORPHANED_AFTER_BYTES = 40
+DRAINED_BYTES = INQUIRY_REPLY_BYTES - ORPHANED_AFTER_BYTES + 2
+
+
+@pytest.fixture
+def orphaning_warm_emulator(tmp_path):
+    if MICROCODE.exists() is False:
+        pytest.skip("no MICROCOD.3XX at %s (set FLEXEMU_MICROCODE)" % MICROCODE)
+    e = Emulator(tmp_path, microcode=MICROCODE,
+                 extra=("--orphan-inquiry-after", str(ORPHANED_AFTER_BYTES)))
+    yield e
+    e.close()
+
+
+@needs_emulator
+@pytest.mark.timeout(PREVIEW_LINES_WITHIN_WALL_SECONDS + 300)
+def test_the_picos_scsi_drains_an_orphaned_transfer_then_previews(
+        pico_binary, orphaning_warm_emulator, tmp_path):
+    emulator = orphaning_warm_emulator
+    assert "INQUIRY orphaned after 40 data-in bytes" in emulator.output()
+    s = emulated_server(pico_binary, emulator, tmp_path)
+    try:
+        s.claim()
+        wait_for_the_resident_microcode(s, emulator)
+        assert ("scsi: boot check: drained an orphaned transfer: %d bytes, "
+                "status 00, phases data-in status message-in"
+                % DRAINED_BYTES) in s.output(), s.output()
+        images = image_records_of_a_preview(s, emulator, SMOKE_PREVIEW_LINES)
+        assert images >= SMOKE_PREVIEW_LINES, \
+            s.output()[-3000:] + emulator.output()[-3000:]
+        assert "machine stopped" not in emulator.output()
+    finally:
+        s.close()

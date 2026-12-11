@@ -24,6 +24,8 @@
 #define SELECTION_ABORT_TIME_US 200u
 
 #define RECOVERY_LIMIT_US 10000000u
+#define LONGEST_DATA_IN_SANCHO_ASKS UINT16_MAX
+#define DRAIN_ROOM_FOR_STATUS_AND_MESSAGES 16u
 #define IDLE_INTERVAL_US 1000u
 #define NS_PER_US 1000u
 #define READS_PER_CLOCK_CHECK 16u
@@ -90,6 +92,7 @@ typedef enum { WAIT_REQUEST, WAIT_BUS_FREE, WAIT_EXPIRED } wait_outcome;
 
 typedef struct command_progress {
   const sc_pico_scsi_command* command;
+  sc_pico_scsi_drain* drain;
   sc_pico_scsi_result result;
   uint32_t deadline_start_us;
   uint32_t deadline_length_us;
@@ -197,14 +200,6 @@ static bool RUN_FROM_RAM(is_bus_free)(void) {
   return (read_asserted_lines() & busy_lines) == 0;
 }
 
-static void wait_out_the_quiet_after_the_last_command(void) {
-  if(has_a_command_ended == false) return;
-  uint32_t quiet_us = now_us() - last_command_ended_us;
-  if(quiet_us >= QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US) return;
-  delay_ns((QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US - quiet_us) *
-           NS_PER_US);
-}
-
 static bool wait_for_bus_free(command_progress* progress) {
   for(;;) {
     if(is_bus_free()) {
@@ -215,24 +210,18 @@ static bool wait_for_bus_free(command_progress* progress) {
   }
 }
 
-static inline uint32_t read_request(void) {
-  uint32_t seen = read_asserted_lines();
-  if((seen & SC_PICO_SCSI_LINE_REQ) == 0) return seen;
-  return read_asserted_lines();
-}
-
 static wait_outcome RUN_FROM_RAM(wait_for_request)(command_progress* progress,
                                                    uint32_t* request_lines) {
   for(;;) {
     for(uint32_t read = 0; read < READS_PER_CLOCK_CHECK; read++) {
-      uint32_t seen = read_request();
+      uint32_t seen = read_asserted_lines();
+      if((seen & SC_PICO_SCSI_LINE_REQ) != 0) seen = read_asserted_lines();
       if((seen & SC_PICO_SCSI_LINE_REQ) != 0) {
         *request_lines = seen;
         return WAIT_REQUEST;
       }
-      if((seen & SC_PICO_SCSI_LINE_BSY) == 0 && is_bus_free()) {
+      if((seen & SC_PICO_SCSI_LINE_BSY) == 0 && is_bus_free())
         return WAIT_BUS_FREE;
-      }
     }
     if(has_deadline_passed_calling_idle_when_due(progress)) return WAIT_EXPIRED;
   }
@@ -249,6 +238,10 @@ static bool RUN_FROM_RAM(wait_for_request_release)(command_progress* progress) {
 
 static bool RUN_FROM_RAM(receive_byte)(command_progress* progress,
                                        uint32_t request_lines) {
+  sc_pico_scsi_drain* drain = progress->drain;
+  if(drain != NULL && drain->bytes < SC_PICO_SCSI_DRAIN_KEPT_BYTES)
+    drain->first_bytes[drain->bytes] = data_byte_of(request_lines);
+  if(drain != NULL) drain->bytes++;
   if(progress->command->check_parity &&
      is_parity_good(request_lines) == false) {
     progress->has_parity_error = true;
@@ -293,9 +286,8 @@ static bool RUN_FROM_RAM(move_data_in_bytes)(command_progress* progress,
   bool is_next_ready = true;
   while(is_next_ready) {
     command->data_in[progress->next_data_index] = data_byte_of(lines);
-    if(command->check_parity && is_parity_good(lines) == false) {
+    if(command->check_parity && is_parity_good(lines) == false)
       progress->has_parity_error = true;
-    }
     drive_control_in_register(context_in_register, SC_PICO_SCSI_LINE_ACK);
     bool is_request_released = false;
     for(uint32_t quick_look = 0;
@@ -311,21 +303,19 @@ static bool RUN_FROM_RAM(move_data_in_bytes)(command_progress* progress,
     progress->next_data_index++;
 
     bool has_room = progress->next_data_index < command->data_length;
-    bool has_next_request_read_twice_as_read_request_does = false;
-    for(uint32_t quick_look = 0;
-        has_room &&
-        has_next_request_read_twice_as_read_request_does == false &&
-        quick_look < READS_PER_CLOCK_CHECK;
+    bool has_next_request_read_twice = false;
+    for(uint32_t quick_look = 0; has_room &&
+                                 has_next_request_read_twice == false &&
+                                 quick_look < READS_PER_CLOCK_CHECK;
         quick_look++) {
       lines = read_lines_in_register(context_in_register);
       if((lines & SC_PICO_SCSI_LINE_REQ) != 0) {
         lines = read_lines_in_register(context_in_register);
-        has_next_request_read_twice_as_read_request_does =
-          (lines & SC_PICO_SCSI_LINE_REQ) != 0;
+        has_next_request_read_twice = (lines & SC_PICO_SCSI_LINE_REQ) != 0;
       }
     }
-    is_next_ready = has_next_request_read_twice_as_read_request_does &&
-                    get_phase(lines) == PHASE_DATA_IN;
+    is_next_ready =
+      has_next_request_read_twice && get_phase(lines) == PHASE_DATA_IN;
   }
   return true;
 }
@@ -337,9 +327,9 @@ static bool RUN_FROM_RAM(move_data_out_byte)(command_progress* progress) {
     progress->next_data_index < progress->data_out_end_after_zero_padding &&
     progress->is_recovering == false;
   uint8_t byte = 0;
-  if(is_wanted && progress->next_data_index < command->data_length) {
+  if(is_wanted && progress->next_data_index < command->data_length)
     byte = command->data_out[progress->next_data_index];
-  } else if(is_wanted == false && progress->is_recovering == false) {
+  else if(is_wanted == false && progress->is_recovering == false) {
     progress->has_overrun = true;
   }
   bool is_taken = send_byte(progress, byte);
@@ -352,34 +342,23 @@ static bool RUN_FROM_RAM(move_command_byte)(command_progress* progress) {
   bool is_wanted = progress->next_cdb_index < command->cdb_length &&
                    progress->is_recovering == false;
   uint8_t byte = 0;
-  if(is_wanted) {
+  if(is_wanted)
     byte = command->cdb[progress->next_cdb_index];
-  } else {
+  else
     note_protocol_error(progress);
-  }
   bool is_taken = send_byte(progress, byte);
   if(is_taken && is_wanted) progress->next_cdb_index++;
   return is_taken;
 }
 
-static bool RUN_FROM_RAM(move_status_byte)(command_progress* progress,
-                                           uint32_t lines) {
-  if(progress->has_status) note_protocol_error(progress);
-  progress->result.status = data_byte_of(lines);
-  progress->has_status = true;
-  return receive_byte(progress, lines);
-}
-
 static message_kind RUN_FROM_RAM(classify_message)(uint8_t message) {
   if(message == MESSAGE_COMMAND_COMPLETE) return MESSAGE_KIND_COMMAND_COMPLETE;
   if(message == MESSAGE_EXTENDED) return MESSAGE_KIND_EXTENDED;
-  if(message == MESSAGE_SAVE_DATA_POINTER) {
+  if(message == MESSAGE_SAVE_DATA_POINTER)
     return MESSAGE_KIND_SAVE_DATA_POINTER;
-  }
   if(message == MESSAGE_RESTORE_POINTERS) return MESSAGE_KIND_RESTORE_POINTERS;
-  if(message >= MESSAGE_TWO_BYTE_FIRST && message <= MESSAGE_TWO_BYTE_LAST) {
+  if(message >= MESSAGE_TWO_BYTE_FIRST && message <= MESSAGE_TWO_BYTE_LAST)
     return MESSAGE_KIND_TWO_BYTE;
-  }
   return MESSAGE_KIND_IGNORED;
 }
 
@@ -409,9 +388,8 @@ static void RUN_FROM_RAM(handle_message)(command_progress* progress,
       progress->message_bytes_to_skip = 1;
       break;
     case MESSAGE_KIND_SAVE_DATA_POINTER:
-      if(progress->is_recovering == false) {
+      if(progress->is_recovering == false)
         progress->saved_data_index = progress->next_data_index;
-      }
       break;
     case MESSAGE_KIND_RESTORE_POINTERS:
       if(progress->is_recovering == false) {
@@ -422,15 +400,6 @@ static void RUN_FROM_RAM(handle_message)(command_progress* progress,
     case MESSAGE_KIND_IGNORED:
       break;
   }
-}
-
-static bool RUN_FROM_RAM(move_message_in_byte)(command_progress* progress,
-                                               uint32_t lines) {
-  uint8_t message = data_byte_of(lines);
-  progress->result.last_message = message;
-  bool is_taken = receive_byte(progress, lines);
-  if(is_taken) handle_message(progress, message);
-  return is_taken;
 }
 
 static bool RUN_FROM_RAM(move_byte)(command_progress* progress,
@@ -448,12 +417,18 @@ static bool RUN_FROM_RAM(move_byte)(command_progress* progress,
     case PHASE_COMMAND:
       return move_command_byte(progress);
     case PHASE_STATUS:
-      return move_status_byte(progress, lines);
+      if(progress->has_status) note_protocol_error(progress);
+      progress->result.status = data_byte_of(lines);
+      progress->has_status = true;
+      return receive_byte(progress, lines);
     case PHASE_MESSAGE_OUT:
       note_protocol_error(progress);
       return send_byte(progress, MESSAGE_NO_OPERATION);
     case PHASE_MESSAGE_IN:
-      return move_message_in_byte(progress, lines);
+      progress->result.last_message = data_byte_of(lines);
+      if(receive_byte(progress, lines) == false) return false;
+      handle_message(progress, progress->result.last_message);
+      return true;
     case PHASE_RESERVED_OUT:
       note_protocol_error(progress);
       return send_byte(progress, 0);
@@ -479,7 +454,14 @@ static void RUN_FROM_RAM_NEVER_INLINED(run_phases)(command_progress* progress) {
     uint32_t lines = 0;
     switch(wait_for_request(progress, &lines)) {
       case WAIT_REQUEST:
-        if(move_byte(progress, lines) == false) {
+        if(progress->drain != NULL)
+          progress->drain->phases_seen |= (uint8_t)(1u << get_phase(lines));
+        if(progress->drain != NULL &&
+           ((lines & SC_PICO_SCSI_LINE_IO) == 0 ||
+            progress->drain->bytes >=
+              LONGEST_DATA_IN_SANCHO_ASKS + DRAIN_ROOM_FOR_STATUS_AND_MESSAGES))
+          is_done = true;
+        else if(move_byte(progress, lines) == false) {
           is_done = should_stop_after_expiry(progress);
         }
         break;
@@ -501,9 +483,8 @@ static bool select_target(uint8_t target_id) {
 
   uint32_t started_us = now_us();
   bool has_answered = false;
-  while(has_answered == false && now_us() - started_us < SELECTION_TIMEOUT_US) {
+  while(has_answered == false && now_us() - started_us < SELECTION_TIMEOUT_US)
     has_answered = (read_asserted_lines() & SC_PICO_SCSI_LINE_BSY) != 0;
-  }
   if(has_answered) {
     delay_ns(2 * DESKEW_DELAY_NS);
     drive_control(0);
@@ -536,47 +517,65 @@ static bool is_command_valid(const sc_pico_scsi_command* command) {
   return false;
 }
 
-static uint32_t get_data_out_bytes_the_cdb_counts(
-  const sc_pico_scsi_command* command) {
-  bool is_counted_in_bytes_6_to_8 =
-    command->cdb_length == TEN_BYTE_CDB_LENGTH &&
-    (command->cdb[0] == SET_WINDOW || command->cdb[0] == WRITE_BUFFER);
-  if(is_counted_in_bytes_6_to_8 == false) return 0;
-  const uint8_t* count = command->cdb + DATA_OUT_COUNT_BE24_FIRST_BYTE;
-  return ((uint32_t)count[0] << 16) | ((uint32_t)count[1] << 8) | count[2];
-}
-
 static uint32_t get_data_out_end_padded_with_zeros_to_the_cdbs_count(
   const sc_pico_scsi_command* command) {
-  if(command->direction != SC_PICO_SCSI_DATA_OUT) return command->data_length;
-  uint32_t counted = get_data_out_bytes_the_cdb_counts(command);
+  bool is_counted_in_bytes_6_to_8 =
+    command->direction == SC_PICO_SCSI_DATA_OUT &&
+    command->cdb_length == TEN_BYTE_CDB_LENGTH &&
+    (command->cdb[0] == SET_WINDOW || command->cdb[0] == WRITE_BUFFER);
+  if(is_counted_in_bytes_6_to_8 == false) return command->data_length;
+  const uint8_t* count = command->cdb + DATA_OUT_COUNT_BE24_FIRST_BYTE;
+  uint32_t counted =
+    ((uint32_t)count[0] << 16) | ((uint32_t)count[1] << 8) | count[2];
   return counted > command->data_length ? counted : command->data_length;
-}
-
-static uint32_t get_callers_bytes_moved(const command_progress* progress) {
-  uint32_t data_length = progress->command->data_length;
-  if(progress->next_data_index > data_length) return data_length;
-  return progress->next_data_index;
 }
 
 static sc_pico_scsi_outcome decide_outcome(const command_progress* progress) {
   if(progress->is_recovering) return SC_PICO_SCSI_TIMEOUT;
   if(progress->has_parity_error) return SC_PICO_SCSI_PARITY;
   bool is_complete = progress->has_status && progress->has_command_complete;
-  if(progress->has_protocol_error || is_complete == false) {
+  if(progress->has_protocol_error || is_complete == false)
     return SC_PICO_SCSI_PHASE;
-  }
   if(progress->has_overrun) return SC_PICO_SCSI_OVERRUN;
   return SC_PICO_SCSI_OK;
+}
+
+static void start_progress(command_progress* progress,
+                           const sc_pico_scsi_command* command) {
+  memset(progress, 0, sizeof *progress);
+  progress->command = command;
+  progress->result.status = SC_PICO_SCSI_NO_BYTE;
+  progress->result.last_message = SC_PICO_SCSI_NO_BYTE;
+}
+
+static sc_pico_scsi_drain drain_an_orphaned_transfer_for(uint32_t limit_us) {
+  sc_pico_scsi_drain drain;
+  memset(&drain, 0, sizeof drain);
+  if(is_bus_free()) return drain;
+  static const sc_pico_scsi_command nothing_asked;
+  command_progress progress;
+  start_progress(&progress, &nothing_asked);
+  progress.drain = &drain;
+  progress.is_recovering = true;
+  start_deadline(&progress, limit_us);
+  run_phases(&progress);
+  drain.status = progress.result.status;
+  uint32_t lines = read_asserted_lines();
+  drain.asserted_lines_at_the_end = lines;
+  drain.check = SC_PICO_SCSI_BUS_STAYS_BUSY;
+  if((lines & (SC_PICO_SCSI_LINE_REQ | SC_PICO_SCSI_LINE_IO)) ==
+     SC_PICO_SCSI_LINE_REQ)
+    drain.check = SC_PICO_SCSI_BUS_WAITS_FOR_DATA_FROM_US;
+  if(is_bus_free()) drain.check = SC_PICO_SCSI_BUS_DRAINED;
+  has_a_command_ended = true;
+  last_command_ended_us = now_us();
+  return drain;
 }
 
 static sc_pico_scsi_result run_command_without_autosense(
   const sc_pico_scsi_command* command) {
   command_progress progress;
-  memset(&progress, 0, sizeof progress);
-  progress.command = command;
-  progress.result.status = SC_PICO_SCSI_NO_BYTE;
-  progress.result.last_message = SC_PICO_SCSI_NO_BYTE;
+  start_progress(&progress, command);
   if(is_command_valid(command) == false) {
     progress.result.outcome = SC_PICO_SCSI_BAD_REQUEST;
     return progress.result;
@@ -588,8 +587,15 @@ static sc_pico_scsi_result run_command_without_autosense(
   if(timeout_ms == 0) timeout_ms = SC_PICO_SCSI_DEFAULT_TIMEOUT_MS;
   uint32_t timeout_us = timeout_ms * 1000u;
   start_deadline(&progress, timeout_us);
-  wait_out_the_quiet_after_the_last_command();
-  if(wait_for_bus_free(&progress) == false) {
+  progress.result.drain_before_selection =
+    drain_an_orphaned_transfer_for(timeout_us);
+  uint32_t quiet_us = now_us() - last_command_ended_us;
+  if(has_a_command_ended &&
+     quiet_us < QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US)
+    delay_ns((QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US - quiet_us) *
+             NS_PER_US);
+  if(progress.result.drain_before_selection.check > SC_PICO_SCSI_BUS_DRAINED ||
+     wait_for_bus_free(&progress) == false) {
     progress.result.outcome = SC_PICO_SCSI_TIMEOUT;
     progress.result.asserted_lines_at_the_end = read_asserted_lines();
     return progress.result;
@@ -604,7 +610,9 @@ static sc_pico_scsi_result run_command_without_autosense(
   start_deadline(&progress, timeout_us);
   run_phases(&progress);
   progress.result.asserted_lines_at_the_end = read_asserted_lines();
-  progress.result.transferred_bytes = get_callers_bytes_moved(&progress);
+  progress.result.transferred_bytes =
+    progress.next_data_index < command->data_length ? progress.next_data_index
+                                                    : command->data_length;
   progress.result.elapsed_us = now_us() - started_us;
   progress.result.outcome = decide_outcome(&progress);
   has_a_command_ended = true;
@@ -651,14 +659,18 @@ bool sc_pico_scsi_is_bus_idle(void) {
   return is_bus_free();
 }
 
+sc_pico_scsi_drain sc_pico_scsi_drain_an_orphaned_transfer(void) {
+  if(bus_ops != NULL) return drain_an_orphaned_transfer_for(RECOVERY_LIMIT_US);
+  return (sc_pico_scsi_drain){.check = SC_PICO_SCSI_BUS_STAYS_BUSY};
+}
+
 sc_pico_scsi_result sc_pico_scsi_run(const sc_pico_scsi_command* command) {
   sc_pico_scsi_result result = run_command_without_autosense(command);
   bool is_check_condition =
     result.outcome != SC_PICO_SCSI_TIMEOUT &&
     result.status != SC_PICO_SCSI_NO_BYTE &&
     (result.status & STATUS_CODE_MASK) == STATUS_CHECK_CONDITION;
-  if(command->autosense && is_check_condition) {
+  if(command->autosense && is_check_condition)
     fetch_autosense(command, &result);
-  }
   return result;
 }

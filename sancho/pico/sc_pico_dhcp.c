@@ -78,12 +78,6 @@ static uint32_t get_server_address_host_order(
   return lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(server->netif)));
 }
 
-static uint32_t get_pool_address_host_order(const sc_pico_dhcp_server* server,
-                                            uint32_t index) {
-  uint32_t network = get_server_address_host_order(server) & 0xFFFFFF00u;
-  return network | (SC_PICO_DHCP_FIRST_HOST + index);
-}
-
 static int32_t find_index_of_address(const sc_pico_dhcp_server* server,
                                      uint32_t address) {
   if((address & 0xFFFFFF00u) !=
@@ -95,14 +89,10 @@ static int32_t find_index_of_address(const sc_pico_dhcp_server* server,
   return (int32_t)(host - SC_PICO_DHCP_FIRST_HOST);
 }
 
-static bool is_deadline_reached(uint32_t now_ms, uint32_t deadline_ms) {
-  int32_t ms_past_deadline_across_wrap = (int32_t)(now_ms - deadline_ms);
-  return ms_past_deadline_across_wrap >= 0;
-}
-
 static bool is_expired(const sc_pico_dhcp_lease* entry, uint32_t now_ms) {
   if(entry->is_offered_or_leased == false) return true;
-  return is_deadline_reached(now_ms, entry->expires_ms);
+  int32_t ms_past_deadline_across_wrap = (int32_t)(now_ms - entry->expires_ms);
+  return ms_past_deadline_across_wrap >= 0;
 }
 
 static bool is_owner(const sc_pico_dhcp_lease* entry, const uint8_t* mac) {
@@ -190,11 +180,10 @@ static void send_reply(const sc_pico_dhcp_server* server, uint8_t type,
   ip_addr_t destination;
   uint32_t client = read_be32(request + MESSAGE_CIADDR);
   bool client_hears_only_broadcasts = client == 0 || type == TYPE_NAK;
-  if(client_hears_only_broadcasts) {
+  if(client_hears_only_broadcasts)
     ip_addr_set_ip4_u32(&destination, IPADDR_BROADCAST);
-  } else {
+  else
     ip_addr_set_ip4_u32(&destination, lwip_htonl(client));
-  }
   udp_sendto_if(server->socket_or_null, packet, &destination, CLIENT_PORT,
                 server->netif);
   pbuf_free(packet);
@@ -208,8 +197,9 @@ static void answer_discover(sc_pico_dhcp_server* server, const uint8_t* mac,
   memcpy(entry->mac, mac, MAC_BYTES);
   entry->is_offered_or_leased = true;
   entry->expires_ms = now_ms + OFFER_HOLD_UNTIL_REQUEST_MS;
+  uint32_t network = get_server_address_host_order(server) & 0xFFFFFF00u;
   send_reply(server, TYPE_OFFER,
-             get_pool_address_host_order(server, (uint32_t)index));
+             network | (SC_PICO_DHCP_FIRST_HOST + (uint32_t)index));
 }
 
 static void answer_request(sc_pico_dhcp_server* server, const uint8_t* mac,
@@ -299,24 +289,17 @@ static void receive_message(void* server_as_argument, struct udp_pcb* socket,
   }
 }
 
-static err_t bind_to_netif_address_beside_other_servers(struct udp_pcb* socket,
-                                                        struct netif* netif) {
-  err_t bound = udp_bind(socket, netif_ip_addr4(netif), SERVER_PORT);
-  if(bound != ERR_OK) return bound;
-  udp_bind_netif(socket, netif);
-  return ERR_OK;
-}
-
 int32_t sc_pico_dhcp_start(sc_pico_dhcp_server* server, struct netif* netif,
                            bool offers_router_and_dns) {
   if(server->socket_or_null != NULL) return 0;
   struct udp_pcb* socket = udp_new_ip_type(IPADDR_TYPE_V4);
   if(socket == NULL) return -1;
   ip_set_option(socket, SOF_BROADCAST);
-  if(bind_to_netif_address_beside_other_servers(socket, netif) != ERR_OK) {
+  if(udp_bind(socket, netif_ip_addr4(netif), SERVER_PORT) != ERR_OK) {
     udp_remove(socket);
     return -1;
   }
+  udp_bind_netif(socket, netif);
   memset(server->pool, 0, sizeof server->pool);
   server->netif = netif;
   server->offers_router_and_dns = offers_router_and_dns;

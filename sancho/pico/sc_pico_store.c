@@ -65,9 +65,3 @@ int32_t sc_pico_store_write_pausing_core1(const char* name,
   if(length > sc_record_capacity(&record)) return -1;
   return sc_record_write(&record, bytes, (uint32_t)length);
 }
-
-uint32_t sc_pico_store_capacity_bytes(const char* name) {
-  sc_record record;
-  if(find_place(name, &record) == false) return 0;
-  return sc_record_capacity(&record);
-}

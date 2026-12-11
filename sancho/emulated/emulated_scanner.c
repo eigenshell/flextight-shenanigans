@@ -2,7 +2,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,11 +13,11 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "emulated_host.h"
 #include "ft_endian.h"
 #include "io_host.h"
 #include "io_scsi.h"
 
-#define EMULATOR_SOCKET_VARIABLE "FTIO_EMU_SOCKET"
 #define OPERATION_COMMAND 1
 #define OPERATION_NOW_MS 2
 #define OPERATION_SLEEP_MS 3
@@ -42,7 +41,6 @@
   (COMMAND_REPLY_DATA_BYTES_OFFSET + LITTLE_ENDIAN32_BYTES)
 #define ANSWERED_BYTES 1
 #define NO_STATUS_ARRIVED 0xff
-#define THE_ONLY_CANDIDATE_INDEX 0
 #define THE_EMULATED_SCANNER 0
 #define FAILURE_LINE_BYTES (IO_PATH_MAX + 256)
 #define SET_WINDOW_OPCODE 0x24
@@ -57,7 +55,6 @@ typedef enum {
   EMULATOR_CONNECTION_LOST
 } emulator_connection;
 
-static const char* g_only_device_path_or_null;
 static pthread_mutex_t g_one_exchange_at_a_time = PTHREAD_MUTEX_INITIALIZER;
 static emulator_connection g_connection = EMULATOR_NOT_CONNECTED_YET;
 static int g_emulator_socket = -1;
@@ -76,11 +73,6 @@ static void tell(io_failure_lines_function* say, void* context,
   say(context, text);
 }
 
-static const char* socket_path_or_null(void) {
-  if(g_only_device_path_or_null != NULL) return g_only_device_path_or_null;
-  return getenv(EMULATOR_SOCKET_VARIABLE);
-}
-
 static void lose_the_connection(int reason_errno) {
   g_last_errno = reason_errno;
   if(g_emulator_socket >= 0) close(g_emulator_socket);
@@ -91,7 +83,7 @@ static void lose_the_connection(int reason_errno) {
 static bool connect_with_the_lock_held(void) {
   if(g_connection != EMULATOR_NOT_CONNECTED_YET)
     return g_connection == EMULATOR_CONNECTED;
-  const char* path = socket_path_or_null();
+  const char* path = emulated_socket_path_or_null();
   struct sockaddr_un address;
   memset(&address, 0, sizeof address);
   address.sun_family = AF_UNIX;
@@ -249,7 +241,7 @@ static int32_t send_command_with_the_lock_held(const uint8_t* cdb,
 }
 
 int32_t io_scsi_init(io_failure_lines_function* say, void* context) {
-  if(socket_path_or_null() == NULL) {
+  if(emulated_socket_path_or_null() == NULL) {
     tell(say, context,
          "%s is not set: set it to the emulated scanner's socket\n",
          EMULATOR_SOCKET_VARIABLE);
@@ -258,31 +250,8 @@ int32_t io_scsi_init(io_failure_lines_function* say, void* context) {
   return 0;
 }
 
-static void survive_a_closed_stdout_to_send_the_end_descriptor(void) {
-  signal(SIGPIPE, SIG_IGN);
-}
-
-void io_host_init(void) {
-  survive_a_closed_stdout_to_send_the_end_descriptor();
-}
-
-void io_set_device_path(const char* only_device_path_or_null) {
-  g_only_device_path_or_null = only_device_path_or_null;
-}
-
-bool io_candidate_path(int32_t candidate_index, char* path,
-                       size_t path_capacity_bytes) {
-  const char* socket_path = socket_path_or_null();
-  if(candidate_index != THE_ONLY_CANDIDATE_INDEX ||
-     socket_path == NULL ||
-     strlen(socket_path) >= path_capacity_bytes)
-    return false;
-  strcpy(path, socket_path);
-  return true;
-}
-
 uint32_t io_candidate_count(void) {
-  if(socket_path_or_null() == NULL) return 0;
+  if(emulated_socket_path_or_null() == NULL) return 0;
   return 1;
 }
 
@@ -485,11 +454,6 @@ int32_t io_reset_bus_if_scanner_alone(io_scanner_handle scanner,
   return 0;
 }
 
-int32_t io_catch_ctrl_c(io_stop_function* stop) {
-  (void)stop;
-  return 0;
-}
-
 uint32_t io_monotonic_ms(void) {
   static const uint8_t request[OPERATION_BYTES] = {OPERATION_NOW_MS};
   uint8_t reply[LITTLE_ENDIAN32_BYTES];
@@ -514,9 +478,4 @@ void io_sleep_ms(uint32_t duration_ms) {
     g_virtual_now_ms_last_known += duration_ms;
   }
   pthread_mutex_unlock(&g_one_exchange_at_a_time);
-}
-
-void io_own_exe_path(char exe_path_or_empty[IO_PATH_MAX + 1]) {
-  ssize_t length = readlink("/proc/self/exe", exe_path_or_empty, IO_PATH_MAX);
-  exe_path_or_empty[length > 0 && length < IO_PATH_MAX ? length : 0] = 0;
 }
