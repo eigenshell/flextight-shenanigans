@@ -115,7 +115,10 @@ async function closeTheLastScanAfterItsPendingSave() {
   await scanFlush();
   openScan = null;
   openScanId = "";
+  reviewSlimSync();
 }
+const reviewSlim = () => !!openScan && (!openScan.jpeg || canDevelop === false);
+const reviewSlimSync = () => $("rv").classList.toggle("slim", reviewSlim());
 async function scanOpen(s) {
   await libReady();
   if (s !== cur) return false;
@@ -135,8 +138,11 @@ async function scanOpen(s) {
     return false;
   }
   factsByScan.set(r.scan, r.facts);
+  await developAsk();
+  if (s !== cur) return false;
   openScan = r.scan;
   openScanId = s;
+  reviewSlimSync();
   return true;
 }
 async function edits() {

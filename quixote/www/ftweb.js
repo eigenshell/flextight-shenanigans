@@ -431,6 +431,13 @@ const ops = {
     if (gpuOpened.gpu && !self.QxDustWgsl) importScripts("dust_wgsl.js");
     return self.QxGpu.openDust(gpuOpened, self.QxDustWgsl);
   },
+  gpuState: () => {
+    const canDevelop = !!gpuOpened.gpu && !self.QxGpu.isSoftwareAdapter(gpuOpened.gpu);
+    const why = canDevelop ? "" : gpuOpened.gpu
+      ? "WebGPU runs on the CPU here (" + gpuOpened.gpu.adapterName + "), not on a graphics card"
+      : gpuOpened.error;
+    return { canDevelop, why };
+  },
   dustOpen: bytes => withPut([bytes], (p, n) => (ok(X.ftw_dust_open(w, p, n)), null)),
   dustBegin: (columns, rows, ppi, isCheckBeforeTheGpuOpens) =>
     ok(X.ftw_dust_begin(w, columns, rows, ppi, isCheckBeforeTheGpuOpens ? 1 : 0)),
@@ -530,7 +537,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows", "dustRows"]);
-const QUICK_OPS = new Set(["queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
+const QUICK_OPS = new Set(["gpuState", "queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);

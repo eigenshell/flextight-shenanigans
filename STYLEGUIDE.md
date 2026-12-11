@@ -276,7 +276,7 @@ of a failing check rather than working around it.
 |---|---|---|
 | clang-format | layout drift (fixed and committed back on branches) | `.clang-format`, CI `format` |
 | comment ratchet | any comment but SPDX and named directives | `.forgejo/comments.py`, CI `hygiene` |
-| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, FEATURES, STYLEGUIDE, GLOSSARY, docs/agents and docs/adr; Python slicing calibration data at a fixed line; private IPs, tailnet names, home paths | `.forgejo/hygiene.sh` |
+| hygiene | vendor data, notes, traces, scans in git; Markdown beyond READMEs, FEATURES, STYLEGUIDE, GLOSSARY, docs/agents, docs/adr and docs/webgpu.md; Python slicing calibration data at a fixed line; private IPs, tailnet names, home paths | `.forgejo/hygiene.sh` |
 | page only over HTTP | Quixote's C or scripts including, linking or naming Sancho code (a shared format is pinned by literals on both sides) | `quixote/sancho-only-over-http.sh`, CI `hygiene` |
 | no codename users see | Sancho or Quixote in shipped strings, build defines, the site or README / FEATURES prose | `.forgejo/codenames.py` |
 | no bare timer in the page | `setTimeout` and friends outside `clock.js` / `retry.js` | `quixote/lint-timers.sh` |

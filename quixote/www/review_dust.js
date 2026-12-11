@@ -6,7 +6,7 @@ const PREVIEW_DUST_PPI = 525,
   pvDustErr = new Map();
 async function pvDust(n) {
   while (pvDusting.has(n)) await pvDusting.get(n).catch(() => {});
-  const want = dustOf(n) && !pvDustErr.has(n),
+  const want = dustOf(n) && !pvDustErr.has(n) && !reviewSlim(),
     has = await ft("previewDusted", n).catch(() => -1);
   if (has < 0 || has === (want ? 1 : 0)) return;
   const job = (async () => {

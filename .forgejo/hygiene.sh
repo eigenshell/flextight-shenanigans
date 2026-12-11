@@ -21,7 +21,7 @@ is_own_trained_model() {
 
 reason_path_may_not_be_public() {
   case "$1" in
-    docs/agents/*.md | docs/adr/*.md) ;;
+    docs/agents/*.md | docs/adr/*.md | docs/webgpu.md) ;;
     notes/* | docs/* | traces/* | extracted/* | styles/* | fc403_eng/* | \
       fc4891win/* | flexcolor-*/* | tools/ghidra_*/* | tools/*-src/* | \
       tools/unshield-build/*)
@@ -68,7 +68,7 @@ is_markdown_people_read() {
   case "$1" in
     README.md | */README.md | FEATURES.md | STYLEGUIDE.md)
       return 0 ;;
-    GLOSSARY.md | docs/agents/*.md | docs/adr/*.md)
+    GLOSSARY.md | docs/agents/*.md | docs/adr/*.md | docs/webgpu.md)
       return 0 ;;
   esac
   return 1

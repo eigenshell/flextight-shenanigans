@@ -29,7 +29,7 @@ SD.onspool = wrShow;
 const dngText = (s, n, kv) =>
   ft("dngText", { holder: holderOf(), ppi: kv.ppi || "", bin: kv.bin || "", scan: s, emulsion: scanStockId(), frame: n },
     localClock());
-const jpegOn = () => !!openScan && openScan.jpeg;
+const jpegOn = () => !!openScan && openScan.jpeg && canDevelop !== false;
 let thumbLongSidePxAsked = null;
 const thumbLongSidePx = () => (thumbLongSidePxAsked = thumbLongSidePxAsked || ft("thumbPx"));
 const errText = (e) => (e && e.message) || String(e);

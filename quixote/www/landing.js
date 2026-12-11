@@ -50,7 +50,7 @@ async function recentShow() {
   return ids;
 }
 const probeOn = () => ls("focusProbeBeforeScan") === "1",
-  skipDevelopment = () => ls("skipDevelopment") === "1";
+  skipDevelopment = () => canDevelop === false || ls("skipDevelopment") === "1";
 toggleSet($("probe"), probeOn());
 toggleWire($("probe"), (on) => ls("focusProbeBeforeScan", on ? "1" : "0"));
 toggleSet($("skipdev"), skipDevelopment());
@@ -64,6 +64,14 @@ function pickRes(ppi) {
 async function landing() {
   try {
     await boot();
+    await developAsk();
+    if (canDevelop) $("skipdev").disabled = false;
+    else {
+      toggleSet($("skipdev"), true);
+      $("skipdev").title = "Enable WebGPU to develop images";
+      $("webgpuhow").href = WEBGPU_HOWTO_URL;
+      $("webgpuhow").hidden = false;
+    }
     res = await ft("resolutions", PPI, dmaxNotMeasuredWhy);
     const hs = await ft("holders");
     $("em").innerHTML = "";
@@ -116,6 +124,7 @@ $("holder").onchange = () => ls("holder", $("holder").value);
 $("scan").onclick = async () => {
   $("scan").disabled = true;
   try {
+    await developAsk();
     if (!ctl()) throw new Error("another device controls the scanner (Take over)");
     const busyTask = (await api("/api/tasks")).tasks.find((x) => /running|waiting/.test(x.state));
     if (busyTask) throw new Error("the scanner is busy: " + busyTask.kind + " " + busyTask.strip);
