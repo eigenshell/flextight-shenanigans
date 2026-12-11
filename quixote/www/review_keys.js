@@ -10,6 +10,7 @@ const preset = () => (KM && KM.keys[ls("keys")] ? ls("keys") : "qwerty");
 const keyFor = (a) => (KM && KM.hint[preset()][a]) || "";
 function act(a) {
   const m = a.match(/^([cmyd])([+-])$/);
+  if (reviewSlim() && (m || a === "reset")) return;
   if (m) return click("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1);
   ({
     prev: () => stepInStripOrder(-1),

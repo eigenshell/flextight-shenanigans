@@ -2828,3 +2828,100 @@ def test_worker_transfers_the_bytes_each_op_declares_never_a_file_name(
     assert said["libraryFrame"]["jpg_path"] == "string", said
     assert said["libraryFrame"]["transferred"] == [], said
     assert said["version"]["transferred"] == [], said
+
+
+def test_worker_without_webgpu_says_it_cannot_develop(built, tmp_path):
+    r = worker(tmp_path, [{"op": "gpuState"}])[0]["r"]
+    assert r["canDevelop"] is False
+    assert r["why"]
+
+
+IS_SOFTWARE_ADAPTER_IN_NODE_JS = r"""
+const fs = require("fs"), vm = require("vm"), path = require("path");
+globalThis.self = globalThis;
+vm.runInThisContext(fs.readFileSync(path.join(process.argv[1], "gpu.js"), "utf8"), { filename: "gpu.js" });
+const [adapterName, isFallbackAdapter] = JSON.parse(process.argv[2]);
+console.log(JSON.stringify(!!self.QxGpu.isSoftwareAdapter({ adapterName, isFallbackAdapter })));
+"""
+
+
+@pytest.mark.parametrize("name,fallback,software", [
+    ("SwiftShader Device (Subzero)", False, True),
+    ("llvmpipe (LLVM 19.1.7, 256 bits)", False, True),
+    ("lavapipe", False, True),
+    ("Intel(R) UHD Graphics 770", False, False),
+    ("AMD Radeon RX 7900", False, False),
+    ("Intel(R) UHD Graphics 770", True, True),
+])
+def test_software_adapters_are_not_a_gpu(name, fallback, software):
+    r = subprocess.run([NODE, "-e", IS_SOFTWARE_ADAPTER_IN_NODE_JS,
+                        str(WWW), json.dumps([name, fallback])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) is software
+
+
+nogpu = run_fixture("nogpu", "nogpu")
+
+
+@needs_chrome
+def test_landing_without_webgpu_locks_skip_development_on(nogpu):
+    out, _, _ = nogpu
+    s = out["landingSkip"]
+    assert s["pressed"] == "true" and s["disabled"] is True
+    assert s["title"] == "Enable WebGPU to develop images"
+    assert s["howHidden"] is False and s["howHref"].endswith("/docs/webgpu.md")
+    assert s["stored"] == "0"
+
+
+@needs_chrome
+def test_review_without_webgpu_is_slim(nogpu):
+    out, _, _ = nogpu
+    assert out["slim"] is True
+    hidden = {"pfilm", "keys", "fdust", "fnr"}
+    assert {k for k, v in out["shown"].items() if not v} == hidden
+
+
+@needs_chrome
+def test_development_keys_do_nothing_when_slim(nogpu):
+    out, _, _ = nogpu
+    assert out["cKey"] and out["resetKey"]
+    assert out["kAfterKey"] == out["kBeforeKey"]
+
+
+@needs_chrome
+def test_review_without_webgpu_reports_no_gpu_error(nogpu):
+    out, _, _ = nogpu
+    for said in (out["status"], out["dustSaid"]):
+        assert "GPU" not in said and "error" not in said.lower()
+
+
+@needs_chrome
+def test_without_webgpu_only_the_dng_is_written(nogpu):
+    out, _, _ = nogpu
+    assert out["files"] == library_files_after_scan(out["strip"], ["01"],
+                                                    jpeg=False)
+
+
+@needs_chrome
+def test_a_developed_scan_opened_without_webgpu_writes_no_jpeg(nogpu):
+    out, _, _ = nogpu
+    assert out["jpegOnForcedScan"] is False
+
+
+softgpu = run_fixture("softgpu", "softgpu")
+
+
+@needs_chrome
+@pytest.mark.skipif(os.environ.get("FT_TEST_GPU") == "1",
+                    reason="the GPU tier's Chromium has the iGPU, not SwiftShader")
+def test_landing_on_swiftshader_locks_skip_development_on(softgpu):
+    out, _, _ = softgpu
+    assert out["landingSkip"]["pressed"] == "true"
+    assert out["landingSkip"]["disabled"] is True
+
+
+@needs_chrome
+def test_a_scan_started_without_webgpu_is_not_developed(nogpu):
+    out, _, _ = nogpu
+    assert out["scanFile"]["jpeg"] is False

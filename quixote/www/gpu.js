@@ -743,10 +743,12 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
     return { device, pipelines, objects: new Map(), nextObject: 1, encoder: null, pass: null };
   }
 
+  const isSoftwareAdapter = gpu => gpu.isFallbackAdapter || DUST_CPU_ADAPTER_NAMES.test(gpu.adapterName);
+
   async function openDust(opened, wgslByPipelineName) {
     const gpu = opened.gpu;
     if (!gpu) throw new Error(refuseDustWithout(opened));
-    if (gpu.isFallbackAdapter || DUST_CPU_ADAPTER_NAMES.test(gpu.adapterName)) {
+    if (isSoftwareAdapter(gpu)) {
       throw new Error("WebGPU runs on the CPU here (" + gpu.adapterName + "), not on the graphics card: " +
                       "dust removal needs the GPU" + DUST_CHROMIUM_LINUX_GPU_FLAGS);
     }
@@ -835,5 +837,5 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
     };
   }
 
-  return { open, reduceNoise, quantiseJpegBlocks, openDust, dustImports };
+  return { open, reduceNoise, quantiseJpegBlocks, openDust, dustImports, isSoftwareAdapter };
 })();

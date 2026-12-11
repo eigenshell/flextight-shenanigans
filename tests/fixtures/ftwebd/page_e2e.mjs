@@ -49,19 +49,44 @@ async function connect() {
       pending.delete(d.id);
       d.error ? n(new Error(JSON.stringify(d.error))) : y(d.result);
     } else if (d.method === "Network.requestWillBeSent") networkRequests.push(d);
+    else if (d.method === "Target.attachedToTarget") startAttachedTarget(d.sessionId, d.params);
   };
+}
+const workerPatches = new Map();
+async function startAttachedTarget(tabSession, { sessionId, targetInfo }) {
+  const expression = workerPatches.get(tabSession);
+  if (targetInfo.type === "worker" && expression)
+    await cdp("Runtime.evaluate", { expression }, sessionId).catch((e) => console.error("worker patch failed:", e.message));
+  await cdp("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {});
 }
 const cdp = (method, params = {}, sessionId) => new Promise((y, n) => {
   pending.set(++seq, [y, n]);
   ws.send(JSON.stringify({ id: seq, method, params, sessionId }));
 });
 
+const WITHOUT_WEBGPU = "delete WorkerNavigator.prototype.gpu";
+const SOFTWARE_GPU_AS_HARDWARE = `(()=>{const proto=Object.getPrototypeOf(navigator.gpu),ask=proto.requestAdapter;
+proto.requestAdapter=async function(...a){const adapter=await ask.apply(this,a);
+if(adapter){Object.defineProperty(adapter,"info",{configurable:true,
+value:{vendor:"test",architecture:"",device:"",description:"test hardware adapter",isFallbackAdapter:false}});
+Object.defineProperty(adapter,"isFallbackAdapter",{configurable:true,value:false})}return adapter}})()`;
+async function patchWorkers(sessionId, expression) {
+  workerPatches.set(sessionId, expression);
+  await cdp("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId);
+}
+const SEED_SKIP_DEVELOPMENT_OFF_ONCE =
+  '(()=>{if(!sessionStorage.seeded){sessionStorage.seeded="1";localStorage.skipDevelopment="0"}})()';
 async function newTabWithOwnSession() {
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank",
     browserContextId: R().ctx, newWindow: true, width: 1100, height: 900 });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   await cdp("Runtime.enable", {}, sessionId);
   await cdp("Page.enable", {}, sessionId);
+  const mode = R().mode;
+  if (mode === "nogpu") await patchWorkers(sessionId, WITHOUT_WEBGPU);
+  else if (mode !== "softgpu" && process.env.FT_TEST_GPU !== "1") await patchWorkers(sessionId, SOFTWARE_GPU_AS_HARDWARE);
+  if (mode === "nogpu" || mode === "softgpu")
+    await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SEED_SKIP_DEVELOPMENT_OFF_ONCE }, sessionId);
   return sessionId;
 }
 async function ev(expr, s = R().sid) {
@@ -217,6 +242,9 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
 const MODES_WITHOUT_PROBE = ["probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
+const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
+  'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
+  'howHref:h.href,stored:ls("skipDevelopment")}})()');
 async function scan(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await cdp("Page.navigate", { url: R().url }, R().sid);
@@ -237,6 +265,8 @@ async function scan(out) {
   await ev("pickRes(525)");
   await ev('(()=>{const h=document.getElementById("holder");h.value="24x217";h.dispatchEvent(new Event("change"))})()');
   if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
+  if (R().mode !== "nogpu" && R().mode !== "softgpu") await until('!document.getElementById("skipdev").disabled', "skip development enabled");
+  if (R().mode === "nogpu") out.landingSkip = await landingSkip();
   await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
@@ -1283,7 +1313,7 @@ async function qsswitch(out) {
   await until('cur === ' + JSON.stringify(s) + ' && pvOk && !streamedPreview.live', "back", 90000);
   out.probe = await ev(`(async()=>{try{const r=await ft("dngBegin",...window.__jb);
     await ft("dngAbort",r.handle);return "ok"}catch(e){return String(e.message||e)}})()`);
-  out.files = await ev(LIB_LS());
+  out.files = await ev(LIB_NAMES);
 }
 
 async function livestop(out) {
@@ -1337,7 +1367,7 @@ async function short(out) {
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith(' + JSON.stringify(out.win + "@") + ')))', "spool removed", 10000).catch(() => {});
   out.opfs = (await ev(opfsLs(out.strip))).map(f => f.name);
   out.scan = await scanNow();
-  out.files = await ev(LIB_LS());
+  out.files = await ev(LIB_NAMES);
   out.said = await ev(QSW);
   out.landed = await ev("framesWithDngInLibrary.slice()");
 }
@@ -1985,9 +2015,37 @@ async function landing(out) {
   await look(out.look = {});
 }
 
-const MODES = { panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+async function nogpu(out) {
+  out.scanFile = await ev(SCAN_JSON);
+  await previewEnd();
+  await onlyFrame1();
+  await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].every(j=>j.closed)', "frame 1 written", 240000);
+  await ev(WR_IDLE);
+  await scanNow();
+  out.files = await ev(LIB_NAMES);
+  out.slim = await ev('document.getElementById("rv").classList.contains("slim")');
+  out.shown = await ev('Object.fromEntries("pfilm keys fdust fnr fppi ffast fdmax fprobe ok sp live".split(" ").map(i=>[i,document.getElementById(i).offsetParent!==null]))');
+  await pick(1);
+  out.status = await ev('document.getElementById("rst").textContent');
+  out.dustSaid = await ev('document.getElementById("fds").textContent');
+  out.kBeforeKey = JSON.stringify(await ev("kOf(sel)"));
+  out.cKey = await ev('keyFor("c+")');
+  out.resetKey = await ev('keyFor("reset")');
+  await key(out.cKey);
+  await key(out.resetKey);
+  await new Promise((y) => setTimeout(y, 500));
+  out.kAfterKey = JSON.stringify(await ev("kOf(sel)"));
+  out.jpegOnForcedScan = await ev("(openScan.jpeg = true, jpegOn())");
+}
+async function softgpu(out) {
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('document.querySelectorAll("#res .res").length === 8 && canDevelop !== null', "landing");
+  out.landingSkip = await landingSkip();
+}
+
+const MODES = { nogpu, softgpu, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
-  if (!["landing", "library", "libviewer"].includes(R().mode))
+  if (!["landing", "library", "libviewer", "softgpu"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

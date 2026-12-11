@@ -31,7 +31,7 @@ function bcClear() {
   printCache.clear();
 }
 const pvNrErr = new Map(),
-  pvNrOf = (n) => (pvNrErr.has(n) ? NR_OFF : nrOf(n));
+  pvNrOf = (n) => (pvNrErr.has(n) || reviewSlim() ? NR_OFF : nrOf(n));
 async function printFor(n, edge, keepInCache = 1) {
   const src = pvOk ? "previewPrint" : "";
   if (!src) return null;

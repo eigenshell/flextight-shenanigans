@@ -48,6 +48,7 @@ details{color:var(--dim);font-size:12px;margin-top:12px}
 #toast{position:fixed;right:16px;bottom:16px;left:108px;max-width:480px;margin-left:auto;background:var(--ink);color:var(--paper);box-shadow:8px 8px 0 var(--red);padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;z-index:5}
 #toast :focus-visible{outline-color:var(--yel)}
 dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,420px)}dialog::backdrop{background:#0006}
+#rv.slim :is(#keys,#fdust,#fnr,#fgap),#rv.slim .row:has(#pfilm){display:none}
 #km{position:fixed;inset:4% 6% auto;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:12px;z-index:6;columns:2 300px}
 #km .row{column-span:all}#km table{display:contents}#km tr{display:block;break-inside:avoid}#km td{padding:1px 10px 1px 0;border:0}
 @media (min-width:701px){#rv :is(.pr,.sts) button{min-height:30px;padding:2px 12px}#rv aside :is(button,select){min-height:34px}#rv .k button{min-height:30px}#rv aside .row{margin-top:6px;gap:6px 10px}#rv .k{padding:2px 0}#rv .acts{gap:8px}#rv .acts button{padding:3px 2px}}

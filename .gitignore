@@ -41,6 +41,7 @@ notes/
 docs/*
 !docs/agents/
 !docs/adr/
+!docs/webgpu.md
 
 libft/*.a
 libft/build/
