@@ -18,6 +18,7 @@
 #include "sc_flash.h"
 #include "sc_machine_names.h"
 #include "sc_pico_build_day.h"
+#include "sc_pico_bus_diary.h"
 #include "sc_pico_flash.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net_tcp.h"
@@ -144,9 +145,8 @@ static void look_at_station(uint32_t now) {
   if(is_mdns_on == false) {
     is_mdns_on = mdns_resp_add_netif(station, MDNS_HOST) == ERR_OK;
     if(is_mdns_on == false) sc_pico_log("no mDNS name");
-  } else {
+  } else
     mdns_resp_announce(station);
-  }
   sc_pico_log("https://%s/ (https://" MDNS_HOST ".local/)",
               g_station_address_or_empty);
 }
@@ -162,9 +162,8 @@ static void look_at_usb_link(void) {
   if(is_mdns_on == false) {
     is_mdns_on = mdns_resp_add_netif(usb, MDNS_HOST) == ERR_OK;
     if(is_mdns_on == false) sc_pico_log("usb: no mDNS name over the cable");
-  } else {
+  } else
     mdns_resp_restart(usb);
-  }
   sc_pico_log("usb: https://%s/ over the cable",
               ip4addr_ntoa(netif_ip4_addr(usb)));
 }
@@ -214,6 +213,9 @@ static void open_the_scsi_bus(void) {
   const sc_pico_scsi_bus_ops* bus = sc_pico_scsi_bus_open(ignore_bus_idle);
   sc_pico_scsi_init(bus);
   io_scsi_pico_start(bus);
+  sc_pico_scsi_drain at_boot = sc_pico_scsi_drain_an_orphaned_transfer();
+  sc_pico_diary_write_drain_text(&at_boot, g_wedge_text, sizeof g_wedge_text);
+  sc_pico_log("scsi: boot check: %s", g_wedge_text);
 }
 
 static void make_the_app_config(void) {

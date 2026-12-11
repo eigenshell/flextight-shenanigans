@@ -105,9 +105,8 @@ static void wipe_passphrase_copy(sc_config_network* network) {
 }
 
 static char hex_digit_to_upper(char character) {
-  if(character >= 'a' && character <= 'f') {
+  if(character >= 'a' && character <= 'f')
     return (char)(character - ('a' - 'A'));
-  }
   return character;
 }
 
@@ -147,9 +146,8 @@ static int32_t make_identity(void) {
   snprintf(seed, sizeof seed, "%s%s", PASSWORD_SEED_PREFIX, hex);
   pico_sha256_state_t hasher;
   const bool use_dma = false;
-  if(pico_sha256_try_start(&hasher, SHA256_BIG_ENDIAN, use_dma) != PICO_OK) {
+  if(pico_sha256_try_start(&hasher, SHA256_BIG_ENDIAN, use_dma) != PICO_OK)
     return -1;
-  }
   pico_sha256_update_blocking(&hasher, bytes_of_text(seed), strlen(seed));
   sha256_result_t digest;
   pico_sha256_finish(&hasher, &digest);
@@ -181,11 +179,10 @@ static void configure_station_after_enable(void) {
 }
 
 static void turn_interface_off_and_out_of_lwip(int interface) {
-  if(interface == CYW43_ITF_AP) {
+  if(interface == CYW43_ITF_AP)
     cyw43_arch_disable_ap_mode();
-  } else {
+  else
     cyw43_arch_disable_sta_mode();
-  }
   cyw43_cb_tcpip_deinit(&cyw43_state, interface);
 }
 
@@ -199,9 +196,8 @@ static void open_setup_ap(void) {
   if(wifi.is_ap_open) return;
   cyw43_arch_enable_ap_mode(wifi.for_sancho.device.ap_ssid, wifi.ap_password,
                             CYW43_AUTH_WPA2_AES_PSK);
-  if(cyw43_state.itf_state & (1u << CYW43_ITF_STA)) {
+  if(cyw43_state.itf_state & (1u << CYW43_ITF_STA))
     configure_station_after_enable();
-  }
   struct netif* ap = get_ap_interface();
   bool is_dhcp_serving =
     sc_pico_dhcp_start(&ap_dhcp, ap, THE_AP_IS_THE_PHONES_ROUTER_AND_DNS) == 0;
@@ -232,11 +228,10 @@ static int32_t deauthenticate_phones(uint32_t* phones_told) {
     memcpy(request + SCB_VAL_REASON_BYTES, macs + i * MAC_BYTES, MAC_BYTES);
     int result = cyw43_ioctl(&cyw43_state, IOCTL_SET_DEAUTH_FOR_REASON,
                              sizeof request, request, CYW43_ITF_AP);
-    if(result == 0) {
+    if(result == 0)
       (*phones_told)++;
-    } else {
+    else
       answer = -1;
-    }
   }
   return answer;
 }
@@ -262,9 +257,8 @@ static void close_setup_ap(void) {
 
 static const scanned_network* find_scanned(const char* ssid) {
   for(uint32_t i = 0; i < wifi.scan_count; i++) {
-    if(strcmp(wifi.last_scan[i].shown.ssid, ssid) == 0) {
+    if(strcmp(wifi.last_scan[i].shown.ssid, ssid) == 0)
       return &wifi.last_scan[i];
-    }
   }
   return NULL;
 }
@@ -312,9 +306,8 @@ static void start_station_join(const char* ssid, const char* psk) {
 }
 
 static void poll_station(uint32_t now_ms) {
-  if(wifi.phase != STATION_JOINING && wifi.phase != STATION_UP_WITH_ADDRESS) {
+  if(wifi.phase != STATION_JOINING && wifi.phase != STATION_UP_WITH_ADDRESS)
     return;
-  }
   int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
   if(wifi.phase == STATION_UP_WITH_ADDRESS) {
     if(status == CYW43_LINK_UP) return;
@@ -368,13 +361,12 @@ static int on_scan_result(void* env, const cyw43_ev_scan_result_t* result) {
   (void)env;
   uint8_t bits = result->auth_mode;
   sc_setup_auth auth = SC_SETUP_AUTH_OPEN;
-  if(bits & CYW43_SCAN_AUTH_RSN) {
+  if(bits & CYW43_SCAN_AUTH_RSN)
     auth = SC_SETUP_AUTH_WPA2;
-  } else if(bits & CYW43_SCAN_AUTH_WPA) {
+  else if(bits & CYW43_SCAN_AUTH_WPA) {
     auth = SC_SETUP_AUTH_WPA;
-  } else if(bits & CYW43_SCAN_AUTH_WEP) {
+  } else if(bits & CYW43_SCAN_AUTH_WEP)
     return 0;
-  }
   char ssid[SC_CONFIG_SSID_MAX + 1];
   uint32_t length = result->ssid_len;
   if(length > SC_CONFIG_SSID_MAX) length = SC_CONFIG_SSID_MAX;
@@ -641,8 +633,7 @@ void sc_pico_wifi_poll_outside_commands(void) {
 bool sc_pico_wifi_is_on(void) { return wifi.is_enabled; }
 
 struct netif* sc_pico_wifi_addressed_station_or_null(void) {
-  if(wifi.is_enabled == false || wifi.phase != STATION_UP_WITH_ADDRESS) {
+  if(wifi.is_enabled == false || wifi.phase != STATION_UP_WITH_ADDRESS)
     return NULL;
-  }
   return get_station_interface();
 }

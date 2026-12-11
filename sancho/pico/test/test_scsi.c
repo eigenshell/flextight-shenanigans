@@ -1178,6 +1178,207 @@ static void test_disconnect_without_identify_is_a_phase_error(void) {
   CHECK(result.status == SC_PICO_SCSI_NO_BYTE);
 }
 
+static void orphan_the_first_script_at(uint32_t part_index,
+                                       uint32_t byte_index) {
+  g_bus.target_lines = SC_PICO_SCSI_LINE_BSY;
+  g_bus.target_bsy_since_ns = g_bus.now_ns;
+  g_bus.part_index = part_index;
+  g_bus.byte_index = byte_index;
+  g_bus.target_idle_until_ns = g_bus.now_ns;
+  g_bus.state = TARGET_NEXT_BYTE;
+}
+
+static uint32_t phase_bits(fake_phase first, fake_phase second,
+                           fake_phase third) {
+  return (1u << first) | (1u << second) | (1u << third);
+}
+
+static void add_inquiry_script(void) {
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, NULL, 6);
+  add_in(script, FAKE_DATA_IN, NULL, 36);
+  add_status_and_complete(script, STATUS_GOOD);
+}
+
+static sc_pico_scsi_result run_inquiry_of_36(uint32_t timeout_ms) {
+  static uint8_t buffer[36];
+  sc_pico_scsi_command command =
+    make_data_in_command(INQUIRY_CDB, 6, buffer, sizeof buffer);
+  command.cdb[4] = sizeof buffer;
+  command.timeout_ms = timeout_ms;
+  return sc_pico_scsi_run(&command);
+}
+
+static void test_an_orphaned_data_in_is_drained_before_the_selection(void) {
+  start_bus();
+  target_script* orphan = new_script();
+  add_in(orphan, FAKE_DATA_IN, NULL, 96);
+  add_status_and_complete(orphan, STATUS_GOOD);
+  add_inquiry_script();
+  orphan_the_first_script_at(0, 40);
+
+  sc_pico_scsi_result result = run_inquiry_of_36(1000);
+
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.transferred_bytes == 36);
+  const sc_pico_scsi_drain* drain = &result.drain_before_selection;
+  CHECK(drain->check == SC_PICO_SCSI_BUS_DRAINED);
+  CHECK(drain->bytes == 56 + 2);
+  CHECK(drain->status == 0x00);
+  CHECK(drain->phases_seen ==
+        phase_bits(FAKE_DATA_IN, FAKE_STATUS, FAKE_MESSAGE_IN));
+  for(uint32_t index = 0; index < SC_PICO_SCSI_DRAIN_KEPT_BYTES; index++)
+    CHECK(drain->first_bytes[index] == pattern_byte(40 + index));
+  CHECK(g_bus.selections == 1);
+  CHECK(g_bus.sel_assertions == 1);
+  CHECK(is_bus_clean());
+  CHECK(sc_pico_scsi_is_bus_idle());
+}
+
+static void test_an_orphaned_status_and_message_are_drained(void) {
+  start_bus();
+  target_script* orphan = new_script();
+  add_status_and_complete(orphan, STATUS_CHECK);
+  add_inquiry_script();
+  orphan_the_first_script_at(0, 0);
+
+  sc_pico_scsi_result result = run_inquiry_of_36(1000);
+
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  const sc_pico_scsi_drain* drain = &result.drain_before_selection;
+  CHECK(drain->check == SC_PICO_SCSI_BUS_DRAINED);
+  CHECK(drain->bytes == 2);
+  CHECK(drain->status == 0x02);
+  CHECK(drain->phases_seen ==
+        phase_bits(FAKE_STATUS, FAKE_MESSAGE_IN, FAKE_MESSAGE_IN));
+  CHECK(result.sense_length == 0);
+  CHECK(is_bus_clean());
+}
+
+static void test_an_orphaned_message_in_is_drained(void) {
+  start_bus();
+  target_script* orphan = new_script();
+  add_status_and_complete(orphan, STATUS_GOOD);
+  add_inquiry_script();
+  orphan_the_first_script_at(1, 0);
+
+  sc_pico_scsi_result result = run_inquiry_of_36(1000);
+
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  const sc_pico_scsi_drain* drain = &result.drain_before_selection;
+  CHECK(drain->check == SC_PICO_SCSI_BUS_DRAINED);
+  CHECK(drain->bytes == 1);
+  CHECK(drain->status == SC_PICO_SCSI_NO_BYTE);
+  CHECK(is_bus_clean());
+}
+
+static void test_a_free_bus_needs_no_drain(void) {
+  start_bus();
+  add_inquiry_script();
+  sc_pico_scsi_result result = run_inquiry_of_36(1000);
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.drain_before_selection.check == SC_PICO_SCSI_BUS_WAS_FREE);
+  CHECK(result.drain_before_selection.bytes == 0);
+  CHECK(is_bus_clean());
+}
+
+static void test_a_bus_waiting_for_our_bytes_gets_none(void) {
+  static const fake_phase OUT_PHASES[] = {FAKE_DATA_OUT, FAKE_COMMAND,
+                                          FAKE_MESSAGE_OUT};
+  for(uint32_t index = 0; index < 3; index++) {
+    start_bus();
+    uint8_t received[64];
+    memset(received, 0xee, sizeof received);
+    target_script* orphan = new_script();
+    add_out(orphan, OUT_PHASES[index], received, sizeof received);
+    add_status_and_complete(orphan, STATUS_GOOD);
+    add_inquiry_script();
+    orphan_the_first_script_at(0, 30);
+
+    uint64_t before_ns = g_bus.now_ns;
+    sc_pico_scsi_result result = run_inquiry_of_36(5000);
+
+    CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
+    const sc_pico_scsi_drain* drain = &result.drain_before_selection;
+    CHECK(drain->check == SC_PICO_SCSI_BUS_WAITS_FOR_DATA_FROM_US);
+    CHECK(drain->bytes == 0);
+    CHECK(drain->phases_seen == 1u << OUT_PHASES[index]);
+    CHECK((result.asserted_lines_at_the_end & SC_PICO_SCSI_LINE_REQ) != 0);
+    for(uint32_t at = 0; at < sizeof received; at++)
+      CHECK(received[at] == 0xee);
+    CHECK(g_bus.state == TARGET_WAIT_ACK);
+    CHECK(g_bus.sel_assertions == 0);
+    CHECK(g_bus.now_ns - before_ns < (uint64_t)NS_PER_MS);
+    CHECK(is_bus_clean());
+  }
+}
+
+static void test_the_drain_stops_at_the_longest_reply_plus_status_room(void) {
+  start_bus();
+  target_script* orphan = new_script();
+  add_in(orphan, FAKE_DATA_IN, NULL, 70000);
+  add_status_and_complete(orphan, STATUS_GOOD);
+  orphan_the_first_script_at(0, 0);
+
+  sc_pico_scsi_result result = run_inquiry_of_36(60000);
+
+  CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
+  const sc_pico_scsi_drain* drain = &result.drain_before_selection;
+  CHECK(drain->check == SC_PICO_SCSI_BUS_STAYS_BUSY);
+  CHECK(drain->bytes == UINT16_MAX + 16u);
+  CHECK(g_bus.sel_assertions == 0);
+  CHECK(is_bus_clean());
+}
+
+static void test_the_drain_stops_at_the_commands_timeout(void) {
+  start_bus();
+  target_script* orphan = new_script();
+  add_data_in_stalled_forever(orphan, 100, 50);
+  add_status_and_complete(orphan, STATUS_GOOD);
+  orphan_the_first_script_at(0, 10);
+
+  uint64_t before_ns = g_bus.now_ns;
+  sc_pico_scsi_result result = run_inquiry_of_36(2000);
+
+  CHECK(result.outcome == SC_PICO_SCSI_TIMEOUT);
+  const sc_pico_scsi_drain* drain = &result.drain_before_selection;
+  CHECK(drain->check == SC_PICO_SCSI_BUS_STAYS_BUSY);
+  CHECK(drain->bytes == 40);
+  CHECK(g_bus.now_ns - before_ns >= 2000 * (uint64_t)NS_PER_MS);
+  CHECK(g_bus.now_ns - before_ns < 2010 * (uint64_t)NS_PER_MS);
+  CHECK(g_bus.sel_assertions == 0);
+  CHECK(is_bus_clean());
+}
+
+static void test_the_boot_check_drains_for_up_to_10_s(void) {
+  start_bus();
+  sc_pico_scsi_drain drain = sc_pico_scsi_drain_an_orphaned_transfer();
+  CHECK(drain.check == SC_PICO_SCSI_BUS_WAS_FREE);
+  CHECK(g_bus.initiator_control == 0);
+
+  start_bus();
+  target_script* orphan = new_script();
+  add_in(orphan, FAKE_DATA_IN, NULL, 96);
+  add_status_and_complete(orphan, STATUS_GOOD);
+  orphan_the_first_script_at(0, 0);
+  drain = sc_pico_scsi_drain_an_orphaned_transfer();
+  CHECK(drain.check == SC_PICO_SCSI_BUS_DRAINED);
+  CHECK(drain.bytes == 98);
+  CHECK(sc_pico_scsi_is_bus_idle());
+
+  start_bus();
+  orphan = new_script();
+  add_data_in_stalled_forever(orphan, 100, 50);
+  orphan_the_first_script_at(0, 0);
+  uint64_t before_ns = g_bus.now_ns;
+  drain = sc_pico_scsi_drain_an_orphaned_transfer();
+  CHECK(drain.check == SC_PICO_SCSI_BUS_STAYS_BUSY);
+  CHECK(drain.bytes == 50);
+  CHECK(g_bus.now_ns - before_ns >= 10 * NS_PER_S);
+  CHECK(g_bus.now_ns - before_ns < 10 * NS_PER_S + 10 * (uint64_t)NS_PER_MS);
+  CHECK(is_bus_clean());
+}
+
 static void test_bad_requests(void) {
   start_bus();
   uint8_t buffer[8];
@@ -1247,5 +1448,13 @@ int main(void) {
   test_restore_pointers_resends_the_cdb_from_its_start();
   test_disconnect_without_identify_is_a_phase_error();
   test_bad_requests();
+  test_an_orphaned_data_in_is_drained_before_the_selection();
+  test_an_orphaned_status_and_message_are_drained();
+  test_an_orphaned_message_in_is_drained();
+  test_a_free_bus_needs_no_drain();
+  test_a_bus_waiting_for_our_bytes_gets_none();
+  test_the_drain_stops_at_the_longest_reply_plus_status_room();
+  test_the_drain_stops_at_the_commands_timeout();
+  test_the_boot_check_drains_for_up_to_10_s();
   return TEST_DONE();
 }

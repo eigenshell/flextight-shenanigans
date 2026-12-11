@@ -168,9 +168,10 @@ static void note_in_the_diary(const uint8_t* cdb, int32_t cdb_length,
   entry.moved_bytes = result->transferred_bytes;
   entry.elapsed_us = result->elapsed_us;
   entry.asserted_lines_at_the_end = result->asserted_lines_at_the_end;
+  entry.drain = result->drain_before_selection;
   bool is_bus_still_busy = sc_pico_scsi_is_bus_idle() == false;
-  if(sc_pico_diary_note_is_a_new_wedge(&live_diary, &entry,
-                                       is_bus_still_busy) == false)
+  if(sc_pico_diary_note_is_worth_keeping(&live_diary, &entry,
+                                         is_bus_still_busy) == false)
     return;
   wedge_snapshot = live_diary;
   __atomic_add_fetch(&wedge_snapshots_published, 1, __ATOMIC_RELEASE);
@@ -226,69 +227,60 @@ const char* io_describe_last_failure(int32_t code) {
       snprintf(error_text, sizeof error_text, "code %d", (int)code);
       return error_text;
   }
+  size_t at = (size_t)snprintf(error_text, sizeof error_text, "ID %u: ", id);
+  char* rest = error_text + at;
+  size_t room = sizeof error_text - at;
+  unsigned status = failure->status;
   switch(failure->outcome) {
     case SC_PICO_SCSI_OK:
-      if(failure->sense_length > SENSE_ASCQ_AT) {
-        snprintf(error_text, sizeof error_text,
-                 "ID %u: I/O completed with error status=%02x sense key=%x "
-                 "asc=%02x ascq=%02x",
-                 id, failure->status,
+      at = (size_t)snprintf(rest, room, "I/O completed with error status=%02x",
+                            status);
+      if(failure->sense_length > SENSE_ASCQ_AT)
+        snprintf(rest + at, room - at, " sense key=%x asc=%02x ascq=%02x",
                  failure->sense[SENSE_KEY_AT] & SENSE_KEY_MASK,
                  failure->sense[SENSE_ASC_AT], failure->sense[SENSE_ASCQ_AT]);
-      } else {
-        snprintf(error_text, sizeof error_text,
-                 "ID %u: I/O completed with error status=%02x", id,
-                 failure->status);
-      }
       break;
     case SC_PICO_SCSI_NO_SELECT:
-      snprintf(error_text, sizeof error_text,
-               "ID %u: no target answered selection", id);
+      snprintf(rest, room, "no target answered selection");
       break;
     case SC_PICO_SCSI_TIMEOUT:
-      snprintf(error_text, sizeof error_text,
-               "ID %u: timed out (the bus is %s)", id,
-               sc_pico_scsi_is_bus_idle() ? "free again" : "still busy");
+      if(failure->drain_before_selection.check ==
+         SC_PICO_SCSI_BUS_WAITS_FOR_DATA_FROM_US)
+        snprintf(rest, room,
+                 "the scanner is stuck waiting for data: "
+                 "power-cycle it");
+      else
+        snprintf(rest, room, "timed out (the bus is %s)",
+                 sc_pico_scsi_is_bus_idle() ? "free again" : "still busy");
       break;
     case SC_PICO_SCSI_PARITY:
-      snprintf(error_text, sizeof error_text,
-               "ID %u: parity error from the target (status=%02x)", id,
-               failure->status);
+      snprintf(rest, room, "parity error from the target (status=%02x)",
+               status);
       break;
     case SC_PICO_SCSI_OVERRUN:
-      snprintf(error_text, sizeof error_text,
-               "ID %u: the target moved more data than asked (status=%02x)", id,
-               failure->status);
+      snprintf(rest, room,
+               "the target moved more data than asked (status=%02x)", status);
       break;
     case SC_PICO_SCSI_PHASE:
-      snprintf(error_text, sizeof error_text,
-               "ID %u: bus protocol error (status=%02x message=%02x)", id,
-               failure->status, failure->last_message);
+      snprintf(rest, room, "bus protocol error (status=%02x message=%02x)",
+               status, failure->last_message);
       break;
     case SC_PICO_SCSI_BAD_REQUEST:
-      snprintf(error_text, sizeof error_text,
-               "ID %u: the command was malformed", id);
+      snprintf(rest, room, "the command was malformed");
       break;
   }
   return error_text;
 }
 
-static uint32_t us_since_last_reading_within_one_wrap(uint32_t reading_us) {
-  return reading_us - last_reading_us;
-}
-
-static uint32_t low_32_bits(uint64_t value) { return (uint32_t)value; }
-
 uint32_t io_monotonic_ms(void) {
   if(bus == NULL) return 0;
   uint32_t reading_us = bus->now_us(bus->context);
-  if(is_clock_started) {
-    counted_us_since_first_reading +=
-      us_since_last_reading_within_one_wrap(reading_us);
-  }
+  uint32_t us_since_last_reading_within_one_wrap = reading_us - last_reading_us;
+  if(is_clock_started)
+    counted_us_since_first_reading += us_since_last_reading_within_one_wrap;
   is_clock_started = true;
   last_reading_us = reading_us;
-  return low_32_bits(counted_us_since_first_reading / US_PER_MS);
+  return (uint32_t)(counted_us_since_first_reading / US_PER_MS);
 }
 
 void io_sleep_ms(uint32_t ms) {

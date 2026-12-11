@@ -771,8 +771,62 @@ static void test_sleep_across_the_clock_wrap_calls_idle_every_100_us(void) {
   CHECK(g_sim.idle_calls >= idle_calls_at_one_per_100_us);
 }
 
+static void orphan_a_transfer(bus_phase phase, uint32_t length,
+                              uint32_t at_byte) {
+  start_bus_with_scanner(SCANNER_LOADER, SCANNER_ID);
+  char older[2048];
+  io_scsi_pico_take_a_new_wedge_text(older, sizeof older);
+  g_sim.segment_count = 0;
+  g_sim.segment_index = 0;
+  g_sim.byte_index = at_byte;
+  add_segment(&g_sim, phase, length, g_sim.data_in, g_sim.data_out);
+  add_status_and_command_complete(&g_sim, 0x00);
+  g_sim.target_lines = SC_PICO_SCSI_LINE_BSY;
+  g_sim.target_idle_until_ns = g_sim.now_ns;
+  g_sim.state = TARGET_NEXT_BYTE;
+}
+
+static const uint8_t INQUIRY_OF_96[6] = {0x12, 0, 0, 0, 96, 0};
+
+static void test_an_orphaned_inquiry_is_drained_and_its_record_kept(void) {
+  orphan_a_transfer(PHASE_DATA_IN, 96, 40);
+  uint8_t answer[96];
+  int32_t loaders_inquiry_bytes = 36;
+  CHECK(io_send_command(SCANNER_ID, INQUIRY_OF_96, 6, IO_FROM_DEVICE, answer,
+                        96, 3000) == loaders_inquiry_bytes);
+  CHECK(g_sim.inquiries == 1);
+  char text[2048];
+  CHECK(io_scsi_pico_take_a_new_wedge_text(text, sizeof text));
+  CHECK(strstr(text,
+               " ms drained an orphaned transfer: 58 bytes, status 00, "
+               "phases data-in status message-in, first bytes") != NULL);
+  CHECK(io_scsi_pico_take_a_new_wedge_text(text, sizeof text) == false);
+  CHECK(is_bus_clean());
+}
+
+static void test_a_scanner_stuck_waiting_for_data_is_told_and_gets_none(void) {
+  orphan_a_transfer(PHASE_DATA_OUT, FT_UPLOAD_CHUNK_BYTES, 100);
+  uint8_t answer[96];
+  int32_t response = io_send_command(SCANNER_ID, INQUIRY_OF_96, 6,
+                                     IO_FROM_DEVICE, answer, 96, 3000);
+  CHECK(response == IO_TIMED_OUT);
+  CHECK(strcmp(io_describe_last_failure(response),
+               "ID 4: the scanner is stuck waiting for data: power-cycle it") ==
+        0);
+  CHECK(g_sim.selections_at[SCANNER_ID] == 0);
+  CHECK(g_sim.byte_index == 100);
+  char text[2048];
+  CHECK(io_scsi_pico_take_a_new_wedge_text(text, sizeof text));
+  CHECK(strstr(text,
+               "phases data-out, first bytes; the scanner is stuck waiting "
+               "for data, sent none: power-cycle it") != NULL);
+  CHECK(is_bus_clean());
+}
+
 int main(void) {
   make_image();
+  test_an_orphaned_inquiry_is_drained_and_its_record_kept();
+  test_a_scanner_stuck_waiting_for_data_is_told_and_gets_none();
   test_probe_asks_every_id_once_and_the_loader_twice();
   test_six_silent_ids_cost_250_ms_each_serving_idle_between();
   test_upload_to_loader();

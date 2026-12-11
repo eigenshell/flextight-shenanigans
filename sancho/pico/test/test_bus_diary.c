@@ -82,12 +82,12 @@ static void test_one_wedge_is_kept_until_a_good_command(void) {
   sc_pico_diary_entry good = entry_of(1, SC_PICO_SCSI_OK, 0);
   sc_pico_diary_entry stuck = entry_of(2, SC_PICO_SCSI_TIMEOUT, held);
   sc_pico_diary_entry freed = entry_of(3, SC_PICO_SCSI_TIMEOUT, 0);
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &good, false) == false);
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &freed, false) == false);
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true));
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true) == false);
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &good, false) == false);
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true));
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &good, false) == false);
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &freed, false) == false);
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &stuck, true));
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &stuck, true) == false);
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &good, false) == false);
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &stuck, true));
   CHECK(diary.outcome_counts[SC_PICO_SCSI_OK] == 2);
   CHECK(diary.outcome_counts[SC_PICO_SCSI_TIMEOUT] == 4);
 }
@@ -97,12 +97,12 @@ static void test_the_wedge_text_lists_the_last_8_commands_oldest_first(void) {
   memset(&diary, 0, sizeof diary);
   for(uint32_t index = 0; index < 11; index++) {
     sc_pico_diary_entry good = entry_of(100 + index, SC_PICO_SCSI_OK, 0);
-    sc_pico_diary_note_is_a_new_wedge(&diary, &good, false);
+    sc_pico_diary_note_is_worth_keeping(&diary, &good, false);
   }
   sc_pico_diary_entry stuck =
     entry_of(200, SC_PICO_SCSI_TIMEOUT,
              SC_PICO_SCSI_LINE_BSY | SC_PICO_SCSI_LINE_IO | 0x3a);
-  CHECK(sc_pico_diary_note_is_a_new_wedge(&diary, &stuck, true));
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &stuck, true));
   char out[2048];
   sc_pico_diary_write_wedge_text(&diary, out, sizeof out);
   CHECK(strncmp(out,
@@ -135,6 +135,67 @@ static void test_a_small_buffer_is_cut_and_ended(void) {
   CHECK(strcmp(out, "ok 0, no select") == 0);
 }
 
+static sc_pico_scsi_drain drain_of(sc_pico_scsi_bus_check check,
+                                   uint32_t bytes) {
+  sc_pico_scsi_drain drain;
+  memset(&drain, 0, sizeof drain);
+  drain.check = check;
+  drain.bytes = bytes;
+  drain.status = 0x00;
+  drain.phases_seen = (1u << 1) | (1u << 3) | (1u << 7);
+  for(uint32_t index = 0; index < SC_PICO_SCSI_DRAIN_KEPT_BYTES; index++)
+    drain.first_bytes[index] = (uint8_t)(0xa0 + index);
+  drain.asserted_lines_at_the_end =
+    SC_PICO_SCSI_LINE_BSY | SC_PICO_SCSI_LINE_REQ | 0x41;
+  return drain;
+}
+
+static void test_a_drain_is_kept_though_its_command_went_well(void) {
+  sc_pico_diary diary;
+  memset(&diary, 0, sizeof diary);
+  sc_pico_diary_entry good = entry_of(7, SC_PICO_SCSI_OK, 0);
+  good.drain = drain_of(SC_PICO_SCSI_BUS_DRAINED, 58);
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &good, false));
+  char out[1024];
+  sc_pico_diary_write_wedge_text(&diary, out, sizeof out);
+  CHECK(strstr(out,
+               "last 1 commands, oldest first:\n"
+               "7 ms drained an orphaned transfer: 58 bytes, status 00, "
+               "phases data-in status message-in, first bytes a0 a1 a2 a3 "
+               "a4 a5 a6 a7\n"
+               "7 ms cdb 28 ") != NULL);
+  sc_pico_diary_entry plain = entry_of(8, SC_PICO_SCSI_OK, 0);
+  CHECK(sc_pico_diary_note_is_worth_keeping(&diary, &plain, false) == false);
+}
+
+static void test_each_bus_check_reads_as_one_line(void) {
+  char out[256];
+  sc_pico_scsi_drain drain = drain_of(SC_PICO_SCSI_BUS_WAS_FREE, 0);
+  sc_pico_diary_write_drain_text(&drain, out, sizeof out);
+  CHECK(strcmp(out, "bus free") == 0);
+  drain = drain_of(SC_PICO_SCSI_BUS_DRAINED, 3);
+  drain.phases_seen = 1u << 7;
+  drain.status = SC_PICO_SCSI_NO_BYTE;
+  sc_pico_diary_write_drain_text(&drain, out, sizeof out);
+  CHECK(strcmp(out,
+               "drained an orphaned transfer: 3 bytes, status ff, "
+               "phases message-in, first bytes a0 a1 a2") == 0);
+  drain = drain_of(SC_PICO_SCSI_BUS_WAITS_FOR_DATA_FROM_US, 0);
+  drain.phases_seen = 1u << 0;
+  sc_pico_diary_write_drain_text(&drain, out, sizeof out);
+  CHECK(strcmp(out,
+               "draining an orphaned transfer: 0 bytes, status 00, phases "
+               "data-out, first bytes; the scanner is stuck waiting for "
+               "data, sent none: power-cycle it; the bus stays busy, lines "
+               "BSY REQ data 41") == 0);
+  drain = drain_of(SC_PICO_SCSI_BUS_STAYS_BUSY, 65551);
+  sc_pico_diary_write_drain_text(&drain, out, sizeof out);
+  CHECK(strcmp(out,
+               "draining an orphaned transfer: 65551 bytes, status 00, "
+               "phases data-in status message-in, first bytes a0 a1 a2 a3 "
+               "a4 a5 a6 a7; the bus stays busy, lines BSY REQ data 41") == 0);
+}
+
 int main(void) {
   test_no_wait_before_the_first_read_or_after_a_full_line();
   test_a_short_reply_before_any_full_line_waits_1_ms();
@@ -145,5 +206,7 @@ int main(void) {
   test_one_wedge_is_kept_until_a_good_command();
   test_the_wedge_text_lists_the_last_8_commands_oldest_first();
   test_a_small_buffer_is_cut_and_ended();
+  test_a_drain_is_kept_though_its_command_went_well();
+  test_each_bus_check_reads_as_one_line();
   return TEST_DONE();
 }

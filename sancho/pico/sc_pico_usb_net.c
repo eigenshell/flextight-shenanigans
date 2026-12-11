@@ -53,11 +53,6 @@ static ip4_addr_t make_address(const uint8_t bytes[4]) {
   return address;
 }
 
-static void write_pico_side_mac(uint8_t mac[SC_PICO_USB_NET_MAC_BYTES]) {
-  sc_pico_usb_net_host_mac(mac);
-  mac[0] = LOCALLY_ADMINISTERED_UNICAST_FIRST_BYTE_FOR_THE_PICO;
-}
-
 static err_t send_frame_over_usb(struct netif* netif, struct pbuf* frame) {
   uint32_t started_ms = sys_now();
   for(;;) {
@@ -83,7 +78,8 @@ static err_t set_up_usb_netif(struct netif* netif) {
                  NETIF_FLAG_ETHERNET |
                  NETIF_FLAG_IGMP;
   netif->hwaddr_len = SC_PICO_USB_NET_MAC_BYTES;
-  write_pico_side_mac(netif->hwaddr);
+  sc_pico_usb_net_host_mac(netif->hwaddr);
+  netif->hwaddr[0] = LOCALLY_ADMINISTERED_UNICAST_FIRST_BYTE_FOR_THE_PICO;
   netif->output = etharp_output;
   netif->linkoutput = send_frame_over_usb;
   return ERR_OK;
@@ -151,11 +147,10 @@ static void follow_the_host_on_the_cable(void) {
   bool is_host_reading =
     is_configured_by_the_host && is_suspended_by_the_host == false;
   if(is_host_reading == netif_is_link_up(&usb_netif)) return;
-  if(is_host_reading) {
+  if(is_host_reading)
     netif_set_link_up(&usb_netif);
-  } else {
+  else
     netif_set_link_down(&usb_netif);
-  }
 }
 
 static bool do_subnets_overlap(const struct netif* one,
@@ -198,13 +193,11 @@ static void stay_off_while_wifi_uses_the_cable_subnet(void) {
     sc_pico_log("usb: no DHCP over the cable");
 }
 
-static bool has_lwip_init_armed_its_cyclic_timers(void) {
-  return sys_timeouts_sleeptime() != SYS_TIMEOUTS_SLEEPTIME_INFINITE;
-}
-
 int32_t sc_pico_usb_net_start(void) {
   if(is_started) return 0;
-  if(has_lwip_init_armed_its_cyclic_timers() == false) lwip_init();
+  bool has_lwip_init_armed_its_cyclic_timers =
+    sys_timeouts_sleeptime() != SYS_TIMEOUTS_SLEEPTIME_INFINITE;
+  if(has_lwip_init_armed_its_cyclic_timers == false) lwip_init();
   ip4_addr_t address = make_address(PICO_ADDRESS_ON_THE_CABLE);
   ip4_addr_t netmask = make_address(NETMASK_OF_THE_CABLE);
   if(netif_add(&usb_netif, &address, &netmask, IP4_ADDR_ANY4, NULL,

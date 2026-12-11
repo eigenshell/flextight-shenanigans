@@ -36,9 +36,8 @@ void __malloc_unlock(struct _reent* reent) {
 }
 
 static void paint(uint32_t* stack, size_t words) {
-  for(size_t index = 0; index < words; index++) {
+  for(size_t index = 0; index < words; index++)
     stack[index] = UNUSED_STACK_WORD_PAINT;
-  }
 }
 
 static size_t peak_used_bytes(const uint32_t* stack, size_t words) {

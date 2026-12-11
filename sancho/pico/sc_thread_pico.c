@@ -88,9 +88,8 @@ void sc_lock_wait(sc_lock* lock, uint32_t timeout_ms) {
   uint32_t seen_wake_count = read_wake_count(lock);
   mutex_exit(&lock->mutex);
   bool is_timed_out = false;
-  while(read_wake_count(lock) == seen_wake_count && is_timed_out == false) {
+  while(read_wake_count(lock) == seen_wake_count && is_timed_out == false)
     is_timed_out = wait_for_an_event_or_the_deadline(deadline);
-  }
   stop_core1s_own_alarm();
   sc_lock_take(lock);
 }

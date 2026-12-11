@@ -5,5 +5,6 @@ SANCHO_APP_UNITS = app/sc_outputs.c app/sc_scanner.c app/sc_microcode.c \
 	app/sc_app.c app/sc_tls.c app/sc_server.c \
 	app/sc_machine_names.c app/sc_portal.c
 SANCHO_SIMULATED_SCANNER = simulated/simulated_scanner.c
-SANCHO_EMULATED_SCANNER = emulated/emulated_scanner.c
+SANCHO_EMULATED_HOST = emulated/emulated_host.c
+SANCHO_EMULATED_SCANNER = emulated/emulated_scanner.c $(SANCHO_EMULATED_HOST)
 SANCHO_APP_SETUP_UNITS = $(SANCHO_SETUP_UNITS) $(SANCHO_MICROCODE_UNITS)

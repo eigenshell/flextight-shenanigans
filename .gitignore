@@ -60,6 +60,7 @@ CLAUDE.md
 sancho/posix/ftwebd
 sancho/posix/ftwebd_simulated
 sancho/posix/ftwebd_emulated
+sancho/posix/ftwebd_pico_emulated
 sancho/posix/test/test_file_write
 sancho.key
 sancho.crt

@@ -30,21 +30,10 @@ static sc_pico_net_tcp_connection* connection_of(sc_net_handle handle) {
   return (sc_pico_net_tcp_connection*)handle;
 }
 
-static sc_net_handle handle_of(sc_pico_net_tcp_connection* connection) {
-  return (sc_net_handle)connection;
-}
-
 static void forget(sc_pico_net_tcp_connection* connection) {
   if(connection->received_unread != NULL)
     pbuf_free(connection->received_unread);
   memset(connection, 0, sizeof *connection);
-}
-
-static void detach_from_lwip(struct tcp_pcb* pcb) {
-  tcp_arg(pcb, NULL);
-  tcp_recv(pcb, NULL);
-  tcp_sent(pcb, NULL);
-  tcp_err(pcb, NULL);
 }
 
 static err_t on_receive(void* arg, struct tcp_pcb* pcb, struct pbuf* p,
@@ -56,11 +45,10 @@ static err_t on_receive(void* arg, struct tcp_pcb* pcb, struct pbuf* p,
     connection->is_peer_closed = true;
     return ERR_OK;
   }
-  if(connection->received_unread == NULL) {
+  if(connection->received_unread == NULL)
     connection->received_unread = p;
-  } else {
+  else
     pbuf_cat(connection->received_unread, p);
-  }
   return ERR_OK;
 }
 
@@ -83,18 +71,14 @@ static void on_error(void* arg, err_t err) {
   connection->is_broken = true;
 }
 
-static sc_pico_net_tcp_connection* find_unused_or_null(sc_pico_net_tcp* tcp) {
-  for(uint32_t index = 0; index < tcp->connection_count; index++) {
-    if(tcp->connections[index].is_used == false)
-      return &tcp->connections[index];
-  }
-  return NULL;
-}
-
 static err_t on_accept(void* arg, struct tcp_pcb* pcb, err_t err) {
   sc_pico_net_tcp* tcp = arg;
   if(err != ERR_OK || pcb == NULL) return ERR_VAL;
-  sc_pico_net_tcp_connection* connection = find_unused_or_null(tcp);
+  sc_pico_net_tcp_connection* connection = NULL;
+  for(uint32_t index = 0; connection == NULL && index < tcp->connection_count;
+      index++)
+    if(tcp->connections[index].is_used == false)
+      connection = &tcp->connections[index];
   if(connection == NULL) {
     tcp_abort(pcb);
     return ERR_ABRT;
@@ -123,7 +107,7 @@ static bool take_accepted_or_false(void* context, sc_net_handle* handle_out) {
   }
   if(oldest == NULL) return false;
   oldest->is_taken = true;
-  *handle_out = handle_of(oldest);
+  *handle_out = (sc_net_handle)oldest;
   return true;
 }
 
@@ -205,30 +189,24 @@ static void flush(void* context, sc_net_handle handle) {
   if(connection->pcb != NULL) tcp_output(connection->pcb);
 }
 
-static bool is_the_peer_gone(const sc_pico_net_tcp_connection* connection) {
-  return connection->pcb->snd_queuelen != 0 &&
-         now_ms() - connection->last_ack_ms >=
-           SC_PICO_NET_TCP_NO_ACK_MS_MEANS_THE_PEER_IS_GONE;
-}
-
-static void drop_the_unread_bytes_so_lwip_closes_without_a_reset(
-  sc_pico_net_tcp_connection* connection) {
-  if(connection->received_unread == NULL) return;
-  tcp_recved(connection->pcb, connection->received_unread->tot_len);
-  pbuf_free(connection->received_unread);
-  connection->received_unread = NULL;
-}
-
 static void close_connection(void* context, sc_net_handle handle,
                              bool is_graceful) {
   (void)context;
   sc_pico_net_tcp_connection* connection = connection_of(handle);
   struct tcp_pcb* pcb = connection->pcb;
   if(pcb != NULL) {
-    bool is_aborted = is_graceful == false || is_the_peer_gone(connection);
-    detach_from_lwip(pcb);
-    if(is_aborted == false)
-      drop_the_unread_bytes_so_lwip_closes_without_a_reset(connection);
+    bool is_the_peer_gone = pcb->snd_queuelen != 0 &&
+                            now_ms() - connection->last_ack_ms >=
+                              SC_PICO_NET_TCP_NO_ACK_MS_MEANS_THE_PEER_IS_GONE;
+    bool is_aborted = is_graceful == false || is_the_peer_gone;
+    tcp_arg(pcb, NULL);
+    tcp_recv(pcb, NULL);
+    tcp_sent(pcb, NULL);
+    tcp_err(pcb, NULL);
+    bool is_unread_dropped_so_lwip_closes_without_a_reset =
+      is_aborted == false && connection->received_unread != NULL;
+    if(is_unread_dropped_so_lwip_closes_without_a_reset)
+      tcp_recved(pcb, connection->received_unread->tot_len);
     if(is_aborted || tcp_close(pcb) != ERR_OK) tcp_abort(pcb);
   }
   forget(connection);

@@ -11,6 +11,7 @@
 #define SC_PICO_SCSI_DEFAULT_TIMEOUT_MS 30000u
 #define SC_PICO_SCSI_MAX_TIMEOUT_MS 3600000u
 #define SC_PICO_SCSI_NO_BYTE 0xff
+#define SC_PICO_SCSI_DRAIN_KEPT_BYTES 8
 
 #define SC_PICO_SCSI_LINE_DATA 0x000000ffu
 #define SC_PICO_SCSI_LINE_PARITY (1u << 8)
@@ -51,6 +52,22 @@ typedef enum {
   SC_PICO_SCSI_BAD_REQUEST = 6
 } sc_pico_scsi_outcome;
 
+typedef enum {
+  SC_PICO_SCSI_BUS_WAS_FREE = 0,
+  SC_PICO_SCSI_BUS_DRAINED = 1,
+  SC_PICO_SCSI_BUS_WAITS_FOR_DATA_FROM_US = 2,
+  SC_PICO_SCSI_BUS_STAYS_BUSY = 3
+} sc_pico_scsi_bus_check;
+
+typedef struct sc_pico_scsi_drain {
+  sc_pico_scsi_bus_check check;
+  uint8_t status;
+  uint8_t phases_seen;
+  uint8_t first_bytes[SC_PICO_SCSI_DRAIN_KEPT_BYTES];
+  uint32_t bytes;
+  uint32_t asserted_lines_at_the_end;
+} sc_pico_scsi_drain;
+
 typedef struct sc_pico_scsi_command {
   uint8_t target_id;
   uint8_t cdb_length;
@@ -73,6 +90,7 @@ typedef struct sc_pico_scsi_result {
   uint32_t transferred_bytes;
   uint32_t elapsed_us;
   uint32_t asserted_lines_at_the_end;
+  sc_pico_scsi_drain drain_before_selection;
 } sc_pico_scsi_result;
 
 void sc_pico_scsi_init(const sc_pico_scsi_bus_ops* bus_ops);
@@ -80,6 +98,8 @@ void sc_pico_scsi_init(const sc_pico_scsi_bus_ops* bus_ops);
 bool sc_pico_scsi_is_bus_idle(void);
 
 sc_pico_scsi_result sc_pico_scsi_run(const sc_pico_scsi_command* command);
+
+sc_pico_scsi_drain sc_pico_scsi_drain_an_orphaned_transfer(void);
 
 const sc_pico_scsi_bus_ops* sc_pico_scsi_bus_open(void (*idle)(void* context));
 

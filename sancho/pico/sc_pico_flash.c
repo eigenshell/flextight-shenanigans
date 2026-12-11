@@ -40,9 +40,9 @@ typedef struct flash_job {
 
 static void run_job(void* param) {
   const flash_job* job = param;
-  if(job->page_to_program_or_null_to_erase == NULL) {
+  if(job->page_to_program_or_null_to_erase == NULL)
     flash_range_erase(job->chip_offset, job->length_bytes);
-  } else {
+  else {
     flash_range_program(job->chip_offset, job->page_to_program_or_null_to_erase,
                         job->length_bytes);
   }
@@ -55,9 +55,8 @@ static void read_jedec_id(void* command_then_answer_bytes) {
 
 static uint32_t read_chip_bytes_or_zero(void) {
   uint8_t answer[4] = {JEDEC_READ_IDENTIFICATION_COMMAND, 0, 0, 0};
-  if(sc_pico_flash_run_with_no_flash_reads(read_jedec_id, answer) != PICO_OK) {
+  if(sc_pico_flash_run_with_no_flash_reads(read_jedec_id, answer) != PICO_OK)
     return 0;
-  }
   uint8_t capacity_log2 = answer[JEDEC_ANSWER_CAPACITY_LOG2_INDEX];
   if(capacity_log2 == 0 || capacity_log2 > JEDEC_CAPACITY_LOG2_MAX) return 0;
   return 1u << capacity_log2;
@@ -87,9 +86,8 @@ static int32_t erase_region(void* ctx, uint32_t offset, uint32_t length) {
   if(offset % SECTOR_BYTES != 0 || length % SECTOR_BYTES != 0) return -1;
   for(uint32_t done = 0; done < length; done += SECTOR_BYTES) {
     flash_job job = {place->chip_offset + offset + done, SECTOR_BYTES, NULL};
-    if(sc_pico_flash_run_with_no_flash_reads(run_job, &job) != PICO_OK) {
+    if(sc_pico_flash_run_with_no_flash_reads(run_job, &job) != PICO_OK)
       return -1;
-    }
   }
   return 0;
 }
@@ -104,9 +102,8 @@ static int32_t program_region(void* ctx, uint32_t offset, const void* data,
     memcpy(page_in_ram, source + done, PAGE_BYTES);
     flash_job job = {place->chip_offset + offset + done, PAGE_BYTES,
                      page_in_ram};
-    if(sc_pico_flash_run_with_no_flash_reads(run_job, &job) != PICO_OK) {
+    if(sc_pico_flash_run_with_no_flash_reads(run_job, &job) != PICO_OK)
       return -1;
-    }
   }
   return 0;
 }
