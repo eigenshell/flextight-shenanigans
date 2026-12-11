@@ -35,7 +35,8 @@ sc_scanner_watcher sc_microcode_watcher(void);
 void sc_microcode_get(sc_api_reply* reply);
 
 void sc_microcode_post(sc_api_reply* reply, const char* body,
-                       size_t length_bytes, bool has_job_read_before_the_call);
+                       size_t length_bytes, bool has_job_read_before_the_call,
+                       const char* unverified_phrase_or_empty);
 
 bool sc_microcode_is_stored(void);
 

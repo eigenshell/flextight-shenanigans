@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -182,6 +183,36 @@ static void test_microcode_picked_refusals_name_the_file_and_sha256(void) {
   free(s);
 }
 
+static void test_an_unknown_microcod_3xx_asks_for_the_phrase(void) {
+  static const char* NAMES[] = {"MICROCOD.3XX", "microcod.3xx"};
+  ft_microcode_match match = {FT_MICROCODE_UNKNOWN, "ab12", NULL};
+  for(size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++) {
+    char* s = qx_words_microcode_picked(&match, 65536, NAMES[i]);
+    CHECK(said(s, "result", "unverified"));
+    char refusal[512];
+    snprintf(refusal, sizeof refusal,
+             "%s is not a microcode this page knows (sha256 ab12): not sent, "
+             "an untested microcode could drive the scanner wrong. Please "
+             "report the sha256 with your FlexColor version and scanner "
+             "model.",
+             NAMES[i]);
+    CHECK(said(s, "refusal", refusal));
+    CHECK(said(s, "phrase",
+               "I UNDERSTAND THE RISK, CONTINUE UPLOADING UNVERIFIED SCANNER "
+               "FIRMWARE"));
+    CHECK(said(s, "warning",
+               "This MICROCOD.3XX is not a microcode this page knows (sha256 "
+               "ab12). It may be modified. Uploading unverified firmware to "
+               "your scanner is entirely at your own risk: it may drive the "
+               "scanner wrong or damage it. To upload it anyway, type the "
+               "sentence below exactly."));
+    free(s);
+  }
+  char* s = qx_words_microcode_picked(&match, 65536, "MICROCOD.3XX.bak");
+  CHECK(said(s, "result", "unknown"));
+  free(s);
+}
+
 int main(void) {
   test_microcode_needed_when_the_loader_has_nothing_stored();
   test_microcode_needed_when_the_loader_upload_failed();
@@ -193,5 +224,6 @@ int main(void) {
   test_microcode_sent_refusals_by_http_status();
   test_microcode_sent_202_is_accepted();
   test_microcode_picked_refusals_name_the_file_and_sha256();
+  test_an_unknown_microcod_3xx_asks_for_the_phrase();
   return TEST_DONE();
 }

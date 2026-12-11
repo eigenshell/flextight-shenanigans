@@ -306,8 +306,13 @@ static void route_microcode(const sc_conn_request* request,
       sc_api_reply_error(reply, 403, "not the controller");
       return;
   }
+  char phrase[sizeof FT_MICROCODE_UNVERIFIED_PHRASE + 1] = "";
+  if(head->raw_query != NULL &&
+     sc_http_param(head->raw_query, "unverified", phrase, sizeof phrase) != 0) {
+    phrase[0] = '\0';
+  }
   sc_microcode_post(reply, request->body, request->body_length,
-                    sc_queue_has_job(&g_queue));
+                    sc_queue_has_job(&g_queue), phrase);
 }
 
 static void redirect_to_https_on_the_same_host(const sc_conn_request* request,

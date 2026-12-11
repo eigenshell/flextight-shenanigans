@@ -38,6 +38,10 @@ sc_record_found sc_record_locate(const sc_record* record,
 int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
                         uint32_t payload_bytes);
 
+int32_t sc_record_write_in_two(const sc_record* record, const uint8_t* first,
+                               uint32_t first_bytes, const uint8_t* then,
+                               uint32_t then_bytes);
+
 int32_t sc_record_wipe(const sc_record* record);
 
 uint32_t sc_record_crc32(uint32_t crc_so_far, const uint8_t* data,

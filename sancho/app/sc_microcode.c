@@ -43,9 +43,14 @@ typedef enum {
   STORED_IMAGE_NO_MEMORY_FOR_A_COPY
 } stored_image_lookup;
 
+typedef struct stored_identity {
+  const ft_microcode_entry* entry_or_null_when_unverified;
+  char sha256[FT_SHA256_HEX_BYTES];
+} stored_identity;
+
 typedef struct shared_under_lock_state {
   sc_lock lock;
-  const ft_microcode_entry* stored_entry;
+  stored_identity stored;
   bool is_stored;
   bool is_storing;
   sc_scanner_seen scanner_seen_at_last_open;
@@ -76,8 +81,22 @@ static ft_microcode_match check_against_the_known_list(const uint8_t* image,
                             config->known_count);
 }
 
+static stored_identity identity_of(const ft_microcode_match* match,
+                                   sc_microcode_loaded loaded) {
+  stored_identity identity;
+  identity.entry_or_null_when_unverified =
+    loaded == SC_MICROCODE_LOADED ? match->entry : NULL;
+  memcpy(identity.sha256, match->sha256, sizeof identity.sha256);
+  return identity;
+}
+
+static bool is_usable(sc_microcode_loaded loaded) {
+  return loaded == SC_MICROCODE_LOADED ||
+         loaded == SC_MICROCODE_LOADED_UNVERIFIED;
+}
+
 static const uint8_t* find_checked_mapped_image_or_null(
-  const ft_microcode_entry** entry_out) {
+  stored_identity* identity_out) {
   const sc_microcode_config* config = g_microcode.config;
   sc_record record = {config->data, SC_MICROCODE_STORE_OFFSET,
                       SC_MICROCODE_STORE_COPY_BYTES};
@@ -86,38 +105,39 @@ static const uint8_t* find_checked_mapped_image_or_null(
   if(sc_record_locate(&record, &payload_offset, &payload_bytes) !=
      SC_RECORD_FOUND)
     return NULL;
-  if(payload_bytes != FT_MICROCODE_BYTES) return NULL;
-  const uint8_t* image = config->data_mapped_or_null + payload_offset;
-  ft_microcode_match match = check_against_the_known_list(image, payload_bytes);
-  if(match.result != FT_MICROCODE_OK) return NULL;
-  *entry_out = match.entry;
-  return image;
+  const uint8_t* payload = config->data_mapped_or_null + payload_offset;
+  ft_microcode_match match;
+  sc_microcode_loaded loaded = sc_microcode_store_judge(
+    payload, payload_bytes, config->known, config->known_count, &match);
+  if(is_usable(loaded) == false) return NULL;
+  *identity_out = identity_of(&match, loaded);
+  return payload;
 }
 
-static stored_image_lookup lend_a_checked_copy(
-  const uint8_t** image_out, const ft_microcode_entry** entry_out) {
+static stored_image_lookup lend_a_checked_copy(const uint8_t** image_out,
+                                               stored_identity* identity_out) {
   const sc_microcode_config* config = g_microcode.config;
-  uint8_t* copy = malloc(FT_MICROCODE_BYTES);
+  uint8_t* copy = malloc(SC_MICROCODE_STORE_PAYLOAD_MAX);
   if(copy == NULL) return STORED_IMAGE_NO_MEMORY_FOR_A_COPY;
   ft_microcode_match match;
-  if(sc_microcode_store_load(config->data, copy, config->known,
-                             config->known_count,
-                             &match) != SC_MICROCODE_LOADED) {
+  sc_microcode_loaded loaded = sc_microcode_store_load(
+    config->data, copy, config->known, config->known_count, &match);
+  if(is_usable(loaded) == false) {
     free(copy);
     return STORED_IMAGE_NONE;
   }
   g_microcode.lent_copy_or_null = copy;
   *image_out = copy;
-  *entry_out = match.entry;
+  *identity_out = identity_of(&match, loaded);
   return STORED_IMAGE_LENT;
 }
 
 static stored_image_lookup lend_the_checked_stored_image(
-  const uint8_t** image_out, const ft_microcode_entry** entry_out) {
+  const uint8_t** image_out, stored_identity* identity_out) {
   *image_out = NULL;
   if(g_microcode.config->data_mapped_or_null == NULL)
-    return lend_a_checked_copy(image_out, entry_out);
-  *image_out = find_checked_mapped_image_or_null(entry_out);
+    return lend_a_checked_copy(image_out, identity_out);
+  *image_out = find_checked_mapped_image_or_null(identity_out);
   return *image_out != NULL ? STORED_IMAGE_LENT : STORED_IMAGE_NONE;
 }
 
@@ -165,9 +185,12 @@ static const uint8_t* borrow_the_stored_image_or_null(
   void* context, char reason[SC_SCANNER_REASON_BYTES]) {
   (void)context;
   const uint8_t* image = NULL;
-  const ft_microcode_entry* entry = NULL;
-  switch(lend_the_checked_stored_image(&image, &entry)) {
+  stored_identity identity;
+  switch(lend_the_checked_stored_image(&image, &identity)) {
     case STORED_IMAGE_LENT:
+      if(identity.entry_or_null_when_unverified == NULL) {
+        log_line("uploading unverified microcode, sha256 %s", identity.sha256);
+      }
       return image;
     case STORED_IMAGE_NONE:
       return NULL;
@@ -189,18 +212,23 @@ void sc_microcode_init(const sc_microcode_config* config_outliving_the_run) {
   g_microcode.config = config_outliving_the_run;
   sc_lock_init(&g_microcode.shared.lock, "microcode state", SC_LOCK_HELD_ALONE);
   const uint8_t* image = NULL;
-  const ft_microcode_entry* entry = NULL;
-  stored_image_lookup lookup = lend_the_checked_stored_image(&image, &entry);
+  stored_identity identity;
+  stored_image_lookup lookup = lend_the_checked_stored_image(&image, &identity);
   give_back_the_lent_image();
   if(lookup != STORED_IMAGE_LENT) {
     log_line("no microcode stored");
     return;
   }
   sc_lock_take(&g_microcode.shared.lock);
-  g_microcode.shared.stored_entry = entry;
+  g_microcode.shared.stored = identity;
   g_microcode.shared.is_stored = true;
   sc_lock_give(&g_microcode.shared.lock);
-  log_line("microcode stored: %s", entry->version);
+  if(identity.entry_or_null_when_unverified == NULL) {
+    log_line("microcode stored: unverified (sha256 %s)", identity.sha256);
+  } else {
+    log_line("microcode stored: %s",
+             identity.entry_or_null_when_unverified->version);
+  }
 }
 
 sc_scanner_image sc_microcode_image(void) {
@@ -214,8 +242,16 @@ sc_scanner_watcher sc_microcode_watcher(void) {
   return watcher;
 }
 
-static void write_stored_object_json(const ft_microcode_entry* entry, char* out,
+static void write_stored_object_json(const stored_identity* identity, char* out,
                                      size_t capacity) {
+  const ft_microcode_entry* entry = identity->entry_or_null_when_unverified;
+  if(entry == NULL) {
+    snprintf(out, capacity,
+             "{\"sha256\":\"%s\",\"version\":\"unverified\",\"models\":\"\","
+             "\"verified\":false}",
+             identity->sha256);
+    return;
+  }
   char version[FIELD_JSON_CAPACITY_BYTES];
   char models[FIELD_JSON_CAPACITY_BYTES];
   sc_body_write_string(entry->version, version, sizeof version);
@@ -232,7 +268,7 @@ void sc_microcode_get(sc_api_reply* reply) {
   char error[JSON_ESCAPED_CAPACITY_BYTES(SC_SCANNER_REASON_BYTES)];
   sc_lock_take(&shared->lock);
   if(shared->is_stored) {
-    write_stored_object_json(shared->stored_entry, stored, sizeof stored);
+    write_stored_object_json(&shared->stored, stored, sizeof stored);
   } else {
     snprintf(stored, sizeof stored, "null");
   }
@@ -271,12 +307,14 @@ static const uint8_t* bytes_of_the_body(const char* body) {
   return (const uint8_t*)body;
 }
 
-static bool save_the_checked_image(const uint8_t* checked_image) {
+static bool save_the_checked_image(const uint8_t* checked_image,
+                                   bool is_unverified_accepted) {
   const sc_microcode_config* config = g_microcode.config;
   ft_microcode_match rechecked_by_the_store;
-  return sc_microcode_store_save(
-           config->data, checked_image, FT_MICROCODE_BYTES, config->known,
-           config->known_count, &rechecked_by_the_store) == SC_MICROCODE_SAVED;
+  return sc_microcode_store_save(config->data, checked_image,
+                                 FT_MICROCODE_BYTES, config->known,
+                                 config->known_count, is_unverified_accepted,
+                                 &rechecked_by_the_store) == SC_MICROCODE_SAVED;
 }
 
 static void stop_storing(void) {
@@ -286,9 +324,11 @@ static void stop_storing(void) {
 }
 
 void sc_microcode_post(sc_api_reply* reply, const char* body,
-                       size_t length_bytes, bool has_job_read_before_the_call) {
+                       size_t length_bytes, bool has_job_read_before_the_call,
+                       const char* unverified_phrase_or_empty) {
   const uint8_t* image = bytes_of_the_body(body);
   ft_microcode_match match = check_against_the_known_list(image, length_bytes);
+  bool is_unverified = false;
   switch(match.result) {
     case FT_MICROCODE_OK:
       break;
@@ -297,10 +337,20 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
                         (unsigned long)length_bytes);
       return;
     case FT_MICROCODE_UNKNOWN:
-      sc_api_reply_json(reply, 422, "{\"error\":\"unknown\",\"sha256\":\"%s\"}",
-                        match.sha256);
-      return;
+      if(strcmp(unverified_phrase_or_empty, FT_MICROCODE_UNVERIFIED_PHRASE) !=
+         0) {
+        sc_api_reply_json(reply, 422,
+                          "{\"error\":\"unknown\",\"sha256\":\"%s\","
+                          "\"phrase\":\"%s\"}",
+                          match.sha256, FT_MICROCODE_UNVERIFIED_PHRASE);
+        return;
+      }
+      is_unverified = true;
+      break;
   }
+  stored_identity identity =
+    identity_of(&match, is_unverified ? SC_MICROCODE_LOADED_UNVERIFIED
+                                      : SC_MICROCODE_LOADED);
 
   shared_under_lock_state* shared = &g_microcode.shared;
   sc_lock_take(&shared->lock);
@@ -318,14 +368,14 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
     return;
   }
 
-  if(save_the_checked_image(image) == false) {
+  if(save_the_checked_image(image, is_unverified) == false) {
     stop_storing();
     log_line(CANNOT_STORE_TEXT);
     sc_api_reply_error(reply, 500, CANNOT_STORE_TEXT);
     return;
   }
   sc_lock_take(&shared->lock);
-  shared->stored_entry = match.entry;
+  shared->stored = identity;
   shared->is_stored = true;
   bool is_upload_asked =
     shared->scanner_seen_at_last_open != SC_SCANNER_SEEN_RUNNING;
@@ -335,7 +385,14 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
   shared->is_storing = false;
   sc_lock_give(&shared->lock);
   tell_the_page_the_microcode_changed();
-  log_line("microcode stored, %s", match.entry->version);
+  if(is_unverified) {
+    log_line(
+      "microcode stored, unverified (sha256 %s): the user accepted the "
+      "risk",
+      match.sha256);
+  } else {
+    log_line("microcode stored, %s", match.entry->version);
+  }
 
   if(is_upload_asked &&
      sc_queue_post_call(g_microcode.config->queue, bring_up_then_tell_the_page,
@@ -343,7 +400,7 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
     note_upload(NULL, SC_SCANNER_UPLOAD_FAILED, CANNOT_START_THE_UPLOAD_REASON);
   }
   char stored[STORED_JSON_CAPACITY_BYTES];
-  write_stored_object_json(match.entry, stored, sizeof stored);
+  write_stored_object_json(&identity, stored, sizeof stored);
   sc_api_reply_json(reply, 202, "{\"stored\":%s,\"uploading\":%s}", stored,
                     is_upload_asked ? "true" : "false");
 }
@@ -389,7 +446,7 @@ int32_t sc_microcode_import_if_none_stored(
                "sha256 %s is not on the known list", match.sha256);
       return -1;
   }
-  if(save_the_checked_image(image) == false) {
+  if(save_the_checked_image(image, false) == false) {
     stop_storing();
     snprintf(reason_when_not_imported, SC_MICROCODE_REASON_BYTES, "%s",
              CANNOT_STORE_TEXT);
@@ -397,7 +454,7 @@ int32_t sc_microcode_import_if_none_stored(
   }
   shared_under_lock_state* shared = &g_microcode.shared;
   sc_lock_take(&shared->lock);
-  shared->stored_entry = match.entry;
+  shared->stored = identity_of(&match, SC_MICROCODE_LOADED);
   shared->is_stored = true;
   shared->is_storing = false;
   sc_lock_give(&shared->lock);
