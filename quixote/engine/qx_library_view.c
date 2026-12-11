@@ -766,7 +766,7 @@ static void scan_note(heap_text* note, const qx_json* look,
     grow_text(note, "on ");
     grow_js_string_of(note, paper);
   } else {
-    grow_text(note, "the stock's own print");
+    grow_text(note, "no paper");
   }
   if(is_text(member(look, "proxy"), "missing")) {
     grow_text(note, " " MIDDLE_DOT " ");
@@ -1006,7 +1006,7 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   bool takes_papers_through_finish =
     own != NULL && own->print == &ft_print_module_finish;
   grow_text(&out, "],\"own\":");
-  grow_text(&out, takes_papers_through_finish ? "\"The stock's own print\""
+  grow_text(&out, takes_papers_through_finish ? "\"No paper\""
                                               : "\"No papers for this film\"");
   bool is_own_print = qx_json_is_js_truthy(scan_paper) == false;
   grow_text_then_bool(&out, ",\"own_selected\":", is_own_print);

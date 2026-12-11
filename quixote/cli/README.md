@@ -81,8 +81,8 @@ rows and the JPEG, as the Library's Render does (see "Dust removal").
 `rm` deletes the scan's folder and all in it, as the
 page does; with `--sancho` or `SANCHO_URL` it first refuses a scan a task
 still scans. `print` takes the scan screen's print rules (`--emulsion`
-drops the clicks a film cannot take, `--paper own` is the stock's own
-print, `--name ""` the automatic name) and keeps them in `scan.json`
+drops the clicks a film cannot take, `--paper own` prints on no
+paper, `--name ""` the automatic name) and keeps them in `scan.json`
 as the scan screen does, then renders. `look` shows the editor's film,
 paper, clicks, turn and state for a frame; `--emulsion`, `--paper`,
 `--clicks`, `--rotate`, `--nr on|off` (noise reduction) and `--dust
