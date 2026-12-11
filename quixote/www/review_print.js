@@ -57,7 +57,7 @@ async function filmCtrls() {
   );
   const fit = em.papers ? papers.filter((p) => p.modes.includes(em.mode)) : [];
   $("ppaper").replaceChildren(
-    opt("", em.papers ? "The stock's own print" : "No papers for this film", !f.paper),
+    opt("", em.papers ? "No paper" : "No papers for this film", !f.paper),
     ...fit.map((p) => opt(p.id, p.name, p.id === f.paper)),
   );
   $("ppaper").disabled = !fit.length;

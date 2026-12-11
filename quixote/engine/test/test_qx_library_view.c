@@ -171,7 +171,7 @@ static void test_tiles_note_names_when_film_paper_and_missing_balance(void) {
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
     "\"note\":\"2026-11-26 10:00:00 \xc2\xb7 Generic colour "
-    "negative \xc2\xb7 the stock's own print "
+    "negative \xc2\xb7 no paper "
     "\xc2\xb7 raw/strip.dng (the strip's balance) is missing: "
     "no frame can be rendered\""));
 }
