@@ -325,6 +325,27 @@ static void test_locate_points_at_the_newest_payload_in_place(void) {
   CHECK(at == 0 && length == 0);
 }
 
+static void test_a_payload_written_in_two_reads_back_as_one(void) {
+  static const char FIRST[] =
+    "the first part, so the split falls inside "
+    "the first page: 0123456789";
+  static const char THEN[] = " and the part after it";
+  char both[sizeof FIRST + sizeof THEN];
+  snprintf(both, sizeof both, "%s%s", FIRST, THEN);
+  fresh();
+  CHECK(sc_record_write_in_two(&g_record, (const uint8_t*)FIRST,
+                               (uint32_t)strlen(FIRST), (const uint8_t*)THEN,
+                               (uint32_t)strlen(THEN)) == 0);
+  char got[256];
+  CHECK(read_text(got, sizeof got) == SC_RECORD_FOUND);
+  CHECK(strcmp(got, both) == 0);
+  uint8_t in_two[512];
+  memcpy(in_two, copy_bytes(0), sizeof in_two);
+  fresh();
+  CHECK(write_text(both) == 0);
+  CHECK(memcmp(in_two, copy_bytes(0), sizeof in_two) == 0);
+}
+
 int main(void) {
   test_crc32_matches_the_catalogue_and_chains_in_pieces();
   test_place_must_fit_sectors_pages_and_the_region();
@@ -337,5 +358,6 @@ int main(void) {
   test_a_glitch_in_the_payload_read_is_never_handed_on();
   test_wipe_erases_both_copies_and_nothing_around();
   test_locate_points_at_the_newest_payload_in_place();
+  test_a_payload_written_in_two_reads_back_as_one();
   return TEST_DONE();
 }

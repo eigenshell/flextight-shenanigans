@@ -9,6 +9,7 @@ let mcLastStatusOrNull = null;
 let mcStepShowing = false;
 let mcFinishStep = () => {};
 let mcLastCheckedBytes = null;
+let mcLastPhrase = "";
 
 function mcHold() {
   return mcStepShowing;
@@ -57,11 +58,12 @@ async function mcSettled(sayOrNull) {
   }
 }
 
-async function mcSend(bytes, say) {
+async function mcSend(bytes, say, phrase) {
   say("sending it to Scanner…");
+  const url = "/setup/microcode" + (phrase ? "?unverified=" + encodeURIComponent(phrase) : "");
   let r, j;
   try {
-    r = await fetch("/setup/microcode", {
+    r = await fetch(url, {
       method: "POST",
       headers: H({ "Content-Type": "application/octet-stream" }),
       body: bytes,
@@ -77,6 +79,7 @@ async function mcSend(bytes, say) {
     return false;
   }
   mcLastCheckedBytes = bytes;
+  mcLastPhrase = phrase;
   if (!sent.uploading) {
     await mcAsk().catch(() => {});
     say(sent.stored);
@@ -92,7 +95,34 @@ async function mcSend(bytes, say) {
   return false;
 }
 
-async function mcPicked(file, say) {
+function mcAskTheRisk(where, check) {
+  return new Promise((answer) => {
+    const old = where.querySelector(".mc-risk");
+    if (old) old.remove();
+    const box = document.createElement("div");
+    box.className = "mc-risk";
+    box.innerHTML =
+      '<p class="err"></p><p><code></code></p>' +
+      '<div class="row"><input type="text" autocomplete="off" spellcheck="false" size="72">' +
+      "<button disabled>Upload unverified firmware</button><button>Cancel</button></div>";
+    const [warning, phrase] = box.querySelectorAll("p");
+    warning.textContent = check.warning;
+    phrase.querySelector("code").textContent = check.phrase;
+    const typed = box.querySelector("input");
+    const [send, cancel] = box.querySelectorAll("button");
+    typed.oninput = () => (send.disabled = typed.value !== check.phrase);
+    const end = (isSent) => {
+      box.remove();
+      answer(isSent);
+    };
+    send.onclick = () => end(typed.value === check.phrase);
+    cancel.onclick = () => end(false);
+    where.append(box);
+    typed.focus();
+  });
+}
+
+async function mcPicked(file, say, where) {
   let bytes, check;
   try {
     bytes = new Uint8Array(await file.arrayBuffer());
@@ -101,7 +131,13 @@ async function mcPicked(file, say) {
     say(file.name + ": " + e.message, true);
     return false;
   }
-  if (check.result === "ok") return mcSend(bytes, say);
+  if (check.result === "ok") return mcSend(bytes, say, "");
+  if (check.result === "unverified") {
+    say("");
+    if (await mcAskTheRisk(where, check)) return mcSend(bytes, say, check.phrase);
+    say("not sent: the unverified microcode stays on your computer", true);
+    return false;
+  }
   say(check.refusal, true);
   return false;
 }
@@ -132,7 +168,7 @@ function mcBuild() {
   $("mc-get").textContent = MC_FLEXCOLOR_NAMED_WITHOUT_A_LINK_AS_NO_DOWNLOAD_URL_IS_VERIFIED;
   const say = mcSayer($("mc-say"));
   const take = async (file) => {
-    if (await mcPicked(file, say)) mcFinishStep();
+    if (await mcPicked(file, say, $("mc-say").parentElement)) mcFinishStep();
     else $("mc-again").hidden = mcLastCheckedBytes == null;
   };
   $("mc-pick").onclick = () => $("mc-file").click();
@@ -142,7 +178,7 @@ function mcBuild() {
     if (f) take(f);
   };
   $("mc-again").onclick = async () => {
-    if (mcLastCheckedBytes && (await mcSend(mcLastCheckedBytes, say))) mcFinishStep();
+    if (mcLastCheckedBytes && (await mcSend(mcLastCheckedBytes, say, mcLastPhrase))) mcFinishStep();
   };
   m.addEventListener("dragover", (e) => e.preventDefault());
   m.addEventListener("drop", (e) => {
@@ -199,7 +235,7 @@ function mcSettingsBuild() {
   $("mc-refile").onchange = async () => {
     const f = $("mc-refile").files[0];
     $("mc-refile").value = "";
-    if (f) await mcPicked(f, say);
+    if (f) await mcPicked(f, say, $("mc-rsay").parentElement);
   };
 }
 function mcSettingsShow() {

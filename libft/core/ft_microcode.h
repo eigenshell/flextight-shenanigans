@@ -9,6 +9,8 @@
 #include "ft_upload.h"
 
 #define FT_MICROCODE_BYTES (FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT)
+#define FT_MICROCODE_UNVERIFIED_PHRASE \
+  "I UNDERSTAND THE RISK, CONTINUE UPLOADING UNVERIFIED SCANNER FIRMWARE"
 
 typedef struct ft_microcode_entry {
   const char* file_sha256_lower_hex;

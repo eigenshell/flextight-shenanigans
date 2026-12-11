@@ -2,6 +2,7 @@
 import hashlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from test_ftwebd import (SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST,  # noqa: F401
@@ -18,6 +19,11 @@ SYNTHETIC_SHA256_ON_FTWEBD_SIMULATED_TEST_LIST = \
     "3440e61717dec13601fb882c503bc3b9ecbed60732dfabdac2d4c24c5103bae4"
 STORED = {"sha256": SYNTHETIC_SHA256_ON_FTWEBD_SIMULATED_TEST_LIST, "version": "synthetic (tests only)",
           "models": "the simulated scanner"}
+UNVERIFIED_PHRASE = \
+    "I UNDERSTAND THE RISK, CONTINUE UPLOADING UNVERIFIED SCANNER FIRMWARE"
+UNKNOWN_IMAGE = bytes(range(256)) * 256
+UPLOAD_CHUNK_PACKET_BYTES = 10 + 4096
+UPLOAD_CHUNK_HEADER_BYTES = 10
 
 
 def post(s, data, token=None):
@@ -33,6 +39,29 @@ def post(s, data, token=None):
             return f.status, json.loads(f.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
+
+
+def post_unverified(s, data, phrase):
+    r = urllib.request.Request(
+        "http://127.0.0.1:%d/setup/microcode?unverified=%s"
+        % (s.port, urllib.parse.quote(phrase)), data=data, method="POST",
+        headers={"Content-Type": "application/octet-stream",
+                 "X-Scanner-Token": s.token})
+    try:
+        with urllib.request.urlopen(r, timeout=10) as f:
+            return f.status, json.loads(f.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def uploaded_image(s):
+    chunks = []
+    for line in s.cdb():
+        parts = line.split()
+        if len(parts) == 5 and parts[3].startswith("3b") and \
+                int(parts[2]) == UPLOAD_CHUNK_PACKET_BYTES:
+            chunks.append(bytes.fromhex(parts[4])[UPLOAD_CHUNK_HEADER_BYTES:])
+    return b"".join(chunks)
 
 
 def state(s):
@@ -71,7 +100,8 @@ def test_loader_gets_the_checked_image_now_and_the_stored_one_at_next_start(
         other = b"\x01" * 65536
         assert post(s, other) == (422, {
             "error": "unknown",
-            "sha256": hashlib.sha256(other).hexdigest()})
+            "sha256": hashlib.sha256(other).hexdigest(),
+            "phrase": UNVERIFIED_PHRASE})
         assert state(s)["stored"] is None
         ev = EventStream(s)
         code, body = post(s, SYNTHETIC)
@@ -198,5 +228,42 @@ def test_post_during_a_scan_is_409_without_a_lock_failure(binary, tmp_path):
         assert s.p.poll() is None
         assert LOCK_CHECKER_SAYS not in s.output()
         assert state(s)["stored"] is None
+    finally:
+        s.close()
+
+
+def test_an_unverified_microcode_needs_the_phrase_and_goes_up_unchanged(
+        binary, tmp_path):
+    sha256 = hashlib.sha256(UNKNOWN_IMAGE).hexdigest()
+    stored = {"sha256": sha256, "version": "unverified", "models": "",
+              "verified": False}
+    s = fake(binary, tmp_path, devs="loader-up")
+    try:
+        state_once(s, lambda b: b["state"] == "failed")
+        s.claim()
+        for wrong in ("", UNVERIFIED_PHRASE.lower(), UNVERIFIED_PHRASE + " "):
+            assert post_unverified(s, UNKNOWN_IMAGE, wrong) == (422, {
+                "error": "unknown", "sha256": sha256,
+                "phrase": UNVERIFIED_PHRASE})
+        assert state(s)["stored"] is None
+        ev = EventStream(s)
+        assert post_unverified(s, UNKNOWN_IMAGE, UNVERIFIED_PHRASE) == (
+            202, {"stored": stored, "uploading": True})
+        up = state_once_upload_ends_asked_on_each_changed_microcode_event(s, ev)
+        ev.close()
+        assert up == {"scanner": "microcode", "stored": stored,
+                      "state": "idle", "error": None}
+        assert "uploading unverified microcode, sha256 %s" % sha256 \
+            in s.output()
+        assert uploaded_image(s) == UNKNOWN_IMAGE
+    finally:
+        s.close()
+    s = fake(binary, tmp_path, devs="loader-up")
+    try:
+        assert state_once(s, lambda b: b["scanner"] == "microcode") == {
+            "scanner": "microcode", "stored": stored, "state": "idle",
+            "error": None}
+        assert "microcode stored: unverified (sha256 %s)" % sha256 \
+            in s.output()
     finally:
         s.close()

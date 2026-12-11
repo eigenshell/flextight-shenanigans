@@ -14,8 +14,10 @@
 #include "sc_api_reply.h"
 #include "sc_events.h"
 #include "sc_microcode.h"
+#include "sc_microcode_store.h"
 #include "sc_platform.h"
 #include "sc_queue.h"
+#include "sc_record.h"
 #include "sc_scanner.h"
 #include "test/ftest.h"
 
@@ -30,6 +32,8 @@
 #define FIRST_VERSION "synthetic (tests only)"
 #define SECOND_VERSION "second synthetic (tests only)"
 #define MODELS "the simulated scanner"
+#define UNVERIFIED_PHRASE \
+  "I UNDERSTAND THE RISK, CONTINUE UPLOADING UNVERIFIED SCANNER FIRMWARE"
 #define NOTHING_STORED_STATE \
   "{\"scanner\":\"none\",\"stored\":null,\"state\":\"idle\",\"error\":null}"
 
@@ -155,12 +159,17 @@ static reply_seen get(void) {
   return copy_reply(&reply);
 }
 
-static reply_seen post(const uint8_t* image, size_t length_bytes,
-                       bool has_job) {
+static reply_seen post_saying(const uint8_t* image, size_t length_bytes,
+                              bool has_job, const char* phrase) {
   static sc_api_reply reply;
   memset(&reply, 0, sizeof reply);
-  sc_microcode_post(&reply, (const char*)image, length_bytes, has_job);
+  sc_microcode_post(&reply, (const char*)image, length_bytes, has_job, phrase);
   return copy_reply(&reply);
+}
+
+static reply_seen post(const uint8_t* image, size_t length_bytes,
+                       bool has_job) {
+  return post_saying(image, length_bytes, has_job, "");
 }
 
 static void write_stored_json(char* out, size_t capacity, const char* sha256,
@@ -229,10 +238,26 @@ static void test_post_unknown_422(void) {
   write_sha256(g_unknown_image, unknown_sha256);
   char expected[EXPECTED_TEXT_BYTES];
   snprintf(expected, sizeof expected,
-           "{\"error\":\"unknown\",\"sha256\":\"%s\"}", unknown_sha256);
+           "{\"error\":\"unknown\",\"sha256\":\"%s\",\"phrase\":\"%s\"}",
+           unknown_sha256, UNVERIFIED_PHRASE);
   CHECK(posted.code == 422);
   CHECK(strstr(posted.body, "\"error\":\"unknown\"") != NULL);
   CHECK(strcmp(posted.body, expected) == 0);
+  CHECK(strcmp(get().body, NOTHING_STORED_STATE) == 0);
+  finish();
+}
+
+static void test_post_unknown_with_a_wrong_phrase_is_still_422(void) {
+  static const char* WRONG[] = {
+    "", "i understand the risk, continue uploading unverified scanner firmware",
+    UNVERIFIED_PHRASE " ", "I UNDERSTAND THE RISK"};
+  start("none", false);
+  for(size_t i = 0; i < sizeof WRONG / sizeof WRONG[0]; i++) {
+    reply_seen posted =
+      post_saying(g_unknown_image, FT_MICROCODE_BYTES, false, WRONG[i]);
+    CHECK(posted.code == 422);
+    CHECK(strstr(posted.body, "\"error\":\"unknown\"") != NULL);
+  }
   CHECK(strcmp(get().body, NOTHING_STORED_STATE) == 0);
   finish();
 }
@@ -436,6 +461,102 @@ static void check_init_finds_the_stored_image(bool is_mapped) {
   finish();
 }
 
+static void write_unverified_stored_json(char* out, size_t capacity,
+                                         const char* sha256) {
+  snprintf(out, capacity,
+           "{\"sha256\":\"%s\",\"version\":\"unverified\",\"models\":\"\","
+           "\"verified\":false}",
+           sha256);
+}
+
+static void check_an_unknown_image_with_the_phrase_is_kept_unverified(
+  bool is_mapped) {
+  char unknown_sha256[FT_SHA256_HEX_BYTES];
+  write_sha256(g_unknown_image, unknown_sha256);
+  char stored[STORED_TEXT_BYTES];
+  write_unverified_stored_json(stored, sizeof stored, unknown_sha256);
+  char expected[EXPECTED_TEXT_BYTES];
+  char line[EXPECTED_TEXT_BYTES];
+  start("micro-scan", is_mapped);
+  note_seen(SC_SCANNER_SEEN_RUNNING);
+  reply_seen posted =
+    post_saying(g_unknown_image, FT_MICROCODE_BYTES, false, UNVERIFIED_PHRASE);
+  CHECK(posted.code == 202);
+  snprintf(expected, sizeof expected, "{\"stored\":%s,\"uploading\":false}",
+           stored);
+  CHECK(strcmp(posted.body, expected) == 0);
+  snprintf(line, sizeof line,
+           "microcode stored, unverified (sha256 %s): the user accepted the "
+           "risk\n",
+           unknown_sha256);
+  CHECK(is_logged(line));
+  init_keeping_the_flash(is_mapped);
+  snprintf(line, sizeof line, "microcode stored: unverified (sha256 %s)\n",
+           unknown_sha256);
+  CHECK(is_logged(line));
+  snprintf(expected, sizeof expected,
+           "{\"scanner\":\"none\",\"stored\":%s,\"state\":\"idle\","
+           "\"error\":null}",
+           stored);
+  CHECK(strcmp(get().body, expected) == 0);
+  char reason[SC_SCANNER_REASON_BYTES];
+  const uint8_t* lent = borrow(reason);
+  CHECK(lent != NULL);
+  if(lent == NULL) return;
+  CHECK(memcmp(lent, g_unknown_image, FT_MICROCODE_BYTES) == 0);
+  snprintf(line, sizeof line, "uploading unverified microcode, sha256 %s\n",
+           unknown_sha256);
+  CHECK(is_logged(line));
+  give_back(lent);
+  if(is_mapped) {
+    size_t at = (size_t)(lent - g_ram.bytes);
+    g_ram.bytes[at + FT_MICROCODE_BYTES / 3] ^= 0x01;
+    CHECK(borrow(reason) == NULL);
+  }
+  finish();
+}
+
+static void test_an_unknown_image_with_the_phrase_is_kept_unverified(void) {
+  check_an_unknown_image_with_the_phrase_is_kept_unverified(false);
+  check_an_unknown_image_with_the_phrase_is_kept_unverified(true);
+}
+
+static void check_an_acceptance_for_another_image_is_no_acceptance(
+  bool is_mapped) {
+  char second_mark[SC_MICROCODE_UNVERIFIED_MARK_BYTES + 1];
+  snprintf(second_mark, sizeof second_mark, "%s%s",
+           SC_MICROCODE_UNVERIFIED_MARK_START, g_second_sha256);
+  start("micro-scan", is_mapped);
+  sc_record record = {&g_flash, SC_MICROCODE_STORE_OFFSET,
+                      SC_MICROCODE_STORE_COPY_BYTES};
+  CHECK(sc_record_write_in_two(&record, g_unknown_image, FT_MICROCODE_BYTES,
+                               (const uint8_t*)second_mark,
+                               SC_MICROCODE_UNVERIFIED_MARK_BYTES) == 0);
+  init_keeping_the_flash(is_mapped);
+  CHECK(is_logged("no microcode stored\n"));
+  char reason[SC_SCANNER_REASON_BYTES];
+  CHECK(borrow(reason) == NULL);
+  finish();
+}
+
+static void test_an_acceptance_for_another_image_is_no_acceptance(void) {
+  check_an_acceptance_for_another_image_is_no_acceptance(false);
+  check_an_acceptance_for_another_image_is_no_acceptance(true);
+}
+
+static void test_the_phrase_changes_nothing_for_a_known_image(void) {
+  start("micro-scan", false);
+  note_seen(SC_SCANNER_SEEN_RUNNING);
+  reply_seen posted =
+    post_saying(g_first_image, FT_MICROCODE_BYTES, false, UNVERIFIED_PHRASE);
+  char expected[EXPECTED_TEXT_BYTES];
+  write_posted_json(expected, sizeof expected, g_first_sha256, FIRST_VERSION,
+                    false);
+  CHECK(posted.code == 202);
+  CHECK(strcmp(posted.body, expected) == 0);
+  finish();
+}
+
 static void test_init_finds_the_stored_image(void) {
   check_init_finds_the_stored_image(false);
   check_init_finds_the_stored_image(true);
@@ -497,6 +618,10 @@ int main(void) {
   test_get_with_nothing_stored();
   test_post_wrong_size_400();
   test_post_unknown_422();
+  test_post_unknown_with_a_wrong_phrase_is_still_422();
+  test_an_unknown_image_with_the_phrase_is_kept_unverified();
+  test_the_phrase_changes_nothing_for_a_known_image();
+  test_an_acceptance_for_another_image_is_no_acceptance();
   test_post_while_a_task_is_queued_409();
   test_post_while_an_upload_runs_409();
   test_post_with_the_scanner_running_stores_without_upload();

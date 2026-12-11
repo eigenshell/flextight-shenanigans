@@ -228,10 +228,57 @@ typedef struct microcode_picked {
   const char* file_name;
 } microcode_picked;
 
+static char ascii_lower(char c) {
+  return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+static bool is_named_microcod_3xx(const char* file_name) {
+  static const char NAME[] = "microcod.3xx";
+  for(size_t i = 0; i < sizeof NAME; i++) {
+    if(ascii_lower(file_name[i]) != NAME[i]) return false;
+  }
+  return true;
+}
+
+static void add_unknown_refusal(ft_text_buffer* buffer,
+                                const microcode_picked* picked) {
+  add_text(buffer, picked->file_name);
+  ft_append_format(buffer, " is not a microcode this page knows (sha256 %s)",
+                   picked->match->sha256);
+  add_text(buffer,
+           ": not sent, an untested microcode could drive the scanner "
+           "wrong. Please report the sha256 with your FlexColor version and "
+           "scanner model.");
+}
+
+static void write_unverified_question(const microcode_picked* picked,
+                                      ft_text_buffer* buffer) {
+  ft_append_text(buffer, "{\"result\":\"unverified\",\"refusal\":\"");
+  add_unknown_refusal(buffer, picked);
+  ft_append_text(buffer, "\",\"warning\":\"");
+  ft_append_format(buffer,
+                   "This MICROCOD.3XX is not a microcode this page knows "
+                   "(sha256 %s).",
+                   picked->match->sha256);
+  add_text(buffer,
+           " It may be modified. Uploading unverified firmware to your "
+           "scanner is entirely at your own risk: it may drive the scanner "
+           "wrong or damage it. To upload it anyway, type the sentence "
+           "below exactly.");
+  ft_append_text(buffer, "\",\"phrase\":\"");
+  add_text(buffer, FT_MICROCODE_UNVERIFIED_PHRASE);
+  ft_append_text(buffer, "\"}");
+}
+
 static int32_t write_microcode_picked(const void* context,
                                       ft_text_buffer* buffer, ft_err* error) {
   (void)error;
   const microcode_picked* picked = context;
+  if(picked->match->result == FT_MICROCODE_UNKNOWN &&
+     is_named_microcod_3xx(picked->file_name)) {
+    write_unverified_question(picked, buffer);
+    return 0;
+  }
   const char* result = "ok";
   switch(picked->match->result) {
     case FT_MICROCODE_OK:
@@ -259,14 +306,7 @@ static int32_t write_microcode_picked(const void* context,
                "size and sha256.");
       break;
     case FT_MICROCODE_UNKNOWN:
-      add_text(buffer, picked->file_name);
-      ft_append_format(buffer,
-                       " is not a microcode this page knows (sha256 %s)",
-                       picked->match->sha256);
-      add_text(buffer,
-               ": not sent, an untested microcode could drive the scanner "
-               "wrong. Please report the sha256 with your FlexColor "
-               "version and scanner model.");
+      add_unknown_refusal(buffer, picked);
       break;
   }
   ft_append_text(buffer, "\"}");

@@ -239,15 +239,27 @@ static uint32_t round_up_to_multiple(uint32_t value, uint32_t unit) {
   return (value + unit - 1) / unit * unit;
 }
 
+typedef struct payload_in_two {
+  const uint8_t* first;
+  uint32_t first_bytes;
+  const uint8_t* then;
+  uint32_t then_bytes;
+} payload_in_two;
+
+static uint8_t payload_byte_at(const payload_in_two* payload, uint32_t at) {
+  if(at < payload->first_bytes) return payload->first[at];
+  return payload->then[at - payload->first_bytes];
+}
+
 static void fill_page(uint8_t* page, uint32_t page_bytes, uint32_t page_start,
-                      const uint8_t* header, const uint8_t* payload,
-                      uint32_t payload_bytes) {
+                      const uint8_t* header, const payload_in_two* payload) {
+  uint32_t payload_bytes = payload->first_bytes + payload->then_bytes;
   for(uint32_t i = 0; i < page_bytes; i++) {
     uint32_t at = page_start + i;
     if(at < SC_RECORD_HEADER_BYTES) {
       page[i] = header[at];
     } else if(at - SC_RECORD_HEADER_BYTES < payload_bytes) {
-      page[i] = payload[at - SC_RECORD_HEADER_BYTES];
+      page[i] = payload_byte_at(payload, at - SC_RECORD_HEADER_BYTES);
     } else {
       page[i] = ERASED_BYTE;
     }
@@ -256,9 +268,19 @@ static void fill_page(uint8_t* page, uint32_t page_bytes, uint32_t page_start,
 
 int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
                         uint32_t payload_bytes) {
+  return sc_record_write_in_two(record, payload, payload_bytes, NULL, 0);
+}
+
+int32_t sc_record_write_in_two(const sc_record* record, const uint8_t* first,
+                               uint32_t first_bytes, const uint8_t* then,
+                               uint32_t then_bytes) {
+  payload_in_two payload = {first, first_bytes, then, then_bytes};
+  uint32_t payload_bytes = first_bytes + then_bytes;
   if(sc_record_fits(record) == false) return -1;
+  if(payload_bytes < first_bytes) return -1;
   if(payload_bytes > sc_record_capacity(record)) return -1;
-  if(payload == NULL && payload_bytes > 0) return -1;
+  if(first == NULL && first_bytes > 0) return -1;
+  if(then == NULL && then_bytes > 0) return -1;
   uint32_t newest = 0;
   copy_header newest_header;
   uint32_t target = 0;
@@ -280,7 +302,8 @@ int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
   put_little_endian32(header + SEQUENCE_AT, sequence);
   put_little_endian32(header + LENGTH_AT, payload_bytes);
   uint32_t crc = sc_record_crc32(0, header, CRC_AT);
-  crc = sc_record_crc32(crc, payload, payload_bytes);
+  crc = sc_record_crc32(crc, first, first_bytes);
+  crc = sc_record_crc32(crc, then, then_bytes);
   put_little_endian32(header + CRC_AT, crc);
 
   const sc_flash* flash = record->flash;
@@ -292,7 +315,7 @@ int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
   uint8_t page[SC_RECORD_PAGE_MAX];
   uint32_t programmed = round_up_to_multiple(total, flash->page_bytes);
   for(uint32_t at = 0; at < programmed; at += flash->page_bytes) {
-    fill_page(page, flash->page_bytes, at, header, payload, payload_bytes);
+    fill_page(page, flash->page_bytes, at, header, &payload);
     if(flash->program(flash->ctx, start + at, page, flash->page_bytes) != 0)
       return -1;
   }
