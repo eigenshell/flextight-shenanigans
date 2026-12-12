@@ -8,6 +8,9 @@
 #include "test/ftest.h"
 
 #define SIMULATED_NS_PER_READ 1000u
+#define PICO_NS_PER_READ 7u
+#define RINGING_NS_SHORTER_THAN_THE_FILTER 50u
+#define READ10_LINE_BYTES 3996u
 #define TARGET_ID 3
 #define NO_TARGET (-1)
 #define TARGET_SELECTION_RESPONSE_NS 3000u
@@ -65,6 +68,7 @@ typedef struct target_script {
   uint32_t part_count;
   bool keeps_busy_at_end;
   bool rings_request_after_every_ack;
+  uint32_t rings_request_for_ns_after_every_ack;
 } target_script;
 
 typedef enum {
@@ -97,6 +101,8 @@ typedef struct fake_bus {
   uint64_t target_idle_until_ns;
   bool has_stalled_in_part;
   uint32_t ringing_reads_left;
+  uint64_t ringing_until_ns;
+  uint32_t ns_per_read;
   bool is_selection_seen;
   uint64_t selection_seen_ns;
   uint32_t selections;
@@ -261,6 +267,12 @@ static bool step_ack_release(fake_bus* bus) {
     bus->ringing_reads_left = 1;
     bus->target_idle_until_ns = bus->now_ns + RINGING_GAP_NS;
   }
+  uint32_t ringing_ns =
+    bus->scripts[bus->script_index].rings_request_for_ns_after_every_ack;
+  if(ringing_ns > 0) {
+    bus->ringing_until_ns = bus->now_ns + ringing_ns;
+    bus->target_idle_until_ns = bus->now_ns + RINGING_GAP_NS;
+  }
   bus->byte_index++;
   if(bus->byte_index == part->length) {
     bus->part_index++;
@@ -309,7 +321,7 @@ static void let_target_react_and_check_rules(fake_bus* bus) {
 
 static uint32_t fake_read_asserted_lines(void* context) {
   fake_bus* bus = context;
-  bus->now_ns += SIMULATED_NS_PER_READ;
+  bus->now_ns += bus->ns_per_read;
   let_target_react_and_check_rules(bus);
   uint32_t data = 0;
   if(bus->initiator_drives_data) data |= bus->initiator_data;
@@ -320,6 +332,8 @@ static uint32_t fake_read_asserted_lines(void* context) {
     bus->ringing_reads_left--;
     lines |= SC_PICO_SCSI_LINE_REQ | RINGING_JUNK_LINES;
   }
+  if(bus->now_ns < bus->ringing_until_ns)
+    lines |= SC_PICO_SCSI_LINE_REQ | RINGING_JUNK_LINES;
   return lines;
 }
 
@@ -410,6 +424,7 @@ static uint64_t ns_just_before_the_clock_wrap(void) {
 static void start_bus(void) {
   memset(&g_bus, 0, sizeof g_bus);
   g_bus.target_id = TARGET_ID;
+  g_bus.ns_per_read = SIMULATED_NS_PER_READ;
   g_bus.now_ns = ns_just_before_the_clock_wrap();
   g_bus.bus_free_since_ns =
     g_bus.now_ns - BUS_FREE_LONG_BEFORE_THE_FIRST_COMMAND_NS;
@@ -891,6 +906,57 @@ static void test_ringing_request_is_never_taken_for_a_byte(void) {
   }
   CHECK(memcmp(cdb_got, INQUIRY_CDB, 6) == 0);
   CHECK(is_bus_clean());
+}
+
+static const uint8_t READ10_LINE_CDB[10] = {0x28, 0, 0,    0,    0x28,
+                                            0,    0, 0x0f, 0x9c, 0};
+
+static void test_a_line_read_at_pico_speed_keeps_every_bus_rule(void) {
+  start_bus();
+  g_bus.ns_per_read = PICO_NS_PER_READ;
+  uint8_t cdb_got[10] = {0};
+  target_script* script = new_script();
+  add_out(script, FAKE_COMMAND, cdb_got, 10);
+  target_part* data = add_part(script, FAKE_DATA_IN, READ10_LINE_BYTES);
+  data->has_stall = true;
+  data->stall_before_byte = 2248;
+  data->stall_ns = 20000;
+  add_status_and_complete(script, STATUS_GOOD);
+
+  static uint8_t line[READ10_LINE_BYTES];
+  sc_pico_scsi_command command =
+    make_data_in_command(READ10_LINE_CDB, 10, line, sizeof line);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.transferred_bytes == READ10_LINE_BYTES);
+  for(uint32_t i = 0; i < READ10_LINE_BYTES; i++)
+    CHECK(line[i] == pattern_byte(i));
+  CHECK(memcmp(cdb_got, READ10_LINE_CDB, 10) == 0);
+}
+
+static void test_a_request_glitch_at_pico_speed_is_never_taken_for_a_byte(
+  void) {
+  start_bus();
+  g_bus.ns_per_read = PICO_NS_PER_READ;
+  uint8_t cdb_got[10] = {0};
+  target_script* script = new_script();
+  script->rings_request_for_ns_after_every_ack =
+    RINGING_NS_SHORTER_THAN_THE_FILTER;
+  add_out(script, FAKE_COMMAND, cdb_got, 10);
+  add_in(script, FAKE_DATA_IN, NULL, 64);
+  add_status_and_complete(script, STATUS_GOOD);
+
+  uint8_t buffer[64];
+  sc_pico_scsi_command command =
+    make_data_in_command(READ10_LINE_CDB, 10, buffer, sizeof buffer);
+  sc_pico_scsi_result result = run_and_check_the_bus_is_free(&command);
+
+  CHECK(result.outcome == SC_PICO_SCSI_OK);
+  CHECK(result.transferred_bytes == sizeof buffer);
+  for(uint32_t i = 0; i < sizeof buffer; i++)
+    CHECK(buffer[i] == pattern_byte(i));
+  CHECK(memcmp(cdb_got, READ10_LINE_CDB, 10) == 0);
 }
 
 static sc_pico_scsi_result run_with_one_bad_parity_byte(bool is_in_status,
@@ -1429,6 +1495,8 @@ int main(void) {
   test_timeout_of_zero_means_30_s();
   test_request_held_forever_times_out_the_handshake();
   test_ringing_request_is_never_taken_for_a_byte();
+  test_a_line_read_at_pico_speed_keeps_every_bus_rule();
+  test_a_request_glitch_at_pico_speed_is_never_taken_for_a_byte();
   test_bad_data_parity_without_the_check_is_ok();
   test_bad_data_parity_with_the_check_is_a_parity_error();
   test_bad_status_parity_is_a_parity_error();

@@ -6,17 +6,25 @@
 
 #if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE == 1
 #include "pico/platform/sections.h"
+#include "sc_pico_scsi_gpio.h"
 #define RUN_FROM_RAM(function_name) __not_in_flash_func(function_name)
 #define RUN_FROM_RAM_NEVER_INLINED(function_name) \
   __no_inline_not_in_flash_func(function_name)
+#define read_asserted_lines() sc_pico_scsi_gpio_read_asserted_lines()
+#define drive_control(lines) sc_pico_scsi_gpio_drive_control(lines)
+#define delay_ns(delay) sc_pico_scsi_gpio_wait_ns(delay)
 #else
 #define RUN_FROM_RAM(function_name) function_name
 #define RUN_FROM_RAM_NEVER_INLINED(function_name) function_name
+#define read_asserted_lines() bus_ops->read_asserted_lines(bus_ops->context)
+#define drive_control(lines) bus_ops->drive_control(bus_ops->context, lines)
+#define delay_ns(delay) bus_ops->delay_ns(bus_ops->context, delay)
 #endif
 
 #define BUS_SETTLE_DELAY_NS 400u
 #define BUS_CLEAR_DELAY_NS 800u
 #define DESKEW_DELAY_NS 45u
+#define REQUEST_GLITCH_FILTER_NS 60u
 #define DATA_SETUP_BEFORE_ACK_WITH_MARGIN_NS 500u
 #define IDS_SETUP_BEFORE_SEL_WITH_MARGIN_NS 500u
 #define QUIET_AFTER_THE_LAST_COMMAND_BEFORE_SELECTING_US 100u
@@ -29,6 +37,7 @@
 #define IDLE_INTERVAL_US 1000u
 #define NS_PER_US 1000u
 #define READS_PER_CLOCK_CHECK 16u
+#define READS_BEFORE_THE_SLOW_WAIT 64u
 #define AUTOSENSE_TIMEOUT_MS 3000u
 #define EXTENDED_MESSAGE_BYTES_WHEN_LENGTH_IS_ZERO 256u
 
@@ -115,10 +124,6 @@ static const sc_pico_scsi_bus_ops* bus_ops = NULL;
 static bool has_a_command_ended = false;
 static uint32_t last_command_ended_us = 0;
 
-static inline uint32_t read_asserted_lines(void) {
-  return bus_ops->read_asserted_lines(bus_ops->context);
-}
-
 static inline void drive_data(uint32_t data_lines) {
   bus_ops->drive_data(bus_ops->context, data_lines);
 }
@@ -127,35 +132,32 @@ static inline void release_data(void) {
   bus_ops->release_data(bus_ops->context);
 }
 
-static inline void drive_control(uint32_t control_lines) {
-  bus_ops->drive_control(bus_ops->context, control_lines);
-}
-
 static inline uint32_t now_us(void) {
   return bus_ops->now_us(bus_ops->context);
 }
 
-static inline void delay_ns(uint32_t delay) {
-  bus_ops->delay_ns(bus_ops->context, delay);
+static inline uint32_t read_again_after_the_glitch_filter_if_requested(
+  uint32_t seen) {
+  if((seen & SC_PICO_SCSI_LINE_REQ) == 0) return seen;
+  delay_ns(REQUEST_GLITCH_FILTER_NS);
+  return read_asserted_lines();
 }
 
-static inline bool has_odd_number_of_one_bits(uint32_t bits) {
-  bits ^= bits >> 16;
+static inline uint32_t parity_fold_of(uint32_t bits) {
+  bits &= SC_PICO_SCSI_LINE_DATA | SC_PICO_SCSI_LINE_PARITY;
   bits ^= bits >> 8;
   bits ^= bits >> 4;
   bits ^= bits >> 2;
-  bits ^= bits >> 1;
-  return (bits & 1u) == 1u;
+  return bits ^ (bits >> 1);
 }
 
 static inline uint32_t with_odd_parity(uint8_t byte) {
-  if(has_odd_number_of_one_bits(byte)) return byte;
+  if((parity_fold_of(byte) & 1u) != 0) return byte;
   return byte | SC_PICO_SCSI_LINE_PARITY;
 }
 
 static inline bool is_parity_good(uint32_t lines) {
-  return has_odd_number_of_one_bits(
-    lines & (SC_PICO_SCSI_LINE_DATA | SC_PICO_SCSI_LINE_PARITY));
+  return (parity_fold_of(lines) & 1u) != 0;
 }
 
 static inline uint8_t data_byte_of(uint32_t lines) {
@@ -170,10 +172,6 @@ static inline bus_phase get_phase(uint32_t lines) {
   return (bus_phase)number;
 }
 
-static inline uint32_t us_since_across_wrap(uint32_t then_us, uint32_t now) {
-  return now - then_us;
-}
-
 static void start_deadline(command_progress* progress, uint32_t length_us) {
   progress->deadline_start_us = now_us();
   progress->deadline_length_us = length_us;
@@ -184,13 +182,11 @@ static bool RUN_FROM_RAM(has_deadline_passed_calling_idle_when_due)(
   command_progress* progress) {
   uint32_t now = now_us();
   if(bus_ops->idle_that_never_touches_the_bus != NULL &&
-     us_since_across_wrap(progress->last_idle_call_us, now) >=
-       IDLE_INTERVAL_US) {
+     now - progress->last_idle_call_us >= IDLE_INTERVAL_US) {
     progress->last_idle_call_us = now;
     bus_ops->idle_that_never_touches_the_bus(bus_ops->context);
   }
-  return us_since_across_wrap(progress->deadline_start_us, now) >=
-         progress->deadline_length_us;
+  return now - progress->deadline_start_us >= progress->deadline_length_us;
 }
 
 static bool RUN_FROM_RAM(is_bus_free)(void) {
@@ -214,8 +210,8 @@ static wait_outcome RUN_FROM_RAM(wait_for_request)(command_progress* progress,
                                                    uint32_t* request_lines) {
   for(;;) {
     for(uint32_t read = 0; read < READS_PER_CLOCK_CHECK; read++) {
-      uint32_t seen = read_asserted_lines();
-      if((seen & SC_PICO_SCSI_LINE_REQ) != 0) seen = read_asserted_lines();
+      uint32_t seen =
+        read_again_after_the_glitch_filter_if_requested(read_asserted_lines());
       if((seen & SC_PICO_SCSI_LINE_REQ) != 0) {
         *request_lines = seen;
         return WAIT_REQUEST;
@@ -277,47 +273,42 @@ static bool RUN_FROM_RAM(move_data_in_bytes)(command_progress* progress,
     return receive_byte(progress, lines);
   }
 
-  void* context_in_register = bus_ops->context;
-  uint32_t (*read_lines_in_register)(void* context) =
-    bus_ops->read_asserted_lines;
-  void (*drive_control_in_register)(void* context, uint32_t control_lines) =
-    bus_ops->drive_control;
-
+  uint8_t* data_in = command->data_in;
+  const uint32_t end = command->data_length;
+  uint32_t next = progress->next_data_index;
+  uint32_t parity_folds_negated = 0;
+  bool is_request_released = true;
   bool is_next_ready = true;
   while(is_next_ready) {
-    command->data_in[progress->next_data_index] = data_byte_of(lines);
-    if(command->check_parity && is_parity_good(lines) == false)
-      progress->has_parity_error = true;
-    drive_control_in_register(context_in_register, SC_PICO_SCSI_LINE_ACK);
-    bool is_request_released = false;
-    for(uint32_t quick_look = 0;
-        is_request_released == false && quick_look < READS_PER_CLOCK_CHECK;
-        quick_look++) {
-      is_request_released = (read_lines_in_register(context_in_register) &
-                             SC_PICO_SCSI_LINE_REQ) == 0;
-    }
+    drive_control(SC_PICO_SCSI_LINE_ACK);
+    data_in[next] = data_byte_of(lines);
+    parity_folds_negated |= ~parity_fold_of(lines);
+    is_request_released = false;
+    for(uint32_t look = 0;
+        is_request_released == false && look < READS_BEFORE_THE_SLOW_WAIT;
+        look++)
+      is_request_released =
+        (read_asserted_lines() & SC_PICO_SCSI_LINE_REQ) == 0;
     if(is_request_released == false)
       is_request_released = wait_for_request_release(progress);
-    drive_control_in_register(context_in_register, 0);
-    if(is_request_released == false) return false;
-    progress->next_data_index++;
-
-    bool has_room = progress->next_data_index < command->data_length;
-    bool has_next_request_read_twice = false;
-    for(uint32_t quick_look = 0; has_room &&
-                                 has_next_request_read_twice == false &&
-                                 quick_look < READS_PER_CLOCK_CHECK;
-        quick_look++) {
-      lines = read_lines_in_register(context_in_register);
-      if((lines & SC_PICO_SCSI_LINE_REQ) != 0) {
-        lines = read_lines_in_register(context_in_register);
-        has_next_request_read_twice = (lines & SC_PICO_SCSI_LINE_REQ) != 0;
-      }
+    drive_control(0);
+    if(is_request_released == false) break;
+    next++;
+    bool is_requested = false;
+    for(uint32_t look = 0; next < end &&
+                           is_requested == false &&
+                           look < READS_BEFORE_THE_SLOW_WAIT;
+        look++) {
+      lines =
+        read_again_after_the_glitch_filter_if_requested(read_asserted_lines());
+      is_requested = (lines & SC_PICO_SCSI_LINE_REQ) != 0;
     }
-    is_next_ready =
-      has_next_request_read_twice && get_phase(lines) == PHASE_DATA_IN;
+    is_next_ready = is_requested && get_phase(lines) == PHASE_DATA_IN;
   }
-  return true;
+  progress->next_data_index = next;
+  if(command->check_parity && (parity_folds_negated & 1u) != 0)
+    progress->has_parity_error = true;
+  return is_request_released;
 }
 
 static bool RUN_FROM_RAM(move_data_out_byte)(command_progress* progress) {
