@@ -69,7 +69,7 @@ async function liveFeed(p, chunkThatStreamGrowMovesLast) {
       liveSize(p.lines || liveBar.n);
       if (!liveBar.engineHasCalibration) {
         const cal = p.cal();
-        if (!cal) throw new Error("no calibration before the image");
+        if (!cal) throw new Error("the scanner sent no calibration: scan again");
         await ft("liveBegin", cal, liveBar.px);
         liveBar.engineHasCalibration = 1;
       }

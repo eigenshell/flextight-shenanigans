@@ -58,7 +58,7 @@ function afterFollow(j, td, checks) {
     } else if (e.ev === "end" && part && j.found) {
       const raw = band ? band.subarray(0, got) : new Uint8Array(0);
       band = null;
-      putTheProbesPeakIntoTheMap().catch((err) => fmSay(what(j) + ": focus map not updated: " + err.message));
+      putTheProbesPeakIntoTheMap().catch((err) => fmSay(what(j) + ": focus map not updated: " + textForUser(err, "its focus could not be added")));
       checkOnlyForTheRecord(raw);
     }
   });
@@ -103,7 +103,7 @@ async function answer(j) {
     step = await probeStepOnTheCropsArrived(j);
   } catch (e) {
     j.answering = 0;
-    return st(what(j) + ": " + e.message, 1);
+    return st(what(j) + ": " + textForUser(e, "the focus could not be measured"), 1);
   }
   if (!step.measure.length) {
     j.answering = 0;
@@ -120,7 +120,8 @@ async function answer(j) {
         cal = p && p.cal();
       if (s !== cur) return;
       if (!cal)
-        throw new Error(j.name + " crop " + k + ": " + ((td && td.why) || "no data"));
+        throw new Error(plainAfterLog("focus", j.name + " crop " + k + ": " + ((td && td.why) || "no data"),
+          "the focus crops did not arrive"));
       const r = await ft("probeAdd", offset, p.raw, cal, await partHeaderOrStandard(p.head), p.faul);
       j.sharp.push([offset, r.sharp]);
       focusCropSharpness.push([offset, r.sharp]);
@@ -165,7 +166,7 @@ async function answer(j) {
     }
   } catch (e) {
     j.nopeak = 1;
-    st(what(j) + ": focus: " + e.message + ": not scanned", 1);
+    st(what(j) + ": focus: " + textForUser(e, "it could not be measured") + ": not scanned", 1);
     await api("/api/tasks/" + j.id, { method: "DELETE" }).catch(() => {});
   } finally {
     j.answering = 0;

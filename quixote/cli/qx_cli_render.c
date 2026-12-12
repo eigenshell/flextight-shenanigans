@@ -249,7 +249,6 @@ static int32_t begin_dust_removal(render_run* run, ft_err* error) {
                    qx_cli_text_member_or_empty(run->opened.check, "raw"),
                    (unsigned)run->layout.row_bytes);
   }
-  tell(run, "dust removal: starting the GPU", false);
   return qx_cli_dust_begin(&run->dust, run->engine,
                            (int32_t)run->layout.columns,
                            (int32_t)run->layout.rows, frame_ppi(run), error);
@@ -427,16 +426,9 @@ static int32_t check_and_open(render_run* run, ft_err* error) {
 }
 
 static void say_rendered(const render_run* run) {
-  const qx_json* detail = qx_json_get(run->opened.entry, "detail");
-  const qx_json* nr_sensor = qx_json_get(detail, "nr_sensor");
-  bool has_noise_reduction = nr_sensor != NULL &&
-                             nr_sensor->type == QX_JSON_NUMBER &&
-                             nr_sensor->number > 0;
   char words[WORDS_BYTES + PATH_BYTES];
-  snprintf(words, sizeof words, "rendered %s%s%s with libft %s",
-           qx_cli_text_member_or_empty(run->opened.check, "jpg_path"),
-           run->is_dusted ? " with dust removal" : "",
-           has_noise_reduction ? "" : " without noise reduction", run->version);
+  snprintf(words, sizeof words, "rendered %s",
+           qx_cli_text_member_or_empty(run->opened.check, "jpg_path"));
   tell(run, words, false);
   qx_cli_develop_tell_written(
     run->is_json, run->scan_id,

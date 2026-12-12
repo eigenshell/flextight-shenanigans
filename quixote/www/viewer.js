@@ -303,19 +303,29 @@ async function vwRenderNow(id, n, tell) {
       jpg = await vwStagedFile(outDir, v.jpg_name),
       thumbs = await outDir.getDirectoryHandle("thumbs", { create: true });
     open.push(jpg);
+    const renderStartedAt = performance.now(),
+      shortRead = (row, got, want) => {
+        logSay("render", f.raw.file + ": short read at row " + row + ": " + got + " of " + want + " bytes");
+        return new Error("this frame's raw file is incomplete");
+      };
+    logSay("render", "frame " + n + ": begin " + f.raw.file + " -> " + jpgPath + " " + layout.columns + "x" +
+      layout.rows + " row " + layout.rowBytes + " bytes, dust " + (f.dust ? "on" : "off") +
+      ", nr " + (f.detail.nr_sensor > 0 ? "on" : "off"));
     for (let row = 0; row < layout.rows; row += rowsPerBand) {
       const at = layout.data + row * layout.rowBytes,
         want = Math.min(rowsPerBand, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
-      if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
+      if (band.length !== want) throw shortRead(row, band.length, want);
       const answer = await ft.t("renderMeasure", [band.buffer], band);
       if (answer.jpg.length) await jpg.put(answer.jpg);
-      say("measuring " + f.raw.file + " " + Math.floor((100 * (row + want / layout.rowBytes)) / layout.rows) + " %");
+      say("rendering " + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows) + " %");
     }
+    logSay("render", "frame " + n + ": measure pass done in " + Math.round(performance.now() - renderStartedAt) + " ms");
     if (f.dust) {
-      if (layout.rowBytes !== layout.columns * 6)
-        throw new Error(f.raw.file + ": rows of " + layout.rowBytes + " bytes; dust removal reads 16-bit RGB");
-      say("dust removal: starting the GPU");
+      if (layout.rowBytes !== layout.columns * 6) {
+        logSay("render", f.raw.file + ": rows of " + layout.rowBytes + " bytes, dust needs " + layout.columns * 6 + " (16-bit RGB)");
+        throw new Error("dust removal cannot read this frame's raw file");
+      }
       cleaner = await dustCleaner(layout.columns, layout.rows, f.ppi || s.ppi);
     }
     let left = layout.rows;
@@ -323,21 +333,26 @@ async function vwRenderNow(id, n, tell) {
       const at = layout.data + row * layout.rowBytes,
         want = Math.min(rowsPerBand, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
-      if (band.length !== want) throw new Error(f.raw.file + " ended before its last row");
+      if (band.length !== want) throw shortRead(row, band.length, want);
       const rows = cleaner ? await cleaner.pushCopyOf(band) : band;
       if (rows.length) {
         const answer = await ft.t("renderRows", [rows.buffer], rows);
         if (answer.jpg.length) await jpg.put(answer.jpg);
         left = answer.left;
       }
-      say((cleaner ? "dust removal and rendering " : "rendering ") + jpgPath + " " +
-          Math.floor((100 * (row + want / layout.rowBytes)) / layout.rows) + " %");
+      say("rendering " + (50 + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows)) + " %");
     }
     if (cleaner) await cleaner.end();
-    if (left) throw new Error("the engine still waits for " + left + " rows of " + f.raw.file);
+    if (left) {
+      logSay("render", "engine still waits for " + left + " rows of " + f.raw.file);
+      throw new Error("this frame's raw file is incomplete");
+    }
     rendering = false;
     const e = await ft("renderEnd");
-    if (!e.thumb) throw new Error("the engine made no thumb");
+    if (!e.thumb) {
+      logSay("render", "renderEnd returned no thumb");
+      throw new Error("its thumbnail could not be made");
+    }
     await jpg.put(e.jpg);
     const thumb = await vwStagedFile(thumbs, v.thumb_name);
     open.push(thumb);
@@ -349,14 +364,16 @@ async function vwRenderNow(id, n, tell) {
     if (!vw.libftVersion) vw.libftVersion = await ft("version");
     await vwRecord(id, n, await libRule("out", { scan: s, n, file: jpgPath, thumb: thumbPath, libft: vw.libftVersion }),
                    { columns: layout.columns, rows: layout.rows });
-    say("rendered " + jpgPath + (f.dust ? " with dust removal" : "") +
-        (f.detail.nr_sensor > 0 ? "" : " without noise reduction") + " with libft " + vw.libftVersion);
+    logSay("render", "frame " + n + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
+      " in " + Math.round(performance.now() - renderStartedAt) + " ms");
+    say("rendered");
   } catch (e) {
     if (rendering) await ft("renderAbort").catch(() => {});
     for (const stagedFile of open) await stagedFile.abort();
     const why = (e && e.message) || String(e);
-    say(written ? written + ", scan.json not updated: " + why
-                : "not rendered: " + why + "; out/ and scan.json left as they were", true);
+    logSay("render", "frame " + n + ": failed: " + why + (written ? " (" + written + ", scan.json not updated)" : ""));
+    say((written ? "rendered, but not recorded in the library: " : "not rendered: ") +
+      textForUser(e, "open the frame in the Library and press Render"), true);
   } finally {
     if (cleaner) cleaner.free();
     await vwRedrawThenEndTheRender();

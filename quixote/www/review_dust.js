@@ -26,8 +26,8 @@ async function pvDust(n) {
   try {
     await job;
   } catch (e) {
-    pvDustErr.set(n, e.message);
-    st("frame " + n + ": dust removal on the preview: " + e.message, 1);
+    pvDustErr.set(n, textForUser(e, "it could not run: the JPEG still gets it"));
+    st("frame " + n + ": dust removal on the preview: " + pvDustErr.get(n), 1);
   } finally {
     pvDusting.delete(n);
     dustSay(n);
@@ -38,11 +38,9 @@ function dustSay(n) {
   if (!el || n !== sel) return;
   const why = pvDustErr.get(n);
   el.classList.toggle("err", !!why);
-  el.title = "the preview's 525 ppi takes about a quarter of the dust's density off, " +
-    "the JPEG (from its DNG, at its own resolution) about three quarters";
+  el.title = "the preview shows only part of the dust removal; the JPEG gets all of it";
   el.textContent = !frame(n) || !dustOf(n) ? ""
     : why ? "dust removal on the preview: " + why
-    : pvDusting.has(n) ? "dust removal: taking it off the preview on the GPU\u2026"
-    : !pvOk ? "dust removal: on the JPEG (no preview here)"
-    : "dust removal: off the preview" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "");
+    : !pvOk && !pvDusting.has(n) ? "dust removal: on the JPEG (no preview here)"
+    : "";
 }

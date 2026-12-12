@@ -40,7 +40,7 @@ function edgeFollow(j, td, checks) {
       if (e.ev === "lines") {
         if (!edgeBegun) {
           const cal = e.p.cal();
-          if (!cal) throw new Error("no calibration before the image");
+          if (!cal) throw new Error("the scanner sent no calibration: scan again");
           if (focusMapHolderType) await ft("focusmapUse", focusMapHolderType);
           estRedo();
           await ft("edgeBegin", edge.bucket, cal, e.p.head, edge.along_mm, meta || null);
@@ -57,7 +57,7 @@ function edgeFollow(j, td, checks) {
       }
     } catch (err) {
       bad = 1;
-      fmSay(what(j) + ": edge check: " + err.message + " (not checked)");
+      fmSay(what(j) + ": edge check: " + textForUser(err, "it could not run") + " (not checked)");
     }
   });
 }

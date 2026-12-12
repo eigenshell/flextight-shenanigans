@@ -155,8 +155,8 @@ static void test_a_window_task_posts_its_record_with_the_history_focus(void) {
     "\"say\":\"frames 1, 2: using focus map.\",\"focus\":{\"offset\":-5,"
     "\"scale\":3460,\"source\":\"offset\",\"ccd\":900,\"lens\":2000,"
     "\"expected\":-5,\"peak\":null,\"top\":null,\"crops\":[],"
-    "\"check\":null},\"full\":\"the queue is full: frames 1, 2 wait "
-    "for a task to end\"}"));
+    "\"check\":null},\"full\":\"frames 1, 2 wait for the scanner to "
+    "finish\"}"));
 }
 
 static void test_without_history_or_offset_source_say_is_empty_focus_null(
@@ -198,8 +198,7 @@ static void test_a_rescan_of_a_done_window_takes_the_first_free_g_k(void) {
                           "w01.02_h0badf00d_g2"));
   CHECK(qx_json_get(record, "dof")->number == 0);
   CHECK(qx_json_string_is(qx_json_get(value, "full"),
-                          "the queue is full: frame 1 wait for a task to "
-                          "end"));
+                          "frame 1 waits for the scanner to finish"));
   qx_json_free(value);
   free(again);
 }

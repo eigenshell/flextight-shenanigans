@@ -93,19 +93,19 @@ async function landing() {
     if (ls("em")) $("em").value = ls("em");
     if (ls("holder")) $("holder").value = ls("holder");
   } catch (e) {
-    st("engine: " + e.message, 1);
+    st(plainAfterLog("engine", e, "the page could not start: reload it"), 1);
   }
   try {
     await mapBoot();
     if (fm.warn) st(fm.warn, 1);
   } catch (e) {
-    st("focus map: " + e.message, 1);
+    st(plainAfterLog("focusmap", e, "the scanner's focus settings could not be read"), 1);
   }
   let ids = [];
   try {
     ids = await recentShow();
   } catch (e) {
-    st("library: " + e.message, 1);
+    st("library: " + libErr(e), 1);
   }
   let runningStrip;
   try {
@@ -127,7 +127,7 @@ $("scan").onclick = async () => {
     await developAsk();
     if (!ctl()) throw new Error("another device controls the scanner (Take over)");
     const busyTask = (await api("/api/tasks")).tasks.find((x) => /running|waiting/.test(x.state));
-    if (busyTask) throw new Error("the scanner is busy: " + busyTask.kind + " " + busyTask.strip);
+    if (busyTask) throw new Error("the scanner is busy with " + busyTask.strip);
     const name = await scanName(today()),
       wantsJpeg = !skipDevelopment();
     await scanWrite(name, await scanNew(choice.ppi, $("holder").value, $("em").value, wantsJpeg), true);
@@ -136,7 +136,7 @@ $("scan").onclick = async () => {
     await post("/api/tasks", { strip: name, kind: "preview", name: "strip", then: "wait" });
     location.hash = "s=" + encodeURIComponent(name);
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, "the scan could not be started: try again"), 1);
   } finally {
     outEnableScanWhenReady();
   }

@@ -57,7 +57,7 @@ async function undoStep(dir) {
   try {
     r = await ft("framesSet", await probesNow(e.text));
   } catch (err) {
-    return st(err.message, 1);
+    return st(textForUser(err, dir < 0 ? "this edit could not be undone" : "this edit could not be redone"), 1);
   }
   while (qStale()) await qSync();
   from.pop();

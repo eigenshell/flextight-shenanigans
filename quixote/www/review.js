@@ -56,7 +56,6 @@ async function review(s) {
   $("jobs").innerHTML = "";
   $("fmw").textContent = "";
   edgeMarks.length = 0;
-  $("log").textContent = "";
   $("pb").style.width = "0";
   $("again").hidden = true;
   drawBig();
@@ -76,9 +75,9 @@ async function review(s) {
     const ps = [...new Set([...PPI, openScan.ppi].filter((x) => x > 0))];
     for (const r of await ft("resolutions", ps)) longSidePxByPpi.set(r.ppi, r.px);
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, "the frame sizes could not be worked out: reload the page"), 1);
   }
-  await mapBoot().catch((e) => fmSay("focus map: " + e.message));
+  await mapBoot().catch((e) => fmSay("focus map: " + textForUser(e, "the scanner's focus settings could not be read")));
   await ft("focusStripLoad", openScan.focus || "");
   if (fm.warn) fmSay(fm.warn);
   const queuedPreview = snap.tasks.find((x) => x.strip === s && x.kind === "preview");
@@ -169,7 +168,7 @@ function wire() {
       liveReset();
       await streamStart();
     } catch (e) {
-      st(e.message, 1);
+      st(textForUser(e, "the preview could not be started again: try again"), 1);
     }
   };
   addEventListener("keydown", onKey);

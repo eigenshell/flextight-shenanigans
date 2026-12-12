@@ -16,8 +16,7 @@ function dsShow() {
   const r = j.td.retry,
     left = Math.max(0, Math.ceil((r.at + r.ms - Date.now()) / 1000));
   el.textContent =
-    what(j) + ": data stream lost: retry " + r.n + "/" + r.of +
-    (left ? " in " + left + " s" : " now");
+    what(j) + ": lost touch with the scanner: trying again" + (left ? " in " + left + " s" : " now");
   el.hidden = b.hidden = false;
   b.onclick = () => SD.cancel(j.td);
   if (!stopRetryCountdown) stopRetryCountdown = clockEvery(1000, dsShow);
@@ -27,7 +26,7 @@ SD.onRetryStateChange = async (td) => {
   if (!td.retriesExhausted && !td.cancelled) return;
   const j = dsTask(td);
   if (!j) return;
-  const why = td.cancelled ? "data stream cancelled" : td.why;
+  const why = td.cancelled ? "cancelled" : td.why;
   if (!/^(queued|running|waiting)$/.test(j.srv)) return st(what(j) + ": " + why, 1);
   if (!td.cancelled)
     return st(what(j) + ": " + why + ": the scanner keeps the task: reload to go on", 1);

@@ -27,9 +27,8 @@
 #define ENCODING_LINEAR "linear"
 #define SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST 2000u
 #define SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_IMAGE 1000u
-#define PAGE_FELL_BEHIND_TEXT                                        \
-  "the page fell behind the scanner: this scan failed. The scanner " \
-  "finishes its pass with the lines dropped, then takes the next task"
+#define PAGE_FELL_BEHIND_TEXT \
+  "this computer fell behind the scanner: this scan failed"
 
 static sc_outputs_config g_config;
 

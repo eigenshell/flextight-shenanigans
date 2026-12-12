@@ -12,6 +12,6 @@ async function dmaxFromFreshScan(cal, head) {
     dmaxNotMeasuredWhy = "";
   } catch (e) {
     dmaxNotMeasuredWhy = e.message;
-    console.warn("Dmax not measured: " + e.message);
+    logSay("dmax", "not measured: " + e.message);
   }
 }

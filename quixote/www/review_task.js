@@ -23,7 +23,6 @@ const windowChecks = (j) =>
   })).catch(() => ({ edge: null, probe_band: null }));
 function follow(j) {
   if (task !== j) {
-    $("log").textContent = "";
     task = j;
     fzReset();
     $("pb").style.width = "0";
@@ -41,29 +40,23 @@ function busy(b) {
   $("again").hidden = true;
 }
 function onLine(t, id) {
-  const j = stripTasksById.get(id),
-    mine = !!j && task === j;
-  if (mine) {
-    const lg = $("log");
-    lg.textContent += t + "\n";
-    if (lg.textContent.length > 2e4)
-      lg.textContent = lg.textContent.slice(-15e3);
-  }
+  const j = stripTasksById.get(id);
+  logSay(id ? "scanner[" + id + "]" : "scanner", t);
   const w = t.split(" ");
   if (w[0] !== "progress") return;
   if (!j || cur !== j.strip && j.strip !== undefined) return;
   if (w[1] === "calibration") {
     const [k, n] = w[2].split("/").map(Number);
     $("pb").style.width = ((k / n) * 100).toFixed(1) + "%";
-    st(what(j) + " · calibrating · line " + k + "/" + n);
+    st(what(j) + " · calibrating");
   } else if (w[1] === "lines") {
     const [k, linesWithTheBarcodeLead] = w[2].split("/").map(Number);
     $("pb").style.width = ((k / linesWithTheBarcodeLead) * 100).toFixed(1) + "%";
-    st(what(j) + " · line " + k + "/" + linesWithTheBarcodeLead);
+    st(what(j) + " · " + Math.floor((100 * k) / linesWithTheBarcodeLead) + " %");
     const headerGaveTheImageLines = !!(streamedPreview.p && streamedPreview.p.lines);
     if (j.kind === "preview" && ctl() && !headerGaveTheImageLines) liveSize(linesWithTheBarcodeLead);
   } else if (w[1] === "focus") {
-    st(what(j) + " · probing focus · crop " + w[2]);
+    st(what(j) + " · finding focus");
   }
 }
 const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : "");
@@ -85,7 +78,7 @@ async function done(j) {
   if (mine) busy(false);
   if (j.srv === "done") $("pb").style.width = "100%";
   if (mine && j.srv === "failed")
-    st(what(j) + ": " + whyTheServerFailed(j) + "; see the log", 1);
+    st(what(j) + ": " + whyTheServerFailed(j), 1);
   else if (mine && j.srv === "done" && j.kind !== "preview")
     st(what(j) + ": scanned");
   endTheDataStreamAsTheServerEndedItsTask(j);

@@ -43,6 +43,7 @@ function libErr(e) {
   if (e && e.name === "NotAllowedError") return "the browser refused access to the folder";
   if (e && e.name === "InvalidModificationError")
     return "the folder still holds files this browser does not list (raws on Android): delete it in a file manager";
+  if (e && e.fromEngine) return "the library's files could not be read: reload the page";
   return (e && (e.message || e.name)) || String(e);
 }
 const libRule = (call, facts) => ft("libraryRules", call, JSON.stringify(facts));

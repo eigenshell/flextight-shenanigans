@@ -13,6 +13,7 @@
 #define FRACTION_DIGITS_OF_SMALLEST_DOUBLE_2_TO_MINUS_1074 1074
 #define JS_PLAIN_MOST_INTEGER_DIGITS 21
 #define MIDDLE_DOT "\xc2\xb7"
+#define EM_DASH "\xe2\x80\x94"
 
 static int32_t write_as_json_string(qx_write_function* write,
                                     const void* context, ft_text_buffer* buffer,
@@ -117,16 +118,6 @@ static int32_t check_is_list(const qx_json* value, ft_err* error) {
   return 0;
 }
 
-static int32_t get_element_or_undefined(const qx_json* list, size_t index,
-                                        const qx_json** element_or_null,
-                                        ft_err* error) {
-  if(check_is_list(list, error) != 0) return -1;
-  const qx_json* member = list->first;
-  for(size_t i = 0; i < index && member != NULL; i++) member = member->next;
-  *element_or_null = member;
-  return 0;
-}
-
 static int32_t parse(const char* text, size_t length_bytes, qx_json** new_value,
                      ft_err* error) {
   *new_value = qx_json_parse(text != NULL ? text : "", length_bytes, error);
@@ -214,38 +205,13 @@ int32_t qx_texts_day(const int32_t* clock, size_t count, ft_err* error) {
   return (int32_t)day;
 }
 
-typedef struct edge_block {
-  const char* task_name;
-  const qx_json* block;
-  const qx_json* edge_result;
-} edge_block;
-
 static int32_t write_edge_warning(const void* context, ft_text_buffer* buffer,
                                   ft_err* error) {
-  const edge_block* edge = context;
-  const qx_json* mm = qx_json_get(edge->block, "mm");
-  const qx_json* from = NULL;
-  const qx_json* to = NULL;
-  if(get_element_or_undefined(mm, 0, &from, error) != 0) return -1;
-  if(get_element_or_undefined(mm, 1, &to, error) != 0) return -1;
-  ft_append_text(buffer, edge->task_name);
-  ft_append_text(buffer, ": the holder's edge at ");
-  write_js_value(from, buffer);
-  ft_append_text(buffer, "-");
-  write_js_value(to, buffer);
-  ft_append_text(buffer, " mm is out of its usual sharpness (spread ");
-  if(write_to_fixed_of_number(qx_json_get(edge->block, "spread"), 1, buffer,
-                              error) != 0)
-    return -1;
-  ft_append_text(buffer, " um, band ");
-  if(write_to_fixed_of_number(qx_json_get(edge->edge_result, "low"), 1, buffer,
-                              error) != 0)
-    return -1;
-  ft_append_text(buffer, "-");
-  if(write_to_fixed_of_number(qx_json_get(edge->edge_result, "high"), 1, buffer,
-                              error) != 0)
-    return -1;
-  ft_append_text(buffer, "): focus may have drifted");
+  (void)error;
+  ft_append_text(buffer, context);
+  ft_append_text(buffer,
+                 ": the edge looks softer than usual: focus may have "
+                 "drifted");
   return 0;
 }
 
@@ -263,18 +229,18 @@ static int32_t write_edge(const void* context, ft_text_buffer* buffer,
   const edge_marks_context* marks = context;
   const qx_json* blocks = qx_json_get(marks->edge_result, "blocks");
   if(check_is_list(blocks, error) != 0) return -1;
-  ft_append_text(buffer, "{\"said\":[");
-  bool is_first = true;
+  bool is_any_out = false;
   for(const qx_json* b = blocks->first; b != NULL; b = b->next) {
-    if(is_out(b) == false) continue;
-    if(is_first == false) ft_append_text(buffer, ",");
-    edge_block edge = {marks->task_name, b, marks->edge_result};
-    if(write_as_json_string(write_edge_warning, &edge, buffer, error) != 0)
+    if(is_out(b)) is_any_out = true;
+  }
+  ft_append_text(buffer, "{\"said\":[");
+  if(is_any_out) {
+    if(write_as_json_string(write_edge_warning, marks->task_name, buffer,
+                            error) != 0)
       return -1;
-    is_first = false;
   }
   ft_append_text(buffer, "],\"marks\":[");
-  is_first = true;
+  bool is_first = true;
   for(const qx_json* b = blocks->first; b != NULL; b = b->next) {
     const qx_json* at = qx_json_get(b, "at");
     if(is_out(b) == false || qx_json_is_js_truthy(at) == false) continue;
@@ -306,16 +272,11 @@ static int32_t write_calibration(const void* context, ft_text_buffer* buffer,
      qx_json_is_js_truthy(qx_json_get(c->calibration_result, "warn")) == false)
     return 0;
   (void)error;
-  ft_append_text(buffer, "focus at ");
-  write_js_value(qx_json_get(c->calibration_result, "bucket"), buffer);
   if(c->is_no_peak_inside_probe_reach) {
-    ft_append_text(buffer,
-                   ": the sharpest place lies out of reach, calibrate focus.");
+    ft_append_text(buffer, "focus is out of reach: calibrate focus");
     return 0;
   }
-  ft_append_text(buffer,
-                 ": the focus map has drifted far from the lens model, "
-                 "calibrate focus.");
+  ft_append_text(buffer, "focus has drifted: calibrate focus");
   return 0;
 }
 
@@ -331,24 +292,11 @@ int32_t qx_texts_calibration(const char* result, size_t length,
 static int32_t write_redetect(const void* context, ft_text_buffer* buffer,
                               ft_err* error) {
   const qx_json* result = context;
-  const qx_json* shift = qx_json_get(result, "shift");
-  if(qx_json_is_js_truthy(shift)) {
-    const qx_json* along = NULL;
-    const qx_json* across = NULL;
-    if(get_element_or_undefined(shift, 0, &along, error) != 0) return -1;
-    if(get_element_or_undefined(shift, 1, &across, error) != 0) return -1;
-    ft_append_text(buffer, "user frames kept (film shifted ");
-    if(write_to_fixed_of_number(along, 1, buffer, error) != 0) return -1;
-    ft_append_text(buffer, ", ");
-    if(write_to_fixed_of_number(across, 1, buffer, error) != 0) return -1;
-    ft_append_text(buffer, " mm)");
-    return 0;
-  }
+  bool is_shifted = qx_json_is_js_truthy(qx_json_get(result, "shift"));
   const qx_json* user_frames = qx_json_get(result, "n");
-  if(check_is_list(user_frames, error) != 0) return -1;
-  if(user_frames->count > 0) {
-    ft_append_text(buffer,
-                   "user frames kept in place: no detected frame matched");
+  if(is_shifted == false && check_is_list(user_frames, error) != 0) return -1;
+  if(is_shifted || user_frames->count > 0) {
+    ft_append_text(buffer, "your frames were kept");
   }
   return 0;
 }
@@ -362,7 +310,6 @@ int32_t qx_texts_redetect(const char* result, size_t length, char** text,
 
 typedef struct focusmap_boot {
   const char* load_error_or_null;
-  const qx_json* unknown_holder_keys;
   const qx_json* sancho_status_or_json_null;
 } focusmap_boot;
 
@@ -377,21 +324,16 @@ static int32_t write_focusmap_warning(const void* context,
   const qx_json* status = boot->sancho_status_or_json_null;
   if(qx_json_is_js_truthy(qx_json_get(status, "store_failed"))) {
     ft_append_text(buffer,
-                   "focus map not saved to flash: retried at the next job end");
+                   "the scanner could not save its focus settings: it tries "
+                   "again after the next scan");
   } else if(is_state(status, "corrupt")) {
     ft_append_text(buffer,
-                   "focus map corrupt (kept as focusmap.txt.bad), scan "
-                   "will build a new one.");
-  } else if(is_state(status, "missing") &&
-            qx_json_is_js_truthy(qx_json_get(status, "records")) == false) {
-    ft_append_text(buffer, "no focus map found, scan will build one.");
-  } else if(boot->unknown_holder_keys->count > 0) {
-    ft_append_text(buffer, "focus map: rows of ");
-    write_js_join(boot->unknown_holder_keys, ", ", buffer);
-    ft_append_text(buffer, " (not a holder type): kept, unused");
+                   "the scanner's focus settings were damaged: the "
+                   "next scan rebuilds them");
   } else if(boot->load_error_or_null != NULL) {
-    ft_append_format(buffer, "focus map unreadable (%s): treated as empty",
-                     boot->load_error_or_null);
+    ft_append_text(buffer,
+                   "the scanner's focus settings could not be read: "
+                   "the next scan rebuilds them");
   }
   return 0;
 }
@@ -408,7 +350,7 @@ int32_t qx_texts_focusmap_warning(const char* load_error_or_null,
     qx_json_free(unknown_list);
     return -1;
   }
-  focusmap_boot boot = {load_error_or_null, unknown_list, status_value};
+  focusmap_boot boot = {load_error_or_null, status_value};
   *text = qx_write_into_new_text(write_focusmap_warning, &boot, error);
   int32_t rc = *text != NULL ? 0 : -1;
   qx_json_free(unknown_list);
@@ -482,7 +424,7 @@ static int32_t write_button(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, " MP</small><small>Dmax");
   const qx_json* dmax = qx_json_get(r, "dmax");
   if(is_js_nullish(dmax)) {
-    ft_append_text(buffer, ": #N/A");
+    ft_append_text(buffer, ": " EM_DASH);
   } else {
     ft_append_text(buffer, " ");
     if(write_to_fixed_of_number(dmax, 1, buffer, error) != 0) return -1;
@@ -502,10 +444,9 @@ static int32_t write_title(const void* context, ft_text_buffer* buffer,
     write_js_value(qx_json_get(r->value, "dmax_scale"), buffer);
     ft_append_text(buffer, " optics");
   } else if(r->why_dmax_unmeasured_or_empty[0] != 0) {
-    ft_append_format(buffer, "Dmax: none measured (%s)",
-                     r->why_dmax_unmeasured_or_empty);
+    ft_append_text(buffer, "Dmax: not measured yet");
   } else {
-    ft_append_text(buffer, "Dmax: none measured yet (a preview measures it)");
+    ft_append_text(buffer, "Dmax: not measured yet (a preview measures it)");
   }
   return 0;
 }

@@ -34,7 +34,7 @@ let NR_ON = null,
 const printRule = (call, facts) => ft("printRules", call, JSON.stringify(facts));
 Promise.all([printRule("detail", { on: true }), printRule("detail", { on: false }), printRule("reset", {})])
   .then(([on, off, reset]) => ([NR_ON, NR_OFF, PRINT_RESET] = [on, off, reset]))
-  .catch((e) => st(e.message, 1));
+  .catch((e) => st(textForUser(e, "the print settings could not load: reload the page"), 1));
 let nrs = {};
 const nrOf = (n) => nrs[n] || NR_ON,
   nrOn = (n) => nrOf(n).nr_sensor > 0,
@@ -78,7 +78,7 @@ function autoNamesLate() {
     }
     jobs();
     if (frame(sel)) $("name").placeholder = autoName(sel);
-  })().catch((e) => st(e.message, 1));
+  })().catch((e) => st(textForUser(e, "the frames' names could not be made"), 1));
 }
 const autoName = (n) => {
   autoNamesLate();
@@ -124,10 +124,11 @@ function qSync() {
       if (late & STALE_STATE_CTRLS && frame(sel)) stateCtrls(sel);
     })());
 }
+const QUEUE_NOT_READ = "the scan queue could not be read: reload the page";
 function qLate(staleBit) {
   if (!qStale()) return;
   staleDrawingBits |= staleBit;
-  qSync().catch((e) => st(e.message, 1));
+  qSync().catch((e) => st(textForUser(e, QUEUE_NOT_READ), 1));
 }
 async function queueCallUntilInputHolds(call, inputJson, useAnswerAtOnce) {
   for (;;) {

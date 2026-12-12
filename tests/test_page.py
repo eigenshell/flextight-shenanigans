@@ -921,9 +921,9 @@ def test_page_a_transfer_broken_past_a_second_stops_the_scan_and_says_so(
     assert opens[0] == 0 and all(o > 0 for o in opens[1:]) and \
         len(opens) == len(cuts), (opens, cuts)
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
-    assert out["status"] == "frame 1: page fell behind; see the log", \
+    assert out["status"] == "frame 1: this computer fell behind the scanner", \
         out["status"]
-    assert out["said"] == "frame 1: page fell behind: nothing kept", \
+    assert out["said"] == "frame 1: this computer fell behind the scanner: nothing kept", \
         out["said"]
     assert out["landed"] == [] and out["retry"] == [1], out
 
@@ -1023,8 +1023,8 @@ def test_page_a_failed_tasks_records_gone_before_its_snapshot_still_say_why(
     assert (first[1], first[2]) == ("failed", [1]), out["tasks"]
     [said] = [line for line in out["said"].split(" \u00b7 ")
               if line.startswith("frame 1: ")]
-    assert said in ("frame 1: not written: page fell behind",
-                    "frame 1: page fell behind: nothing kept"), out["said"]
+    assert said in ("frame 1: not written: this computer fell behind the scanner",
+                    "frame 1: this computer fell behind the scanner: nothing kept"), out["said"]
     assert page_lag_failures(box) == [2000], page_lag_failures(box)
 
 
@@ -1056,8 +1056,8 @@ def test_page_records_gone_while_the_event_stream_backs_off_ask_it_at_once(
     assert (first[1], first[2]) == ("failed", [1]), out["tasks"]
     [said] = [line for line in out["said"].split(" \u00b7 ")
               if line.startswith("frame 1: ")]
-    assert said in ("frame 1: not written: page fell behind",
-                    "frame 1: page fell behind: nothing kept"), out["said"]
+    assert said in ("frame 1: not written: this computer fell behind the scanner",
+                    "frame 1: this computer fell behind the scanner: nothing kept"), out["said"]
 
 
 def page_lag_failures(box):
@@ -1230,13 +1230,13 @@ lostwin = run_fixture("lostwin", "fail",
 def test_page_lost_window_data_stops_the_scan_and_the_page_says_so(lostwin):
     out, box, dl = lostwin
     assert out["cut"] and all(n == 0 for _, n in out["cut"])
-    assert re.match(r"frame 1: not written: data stream lost at 0 MB after 10 "
-                    r"retries: ", out["bad"]), out["bad"]
+    assert out["bad"] == "frame 1: not written: lost touch with the scanner", \
+        out["bad"]
     assert out["landedFail"] == [] and out["landed"] == []
     assert not out["restarted"]
-    assert out["said"] == "frame 1: page fell behind; see the log", \
+    assert out["said"] == "frame 1: this computer fell behind the scanner", \
         out["said"]
-    assert out["state"] == [["failed", "page fell behind"]], out["state"]
+    assert out["state"] == [["failed", "this computer fell behind the scanner"]], out["state"]
     assert page_lag_failures(box) == [2000], page_lag_failures(box)
     assert not any(h.startswith("DELETE /api/tasks/%d " % out["tid"])
                    for h in out["heads"])
@@ -1362,6 +1362,9 @@ def test_page_clicks_show_at_once_and_renders_coalesce(speed):
     assert "rotation" not in out["turnOps"], out["turnOps"]
     assert out["pickFresh"] == ["0,2,0,0/90", True], out["pickFresh"]
     assert out["readFail"] == [False, True], out["readFail"]
+    assert out["readFailSaid"] == [
+        "the frames' colour settings could not be read: reload the page",
+        True], out["readFailSaid"]
     assert out["pickHeld"] == "1,2,0,0/90", out["pickHeld"]
     q = out["resyncSeq"]
     assert q.index(">clicks") < q.index("<printGet"), q
@@ -1481,10 +1484,10 @@ def check_end_to_end(tmp_path, out, box):
     s = out["strip"]
     want = ["%dppi · %.1f MPDmax%s" % (
         r["ppi"], r["mp"],
-        ": #N/A" if r["dmax"] is None else " %.1f" % r["dmax"])
+        ": —" if r["dmax"] is None else " %.1f" % r["dmax"])
         for r in native_resolutions()]
     assert out["res"] == want
-    assert out["res"][2] == "2450ppi · 8.0 MPDmax: #N/A"
+    assert out["res"][2] == "2450ppi · 8.0 MPDmax: —"
     assert not (box / "dmax.txt").exists()
     assert out["holder"].startswith("Autodetect")
     assert out["recent"] == "no scans yet"
@@ -1550,7 +1553,7 @@ def check_end_to_end(tmp_path, out, box):
     assert out["labelsLanded"] == ["1 done", "2 done", "3 done",
                                    "4 skipped", "5 done", "6 done"]
     seen = "\n".join(out["seen"])
-    assert "frame 1 · probing focus · crop 2" in seen, seen
+    assert "frame 1 · finding focus" in seen, seen
     w = t1["body"]["window"]
     m = re.search(r"frame 1: focus found\. \|band (\d+)", seen)
     assert m, seen
@@ -2124,8 +2127,7 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     assert r2["during"] == "2026-11-26_001/2"
     t2 = tiles_by_frame(r2["tiles"], "2026-11-26_001")[2]
     assert (t2["state"], t2["buttons"]) == ("rendered", ["Edit"])
-    assert t2["say"] == \
-        "rendered out/02.jpg with libft " + LIBFT_VERSION_LITERAL
+    assert t2["say"] == "rendered", t2["say"]
     jpg = base64.b64decode(r2["jpg"])
     thumb = base64.b64decode(r2["thumb"])
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
@@ -2182,8 +2184,7 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
     ed = out["edited"]
     t = tiles_by_frame(ed["tiles"], "2026-11-26_002")[1]
     assert (t["state"], t["buttons"]) == ("rendered", ["Edit"]), t
-    assert t["say"] == \
-        "rendered out/01-2.jpg with libft " + LIBFT_VERSION_LITERAL, t["say"]
+    assert t["say"] == "rendered", t["say"]
     assert offsets_and_sizes_read(
         ed["reads"], "scans/2026-11-26_002/raw/01.dng") == \
         header_then_bands_of_64_rows_twice(
@@ -2250,8 +2251,7 @@ def test_page_library_editor_shows_base_beside_current_and_resets_to_it(
     done = e["rendered"]["frame"]
     assert (done["out"]["file"], done["out"]["cmyd"], done["earlier"]) == (
         "out/02-2.jpg", [0, 0, 0, 0], ["out/02.jpg"]), done
-    assert e["rendered"]["said"].startswith("rendered out/02-2.jpg"), \
-        e["rendered"]["said"]
+    assert e["rendered"]["said"] == "rendered", e["rendered"]["said"]
 
 
 @needs_chrome
@@ -2273,8 +2273,7 @@ def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picke
                                     "folder itself")
     f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
     assert (f2["state"], f2["buttons"]) == ("rendered", ["Edit"])
-    assert f2["say"] == \
-        "rendered out/02-2.jpg with libft " + LIBFT_VERSION_LITERAL
+    assert f2["say"] == "rendered", f2["say"]
 
 
 def check_live_jpeg(jpg):
@@ -2304,7 +2303,7 @@ def test_switch_picks_one_side(panel):
 @needs_chrome
 def test_est_follows_the_switch(panel):
     out, _, _ = panel
-    assert out["estMid"] == {"open": True, "est": "#N/A"}
+    assert out["estMid"] == {"open": True, "est": "—"}
     dmax, fast = out["dmaxSide"]["est"], out["fastSide"]["est"]
     assert re.fullmatch(EST_TIME, dmax) and re.fullmatch(EST_TIME, fast)
     assert est_seconds(fast) < est_seconds(dmax)
@@ -2380,8 +2379,9 @@ def test_page_dust_box_prints_the_cleaned_copy_on_a_gpu(dustpv):
           out["on"]["gpu"])
     assert (out["on"]["box"], out["on"]["err"]) == (True, "")
     assert out["on"]["gpu"] and "swiftshader" not in out["on"]["gpu"].lower()
-    assert out["on"]["said"].startswith("dust removal: off the preview on " +
-                                        out["on"]["gpu"]), out["on"]["said"]
+    assert out["on"]["said"] == "", out["on"]["said"]
+    assert any(line.endswith("dust: webgpu adapter: " + out["on"]["gpu"])
+               for line in out["on"]["logged"]), out["on"]["logged"]
     assert out["off"] == {"box": False, "said": ""}
 
 
@@ -2394,8 +2394,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     s = out["strip"]
     at = "scans/%s/" % s
     lv = out["live"]
-    assert lv["said"] == "wrote %s/raw/01.dng, out/01.jpg and its thumb" % s, \
-        lv["said"]
+    assert lv["said"] == "frame 1 saved", lv["said"]
     assert list(lv["files"]) == library_files_after_scan(s, ["01"]), \
         list(lv["files"])
     for f in ("raw/01.dng", "out/01.jpg"):
@@ -2494,7 +2493,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert sp["keep"] == [False], sp["keep"]
     assert any(full for _, full in sp["said"]), sp["said"]
     assert any(b < 64 << 10 for b, _ in sp["said"]), sp["said"]
-    assert any("spool full, the scanner waits on the folder" in t
+    assert any("saving is slower than the scanner: it waits" in t
                for t in sp["qsw"]), sp["qsw"]
     assert not any(f.startswith(sp["win"] + "@") for f in sp["opfs"]), sp
     assert any(f.startswith("strip@") for f in sp["opfs"]), sp["opfs"]
@@ -2513,7 +2512,7 @@ def test_page_live_stop_leaves_no_file(livestop):
     at = out["stopped"]["base"]
     assert at + "raw/01.dng" in out["mid"]["files"], out["mid"]
     assert at + "out/01.jpg" in out["mid"]["files"], out["mid"]
-    assert "writing %s/raw/01.dng" % s in out["mid"]["said"]
+    assert "frame 1: saving" in out["mid"]["said"], out["mid"]["said"]
     st = out["stopped"]
     assert "frame 1: stopped: nothing kept" in st["said"], st["said"]
     assert list(st["files"]) == library_files_after_scan(s, []), st["files"]
@@ -2574,9 +2573,7 @@ caledge = run_fixture("caledge", "edge",
 @needs_chrome
 def test_page_probe_rising_at_the_reach_asks_for_calibration(caledge):
     out, box, _ = caledge
-    b = focus_map_bucket(out["body"]["window"])
-    assert ("focus at %d: the sharpest place lies out of reach, calibrate "
-            "focus." % b) in out["fmw"]
+    assert "focus is out of reach: calibrate focus" in out["fmw"], out["fmw"]
     assert out["map"].count("\n") == 4
     assert out["state1"] == "retry"
 
@@ -2670,9 +2667,8 @@ def order_of_the_failure(out, box):
             "\n--- Sancho logged:\n" + "\n".join(told[-40:]))
 
 
-PAGE_FELL_BEHIND = ("crop 0: the page fell behind the scanner: this scan "
-                    "failed. The scanner finishes its pass with the lines "
-                    "dropped, then takes the next task")
+PAGE_FELL_BEHIND = ("crop 0: this computer fell behind the scanner: "
+                    "this scan failed")
 
 
 @needs_chrome
@@ -2732,8 +2728,8 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
                      [stopped_id + 1, "done", [6], name]], out["after"]
     assert [[r["id"], r["result"], r["reason"]]
             for r in out["after"]["ledger"] if r["id"] == stopped_id] == \
-        [[stopped_id, "failed", "page fell behind"]], out["after"]["ledger"]
-    assert "while away: frame 6 failed (page fell behind)" in out["stSeen"], \
+        [[stopped_id, "failed", "this computer fell behind the scanner"]], out["after"]["ledger"]
+    assert "while away: frame 6 failed (this computer fell behind the scanner)" in out["stSeen"], \
         out["stSeen"]
     assert page_lag_failures(box) == [1000], page_lag_failures(box)
     opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
@@ -2741,13 +2737,11 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
              if m and int(m.group(1)) in (stopped_id, stopped_id + 1)]
     assert opens == [0, 0], opens
     shown = out["qswSeen"]
-    first_writing = r"writing %s/raw/06\.dng \d+ %%" % re.escape(s)
     first_word_on_frame_6 = next(
         (part for x in shown for part in x.split(" · ")
-         if "/raw/06.dng" in part), "")
-    assert re.fullmatch(first_writing, first_word_on_frame_6), shown
-    assert shown[-1] == "wrote %s/raw/06.dng, out/06.jpg and its thumb" % s, \
-        shown
+         if part.startswith("frame 6")), "")
+    assert re.fullmatch(r"frame 6: saving \d+ %", first_word_on_frame_6), shown
+    assert shown[-1] == "frame 6 saved", shown
     assert out["asked"] == [0, 0, 0], out["asked"]
     assert out["after"]["requested"] == 1 and out["after"]["alw"] is True
     at = "scans/%s/" % s

@@ -2614,6 +2614,7 @@ async function cleanTheCases(dustCleaner) {
     waits.set(id, [done, refused]);
     self.onmessage({ data: { id, op, a } });
   });
+  globalThis.logSay = () => {};
   vm.runInThisContext(fs.readFileSync(path.join(www, "dust.js"), "utf8"));
   const said = await cleanTheCases(vm.runInThisContext("dustCleaner"));
   said.adapter = vm.runInThisContext("dustGpuAdapterName");
@@ -2761,21 +2762,19 @@ def test_wasm_texts_ops(wasm):
     assert dng == {"description": "holder=35mm ppi=3200 bin= scan=s "
                    "emulsion=e frame=12", "date": "2026:03:07 09:05:00"}
     assert day == 20260307
-    assert said == {"said": ["frame 3: the holder's edge at 10-12.5 mm is "
-                             "out of its usual sharpness (spread 12.3 um, "
-                             "band -0.0-10.0): focus may have drifted"],
+    assert said == {"said": ["frame 3: the edge looks softer than usual: "
+                             "focus may have drifted"],
                     "marks": [[1.5, 2]]}
-    assert calib == ("focus at 3200: the focus map has drifted far from "
-                     "the lens model, calibrate focus.")
-    assert note == "user frames kept (film shifted 1.3, -0.8 mm)"
-    assert boot == ("focus map corrupt (kept as focusmap.txt.bad), scan "
-                    "will build a new one.")
+    assert calib == "focus has drifted: calibrate focus"
+    assert note == "your frames were kept"
+    assert boot == ("the scanner's focus settings were damaged: the next "
+                    "scan rebuilds them")
     assert none is None
     assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
     assert res["ppi"] == 6300 and res["dmax"] is None
     assert res["html"] == ("<b>6300</b><small>ppi · " + "%.1f" % res["mp"] +
-                           " MP</small><small>Dmax: #N/A</small>")
-    assert res["title"] == "Dmax: none measured (no burst)"
+                           " MP</small><small>Dmax: \u2014</small>")
+    assert res["title"] == "Dmax: not measured yet"
 
 
 
@@ -3253,7 +3252,7 @@ def test_wasm_writer_op(wasm):
     ended = [{"n": 1, "dng_done": 0, "done": 0, "dead": 0},
              {"n": 2, "dng_done": 1, "done": 0, "dead": 0},
              {"n": 3, "dng_done": 1, "done": 1, "dead": 0}]
-    why = "the window ended before its last row"
+    why = "the scan ended early"
     todo, chunk, end, stop, refused = worker_ops(wasm, [
         ["writer", ["todo", json.dumps({"frames": [3, 1, 2],
                                         "written": [1]})]],

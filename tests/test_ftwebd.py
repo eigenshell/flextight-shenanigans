@@ -622,16 +622,17 @@ def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
             d.ack(tid, r[1] + 1)
         assert got[-1][0] == ERROR
         assert text(got[-1][2]).startswith(
-            "crop 0: the page fell behind the scanner: this scan failed")
+            "crop 0: this computer fell behind the scanner: this scan failed")
         d.close()
         t = s.wait(tid)
-        assert (t["state"], t["reason"]) == ("failed", "page fell behind"), t
+        fell_behind = "this computer fell behind the scanner"
+        assert (t["state"], t["reason"]) == ("failed", fell_behind), t
         output = s.output()
         after_failure = output[output.index("failing this scan now"):]
         assert "progress lines" not in after_failure, after_failure[-2000:]
         assert [(r["id"], r["result"], r["reason"], r["whole"])
                 for r in ledger_as_viewer(s)] == [
-            (tid, "failed", "page fell behind", False)]
+            (tid, "failed", fell_behind, False)]
     finally:
         s.close()
 

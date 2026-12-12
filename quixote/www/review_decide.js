@@ -8,7 +8,7 @@ const decide = (d) =>
       while (qStale()) await qSync();
       decideNow(d);
     })
-    .catch((e) => st(e.message, 1)));
+    .catch((e) => st(textForUser(e, "the frame could not be marked: try again"), 1)));
 function decideNow(d) {
   const f = frame(sel);
   if (!f) return;
@@ -63,7 +63,7 @@ const unconfirm = (f, j, d) =>
       drawStrip();
       if (rest.length) enqueue(rest);
     })
-    .catch((e) => st(e.message, 1)));
+    .catch((e) => st(textForUser(e, "the frame could not be taken back: try again"), 1)));
 const inRun = (f) => {
     const j = jobOf(f.n);
     return !!j && j.state !== "queued" && stateOf(f) !== "done";

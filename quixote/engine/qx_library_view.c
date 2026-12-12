@@ -769,11 +769,9 @@ static void scan_note(heap_text* note, const qx_json* look,
     grow_text(note, "no paper");
   }
   if(is_text(member(look, "proxy"), "missing")) {
-    grow_text(note, " " MIDDLE_DOT " ");
-    grow_js_string_of(note, member(scan, "proxy"));
-    grow_text(note,
-              " (the strip's balance) is missing: no frame can be "
-              "rendered");
+    grow_text(note, " " MIDDLE_DOT
+                    " this strip's colour balance is missing: "
+                    "its frames cannot be rendered");
   }
 }
 
@@ -854,7 +852,9 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
     return;
   }
   if(qx_json_is_js_truthy(member(scan, "proxy")) == false) {
-    grow_text(why, "scan.json names no strip proxy (the strip's balance)");
+    grow_text(why,
+              "this strip's colour balance is missing: this frame "
+              "cannot be rendered");
     return;
   }
   *found_frame = f;

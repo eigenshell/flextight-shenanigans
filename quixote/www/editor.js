@@ -74,6 +74,7 @@ function edFit() {
   if (w && !$("ed").hidden)
     w.style.setProperty("--top", Math.round(w.getBoundingClientRect().top + scrollY) + "px");
 }
+const ED_DUST_FAILED = "it could not run on this frame";
 function edSay(m, bad) {
   const el = $("ed-say");
   if (!el) return;
@@ -150,7 +151,8 @@ async function edOpen(id, n) {
   edFit();
   for (const c of ["ed-a", "ed-b"]) $(c).width = $(c).height = 0;
   await edCtrls();
-  edSay("reading scans/" + id + "/scan.json");
+  logSay("editor", "open scans/" + id + "/scan.json frame " + n);
+  edSay("opening…");
   try {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");
     const reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id;
@@ -192,17 +194,19 @@ async function edOpen(id, n) {
         ed.dustState = "ok";
       } catch (e) {
         if (openGeneration !== edLatestOpen) return;
-        ed.dustState = e.message;
+        ed.dustState = textForUser(e, ED_DUST_FAILED);
       }
     }
     ed.ready = true;
-    const openedIn = " (opened in " + ((performance.now() - openStartedAt) / 1000).toFixed(1) + " s" + (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + ")";
-    edSay((ed.dustState === "ok" ? "dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "")
-      : f.dust ? "dust removal: " + ed.dustState : "") + openedIn, f.dust && ed.dustState !== "ok");
+    logSay("editor", "frame " + n + " opened in " + Math.round(performance.now() - openStartedAt) + " ms" +
+      (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + (f.dust ? ", dust " + ed.dustState : ""));
+    const dustFailed = f.dust && ed.dustState !== "ok";
+    edSay(dustFailed ? "dust removal: " + ed.dustState : "", dustFailed);
   } catch (e) {
     if (openGeneration !== edLatestOpen) return;
-    if (ed.dustState === "busy") ed.dustState = e.message;
-    edSay("frame " + n + ": " + ((e && e.message) || e), true);
+    if (ed.dustState === "busy") ed.dustState = textForUser(e, ED_DUST_FAILED);
+    logSay("editor", "frame " + n + ": open failed: " + ((e && e.message) || e));
+    edSay("frame " + n + ": " + textForUser(e, "it could not be opened: open it again"), true);
   }
   await edCtrls();
   edRedraw();
@@ -232,9 +236,12 @@ async function edReadScanned(openGeneration) {
     if (openGeneration !== edLatestOpen) return false;
     const count = Math.min(rowsPerBand, keptRows - kept),
       band = await edReadRowsOneIn(layout.rowStep, kept, count);
-    if (band.length !== count * layout.rowBytes) throw new Error(frame.raw.file + " ended before its last row");
+    if (band.length !== count * layout.rowBytes) {
+      logSay("editor", frame.raw.file + ": short read at kept row " + kept + ": " + band.length + " of " + count * layout.rowBytes + " bytes");
+      throw new Error("its raw file is incomplete");
+    }
     await ft.t("lookRows", [band.buffer], 0, band);
-    edSay("reading " + frame.raw.file + " " + Math.floor((100 * (kept + count)) / keptRows) + " %");
+    edSay("opening " + Math.floor((100 * (kept + count)) / keptRows) + " %");
   }
   return true;
 }
@@ -242,7 +249,6 @@ async function edClean(openGeneration) {
   const look = await ft("lookScannedRows"),
     rowBytes = look.columns * 6,
     rowsPerBand = (await libSizes()).look_band_rows;
-  edSay("dust removal: starting the GPU");
   const cleaner = await dustCleaner(look.columns, look.count, ed.layout.lookPpi);
   await ft("lookRows", 1, null);
   try {
@@ -251,8 +257,6 @@ async function edClean(openGeneration) {
       const band = look.rows.slice(row * rowBytes, Math.min(look.count, row + rowsPerBand) * rowBytes),
         cleaned = await cleaner.pushCopyOf(band);
       if (cleaned.length) await ft.t("lookRows", [cleaned.buffer], 1, cleaned);
-      edSay("dust removal" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : "") + " " +
-            Math.floor((100 * Math.min(look.count, row + rowsPerBand)) / look.count) + " %");
     }
     await cleaner.end();
   } finally {
@@ -273,7 +277,7 @@ function edRedraw() {
         await edDrawNow();
       }
     } catch (e) {
-      edSay(e.message, true);
+      edSay(textForUser(e, "the frame could not be drawn: open it again"), true);
     } finally {
       edDraw.drawing = 0;
     }
@@ -327,7 +331,7 @@ async function edChange(applyChange) {
     [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate] = JSON.parse(recipeBefore);
     await ft("lookSet", await edRecipe()).catch(() => {});
     await edCtrls();
-    return edSay(e.message, true);
+    return edSay(textForUser(e, "this change could not be made: nothing changed"), true);
   }
   edSay("");
   const drawn = edCtrls();
@@ -357,11 +361,11 @@ async function edDust(on) {
     try {
       if (!(await edClean(openGeneration))) return;
       ed.dustState = "ok";
-      edSay("dust removed" + (dustGpuAdapterName ? " on " + dustGpuAdapterName : ""));
+      edSay("");
     } catch (e) {
       if (openGeneration !== edLatestOpen) return;
-      ed.dustState = e.message;
-      edSay("dust removal: " + e.message, true);
+      ed.dustState = textForUser(e, ED_DUST_FAILED);
+      edSay("dust removal: " + ed.dustState, true);
     }
     await drawn;
   }
@@ -402,7 +406,7 @@ function edFlush() {
   edWriteInFlight = pending.p;
   pending.p.then(() => edWriteInFlight === pending.p && (edWriteInFlight = null));
   edWrite(pending.want).then(() => pending.resolveWritten(true), (e) => {
-    edSay("not kept: " + e.message, true);
+    edSay("not kept: " + textForUser(e, "this frame's settings could not be saved"), true);
     pending.resolveWritten(false);
   });
   return pending.p;

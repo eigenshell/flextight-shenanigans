@@ -73,17 +73,17 @@ const char* sc_end_reason_word(sc_end_reason reason) {
     case SC_END_JOB_ENDED:
       return "job ended";
     case SC_END_QUEUE_STOPPED:
-      return "queue stopped";
+      return "the scan server stopped";
     case SC_END_NO_ANSWER:
-      return "no focus answer";
+      return "focus was not found in time";
     case SC_END_SCAN_FAILED:
       return "scan failed";
     case SC_END_REFUSED:
-      return "refused";
+      return "the scanner refused the scan";
     case SC_END_OUTPUT:
-      return "output: cannot open";
+      return "could not save";
     case SC_END_PAGE_FELL_BEHIND:
-      return "page fell behind";
+      return "this computer fell behind the scanner";
   }
   return "?";
 }

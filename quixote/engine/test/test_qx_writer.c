@@ -52,8 +52,8 @@ static void test_window_end_drops_a_frame_without_dng_keeps_a_dng(void) {
     "{\"n\":2,\"dng_done\":1,\"done\":0,\"dead\":0},"
     "{\"n\":3,\"dng_done\":1,\"done\":1,\"dead\":0},"
     "{\"n\":4,\"dng_done\":0,\"done\":0,\"dead\":1}]}",
-    "[{\"act\":\"drop\",\"why\":\"the window ended before its last row\"},"
-    "{\"act\":\"keep_dng\",\"why\":\"the window ended before its last row\"},"
+    "[{\"act\":\"drop\",\"why\":\"the scan ended early\"},"
+    "{\"act\":\"keep_dng\",\"why\":\"the scan ended early\"},"
     "{\"act\":\"leave\"},{\"act\":\"leave\"}]"));
   CHECK(call_gives_exactly("end", "{\"frames\":[]}", "[]"));
 }

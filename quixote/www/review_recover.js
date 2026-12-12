@@ -49,7 +49,7 @@ async function recover(s, job) {
     await ft("job", job);
     await ft("planLoad", job);
   } catch (e) {
-    st("job: " + e.message, 1);
+    st(plainAfterLog("job", e, textForUser(e, "the scan's frames could not be restored")), 1);
     return false;
   }
   if (s !== cur) return true;
@@ -66,7 +66,7 @@ async function recover(s, job) {
       stripTasksById.set(x.id, { id: x.id, kind: x.kind, op: x.kind, name: x.name, frames: x.frames,
                      state: x.state, srv: x.state, closed: 1 });
       await api("/api/tasks/" + x.id, { method: "DELETE" }).catch((e) =>
-        st("stop " + x.name + ": " + e.message, 1));
+        st(plainAfterLog("recover", e, "frames " + x.frames.join(", ") + " could not be stopped: " + e.message), 1));
     }
   await libReady();
   if (s !== cur) return true;

@@ -23,6 +23,7 @@ function mcSayer(element) {
   };
 }
 
+const MC_STATUS_NOT_READ = "the scanner's microcode state could not be read: reload the page";
 async function mcAsk() {
   const r = await fetch("/setup/microcode", { headers: H() });
   if (!r.ok) throw new Error("scanner microcode: Scanner said " + r.status);
@@ -52,7 +53,7 @@ async function mcSettled(sayOrNull) {
       const m = await mcAsk();
       if (m.outcome !== "wait") return m;
     } catch (e) {
-      if (sayOrNull) sayOrNull(e.message + "; asking again once Scanner says more…", true);
+      if (sayOrNull) sayOrNull(textForUser(e, MC_STATUS_NOT_READ) + "; asking again once Scanner says more…", true);
     }
     await changeSinceAsking;
   }
@@ -128,7 +129,7 @@ async function mcPicked(file, say, where) {
     bytes = new Uint8Array(await file.arrayBuffer());
     check = await ft("microcodePicked", bytes, file.name);
   } catch (e) {
-    say(file.name + ": " + e.message, true);
+    say(file.name + ": " + textForUser(e, "this file could not be checked: pick it again"), true);
     return false;
   }
   if (check.result === "ok") return mcSend(bytes, say, "");
@@ -193,7 +194,7 @@ async function mcGate() {
   try {
     m = await mcAsk();
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, MC_STATUS_NOT_READ), 1);
     return;
   }
   if (!m.needed) return;
@@ -247,7 +248,7 @@ function mcSettingsShow() {
 
 mcSettingsBuild();
 const mcSettingsAsk = () => {
-  if (location.hash === "#settings") mcAsk().catch((e) => st(e.message, 1));
+  if (location.hash === "#settings") mcAsk().catch((e) => st(textForUser(e, MC_STATUS_NOT_READ), 1));
 };
 addEventListener("hashchange", mcSettingsAsk);
 addEventListener("scanner:changed", (e) => e.detail === "microcode" && !mcStepShowing && mcSettingsAsk());

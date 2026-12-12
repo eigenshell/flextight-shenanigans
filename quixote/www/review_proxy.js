@@ -2,7 +2,7 @@
 "use strict";
 
 async function proxyWrite(s) {
-  let proxy = { proxy: "the strip proxy" };
+  let proxy = { proxy: "" };
   try {
     proxy = await scanRule("proxy", { scan: openScan, id: s });
     const t = await ft("dngText", proxy.words, localClock()),
@@ -13,7 +13,7 @@ async function proxyWrite(s) {
     openScan.proxy = proxy.proxy;
     scanSave();
   } catch (e) {
-    st(proxy.proxy + ": " + errText(e), 1);
+    st(plainAfterLog("proxy", (proxy.proxy || "proxy") + ": " + errText(e), "the strip's colour balance could not be saved"), 1);
   }
 }
 async function replaceTheEndedStreamsProxyWithTheScans(s) {
@@ -24,6 +24,6 @@ async function replaceTheEndedStreamsProxyWithTheScans(s) {
       f = await libScanFile(s, scanDir, openScan.proxy);
     await ft("proxyLoad", new Uint8Array(await f.arrayBuffer()));
   } catch (e) {
-    st(openScan.proxy + ": " + libErr(e) + ": the balance is the new preview's", 1);
+    st(plainAfterLog("proxy", openScan.proxy + ": " + libErr(e), "the strip's colour balance could not be read: using the new preview's"), 1);
   }
 }

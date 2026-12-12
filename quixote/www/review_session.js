@@ -13,7 +13,7 @@ $("tko").onclick = async () => {
     (j) => !j.closed && !ended(j.srv || j.state),
   );
   const r = await claim(1);
-  if (r !== true) return st("take over: " + r, 1);
+  if (r !== true) return st(plainAfterLog("session", "take over refused: " + r, "could not take over: " + r), 1);
   for (const j of open) tasksEndedByOurTakeOver.add(j.id);
   booted = null;
   watchQ();
@@ -60,7 +60,7 @@ function viewerQ(q) {
   for (const x of q.tasks) {
     if (x.strip !== cur) continue;
     const r = t.insertRow();
-    r.insertCell().textContent = x.kind + " " + x.name;
+    r.insertCell().textContent = x.kind;
     r.insertCell().textContent = x.frames.join(", ");
     r.insertCell().innerHTML = tag(
       x.state,

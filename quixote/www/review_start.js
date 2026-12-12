@@ -10,7 +10,7 @@ async function maybeStart() {
   try {
     while (qStale()) await qSync();
   } catch (e) {
-    return st(e.message, 1);
+    return st(textForUser(e, QUEUE_NOT_READ), 1);
   }
   if (!frames.length || !ctl()) return;
   if (pvOpen()) return;
@@ -32,7 +32,7 @@ async function maybeStart() {
     try {
       while (qStale()) await qSync();
     } catch (e) {
-      return st(e.message, 1);
+      return st(textForUser(e, QUEUE_NOT_READ), 1);
     }
     if (cancelCountdown !== thisCountdown) return;
     cancelCountdown = null;
@@ -61,7 +61,7 @@ const enqueue = (todo) =>
       jobs();
       drawMarks();
     })
-    .catch((e) => st(e.message, 1)));
+    .catch((e) => st(textForUser(e, "the frames could not be queued for scanning: try again"), 1)));
 async function postPlan(frameNumbers, isRescan) {
   if (!focusMapHolderType)
     return st(

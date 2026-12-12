@@ -69,7 +69,7 @@ function watchQ() {
 const warn = (q) =>
   ($("wn").textContent = [
     q.is_park_failed
-      ? "the scanner could not park: no task starts until it does (it tries again every 5 s)"
+      ? "the scanner could not park: no scan starts until it does"
       : "",
   ]
     .filter((x) => x)
@@ -134,7 +134,7 @@ const onQueue = (q) =>
       const now = Date.now();
       return queueCallUntilInputHolds("step", () => qStep(q, now), (r) => qApply(q, r.do));
     })
-    .catch((e) => st(e.message, 1)));
+    .catch((e) => st(textForUser(e, "the scan queue could not be followed: reload the page"), 1)));
 function newRun() {
   for (const j of stripTasksById.values()) if (j.td && j.td.state !== "done") SD.drop(j.td);
   stripTasksById.clear();

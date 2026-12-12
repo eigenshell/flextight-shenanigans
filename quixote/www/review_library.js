@@ -25,7 +25,8 @@ async function scanDirs(s) {
       thumbs: await out.getDirectoryHandle("thumbs", { create: true }),
     };
   } catch (e) {
-    throw new Error("library: scans/" + s + ": " + libErr(e), { cause: e });
+    logSay("library", "scans/" + s + ": " + (e && (e.message || e.name)));
+    throw new Error("the scan's folder could not be opened: " + libErr(e), { cause: e });
   }
 }
 async function frameBase(d, n, withJpeg) {
@@ -50,8 +51,14 @@ function scanGone(d, path) {
     dir = { raw: d.raw, out: d.out, "out/thumbs": d.thumbs }[path.slice(0, i)];
   return dir ? dir.removeEntry(path.slice(i + 1)).catch(() => {}) : null;
 }
+function libWriteRefusedText(e) {
+  if (e && e.name === "QuotaExceededError") return "the disk holding the library folder is full";
+  if (e && e.name === "NotFoundError") return libErr(e);
+  return "the library folder refused the write: pick it again in Library";
+}
 async function fileSink(dir, file) {
-  const refused = (e) => new Error("library: " + file + ": " + (e.message || e.name));
+  const refused = (e) =>
+    new Error(plainAfterLog("library", file + ": " + (e.name || "") + " " + (e.message || ""), libWriteRefusedText(e)));
   let w = null,
     bytes = 0;
   try {

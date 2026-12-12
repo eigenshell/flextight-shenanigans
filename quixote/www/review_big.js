@@ -226,7 +226,7 @@ function redraw() {
         await drawBig(done);
       }
     } catch (e) {
-      st(e.message, 1);
+      st(textForUser(e, "the frame could not be drawn: reload the page"), 1);
     } finally {
       render.busy = 0;
     }

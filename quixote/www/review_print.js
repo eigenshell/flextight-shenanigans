@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
+const PRINT_NOT_READ = "the frames' colour settings could not be read: reload the page";
 const kOf = (n) => kk[n] || [0, 0, 0, 0],
   turnOf = (n) => turns[n] || 0;
 async function printSync() {
@@ -12,7 +13,7 @@ async function printSync() {
   try {
     ps = await ft("printState");
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, PRINT_NOT_READ), 1);
     return;
   }
   if (printEditGenerations !== G) return;
@@ -37,7 +38,7 @@ async function filmCtrls() {
     papers = papers || (await ft("papers"));
     f = await ft("printFilm");
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, "the film and paper choices could not load: reload the page"), 1);
     return;
   }
   filmPaperKey = f.emulsion + "+" + f.paper;
@@ -69,7 +70,7 @@ async function setFilm(op, id) {
     if (op === "printEmulsion" && dropped > 0)
       st(dropped + " frame(s) lost clicks this film cannot take", 1);
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, op === "printPaper" ? "this paper could not be chosen" : "this film could not be chosen"), 1);
   }
   await printSync();
   await filmCtrls();
@@ -87,7 +88,7 @@ async function readPrint(n) {
     k = await ft("printGet", n);
     r = await ft("rotation", n);
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, PRINT_NOT_READ), 1);
     return;
   }
   const isPrintLeftBehind = printEditGenerations !== generationsAsked;
@@ -108,7 +109,7 @@ async function resync(n, e) {
     keys(kOf(n));
     redraw();
   }
-  st(e.message, 1);
+  st(textForUser(e, "frame " + n + ": this change could not be made: nothing changed"), 1);
 }
 function click(i, d) {
   preDrop();
@@ -158,6 +159,6 @@ async function setName() {
     scanSave();
     st("");
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, "frame " + n + ": the name could not be set"), 1);
   }
 }
