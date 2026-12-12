@@ -64,6 +64,8 @@ def main():
     parser.add_argument("out")
     parser.add_argument("--max", dest="max_gzipped_bytes", metavar="MAX",
                         type=int, default=0)
+    parser.add_argument("--soft", dest="soft_limit_gzipped_bytes",
+                        metavar="SOFT", type=int, default=0)
     args = parser.parse_args()
     www = pathlib.Path(args.www)
     files = sorted(p for p in www.iterdir()
@@ -102,7 +104,10 @@ def main():
     print(f"embed_page.py: {len(by_name)} files, {total} bytes gzipped")
     if args.max_gzipped_bytes and total > args.max_gzipped_bytes:
         sys.exit(f"embed_page.py: the page is {total} bytes gzipped, over "
-                 f"its budget of {args.max_gzipped_bytes}")
+                 f"its hard limit of {args.max_gzipped_bytes}")
+    if args.soft_limit_gzipped_bytes and total > args.soft_limit_gzipped_bytes:
+        print(f"::warning::embed_page.py: the page is {total} bytes gzipped, "
+              f"over its soft limit of {args.soft_limit_gzipped_bytes}")
 
 
 if __name__ == "__main__":
