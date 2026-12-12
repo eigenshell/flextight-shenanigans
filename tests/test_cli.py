@@ -430,9 +430,9 @@ def test_a_reader_that_sleeps_fails_the_scan(tools, film, tmp_path):
         "QX_TEST_READER_STALL_MS":
             str(READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS)})
     assert r.returncode == EXIT_FAILED
-    assert "the page fell behind the scanner" in r.stderr, r.stderr
+    assert "this computer fell behind the scanner" in r.stderr, r.stderr
     assert [(t["result"], t["reason"]) for t in ledger_as_viewer(film)] == \
-        [("failed", "page fell behind")]
+        [("failed", "this computer fell behind the scanner")]
 
 
 def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):

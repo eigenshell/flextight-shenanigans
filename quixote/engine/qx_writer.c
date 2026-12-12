@@ -10,7 +10,7 @@
 #include "qx_json.h"
 #include "qx_text.h"
 
-#define WHY_THE_WINDOW_ENDED_EARLY "the window ended before its last row"
+#define WHY_THE_WINDOW_ENDED_EARLY "the scan ended early"
 #define SANCHO_SAYS_THE_TASK_WAS_CLOSED "closed"
 #define WHY_WHEN_CLOSED_IS_A_STOP "stopped"
 

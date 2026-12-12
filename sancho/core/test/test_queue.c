@@ -613,9 +613,9 @@ static void test_output_that_does_not_open_fails_the_task(void) {
   g_opens_left_to_fail = 1;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_trace_then_clear("open 1 crop 0 failed\n");
-  expect_state(1, SC_TASK_FAILED, "output: cannot open");
+  expect_state(1, SC_TASK_FAILED, "could not save");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 scan frame=3 failed output: cannot open\n") == 0);
+               "1 s1 scan frame=3 failed could not save\n") == 0);
   finish_queue();
 }
 
@@ -625,7 +625,7 @@ static void test_refused_scan_fails_the_task_refused(void) {
   add(&task);
   g_next_window_outcome = SC_WINDOW_REFUSED;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(1, SC_TASK_FAILED, "refused");
+  expect_state(1, SC_TASK_FAILED, "the scanner refused the scan");
   finish_queue();
 }
 
@@ -642,11 +642,12 @@ static void test_a_dropped_output_fails_the_task_page_fell_behind(void) {
                           "close 1 crop 0 keep\n"
                           "open 2 crop 0\n" OFFSET_SCAN
                           "close 2 crop 0 keep\n");
-  expect_state(1, SC_TASK_FAILED, "page fell behind");
+  expect_state(1, SC_TASK_FAILED, "this computer fell behind the scanner");
   expect_state(2, SC_TASK_DONE, "");
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 scan frame=3 failed page fell behind\n"
-               "2 s1 scan frame=3 done whole\n") == 0);
+  CHECK(
+    strcmp(write_ledger_oldest_first(),
+           "1 s1 scan frame=3 failed this computer fell behind the scanner\n"
+           "2 s1 scan frame=3 done whole\n") == 0);
   finish_queue();
 
   start_queue();
@@ -658,9 +659,11 @@ static void test_a_dropped_output_fails_the_task_page_fell_behind(void) {
   expect_trace_then_clear(
     "focus 1 crop 1 at -500\n"
     "open 1 crop 1\n" CROP_SCAN("-500") "close 1 crop 1 keep\n");
-  expect_state(id, SC_TASK_FAILED, "page fell behind");
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 scan frame=3 failed page fell behind\n") == 0);
+  expect_state(id, SC_TASK_FAILED, "this computer fell behind the scanner");
+  CHECK(strcmp(
+          write_ledger_oldest_first(),
+          "1 s1 scan frame=3 failed this computer fell behind the scanner\n") ==
+        0);
   finish_queue();
 }
 
@@ -674,9 +677,11 @@ static void test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind(
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
                           "close 1 crop 0 drop\n");
-  expect_state(1, SC_TASK_FAILED, "page fell behind");
-  CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 scan frame=3 failed page fell behind\n") == 0);
+  expect_state(1, SC_TASK_FAILED, "this computer fell behind the scanner");
+  CHECK(strcmp(
+          write_ledger_oldest_first(),
+          "1 s1 scan frame=3 failed this computer fell behind the scanner\n") ==
+        0);
   finish_queue();
 }
 
@@ -999,7 +1004,7 @@ static void test_waiting_task_holds_the_queue_then_fails_no_answer(void) {
   CHECK(sc_queue_step(&g_queue) == SC_STEP_WAITING);
   g_now_ms += 1;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(id, SC_TASK_FAILED, "no focus answer");
+  expect_state(id, SC_TASK_FAILED, "focus was not found in time");
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_trace_then_clear("open 2 crop 0\n" OFFSET_SCAN
                           "close 2 crop 0 keep\n");
@@ -1276,9 +1281,9 @@ static void test_stop_ends_a_waiting_task_stopped_and_restarts(void) {
   expect_trace_then_clear("focus 1 crop 1 at -500\nopen 1 crop 1\n" CROP_SCAN(
     "-500") "close 1 crop 1 keep\n"
             "discard 1\npark\n");
-  expect_state(id, SC_TASK_STOPPED, "queue stopped");
+  expect_state(id, SC_TASK_STOPPED, "the scan server stopped");
   CHECK(strcmp(write_ledger_oldest_first(),
-               "1 s1 scan frame=3 stopped queue stopped\n") == 0);
+               "1 s1 scan frame=3 stopped the scan server stopped\n") == 0);
   CHECK(sc_queue_start(&g_queue) == 0);
   CHECK(sc_queue_stop(&g_queue) == 0);
   g_use_real_clock = false;
@@ -1306,7 +1311,7 @@ static void test_stop_during_scan_ends_it_stopped_and_answers_park(void) {
   expect_trace_then_clear("open 1 crop 0\n" OFFSET_SCAN
                           "close 1 crop 0 drop\n"
                           "discard 1\npark failed\n");
-  expect_state(id, SC_TASK_STOPPED, "queue stopped");
+  expect_state(id, SC_TASK_STOPPED, "the scan server stopped");
   expect_state(queued, SC_TASK_QUEUED, "");
   CHECK(read_status().is_park_failed);
   g_use_real_clock = false;

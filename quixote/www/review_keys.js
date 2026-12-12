@@ -4,7 +4,7 @@
 let KM = null;
 ft("keymaps").then(
   (k) => (KM = k),
-  (e) => st("keymaps: " + e.message, 1),
+  (e) => st(plainAfterLog("keymaps", e, "keyboard shortcuts could not load: reload the page"), 1),
 );
 const preset = () => (KM && KM.keys[ls("keys")] ? ls("keys") : "qwerty");
 const keyFor = (a) => (KM && KM.hint[preset()][a]) || "";

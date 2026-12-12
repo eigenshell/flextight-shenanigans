@@ -40,7 +40,7 @@ async function invRender() {
     inv.key = k;
   } catch (e) {
     if (!previewStreaming) {
-      st("invert: " + e.message, 1);
+      st(plainAfterLog("invert", e, textForUser(e, "the strip could not be drawn")), 1);
       inv.refused = 1;
     }
   } finally {

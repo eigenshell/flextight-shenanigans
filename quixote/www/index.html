@@ -35,6 +35,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 @media(max-width:1000px){.land{display:block}}
 @media(max-width:700px){body{grid-template-columns:minmax(0,1fr)}nav{position:static;height:auto;flex-direction:row}nav b{writing-mode:initial;rotate:none;margin:auto 4px}nav a{flex:1;min-height:52px}nav i{font-size:18px}
 #res{grid-template-columns:1fr 1fr}.res:nth-child(odd){border-right:3px dashed var(--ink)}.res:nth-child(even){border-right:0}.res:nth-child(-n+6){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
+#vlog{font-size:12px;margin-top:12px}#vlog pre{font:11px/1.35 var(--m);white-space:pre-wrap;word-break:break-all;background:var(--bed);color:#eee;border:var(--b);padding:8px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <nav aria-label="screens"><b>FLEXTIGHT</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
@@ -47,11 +48,11 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <div class="stc"><div id="st"></div><div id="cont" class="note"></div></div>
 <section class="recent"><h2>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table><p class="note"><a href="#lib">Every scan in the library</a></p></section>
 </div></main>
-<main id="settings" hidden><section><h2>Settings &amp; maintenance</h2><p class="note">Under construction.</p></section>
+<main id="settings" hidden><section><h2>Settings &amp; maintenance</h2><button class="tog" id="verbose" aria-pressed="false">Verbose log</button><p class="note">Shows a timestamped log of every step under each screen.</p></section>
 </main>
 <main id="lib" hidden></main>
-<main id="rv"></main></div>
-<script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="develop.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
+<main id="rv"></main><details id="vlog" hidden><summary>Log</summary><pre></pre></details></div>
+<script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="log.js" defer></script><script src="develop.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
 <script src="landing.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
 <script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_proxy.js" defer></script>
 <script src="review_dmax.js" defer></script><script src="review_reopen.js" defer></script><script src="review_recover.js" defer></script><script src="review_job.js" defer></script>
@@ -69,11 +70,11 @@ const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
 const W=new Worker("ftweb.js"),calls=new Map();let cid=0,printInputGeneration=0;
 const idleWaits=[],ftIdle=async()=>{while(calls.size)await new Promise(y=>idleWaits.push(y))};
-W.onmessage=e=>{const c=calls.get(e.data.id);calls.delete(e.data.id);e.data.err!=null?c[1](new Error(e.data.err)):c[0](e.data.r);
+W.onmessage=e=>{const d=e.data,c=calls.get(d.id);calls.delete(d.id);d.err!=null?c[1](engineRefusal(c[2],d.err,d.detail)):c[0](d.r);
  if(!calls.size)for(const y of idleWaits.splice(0))y()};
 const PRINT_INPUT_OPS=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;
 const ft=(op,...a)=>ft.t(op,[],...a);
-ft.t=(op,t,...a)=>{const b=PRINT_INPUT_OPS.test(op);if(b)printInputGeneration++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>printInputGeneration++):p};
+ft.t=(op,t,...a)=>{const b=PRINT_INPUT_OPS.test(op);if(b)printInputGeneration++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n,op]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>printInputGeneration++):p};
 function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
 let sessionToken=ss("tok")||"",epoch=0;
 function ss(k,v){try{return v===undefined?sessionStorage.getItem(k):sessionStorage.setItem(k,v)}catch(e){return null}}
@@ -89,12 +90,12 @@ let cur="",ems=[],res=[],choice={};
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
 let booted=null;
 const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
- if(r.ok)await ft("lens",await r.text()).catch(e=>st("focus.txt: "+e.message,1));else if(r.status!==404)st("focus.txt: "+r.status,1);
- const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st("dmax.txt: "+e.message,1))})();
+ const lensErr=e=>st(plainAfterLog("focus.txt",e,"the scanner's lens settings could not be read"),1);if(r.ok)await ft("lens",await r.text()).catch(lensErr);else if(r.status!==404)lensErr(r.status);
+ const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st(plainAfterLog("dmax.txt",e,"the scanner's Dmax settings could not be read"),1))})();
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  const lastStrip=s||ls("last"),railLinks=document.querySelectorAll("nav a");railLinks[1].hidden=!lastStrip;if(lastStrip)railLinks[1].href="#s="+encodeURIComponent(lastStrip);railLinks.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
- if(s){cur=s;ls("last",s);try{await boot()}catch(e){st("engine: "+e.message,1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st("engine: "+e.message,1)}await libView()}else if(!h){cur="";await landing()}}
+ if(s){cur=s;ls("last",s);try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
 (async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();
 </script></body></html>

@@ -35,8 +35,8 @@ function nrSet(n, on) {
 }
 function outRender(id, n) {
   const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad);
-  say("its JPEG from the DNG (dust removal " + (dustOf(n) ? "on" : "off") + ", noise reduction " +
-      (nrOn(n) ? "on" : "off") + "): queued");
+  logSay("render", "frame " + n + ": queued, dust " + (dustOf(n) ? "on" : "off") + ", nr " + (nrOn(n) ? "on" : "off"));
+  say("its JPEG will be redone");
   const stillMadeTheOtherWay = () => {
     const e = openScanId === id && openScan && openScan.frames.find((x) => x.n === n);
     return !e || !outMadeAsAsked(e.out, n);

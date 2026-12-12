@@ -23,7 +23,7 @@ async function wakeHold() {
     wakeHold();
   } catch (e) {
     wakeLock = null;
-    if (!wakeSaid) fmSay("keep this device awake: a sleeping device stops the scan (" + (e.message || e) + ")");
+    if (!wakeSaid) fmSay(plainAfterLog("wake", e, "keep this device awake: a sleeping device stops the scan"));
     wakeSaid = 1;
   }
 }

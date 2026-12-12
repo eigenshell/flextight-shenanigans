@@ -22,6 +22,9 @@ async function afterEdit(r) {
   if (selectionRetired) pick(sel);
   return r;
 }
+const FRAME_EDITS_THE_ENGINE_EXPLAINS = /^frame(Box|Add|Split|Merge)$/;
+const frameEditWhy = (e) =>
+  e && FRAME_EDITS_THE_ENGINE_EXPLAINS.test(e.op) ? e.message : textForUser(e, "this edit could not be made: nothing changed");
 const touchedAlreadyCut = (touched) => touched.filter((n) => framesWithDngInLibrary.includes(n));
 function doEdit(op, touched, run) {
   return inTurn(async () => {
@@ -30,7 +33,7 @@ function doEdit(op, touched, run) {
     try {
       r = await run();
     } catch (e) {
-      return st(e.message, 1);
+      return st(frameEditWhy(e), 1);
     }
     if (snap && !touched) snap.nums = r.n.slice();
     for (const n of touchedAlreadyCut(touched || [])) {
@@ -73,7 +76,7 @@ async function cropNow(f, b) {
     maybeStart();
     await undoPush(snap);
   } catch (e) {
-    st(e.message, 1);
+    st(frameEditWhy(e), 1);
     drawBig();
   }
 }

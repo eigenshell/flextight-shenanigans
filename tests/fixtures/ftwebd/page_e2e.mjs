@@ -104,7 +104,7 @@ async function until(expr, what, ms = 60000, s = R().sid) {
     await sleep(100);
   }
   const st = await ev('(document.getElementById("rst")||document.getElementById("st")).textContent', s);
-  const log = await ev('(document.getElementById("log")||{}).textContent', s);
+  const log = await ev('typeof logLines!=="undefined"?logLines.join("\\n"):""', s);
   const dbg = await ev('(async()=>JSON.stringify({tk:[...stripTasksById.values()].map(j=>({id:j.id,kind:j.kind,name:j.name,state:j.state,closed:j.closed,srv:j.srv,td:j.td?{st:j.td.state,why:j.td.why,retry:j.td.retry,parts:Object.keys(j.td.parts).map(k=>[k,j.td.parts[k].lineCount,j.td.parts[k].lines,j.td.parts[k].whole])}:null})),framesWithDngInLibrary,dec,q:await api("/api/tasks").catch(e=>String(e)),fz:typeof focusTakenWithHalfDof!=="undefined"?focusTakenWithHalfDof:null,qsw:(document.getElementById("qsw")||{}).textContent,failed:typeof framesToRetry==="object"?[...framesToRetry]:null,wr:typeof writersByWindowTask==="object"?[...writersByWindowTask.keys()]:null}))()', s).catch(e=>String(e));
   throw new Error("timed out: " + what + " (status: " + st + ")\n" + thrown.slice(0, 400) + "\nDBG " + dbg + "\n" + String(log).slice(-800));
 }
@@ -343,7 +343,7 @@ async function full(out) {
   out.states = await ev(afterQueueTableSync("frames.map(f=>stateOf(f))"));
   out.labelsLanded = await labels();
   out.plot = await ev("!!plotted");
-  await until('(document.getElementById("qsw").textContent.match(/wrote /g)||[]).length === 5', "live written", 60000).catch(() => {});
+  await until('(document.getElementById("qsw").textContent.match(/ saved/g)||[]).length === 5', "live written", 60000).catch(() => {});
   await scanNow();
   out.live = { said: await ev('document.getElementById("qsw").textContent'),
                err: await ev('document.getElementById("qsw").classList.contains("err")'),
@@ -544,7 +544,7 @@ async function fail(out) {
   out.restarted = await ev('!document.getElementById("toast").hidden || !!cancelCountdown || [...stripTasksById.values()].filter(j=>j.kind==="scan").length > 1');
   out.name = await ev('[...stripTasksById.values()].find(j=>j.kind==="scan").name');
   out.tid = await ev('[...stripTasksById.values()].find(j=>j.kind==="scan").id');
-  await until('/page fell behind/.test(document.getElementById("rst").textContent)', "the stopped scan said", 30000);
+  await until('/this computer fell behind the scanner/.test(document.getElementById("rst").textContent)', "the stopped scan said", 30000);
   await sleep(500);
   out.said = await ev('document.getElementById("rst").textContent');
   out.state = await ev('(async()=>(await api("/api/tasks")).tasks.filter(t=>t.kind==="scan").map(t=>[t.state,t.reason]))()');
@@ -789,6 +789,8 @@ async function speed(out) {
   await ev('window.__pm=W.postMessage;W.postMessage=(m,t)=>__pm(m.op==="printState"?{...m,op:"refused"}:m,t)');
   await ev("printSync()");
   await until(IDLE, "the print's read refused");
+  out.readFailSaid = await ev('[document.getElementById("rst").textContent,' +
+                             'logLines.some(l=>/ engine: printState: /.test(l))]');
   await ev("click(0,1);turn(90)");
   await settle();
   out.readFail = [await ev("(2 in kk)||(2 in turns)||!!printEditGenerations.isPrintRead"), await ev(f2("0 2 0 0", 90))];
@@ -1191,7 +1193,7 @@ async function folder(out) {
   await ev('SD.spoolCapBytesOrNull=64<<10;window.__spool=[];window.__qsw=[];SD.onspool=td=>{__spool.push([td.spool.b,td.spool.full]);wrShow()};' +
     'new MutationObserver(()=>__qsw.push(document.getElementById("qsw").textContent)).observe(document.getElementById("qsw"),{childList:true,characterData:true,subtree:true})');
   await onlyFrame1();
-  await until('/^wrote /.test(' + QSW + ')', "live written", 60000);
+  await until('/^frame \\d+ saved/.test(' + QSW + ')', "live written", 60000);
   releaseGatedStream();
   await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].every(j=>j.closed)', "landed", 120000);
   await ev(WR_IDLE);
@@ -1320,7 +1322,7 @@ async function livestop(out) {
   await previewEnd();
   await onlyFrame1();
   const base = "scans/" + out.strip + "/";
-  await until('/writing \\S+ [1-9]\\d* %/.test(document.getElementById("qsw").textContent)', "live writing", 120000);
+  await until('/saving [1-9]\\d* %/.test(document.getElementById("qsw").textContent)', "live writing", 120000);
   out.mid = { said: await ev('document.getElementById("qsw").textContent'),
               files: await ev(LIB_LS()), calls: await ev("window.__calls") };
   await ev('document.getElementById("stop").click()');
@@ -1436,7 +1438,7 @@ async function gonebackoff(out) {
 }
 const KEEP_EACH_WRITER_STATUS = 'window.qswSeen=[];setInterval(()=>{const q=document.getElementById("qsw"),t=q&&q.textContent;if(t&&qswSeen[qswSeen.length-1]!==t)qswSeen.push(t)},20)';
 const KEEP_EACH_STATUS = '(()=>{window.stSeen=[];const said=st;st=(m,err)=>(stSeen.push(m),said(m,err))})()';
-const writing = (n) => '/writing \\S+\\/' + String(n).padStart(2, "0") + '\\.dng [1-9]\\d* %/.test(' + QSW + ')';
+const writing = (n) => '/frame ' + n + ': saving [1-9]\\d* %/.test(' + QSW + ')';
 async function recover(out) {
   await previewEnd();
   await onlyFrame1();
@@ -1927,7 +1929,7 @@ async function dustpv(out) {
     .catch(async (e) => { throw new Error(e.message + " err: " + (await ev('pvDustErr.get(1)||""'))); });
   out.on = { box: await ev('toggleOn(document.getElementById("fdust"))'), err: await ev('pvDustErr.get(1)||""'),
              said: await ev('document.getElementById("fds").textContent'), gpu: await ev("dustGpuAdapterName"),
-             ms: await ev("performance.now()") };
+             logged: await ev('logLines.filter((l) => / dust: /.test(l))'), ms: await ev("performance.now()") };
   await until(scanHas("F(1).dust===true"), "dust saved");
   await ev('document.getElementById("fdust").click()');
   await until('(async()=>!dustOf(1)&&!pvDusting.size&&(await ft("previewDusted",1))===0)()', "frame 1 as scanned", 60000);

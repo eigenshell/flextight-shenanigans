@@ -257,12 +257,12 @@ a{color:inherit;font-weight:700;word-break:break-all}
 
   function formProblemOrEmpty(ssid, psk, name) {
     if (utf8ByteLength(ssid) < 1 || utf8ByteLength(ssid) > 32)
-      return "The network name is 1 to 32 bytes long.";
+      return "The network name is 1 to 32 characters long.";
     if (psk.length > 0 &&
         (psk.length < 8 || psk.length > 63 || /[^\x20-\x7e]/.test(psk)))
       return "A Wi-Fi password is 8 to 63 letters, digits or symbols" +
         " (empty for an open network).";
-    if (utf8ByteLength(name) > 32) return "The name is at most 32 bytes long.";
+    if (utf8ByteLength(name) > 32) return "The name is at most 32 characters long.";
     return "";
   }
 

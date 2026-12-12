@@ -115,6 +115,24 @@
       "withinMs": 2500
     },
     {
+      "name": "verbose-log",
+      "user": "turns on the verbose log in setup and sees the timestamped log under the screen",
+      "reach": [
+        {
+          "open": "#settings"
+        },
+        {
+          "click": "Verbose log"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#vlog"
+        }
+      ],
+      "withinMs": 2500
+    },
+    {
       "name": "back-to-scan",
       "user": "comes back to the scan screen from another screen",
       "reach": [

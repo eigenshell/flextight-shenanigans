@@ -385,9 +385,10 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   const qx_json* asked = qx_json_get(p->input, "asked");
   char said[256];
   ft_text_buffer full = {said, sizeof said, 0};
-  ft_append_text(&full, "the queue is full: ");
   write_frames_said(asked, &full);
-  ft_append_text(&full, " wait for a task to end");
+  bool is_many = asked != NULL && asked->count > 1;
+  ft_append_text(&full, is_many ? " wait for the scanner to finish"
+                                : " waits for the scanner to finish");
   ft_append_text(buffer, ",\"full\":");
   qx_json_write_string(said, buffer);
   ft_append_text(buffer, "}");

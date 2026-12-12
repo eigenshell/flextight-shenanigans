@@ -27,7 +27,7 @@ async function streamGrow(p, b) {
   try {
     if (!streamedPreview.begun) {
       const cal = p.cal();
-      if (!cal) throw new Error("no calibration before the image");
+      if (!cal) throw new Error("the scanner sent no calibration: scan again");
       dmaxFromFreshScan(cal, p.head);
       await ft("streamBegin", cal, await partHeaderOrStandard(p.head), p.faul, slideOf());
       streamedPreview.begun = 1;
@@ -39,7 +39,7 @@ async function streamGrow(p, b) {
     }
   } catch (e) {
     streamedPreview.dead = 1;
-    st("preview frames: " + e.message, 1);
+    st(plainAfterLog("preview", e, "the preview's frames could not be found: " + textForUser(e, "press Preview again")), 1);
   }
 }
 async function sealed(r) {
@@ -77,7 +77,7 @@ async function previewDone(ok, j) {
   if (ok)
     await sealed(
       await ft("streamEnd").catch(
-        (e) => (st("preview: " + e.message, 1), null),
+        (e) => (st("preview: " + textForUser(e, "its last frames could not be found: press Preview again"), 1), null),
       ),
     );
   if (ok) await holderCheck();
@@ -88,7 +88,7 @@ async function previewDone(ok, j) {
       frames = (await ft("jobJson", meta)).frames;
       sortFrames();
     } catch (e) {
-      st("job: " + e.message, 1);
+      st(plainAfterLog("job", e, textForUser(e, "the frames you kept could not be restored")), 1);
     }
     await replaceTheEndedStreamsProxyWithTheScans(s);
     if (s !== cur) return;
@@ -116,7 +116,7 @@ async function previewDone(ok, j) {
   jobs();
   if (!frames.length) {
     $("again").hidden = false;
-    st(ok ? "no frame found" : "stopped: no frame sealed");
+    st(ok ? "no frame found" : "stopped: no frame found yet");
   }
 }
 async function redetectNow() {
@@ -129,7 +129,7 @@ async function redetectNow() {
     undoClear();
     st(await ft("redetectSaid", r));
   } catch (e) {
-    st("re-detect: " + e.message, 1);
+    st(plainAfterLog("redetect", e, "frames could not be found again: " + textForUser(e, "press Preview again")), 1);
   }
 }
 function pvFollow(td) {

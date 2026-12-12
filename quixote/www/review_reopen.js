@@ -37,8 +37,9 @@ async function load() {
     pvOk = 1;
     pvSay();
   } catch (e) {
-    pvSay("the scan's preview: " + e.message);
-    return st("preview: " + e.message, 1);
+    const why = textForUser(e, "it could not be shown: press Preview again");
+    pvSay("the scan's preview: " + why);
+    return st("preview: " + why, 1);
   }
   frames = (await ft("jobJson", meta)).frames;
   await ownJob();

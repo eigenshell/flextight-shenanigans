@@ -24,22 +24,21 @@ function frameCtrls(n) {
   toggleSet($("ffast"), fastestOf(n));
   toggleSet($("fdmax"), !fastestOf(n));
   $("ffast").disabled = $("fdmax").disabled = locked;
-  $("ffast").title = "scan this frame binned on the sensor: fastest, less Dmax";
-  $("fdmax").title = "the optics concentrate the light on fewer pixels: most Dmax, slower";
+  $("ffast").title = "fastest, a little less shadow detail";
+  $("fdmax").title = "most shadow detail, slower";
   toggleSet($("fdust"), dustOf(n));
   $("fdust").disabled = !f;
-  $("fdust").title = "the dust taken off this frame's JPEG, on the GPU, from its DNG once written " +
-    "(the DNG stays as scanned); the library's editor shows it before and after";
+  $("fdust").title = "removes dust from this frame's JPEG; the raw scan stays as it is. " +
+    "The library's editor shows before and after";
   toggleSet($("fnr"), nrOn(n));
   $("fnr").disabled = !f;
-  $("fnr").title = "the sensor noise taken off this frame's JPEG (luma and colour; the DNG " +
-    "stays as scanned); the preview shows it on its own noise at 525 ppi (best at 1:1, " +
-    keyFor("zoom") + "), the JPEG at its own resolution";
+  $("fnr").title = "removes noise from this frame's JPEG; the raw scan stays as it is. " +
+    "See it best at 1:1 (" + keyFor("zoom") + ")";
   dustSay(n);
   estSay(n);
 }
 const estText = (seconds) => {
-  if (seconds == null) return "#N/A";
+  if (seconds == null) return "—";
   const s = Math.round(seconds);
   return s < 60 ? s + " s" : Math.floor(s / 60) + " m " + String(s % 60).padStart(2, "0") + " s";
 };

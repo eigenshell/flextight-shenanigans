@@ -22,7 +22,7 @@ async function ownJob() {
       scanHasPageJob = 1;
       return;
     } catch (e) {
-      st("job: " + e.message, 1);
+      st(plainAfterLog("job", e, textForUser(e, "the scan's frames could not be loaded")), 1);
     }
   await putJob();
 }
@@ -49,7 +49,7 @@ async function putJob() {
     jobWaitsForPreviewEnd = 0;
     if (sel) estSay(sel);
   } catch (e) {
-    st("job: " + e.message, 1);
+    st(plainAfterLog("job", e, textForUser(e, "the frames could not be planned: change a frame to try again")), 1);
   }
 }
 async function planFor(plannedFrameNumbers) {

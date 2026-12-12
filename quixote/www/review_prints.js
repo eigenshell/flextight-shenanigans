@@ -46,8 +46,8 @@ async function printFor(n, edge, keepInCache = 1) {
     d = await ft(src, n, edge);
   } catch (e) {
     if (!(nr.nr_sensor > 0)) throw e;
-    pvNrErr.set(n, e.message);
-    st("frame " + n + ": noise reduction on the preview: " + e.message, 1);
+    pvNrErr.set(n, textForUser(e, "it could not run: the preview shows the frame without it"));
+    st("frame " + n + ": noise reduction on the preview: " + pvNrErr.get(n), 1);
     return printFor(n, edge, keepInCache);
   }
   const bm = await createImageBitmap(

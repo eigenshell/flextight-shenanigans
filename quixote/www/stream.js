@@ -442,8 +442,8 @@ function sdWorker() {
           if (tries >= waits.length) {
             say("lost", {
               out: 1,
-              m: "data stream lost at " + (good / 1048576).toFixed(0) + " MB after " +
-                tries + " retries: " + r.why,
+              m: "lost touch with the scanner",
+              detail: "lost at " + (good / 1048576).toFixed(0) + " MB after " + tries + " retries: " + r.why,
             });
             break;
           }
@@ -524,6 +524,10 @@ function sdPage() {
     }
     return this.calc.length ? this.calc : null;
   }
+  const SD_UNREADABLE = "the scanner sent data this page cannot read";
+  const sdLog = (td, text) => {
+    if (typeof logSay === "function") logSay("stream[" + td.k + " " + td.options.name + "]", text);
+  };
   class TD {
     constructor(o) {
       this.options = o;
@@ -600,18 +604,24 @@ function sdPage() {
       } else if (d.ev === "missing") this.fin(0, SD_MISSING);
       else if (d.ev === "gone")
         this.failOnceTheServerSaysItsTaskEnded(Object.keys(this.parts).length ? SD_TORN : SD_MISSING);
-      else if (d.ev === "err") this.fin(0, "scan data: " + d.m);
+      else if (d.ev === "err") {
+        sdLog(this, "err: " + d.m);
+        this.fin(0, SD_UNREADABLE);
+      }
       else if (d.ev === "held") {
         if (SD.onSpoolHeldByOtherTab) SD.onSpoolHeldByOtherTab(this);
       }
       else if (d.ev === "retry") {
         this.retry = { n: d.n, of: d.of, ms: d.ms, why: d.why, at: Date.now() };
+        sdLog(this, "retry " + d.n + "/" + d.of + " in " + d.ms + " ms: " + d.why);
         if (SD.onRetryStateChange) SD.onRetryStateChange(this);
       } else if (d.ev === "resumed") {
+        sdLog(this, "resumed");
         this.retry = null;
         if (SD.onRetryStateChange) SD.onRetryStateChange(this);
       } else if (d.ev === "lost") {
         if (d.out) this.retriesExhausted = 1;
+        if (d.detail) sdLog(this, d.detail);
         this.retry = null;
         this.fin(0, d.m);
         if (SD.onRetryStateChange) SD.onRetryStateChange(this);
@@ -651,10 +661,14 @@ function sdPage() {
           };
         if (kv.bits === "8") {
           p.table = tables[kv.encoding] || null;
-          if (!p.table)
-            return this.fin(0, "scan data: no decoder for encoding=" + kv.encoding);
-        } else if (kv.bits && kv.bits !== "16")
-          return this.fin(0, "scan data: bits=" + kv.bits);
+          if (!p.table) {
+            sdLog(this, "no decoder for encoding=" + kv.encoding);
+            return this.fin(0, SD_UNREADABLE);
+          }
+        } else if (kv.bits && kv.bits !== "16") {
+          sdLog(this, "unsupported bits=" + kv.bits);
+          return this.fin(0, SD_UNREADABLE);
+        }
         const calFromCrop = +(kv.cal_from || 0);
         if (calFromCrop) {
           const parts = this.parts;
@@ -710,10 +724,14 @@ function sdPage() {
       const cal = p.cal() || new Uint8Array(0);
       return ft("darkOffsets", cal, +(p.kv.px || 0) * 3)
         .then((b) => (p.darkOffsets = new Uint16Array(b.buffer, b.byteOffset, 3)))
-        .catch((e) => this.fin(0, "scan data: dark offsets: " + e.message));
+        .catch((e) => {
+          sdLog(this, "dark offsets: " + e.message);
+          this.fin(0, SD_UNREADABLE);
+        });
     }
     fin(ok, why) {
       if (this.state === "done") return;
+      sdLog(this, ok ? "end" : "fail: " + why);
       this.state = "done";
       this.ok = ok;
       this.why = why;
@@ -790,7 +808,7 @@ function sdPage() {
     cancel(td) {
       if (td.state === "done") return;
       td.cancelled = 1;
-      SD.stop(td, "data stream cancelled");
+      SD.stop(td, "cancelled");
     },
     pullTheRestNow: (td) => IO.postMessage({ op: "now", k: td.k }),
     onRetryStateChange: null,

@@ -79,8 +79,7 @@ static void test_day_past_int32_max_is_refused(void) {
   CHECK(qx_texts_day(far, 6, &error) == -1);
 }
 
-static void test_edge_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries(
-  void) {
+static void test_edge_says_once_when_any_block_is_out(void) {
   ft_err error;
   char* text = NULL;
   const char* r =
@@ -91,11 +90,8 @@ static void test_edge_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries(
     "\"verdict\":\"out\"}],\"low\":-0.04,\"high\":9.96}";
   CHECK(is_text_then_free(
     qx_texts_edge("frames 2, 3", r, strlen(r), &text, &error), &text,
-    "{\"said\":[\"frames 2, 3: the holder's edge at 10-12.5 mm is out of "
-    "its usual sharpness (spread 12.3 um, band -0.0-10.0): focus may have "
-    "drifted\",\"frames 2, 3: the holder's edge at 15-20 mm is out of its "
-    "usual sharpness (spread 0.1 um, band -0.0-10.0): focus may have "
-    "drifted\"],\"marks\":[[1.5,2]]}"));
+    "{\"said\":[\"frames 2, 3: the edge looks softer than usual: focus may "
+    "have drifted\"],\"marks\":[[1.5,2]]}"));
 }
 
 static void test_edge_without_blocks_out_says_nothing(void) {
@@ -107,49 +103,61 @@ static void test_edge_without_blocks_out_says_nothing(void) {
     "{\"said\":[],\"marks\":[]}"));
 }
 
-static void test_edge_to_fixed_of_a_missing_number_is_refused(void) {
+static int32_t resolution_of(const char* ppi, const char* mp, char** text) {
+  char list[256];
+  snprintf(list, sizeof list, "[{\"ppi\":%s,\"mp\":%s,\"dmax\":null}]", ppi,
+           mp);
   ft_err error;
-  char* text = NULL;
-  const char* no_band =
-    "{\"blocks\":[{\"mm\":[0,5],\"spread\":1,"
-    "\"verdict\":\"out\"}],\"low\":null}";
-  CHECK(qx_texts_edge("preview", no_band, strlen(no_band), &text, &error) ==
-        -1);
+  return qx_texts_resolutions(list, strlen(list), "", text, &error);
 }
 
-static int32_t edge_of(const char* mm, const char* spread, char** text) {
-  char result[256];
-  snprintf(result, sizeof result,
-           "{\"blocks\":[{\"mm\":%s,\"spread\":%s,\"verdict\":\"out\"}],"
-           "\"low\":0,\"high\":1}",
-           mm, spread);
-  ft_err error;
-  return qx_texts_edge("t", result, strlen(result), text, &error);
+static void test_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries(void) {
+  char* text = NULL;
+  CHECK(
+    contains_then_free(resolution_of("1", "12.25", &text), &text, " 12.3 MP"));
+  CHECK(
+    contains_then_free(resolution_of("1", "0.05", &text), &text, " 0.1 MP"));
+  CHECK(
+    contains_then_free(resolution_of("1", "-0.04", &text), &text, " -0.0 MP"));
+  CHECK(
+    contains_then_free(resolution_of("1", "9.96", &text), &text, " 10.0 MP"));
+}
+
+static void test_to_fixed_of_a_missing_number_is_refused(void) {
+  char* text = NULL;
+  CHECK(resolution_of("1", "null", &text) == -1);
 }
 
 static void test_numbers_are_written_as_js_string_writes_them(void) {
   char* text = NULL;
-  CHECK(contains_then_free(edge_of("[0.000001,1e21]", "1", &text), &text,
-                           "at 0.000001-1e+21 mm"));
-  CHECK(contains_then_free(edge_of("[1e-7,123456789012345680000]", "1", &text),
-                           &text, "at 1e-7-123456789012345680000 mm"));
+  CHECK(contains_then_free(resolution_of("0.000001", "1", &text), &text,
+                           "<b>0.000001</b>"));
+  CHECK(contains_then_free(resolution_of("1e21", "1", &text), &text,
+                           "<b>1e+21</b>"));
+  CHECK(contains_then_free(resolution_of("1e-7", "1", &text), &text,
+                           "<b>1e-7</b>"));
+  CHECK(contains_then_free(resolution_of("123456789012345680000", "1", &text),
+                           &text, "<b>123456789012345680000</b>"));
 }
 
 static void test_minus_zero_is_written_0(void) {
   char* text = NULL;
-  CHECK(contains_then_free(edge_of("[-0,5]", "1", &text), &text, "at 0-5 mm"));
+  CHECK(contains_then_free(resolution_of("-0", "1", &text), &text, "<b>0</b>"));
 }
 
-static void test_a_missing_list_member_is_written_undefined(void) {
+static void test_a_missing_member_is_written_undefined(void) {
+  ft_err error;
   char* text = NULL;
-  CHECK(
-    contains_then_free(edge_of("[5]", "1", &text), &text, "at 5-undefined mm"));
+  const char* no_ppi = "[{\"mp\":1,\"dmax\":null}]";
+  CHECK(contains_then_free(
+    qx_texts_resolutions(no_ppi, strlen(no_ppi), "", &text, &error), &text,
+    "<b>undefined</b>"));
 }
 
 static void test_to_fixed_from_1e21_writes_as_js_string_does(void) {
   char* text = NULL;
-  CHECK(contains_then_free(edge_of("[0,5]", "1e21", &text), &text,
-                           "(spread 1e+21 um"));
+  CHECK(
+    contains_then_free(resolution_of("1", "1e21", &text), &text, " 1e+21 MP"));
 }
 
 static void test_calibration_rule_b_map_far_from_the_model_when_warn(void) {
@@ -160,8 +168,7 @@ static void test_calibration_rule_b_map_far_from_the_model_when_warn(void) {
     "\"dof95\":42.5,\"warn\":1}";
   CHECK(is_text_then_free(
     qx_texts_calibration(warn, strlen(warn), false, &text, &error), &text,
-    "focus at 3200: the focus map has drifted far from the lens model, "
-    "calibrate focus."));
+    "focus has drifted: calibrate focus"));
 }
 
 static void test_calibration_rule_a_no_peak_inside_the_probe_reach(void) {
@@ -172,8 +179,7 @@ static void test_calibration_rule_a_no_peak_inside_the_probe_reach(void) {
     "\"dof95\":42.5,\"warn\":1}";
   CHECK(is_text_then_free(
     qx_texts_calibration(warn, strlen(warn), true, &text, &error), &text,
-    "focus at 3200: the sharpest place lies out of reach, calibrate "
-    "focus."));
+    "focus is out of reach: calibrate focus"));
 }
 
 static void test_calibration_without_warn_says_nothing(void) {
@@ -195,24 +201,23 @@ static void test_no_calibration_text_says_steps_or_dof95(void) {
     CHECK(qx_texts_calibration(warn, strlen(warn), reach, &text, &error) == 0);
     CHECK(strstr(text, "steps") == NULL &&
           strstr(text, "DOF") == NULL &&
-          strstr(text, "-120") == NULL);
+          strstr(text, "-120") == NULL &&
+          strstr(text, "3200") == NULL);
     free(text);
     text = NULL;
   }
 }
 
-static void test_redetect_says_the_shift_or_frames_kept_in_place(void) {
+static void test_redetect_says_the_user_frames_were_kept(void) {
   ft_err error;
   char* text = NULL;
   const char* shifted = "{\"n\":[4],\"shift\":[1.25,-0.75],\"text\":\"\"}";
   CHECK(is_text_then_free(
     qx_texts_redetect(shifted, strlen(shifted), &text, &error), &text,
-    "user frames kept (film shifted 1.3, -0.8 mm)"));
+    "your frames were kept"));
   const char* kept = "{\"n\":[4],\"shift\":null}";
   CHECK(is_text_then_free(qx_texts_redetect(kept, strlen(kept), &text, &error),
-                          &text,
-                          "user frames kept in place: no detected frame "
-                          "matched"));
+                          &text, "your frames were kept"));
 }
 
 static void test_redetect_without_user_frames_says_nothing(void) {
@@ -233,17 +238,17 @@ static void test_focusmap_warning_the_last_that_applies_wins(void) {
     ""));
   CHECK(is_text_then_free(
     qx_texts_focusmap_warning("line 3: bad", none, 2, "null", 4, &text, &error),
-    &text, "focus map unreadable (line 3: bad): treated as empty"));
-  CHECK(is_text_then_free(
-    qx_texts_focusmap_warning("x", old, strlen(old), "null", 4, &text, &error),
     &text,
-    "focus map: rows of h1, h2 (not a holder type): kept, "
-    "unused"));
+    "the scanner's focus settings could not be read: the next scan "
+    "rebuilds them"));
+  CHECK(is_text_then_free(
+    qx_texts_focusmap_warning(NULL, old, strlen(old), "null", 4, &text, &error),
+    &text, ""));
   const char* missing = "{\"state\":\"missing\",\"records\":0}";
   CHECK(
     is_text_then_free(qx_texts_focusmap_warning(NULL, old, strlen(old), missing,
                                                 strlen(missing), &text, &error),
-                      &text, "no focus map found, scan will build one."));
+                      &text, ""));
   const char* counted = "{\"state\":\"missing\",\"records\":2}";
   CHECK(
     is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, counted,
@@ -254,15 +259,15 @@ static void test_focusmap_warning_the_last_that_applies_wins(void) {
     is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, corrupt,
                                                 strlen(corrupt), &text, &error),
                       &text,
-                      "focus map corrupt (kept as focusmap.txt.bad), scan "
-                      "will build a new one."));
+                      "the scanner's focus settings were damaged: the next "
+                      "scan rebuilds them"));
   const char* unsaved = "{\"state\":\"corrupt\",\"store_failed\":true}";
   CHECK(
     is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, unsaved,
                                                 strlen(unsaved), &text, &error),
                       &text,
-                      "focus map not saved to flash: retried at the next "
-                      "job end"));
+                      "the scanner could not save its focus settings: it "
+                      "tries again after the next scan"));
 }
 
 static int finds_holder_code(const char* end, const char* want_or_empty) {
@@ -318,8 +323,8 @@ static void test_resolutions_get_their_button_html_and_title(void) {
     qx_texts_resolutions(list, strlen(list), "", &text, &error), &text,
     "[{\"ppi\":1730,\"mp\":12.300000000000001,\"px\":2452,\"dmax\":null,"
     "\"html\":\"<b>1730</b><small>ppi \xc2\xb7 12.3 MP</small><small>Dmax: "
-    "#N/A</small>\",\"title\":\"Dmax: none measured yet (a preview "
-    "measures it)\"},{\"ppi\":6300,\"mp\":0.25,\"px\":8929,"
+    "\xe2\x80\x94</small>\",\"title\":\"Dmax: not measured yet (a "
+    "preview measures it)\"},{\"ppi\":6300,\"mp\":0.25,\"px\":8929,"
     "\"dmax\":3.4500000000000002,\"dmax_scale\":6300,\"dmax_taken\":"
     "\"2026-11-16\",\"html\":\"<b>6300</b><small>ppi \xc2\xb7 0.3 "
     "MP</small><small>Dmax 3.5</small>\",\"title\":\"Dmax measured "
@@ -328,8 +333,8 @@ static void test_resolutions_get_their_button_html_and_title(void) {
   CHECK(is_text_then_free(
     qx_texts_resolutions(one, strlen(one), "no burst", &text, &error), &text,
     "[{\"ppi\":1220.5,\"mp\":1,\"dmax\":null,\"html\":\"<b>1220.5"
-    "</b><small>ppi \xc2\xb7 1.0 MP</small><small>Dmax: #N/A"
-    "</small>\",\"title\":\"Dmax: none measured (no burst)\"}]"));
+    "</b><small>ppi \xc2\xb7 1.0 MP</small><small>Dmax: \xe2\x80\x94"
+    "</small>\",\"title\":\"Dmax: not measured yet\"}]"));
 }
 
 int main(void) {
@@ -338,18 +343,19 @@ int main(void) {
   test_values_are_joined_as_js_string_concatenation_writes_them();
   test_day_is_yyyymmdd_and_refuses_a_partial_clock();
   test_day_past_int32_max_is_refused();
-  test_edge_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries();
+  test_edge_says_once_when_any_block_is_out();
   test_edge_without_blocks_out_says_nothing();
-  test_edge_to_fixed_of_a_missing_number_is_refused();
+  test_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries();
+  test_to_fixed_of_a_missing_number_is_refused();
   test_numbers_are_written_as_js_string_writes_them();
   test_minus_zero_is_written_0();
-  test_a_missing_list_member_is_written_undefined();
+  test_a_missing_member_is_written_undefined();
   test_to_fixed_from_1e21_writes_as_js_string_does();
   test_calibration_rule_b_map_far_from_the_model_when_warn();
   test_calibration_rule_a_no_peak_inside_the_probe_reach();
   test_calibration_without_warn_says_nothing();
   test_no_calibration_text_says_steps_or_dof95();
-  test_redetect_says_the_shift_or_frames_kept_in_place();
+  test_redetect_says_the_user_frames_were_kept();
   test_redetect_without_user_frames_says_nothing();
   test_focusmap_warning_the_last_that_applies_wins();
   test_holder_code_is_not_after_a_word_character_and_not_empty();

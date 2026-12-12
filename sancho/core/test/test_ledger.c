@@ -94,13 +94,16 @@ static void test_end_reason_words_the_json_spells(void) {
   CHECK(strcmp(sc_end_reason_word(SC_END_NONE), "") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_DELETED), "deleted") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_JOB_ENDED), "job ended") == 0);
-  CHECK(strcmp(sc_end_reason_word(SC_END_QUEUE_STOPPED), "queue stopped") == 0);
-  CHECK(strcmp(sc_end_reason_word(SC_END_NO_ANSWER), "no focus answer") == 0);
+  CHECK(strcmp(sc_end_reason_word(SC_END_QUEUE_STOPPED),
+               "the scan server stopped") == 0);
+  CHECK(strcmp(sc_end_reason_word(SC_END_NO_ANSWER),
+               "focus was not found in time") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_SCAN_FAILED), "scan failed") == 0);
-  CHECK(strcmp(sc_end_reason_word(SC_END_REFUSED), "refused") == 0);
-  CHECK(strcmp(sc_end_reason_word(SC_END_OUTPUT), "output: cannot open") == 0);
+  CHECK(strcmp(sc_end_reason_word(SC_END_REFUSED),
+               "the scanner refused the scan") == 0);
+  CHECK(strcmp(sc_end_reason_word(SC_END_OUTPUT), "could not save") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_PAGE_FELL_BEHIND),
-               "page fell behind") == 0);
+               "this computer fell behind the scanner") == 0);
 }
 
 int main(void) {

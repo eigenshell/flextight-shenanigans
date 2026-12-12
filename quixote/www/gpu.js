@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 self.QxGpu = (() => {
+  const GPU_STOPPED = "the graphics card stopped responding: reload the page";
+  const gpuError = (plainText, detail) => Object.assign(new Error(plainText), { detail });
   const SCALES = 5;
   const HALO_ROWS = 64;
   const BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN = HALO_ROWS;
@@ -453,8 +455,8 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
     const adapter = await navigator.gpu.requestAdapter({
       powerPreference: "high-performance" });
     if (!adapter) {
-      return { error: "WebGPU gives no GPU adapter (Chromium on Linux: " +
-                      "chrome://flags, enable-unsafe-webgpu and enable-vulkan)", hasNoAdapter: true };
+      return { error: "no graphics card found", hasNoAdapter: true,
+               detail: "requestAdapter(high-performance) returned null" };
     }
     const info = adapter.info || {};
     const limits = adapter.limits;
@@ -467,16 +469,17 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
       .filter(message => message.type === "error");
     if (errors.length > 0) {
       device.destroy();
-      return { error: "the GPU steps do not compile: " + errors[0].lineNum +
-                      ":" + errors[0].linePos + " " + errors[0].message };
+      return { error: "dust removal and noise reduction do not run on this graphics card",
+               detail: "shader compile: " + errors[0].lineNum + ":" + errors[0].linePos + " " + errors[0].message };
     }
     const jpegModule = device.createShaderModule({ code: JPEG_SHADER });
     const jpegErrors = (await jpegModule.getCompilationInfo()).messages
       .filter(message => message.type === "error");
     if (jpegErrors.length > 0) {
       device.destroy();
-      return { error: "the GPU JPEG step does not compile: " + jpegErrors[0].lineNum +
-                      ":" + jpegErrors[0].linePos + " " + jpegErrors[0].message };
+      return { error: "dust removal and noise reduction do not run on this graphics card",
+               detail: "jpeg shader compile: " + jpegErrors[0].lineNum + ":" + jpegErrors[0].linePos + " " +
+                 jpegErrors[0].message };
     }
     const step = (entry, bindingsInAutoLayout, fromModule = module) => ({
       pipeline: device.createComputePipeline({
@@ -542,7 +545,7 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
   async function reduceNoise(gpu, memory, rgbPixelsByteOffset, width, height,
                              qxGpuNoiseByteOffset, bandRowsOrZeroForAsManyAsFit) {
     if (gpu.lostReason !== null) {
-      throw new Error("the GPU was lost: " + gpu.lostReason);
+      throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
     }
     const device = gpu.device;
     const settings = readQxGpuNoise(memory, qxGpuNoiseByteOffset);
@@ -550,7 +553,9 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
       ? Math.max(bandRowsOrZeroForAsManyAsFit, BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN)
       : getBandRowsThatFitMemoryAndOneBinding(gpu, width);
     if (band < BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN) {
-      throw new Error("gpu: a frame " + width + " wide does not fit");
+      throw gpuError("this frame is too large for this graphics card",
+                     "noise: " + width + " px wide leaves " + band + " band rows, needs " +
+                     BAND_ROWS_LEAST_SO_KEPT_ROWS_ARE_UNWRITTEN);
     }
     const rowBytes = width * 4;
     const regionRowsMost = Math.min(height, band + 2 * HALO_ROWS);
@@ -639,7 +644,7 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
         device.queue.submit([encoder.finish()]);
         for (const scope of ["validation", "out-of-memory"]) {
           const error = await device.popErrorScope();
-          if (error) throw new Error("gpu (" + scope + "): " + error.message);
+          if (error) throw gpuError(GPU_STOPPED, "noise " + scope + ": " + error.message);
         }
         await readback.mapAsync(GPUMapMode.READ, 0, bandBytes);
         const heapViewMadeAfterTheAwait =
@@ -658,7 +663,7 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
                                     blockRows, tablesByteOffset,
                                     coefficientsByteOffset) {
     if (gpu.lostReason !== null) {
-      throw new Error("the GPU was lost: " + gpu.lostReason);
+      throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
     }
     const device = gpu.device;
     const blocksAcross = Math.ceil(width / 8);
@@ -704,7 +709,7 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
       device.queue.submit([encoder.finish()]);
       for (const scope of ["validation", "out-of-memory"]) {
         const error = await device.popErrorScope();
-        if (error) throw new Error("gpu (" + scope + "): " + error.message);
+        if (error) throw gpuError(GPU_STOPPED, "jpeg " + scope + ": " + error.message);
       }
       await readback.mapAsync(GPUMapMode.READ, 0, coefficientBytes);
       const heapViewMadeAfterTheAwait =
@@ -719,18 +724,19 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
   const DUST_PIPELINE_NAMES = ["prep", "blur", "conv", "pool", "head", "accept", "spots", "dilate",
                                "lifted", "out"];
   const DUST_CPU_ADAPTER_NAMES = /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render/i;
-  const DUST_CHROMIUM_LINUX_GPU_FLAGS = " (Chromium on Linux: --enable-unsafe-webgpu " +
-    "--enable-features=Vulkan --use-angle=gl-egl; chrome://gpu says what WebGPU runs on)";
+  const DUST_CHROMIUM_LINUX_GPU_FLAGS = "Chromium on Linux: --enable-unsafe-webgpu " +
+    "--enable-features=Vulkan --use-angle=gl-egl; chrome://gpu says what WebGPU runs on";
+  const DUST_CHROMIUM_LINUX_HINT = ": on Linux, turn on WebGPU in chrome://flags";
   const DUST_NO_GPU_OBJECT = 0;
   const DUST_READ = 0;
   const DUST_READ_REFUSED = -1;
 
   function refuseDustWithout(opened) {
     if (opened.hasNoWebGpu) {
-      return "this browser has no WebGPU (the GPU access dust removal runs on): use Chrome or Edge";
+      return "this browser has no WebGPU, which dust removal needs: use Chrome or Edge";
     }
-    if (opened.hasNoAdapter) return "WebGPU found no GPU to run dust removal on" + DUST_CHROMIUM_LINUX_GPU_FLAGS;
-    return "dust removal: " + opened.error;
+    if (opened.hasNoAdapter) return "dust removal found no graphics card to run on" + DUST_CHROMIUM_LINUX_HINT;
+    return opened.error;
   }
 
   async function compileDust(device, wgslByPipelineName) {
@@ -747,19 +753,23 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
 
   async function openDust(opened, wgslByPipelineName) {
     const gpu = opened.gpu;
-    if (!gpu) throw new Error(refuseDustWithout(opened));
-    if (isSoftwareAdapter(gpu)) {
-      throw new Error("WebGPU runs on the CPU here (" + gpu.adapterName + "), not on the graphics card: " +
-                      "dust removal needs the GPU" + DUST_CHROMIUM_LINUX_GPU_FLAGS);
+    if (!gpu) {
+      throw gpuError(refuseDustWithout(opened),
+                     (opened.detail || opened.error) + (opened.hasNoAdapter ? "; " + DUST_CHROMIUM_LINUX_GPU_FLAGS : ""));
     }
-    if (gpu.lostReason !== null) throw new Error("the GPU was lost: " + gpu.lostReason);
+    if (isSoftwareAdapter(gpu)) {
+      throw gpuError("dust removal needs a graphics card, and this browser runs WebGPU without one" +
+                     DUST_CHROMIUM_LINUX_HINT,
+                     "software adapter: " + gpu.adapterName + "; " + DUST_CHROMIUM_LINUX_GPU_FLAGS);
+    }
+    if (gpu.lostReason !== null) throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
     if (!gpu.dust) gpu.dust = await compileDust(gpu.device, wgslByPipelineName);
     return gpu.adapterName;
   }
 
   function dustImports(gpuOrUndefined, memory) {
     const opened = () => {
-      if (!gpuOrUndefined || !gpuOrUndefined.dust) throw new Error("dust removal: the GPU steps are not open");
+      if (!gpuOrUndefined || !gpuOrUndefined.dust) throw gpuError("dust removal stopped", "dust pipelines not open");
       return gpuOrUndefined.dust;
     };
     const keep = (d, object) => {

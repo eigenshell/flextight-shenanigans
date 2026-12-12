@@ -20,20 +20,21 @@ const wasiStubsForLibc = {
     return 0;
   },
 };
+const GPU_BROWSER_TOO_OLD = "this browser is too old for dust removal and noise reduction: use a current Chrome or Edge";
 async function openGpu() {
   if (typeof WebAssembly.Suspending !== "function") {
-    return { error: "this browser cannot wait for the GPU in wasm (JSPI)" };
+    return { error: GPU_BROWSER_TOO_OLD, detail: "WebAssembly.Suspending (JSPI) missing" };
   }
-  if (!self.QxGpu) return { error: "no GPU step (gpu.js) in this worker" };
+  if (!self.QxGpu) return { error: GPU_BROWSER_TOO_OLD, detail: "gpu.js not loaded in the engine worker" };
   try {
     return await self.QxGpu.open();
   } catch (e) {
-    return { error: "WebGPU: " + (e && e.message || e) };
+    return { error: "the graphics card could not be opened", detail: "WebGPU: " + (e && e.message || e) };
   }
 }
 const DUST_SEAM_CALLS = ["buffer", "write", "bind", "dispatch", "copy", "submit", "read", "release"];
 function gpuImports(opened) {
-  const needed = () => { throw new Error("the GPU is needed: " + opened.error); };
+  const needed = () => { throw Object.assign(new Error(opened.error), { detail: opened.detail }); };
   return {
     ...(self.QxGpu
       ? self.QxGpu.dustImports(opened.gpu, () => M)
@@ -557,7 +558,7 @@ async function run() {
       const r = await ops[op](...(a || []));
       self.postMessage({ id, r }, transferListOf(op, r));
     } catch (err) {
-      self.postMessage({ id, err: String(err && err.message || err) });
+      self.postMessage({ id, err: String(err && err.message || err), detail: err && err.detail });
     }
     await yieldToQueuedMessages();
   }

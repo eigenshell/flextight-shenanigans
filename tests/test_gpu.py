@@ -199,8 +199,9 @@ QX_FOUND_NO_HARDWARE_ADAPTER = ("wgpu-native found no GPU",
 DUST_CASE_COUNT = 2
 LARGEST_STEP_TINT_AND_NAGA_ROUND_APART = 1
 SHARE_OF_SAMPLES_TINT_AND_NAGA_MAY_ROUND_APART = 0.005
-PAGE_FILES_THE_DUST_CHECK_LOADS = ("dust.js", "dust.bin", "ftweb.js",
-                                   "ftweb.wasm", "gpu.js", "dust_wgsl.js")
+PAGE_FILES_THE_DUST_CHECK_LOADS = ("log.js", "dust.js", "dust.bin",
+                                   "ftweb.js", "ftweb.wasm", "gpu.js",
+                                   "dust_wgsl.js")
 
 
 def build_qx_dust_frames_on_wgpu_native(tmp_path):

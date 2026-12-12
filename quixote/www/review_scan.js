@@ -17,9 +17,10 @@ async function scanFactsWithoutScanRead() {
   try {
     factsWithoutScan = await scanRule("facts", { scan: null });
   } catch (e) {
-    st(e.message, 1);
+    st(textForUser(e, "the film choices could not load: reload the page"), 1);
   }
 }
+const SCAN_CHANGE_NOT_KEPT = "the change to this scan could not be saved: reload the page";
 function scanStep(run) {
   const sc = openScan;
   if (!sc) return Promise.resolve(null);
@@ -39,7 +40,7 @@ function scanChange(changeOrItsPromise) {
     }
     return r;
   }).catch((e) => {
-    st(e.message, 1);
+    st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1);
     return null;
   });
 }
@@ -48,7 +49,7 @@ function scanDecode() {
     const r = await ft("scanDecode", sc.frames);
     return openScan === sc ? r : null;
   }).catch((e) => {
-    st(e.message, 1);
+    st(textForUser(e, "the scan's frames could not be read: reload the page"), 1);
     return null;
   });
 }
@@ -99,7 +100,7 @@ function scanFlush() {
     scanWrite(d.id, d.scan).then(
       () => d.y(true),
       (e) => {
-        st(e.message, 1);
+        st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1);
         d.y(false);
       },
     );
