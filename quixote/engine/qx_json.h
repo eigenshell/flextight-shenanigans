@@ -42,7 +42,7 @@ void qx_json_free(qx_json* value_or_null);
 qx_json* qx_json_new_null(void);
 qx_json* qx_json_new_bool(bool is_true);
 qx_json* qx_json_new_number(double number);
-qx_json* qx_json_new_copy(const qx_json* value);
+qx_json* qx_json_new_copy(const qx_json* value_or_null);
 
 qx_json* qx_json_get(const qx_json* object, const char* key);
 

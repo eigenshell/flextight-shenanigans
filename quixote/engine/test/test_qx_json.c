@@ -215,8 +215,13 @@ static void test_js_whole_numbers_get_an_exponent_from_1e21(void) {
   CHECK(writes_js_whole_as(-1e21, "-1e+21"));
 }
 
+static void test_a_copy_of_nothing_is_nothing(void) {
+  CHECK(qx_json_new_copy(NULL) == NULL);
+}
+
 int main(void) {
   test_reads_every_type_of_value();
+  test_a_copy_of_nothing_is_nothing();
   test_past_the_double_range_is_infinite_and_written_as_null();
   test_numbers_are_written_with_17_digits_not_the_shortest();
   test_escapes_and_a_surrogate_pair_decode_to_utf8();

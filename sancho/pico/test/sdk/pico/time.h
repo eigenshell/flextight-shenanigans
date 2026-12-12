@@ -13,6 +13,8 @@ absolute_time_t get_absolute_time(void);
 
 uint32_t to_ms_since_boot(absolute_time_t t);
 
+uint64_t to_us_since_boot(absolute_time_t t);
+
 bool best_effort_wfe_or_timeout(absolute_time_t deadline);
 
 bool time_reached(absolute_time_t t);

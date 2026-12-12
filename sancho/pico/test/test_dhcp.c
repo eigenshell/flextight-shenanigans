@@ -7,6 +7,7 @@
 #include "lwip/ip4.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
+#include "pico/time.h"
 #include "sc_pico_net.h"
 #include "test/ftest.h"
 
@@ -56,7 +57,18 @@ static sent_packets sent_on_usb;
 static sc_pico_dhcp_server ap_server;
 static sc_pico_dhcp_server usb_server;
 
-u32_t sys_now(void) { return 1000; }
+#define START_MS 1000u
+#define AN_HOUR_MS 3600000u
+#define HALF_THE_32_BIT_CLOCK_MS 0x80000000u
+#define A_MAC_NOT_IN_THE_POOL 0xEE
+
+static uint64_t g_now_ms = START_MS;
+
+u32_t sys_now(void) { return (u32_t)g_now_ms; }
+
+absolute_time_t get_absolute_time(void) { return g_now_ms * 1000u; }
+
+uint64_t to_us_since_boot(absolute_time_t t) { return t; }
 
 static sent_packets* get_sent_on(const struct netif* netif) {
   if(netif == &ap) return &sent_on_ap;
@@ -140,6 +152,8 @@ static void put_big_endian16(uint8_t* at, uint32_t value) {
   at[1] = (uint8_t)value;
 }
 
+static uint8_t g_client_mac_last_byte = 0x01;
+
 static struct pbuf* make_client_message(const uint8_t* options,
                                         uint32_t options_length) {
   struct pbuf* packet = pbuf_alloc(PBUF_RAW, PACKET_BYTES, PBUF_RAM);
@@ -159,7 +173,7 @@ static struct pbuf* make_client_message(const uint8_t* options,
   bootp[BOOTP_OP] = 1;
   bootp[BOOTP_HTYPE] = 1;
   bootp[BOOTP_HLEN] = 6;
-  static const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+  const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, g_client_mac_last_byte};
   memcpy(bootp + BOOTP_CHADDR, mac, sizeof mac);
   static const uint8_t cookie[4] = {99, 130, 83, 99};
   memcpy(bootp + BOOTP_COOKIE, cookie, sizeof cookie);
@@ -265,6 +279,36 @@ static void test_usb_ack_has_no_router_and_no_dns(void) {
                           255, 255, 0));
 }
 
+static void fill_the_usb_pool_with_offers_at(uint64_t now_ms) {
+  sc_pico_dhcp_stop(&usb_server);
+  CHECK(sc_pico_dhcp_start(&usb_server, &usb, false) == 0);
+  g_now_ms = now_ms;
+  for(uint32_t client = 0; client < SC_PICO_DHCP_POOL_SIZE; client++) {
+    g_client_mac_last_byte = (uint8_t)(0x10 + client);
+    forget_sent_packets();
+    ip4_input(make_discover(), &usb);
+    CHECK(sent_on_usb.count == 1);
+  }
+  g_client_mac_last_byte = A_MAC_NOT_IN_THE_POOL;
+  forget_sent_packets();
+  ip4_input(make_discover(), &usb);
+  CHECK(sent_on_usb.count == 0);
+}
+
+static void check_a_new_client_gets_an_offer(void) {
+  g_client_mac_last_byte = A_MAC_NOT_IN_THE_POOL;
+  forget_sent_packets();
+  ip4_input(make_discover(), &usb);
+  CHECK(sent_on_usb.count == 1);
+  CHECK(is_offer_in_pool_of(get_bootp(&sent_on_usb), USB_NETWORK_BYTE));
+}
+
+static void test_offers_lapsed_weeks_ago_free_their_place(void) {
+  fill_the_usb_pool_with_offers_at(START_MS);
+  g_now_ms = START_MS + AN_HOUR_MS + HALF_THE_32_BIT_CLOCK_MS;
+  check_a_new_client_gets_an_offer();
+}
+
 int main(void) {
   lwip_init();
   add_netif(&station, STATION_NETWORK_BYTE);
@@ -275,6 +319,7 @@ int main(void) {
   test_a_discover_on_the_ap_gets_an_offer_on_the_ap();
   test_usb_offer_has_no_router_and_no_dns();
   test_usb_ack_has_no_router_and_no_dns();
+  test_offers_lapsed_weeks_ago_free_their_place();
   sc_pico_dhcp_stop(&usb_server);
   sc_pico_dhcp_stop(&ap_server);
   return TEST_DONE();

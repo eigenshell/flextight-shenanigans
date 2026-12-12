@@ -223,6 +223,10 @@ static line_kind parse_trust(const word* words, uint32_t count,
       "m2_nm2";
     return LINE_BAD;
   }
+  if(values[0] == 0 && values[1] == 0) {
+    *why = "an edge history has a strip or a block";
+    return LINE_BAD;
+  }
   trust->edges.strip_count = (uint32_t)values[0];
   trust->edges.block_count = (uint32_t)values[1];
   trust->edges.mean_um = (double)values[2] / 1000;
@@ -752,7 +756,8 @@ ft_focusmap_result ft_record_focusmap_edges(ft_focusmap* map,
      !isfinite(edges->mean_um) ||
      !isfinite(edges->sum_of_squared_deviations_um2) ||
      edges->strip_count > FT_FOCUSMAP_STRIPS_MAX ||
-     edges->block_count > FT_FOCUSMAP_BLOCKS_MAX) {
+     edges->block_count > FT_FOCUSMAP_BLOCKS_MAX ||
+     (edges->strip_count == 0 && edges->block_count == 0)) {
     return FT_FOCUSMAP_BAD;
   }
   ft_focusmap_trust* trust = find_or_add_trust(map, holder, bucket);

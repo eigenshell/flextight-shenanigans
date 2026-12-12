@@ -15,6 +15,8 @@
 #define SC_SERVER_STREAM_LOOK_MS 50
 #define SC_SERVER_IDLE_LOOK_MS 1000
 #define SC_SERVER_LOOK_AT_ONCE_MS 0
+#define SC_SERVER_LINGER_AFTER_A_GRACEFUL_CLOSE_MS 2000
+#define SC_SERVER_LINGER_READS_PER_LOOK 16
 #define SC_SERVER_SESSION_SHORTAGE_LOG \
   "https: no memory for a TLS session: a connection waits"
 
@@ -22,7 +24,8 @@ typedef enum sc_server_slot_phase {
   SC_SERVER_SLOT_FREE,
   SC_SERVER_SLOT_FIRST_BYTE_DECIDES_TLS_OR_PLAIN,
   SC_SERVER_SLOT_HANDSHAKE,
-  SC_SERVER_SLOT_HTTP
+  SC_SERVER_SLOT_HTTP,
+  SC_SERVER_SLOT_LINGERING_UNTIL_THE_PEER_STOPS_SENDING
 } sc_server_slot_phase;
 
 typedef struct sc_server_slot sc_server_slot;
@@ -33,6 +36,7 @@ struct sc_server_slot {
   sc_net_handle handle;
   uint32_t taken_ms;
   uint32_t http_began_ms;
+  uint32_t lingering_until_ms;
   bool is_tls;
   bool is_tls_waiting_for_room_to_write;
   bool is_broken;

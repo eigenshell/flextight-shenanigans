@@ -40,6 +40,7 @@ static void* read_whole_file_or_null(const char* path, size_t* n) {
     if(got == 0) break;
   }
   fclose(f);
+  b[*n] = 0;
   return b;
 }
 

@@ -251,7 +251,7 @@ static qx_cli_data_outcome read_records(socket_reading* reading,
       ft_fail(error, "the data socket closed without a word");
       break;
     }
-    if(read == QX_CLI_READ_FAILED) break;
+    if(read == QX_CLI_READ_TIMED_OUT || read == QX_CLI_READ_FAILED) break;
     qx_cli_websocket_progress progress =
       qx_cli_websocket_reader_feed(frames, chunk, got, error);
     if(progress == QX_CLI_WEBSOCKET_BROKEN) {

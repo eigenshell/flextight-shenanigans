@@ -21,6 +21,7 @@
 #define MIN_TARGET_LONG_SIDE_PIXELS 100
 #define MAX_TARGET_LONG_SIDE_PIXELS 20000
 #define MAX_FILM_BASE_DENSITY 4.5
+#define FRAME_MM_FAR_BEYOND_ANY_HOLDER 10000.0
 #define KEY_BYTES 32
 #define VALUE_BYTES 160
 #define SCAN_FRAME_KEY "scan_frame"
@@ -114,6 +115,15 @@ enum required_key_bit {
   SEEN_ALL = 63
 };
 
+static bool is_length_on_a_holder(double mm) {
+  return mm > 0 && mm <= FRAME_MM_FAR_BEYOND_ANY_HOLDER;
+}
+
+static bool is_position_on_a_holder(double mm) {
+  return mm >= -FRAME_MM_FAR_BEYOND_ANY_HOLDER &&
+         mm <= FRAME_MM_FAR_BEYOND_ANY_HOLDER;
+}
+
 static int32_t parse_next_scan_frame(ft_scan_metadata* metadata,
                                      const char* value, ft_err* error) {
   ft_scan_frame* frame = &metadata->preview_frames[metadata->frame_count];
@@ -126,10 +136,10 @@ static int32_t parse_next_scan_frame(ft_scan_metadata* metadata,
            &frame->width_mm, &extra) == 6 &&
     parse_type(type_word, &frame->type) &&
     index >= 1 &&
-    frame->length_mm > 0 &&
-    frame->width_mm > 0 &&
-    isfinite(frame->along_start_mm) &&
-    isfinite(frame->across_start_mm);
+    is_length_on_a_holder(frame->length_mm) &&
+    is_length_on_a_holder(frame->width_mm) &&
+    is_position_on_a_holder(frame->along_start_mm) &&
+    is_position_on_a_holder(frame->across_start_mm);
   if(is_valid == false) {
     return ft_fail(error, "scan meta: bad " SCAN_FRAME_KEY "=%s", value);
   }

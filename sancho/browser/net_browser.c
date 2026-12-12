@@ -174,7 +174,7 @@ sc_net net_browser_interface(void) {
     .set_unacknowledged_data_timeout =
       keep_no_timer_the_bridge_holds_nothing_unacknowledged,
     .local_ipv4_network_order = no_local_ipv4_in_a_browser,
-    .flush = flush_nothing_each_output_is_posted_at_once,
+    .flush_or_null = flush_nothing_each_output_is_posted_at_once,
     .close = release,
   };
   return interface;

@@ -6,8 +6,8 @@
 #include "lwip/ip.h"
 #include "lwip/ip_addr.h"
 #include "lwip/pbuf.h"
-#include "lwip/sys.h"
 #include "lwip/udp.h"
+#include "pico/time.h"
 #include "sc_pico_net.h"
 
 #define SERVER_PORT 67
@@ -89,10 +89,8 @@ static int32_t find_index_of_address(const sc_pico_dhcp_server* server,
   return (int32_t)(host - SC_PICO_DHCP_FIRST_HOST);
 }
 
-static bool is_expired(const sc_pico_dhcp_lease* entry, uint32_t now_ms) {
-  if(entry->is_offered_or_leased == false) return true;
-  int32_t ms_past_deadline_across_wrap = (int32_t)(now_ms - entry->expires_ms);
-  return ms_past_deadline_across_wrap >= 0;
+static bool is_expired(const sc_pico_dhcp_lease* entry, uint64_t now_ms) {
+  return entry->is_offered_or_leased == false || now_ms >= entry->expires_ms;
 }
 
 static bool is_owner(const sc_pico_dhcp_lease* entry, const uint8_t* mac) {
@@ -100,7 +98,7 @@ static bool is_owner(const sc_pico_dhcp_lease* entry, const uint8_t* mac) {
 }
 
 static int32_t find_index_for_client(const sc_pico_dhcp_server* server,
-                                     const uint8_t* mac, uint32_t now_ms) {
+                                     const uint8_t* mac, uint64_t now_ms) {
   for(uint32_t i = 0; i < POOL_SIZE; i++) {
     if(is_owner(&server->pool[i], mac)) return (int32_t)i;
   }
@@ -190,7 +188,7 @@ static void send_reply(const sc_pico_dhcp_server* server, uint8_t type,
 }
 
 static void answer_discover(sc_pico_dhcp_server* server, const uint8_t* mac,
-                            uint32_t now_ms) {
+                            uint64_t now_ms) {
   int32_t index = find_index_for_client(server, mac, now_ms);
   if(index < 0) return;
   sc_pico_dhcp_lease* entry = &server->pool[index];
@@ -204,7 +202,7 @@ static void answer_discover(sc_pico_dhcp_server* server, const uint8_t* mac,
 
 static void answer_request(sc_pico_dhcp_server* server, const uint8_t* mac,
                            const uint8_t* options, uint32_t options_length,
-                           uint32_t now_ms) {
+                           uint64_t now_ms) {
   uint8_t length = 0;
   const uint8_t* server_id =
     find_option(options, options_length, OPTION_SERVER_ID, &length);
@@ -272,7 +270,7 @@ static void receive_message(void* server_as_argument, struct udp_pcb* socket,
   if(type == NULL || type_length != 1) return;
 
   const uint8_t* mac = request + MESSAGE_CHADDR;
-  uint32_t now_ms = sys_now();
+  uint64_t now_ms = to_us_since_boot(get_absolute_time()) / 1000u;
   switch(type[0]) {
     case TYPE_DISCOVER:
       answer_discover(server, mac, now_ms);

@@ -19,7 +19,7 @@ struct udp_pcb;
 typedef struct sc_pico_dhcp_lease {
   uint8_t mac[SC_PICO_DHCP_MAC_BYTES];
   bool is_offered_or_leased;
-  uint32_t expires_ms;
+  uint64_t expires_ms;
 } sc_pico_dhcp_lease;
 
 typedef struct sc_pico_dhcp_server sc_pico_dhcp_server;

@@ -210,9 +210,10 @@ static void abort_sink(qx_cli_writer* writer, qx_cli_writer_sink* sink,
                        int (*abort_handle)(ftw*, int)) {
   if(is_sink_open(sink)) abort_handle(writer->engine, sink->handle);
   sink->handle = 0;
-  if(sink->file != NULL) {
-    close_sink_file(sink);
+  close_sink_file(sink);
+  if(sink->has_a_file_not_yet_kept) {
     remove(sink->path);
+    sink->has_a_file_not_yet_kept = false;
   }
 }
 
@@ -270,7 +271,7 @@ static void drop_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   qx_cli_writer_sink* jpeg = &frame->jpeg;
   if(frame->has_jpeg == false || jpeg->is_done || jpeg->is_dead) return;
   jpeg->is_dead = true;
-  bool had_file = jpeg->file != NULL;
+  bool had_file = jpeg->has_a_file_not_yet_kept;
   abort_sink(writer, jpeg, ftw_jpeg_abort);
   if(had_file == false) return;
   char said[sizeof frame->why];
@@ -326,6 +327,7 @@ static int32_t open_sink(qx_cli_writer* writer, qx_cli_writer_sink* sink,
   if(sink->file == NULL) {
     return ft_fail(error, "library: %s: %s", inside_the_scan, strerror(errno));
   }
+  sink->has_a_file_not_yet_kept = true;
   return 0;
 }
 
@@ -732,6 +734,7 @@ static int32_t close_dng(qx_cli_writer* writer, qx_cli_writer_frame* frame,
     result =
       qx_cli_scan_file_change(writer->scan, write_raw_change, &change, error);
   }
+  if(result == 0) frame->dng.has_a_file_not_yet_kept = false;
   qx_json_free(ended);
   if(result == 0 && writer->hooks.file_written != NULL) {
     char inside[INSIDE_THE_SCAN_BYTES];
@@ -793,12 +796,14 @@ static int32_t close_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   if(write_thumb(writer, frame, out + tail_bytes,
                  out_bytes - (size_t)tail_bytes, &thumb_error) != 0) {
     remove(jpeg->path);
+    jpeg->has_a_file_not_yet_kept = false;
     jpeg->is_done = false;
     jpeg->is_dead = true;
     snprintf(frame->why, sizeof frame->why, "thumb: %s: out/%s.jpg not kept",
              thumb_error.message, frame->base);
     return 0;
   }
+  jpeg->has_a_file_not_yet_kept = false;
   say_files_written(writer, frame);
   return 0;
 }

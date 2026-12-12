@@ -144,10 +144,19 @@ static void test_refusals(void) {
     "PUT / HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
     "PUT / HTTP/1.1\r\nContent-Length: \r\n\r\n",
     "PUT / HTTP/1.1\r\nContent-Length: 2147483648\r\n\r\n",
+    "GET /a\rSet-Cookie:x=y HTTP/1.1\r\nHost: 192.0.2.5\r\n\r\n",
+    "GET /a\nSet-Cookie:x=y HTTP/1.1\r\nHost: 192.0.2.5\r\n\r\n",
+    "GET /a\x7f HTTP/1.1\r\n\r\n",
+    "GET /a\tb HTTP/1.1\r\n\r\n",
+    "GET /a HTTP/1.1\r\nHost: 192.0.2.5\rX: y\r\n\r\n",
+    "GET /a HTTP/1.1\r\nX-Note: a\nb\r\n\r\n",
+    "GET /a HTTP/1.1\r\nX-Note: a\x01b\r\n\r\n",
   };
   for(size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
     CHECK(feed(bad[i], &used) == SC_HTTP_BAD);
   }
+  CHECK(feed("GET /a HTTP/1.1\r\nUser-Agent: a\tb \x80\r\n\r\n", &used) ==
+        SC_HTTP_HEAD);
   CHECK(feed("PUT / HTTP/1.1\r\nContent-Length: 2147483647\r\n\r\n", &used) ==
         SC_HTTP_HEAD);
   CHECK(g_request.content_length == 2147483647u);

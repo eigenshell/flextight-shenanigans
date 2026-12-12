@@ -227,6 +227,18 @@ static void test_merge_with_a_bad_line_changes_nothing(void) {
   CHECK(ft_find_focusmap_trust(&g_map, "24x217", 4000)->offset_steps == -340);
 }
 
+static void test_merge_refuses_an_edge_history_of_nothing(void) {
+  uint32_t changed = 99;
+  ft_err error;
+  ft_clear_focusmap(&g_map);
+  const char* empty = "24x217 4000 edge 0 0 0 0\n";
+  CHECK(ft_merge_focusmap(&g_map, empty, strlen(empty), &changed, &error) ==
+        FT_FOCUSMAP_BAD);
+  CHECK(strcmp(error.message,
+               "focusmap line 1: an edge history has a strip or a block") == 0);
+  CHECK(g_map.trust_count == 0 && changed == 0);
+}
+
 static void test_merge_refuses_cells_and_changes_nothing(void) {
   uint32_t changed;
   ft_err error;
@@ -500,6 +512,10 @@ static void test_records_refuse_bad_keys_dates_offsets_and_values(void) {
   e.mean_um = NAN;
   CHECK(ft_record_focusmap_edges(&g_map, "24x217", 1750, &e, &t) ==
         FT_FOCUSMAP_BAD);
+  ft_edgeband_history nothing = {0, 0, 0, 0};
+  CHECK(ft_record_focusmap_edges(&g_map, "24x217", 1750, &nothing, &t) ==
+        FT_FOCUSMAP_BAD);
+  CHECK(g_map.trust_count == 0);
 }
 
 static void test_records_into_a_full_map_are_full(void) {
@@ -696,6 +712,7 @@ int main(void) {
   test_m2_at_its_18_digit_maximum_is_read();
   test_merge_sets_parts_and_skips_comment_lines();
   test_merge_with_a_bad_line_changes_nothing();
+  test_merge_refuses_an_edge_history_of_nothing();
   test_merge_refuses_cells_and_changes_nothing();
   test_deleting_what_is_not_there_changes_nothing();
   test_deleting_one_part_keeps_the_other();

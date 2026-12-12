@@ -285,8 +285,26 @@ static void test_strip_focus_refuses_a_bad_result(void) {
   CHECK(qx_focus_strip_put(focus, 0, 1, 1, 0, 0, &reply, &error) == -1);
   CHECK(strcmp(error.message,
                "strip focus: frame, band, bucket, offset, top") == 0);
+  CHECK(qx_focus_strip_put(focus, 1, 1, 1, 1e30, 0, &reply, &error) == -1);
   CHECK(reply.length == 0);
   free(focus);
+}
+
+static void test_strip_focus_text_skips_numbers_no_frame_can_hold(void) {
+  static const char text[] =
+    "frame 1 = 10.0 1e30 nan 0.5\n"
+    "frame 2 = 10.0 nan 5 0.5\n"
+    "frame 3 = 10.0 7 1e30 0.5\n"
+    "frame 4 = 10.0 7 inf 0.5\n"
+    "frame 5 = 10.0 0 5 0.5\n"
+    "frame 6 = 10.0 7 5 nan\n"
+    "frame 7 = 10.0 7 -5 0.5\n";
+  qx_focus* read = new_focus();
+  CHECK(qx_focus_strip_load(read, text, sizeof text - 1) == 1);
+  CHECK(read->strip_frames[0].frame_number == 7);
+  CHECK(read->strip_frames[0].scale_bucket == 7);
+  CHECK(read->strip_frames[0].focus_offset_steps == -5);
+  free(read);
 }
 
 static void test_the_focus_map_needs_a_holder_before_it_records(void) {
@@ -355,6 +373,7 @@ int main(void) {
   test_a_frame_focused_on_this_strip_moves_the_window_offset();
   test_strip_focus_text_reads_back_the_same_frames();
   test_strip_focus_refuses_a_bad_result();
+  test_strip_focus_text_skips_numbers_no_frame_can_hold();
   test_the_focus_map_needs_a_holder_before_it_records();
   test_an_empty_map_knows_no_unknown_holders();
   test_the_edge_check_needs_a_holder_and_a_begin();

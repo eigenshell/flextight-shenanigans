@@ -189,14 +189,14 @@ static void facts_read(const qx_json* in, page_facts* page) {
 typedef struct unique_numbers {
   double* at;
   size_t count;
+  size_t capacity;
 } unique_numbers;
 
-static bool numbers_add(unique_numbers* set, double number,
-                        size_t capacity_when_allocated) {
+static bool numbers_add(unique_numbers* set, double number) {
   for(size_t i = 0; i < set->count; i++)
     if(set->at[i] == number) return true;
-  if(set->at == NULL)
-    set->at = malloc((capacity_when_allocated + 1) * sizeof *set->at);
+  if(set->count == set->capacity) return false;
+  if(set->at == NULL) set->at = malloc(set->capacity * sizeof *set->at);
   if(set->at == NULL) return false;
   set->at[set->count++] = number;
   return true;
@@ -217,6 +217,12 @@ static const qx_json* first_of(const qx_json* list) {
 
 static size_t count_of(const qx_json* list) {
   return list != NULL && list->type == QX_JSON_ARRAY ? list->count : 0;
+}
+
+static size_t count_of_members_walked(const qx_json* list) {
+  size_t count = 0;
+  FOR_EACH_MEMBER(m, list) count++;
+  return count;
 }
 
 static void write_comma_unless_first(bool* first, ft_text_buffer* out) {
@@ -316,16 +322,16 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
       write_json_number(n, out);
     }
   }
-  unique_numbers started = {NULL, 0};
   const qx_json* sources[] = {page.frame_numbers_in_strip_order,
                               page.written_frames, page.scanning_frames};
   size_t room = 0;
-  for(size_t s = 0; s < 3; s++) room += count_of(sources[s]);
+  for(size_t s = 0; s < 3; s++) room += count_of_members_walked(sources[s]);
+  unique_numbers started = {NULL, 0, room};
   for(size_t s = 0; s < 3; s++) {
     FOR_EACH_MEMBER(m, sources[s]) {
       if(is_number(m) &&
          is_frame_started(&page, m->number) &&
-         !numbers_add(&started, m->number, room)) {
+         !numbers_add(&started, m->number)) {
         return -1;
       }
     }
@@ -334,10 +340,12 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
   ft_append_text(out, "],\"started\":");
   write_numbers(&started, out);
   free(started.at);
-  unique_numbers left = {NULL, 0};
   bool queued = false;
   room = 0;
-  FOR_EACH_MEMBER(task, page.task_map) room += count_of(get(task, "frames"));
+  FOR_EACH_MEMBER(task, page.task_map) {
+    room += count_of_members_walked(get(task, "frames"));
+  }
+  unique_numbers left = {NULL, 0, room};
   FOR_EACH_MEMBER(task, page.task_map) {
     if(qx_json_is_js_truthy(get(task, "closed")) ||
        is(get(task, "kind"), "preview"))
@@ -347,7 +355,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
       if(is_number(m) &&
          (!js_includes_number(page.written_frames, m->number) ||
           js_includes_number(page.rescan_frames, m->number)) &&
-         !numbers_add(&left, m->number, room)) {
+         !numbers_add(&left, m->number)) {
         return -1;
       }
     }
@@ -527,7 +535,8 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
   }
   page_facts page;
   facts_read(in, &page);
-  size_t room = count_of(page.task_map) + count_of(snapshot);
+  size_t room =
+    count_of_members_walked(page.task_map) + count_of_members_walked(snapshot);
   task* tasks = calloc(room + 1, sizeof *tasks);
   if(tasks == NULL) return -1;
   size_t count = 0;
@@ -538,6 +547,7 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
     live = NULL;
   } else {
     FOR_EACH_MEMBER(j, page.task_map) {
+      if(count == room) break;
       const qx_json* wait = get(j, "wait");
       tasks[count++] = (task){
         .id = number_or_nan(get(j, "id")),
@@ -892,7 +902,7 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
   page_facts page;
   facts_read(in, &page);
   const qx_json* ring = get(in, "ring");
-  size_t ring_count = count_of(ring);
+  size_t ring_count = count_of_members_walked(ring);
   said_record* said = calloc(ring_count + 1, sizeof *said);
   const qx_json** said_keys = calloc(ring_count + 1, sizeof *said_keys);
   if(said == NULL || said_keys == NULL) {
@@ -914,7 +924,7 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
     skip = skip || is_js_strictly_equal(k, key);
     for(size_t i = 0; i < said_count; i++)
       skip = skip || is_js_strictly_equal(said_keys[i], key);
-    if(!skip) {
+    if(!skip && said_count < ring_count) {
       said_keys[said_count] = key;
       said[said_count++] = (said_record){index, r, task_frames, false};
     }
@@ -1018,7 +1028,7 @@ static void sort_by_rank_stably(const qx_json** kept, size_t* index,
 static int call_win_files(const qx_json* in, ft_text_buffer* out) {
   const qx_json* wholes = get(in, "wholes");
   const qx_json* boot = get(in, "boot");
-  size_t count = count_of(wholes);
+  size_t count = count_of_members_walked(wholes);
   const qx_json** kept = calloc(count + 1, sizeof *kept);
   size_t* index = calloc(count + 1, sizeof *index);
   if(kept == NULL || index == NULL) {
@@ -1036,6 +1046,7 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
       while(slot < kept_count &&
             !is_js_strictly_equal(kept[slot]->first, w->first))
         slot++;
+      if(slot == kept_count && kept_count == count) break;
       if(slot == kept_count) kept_count++;
       if(!(kept[slot] != NULL &&
            rank_of(kept[slot], boot) > rank_of(w, boot))) {
@@ -1056,10 +1067,10 @@ static int call_win_files(const qx_json* in, ft_text_buffer* out) {
 }
 
 static void add_name_once(const qx_json* value, const qx_json** names,
-                          size_t* count) {
+                          size_t* count, size_t capacity) {
   for(size_t i = 0; i < *count; i++)
     if(is_js_strictly_equal(names[i], value)) return;
-  names[(*count)++] = value;
+  if(*count < capacity) names[(*count)++] = value;
 }
 
 static void write_names(const char* key, const qx_json* const* names,
@@ -1075,7 +1086,7 @@ static void write_names(const char* key, const qx_json* const* names,
 static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
   const qx_json* spools = get(in, "spools");
   const qx_json* landed = get(in, "landed");
-  size_t count = count_of(spools);
+  size_t count = count_of_members_walked(spools);
   const qx_json** have = calloc(2 * count + 1, sizeof *have);
   if(have == NULL) return -1;
   const qx_json** gone = have + count;
@@ -1111,9 +1122,9 @@ static int call_spool_sweep(const qx_json* in, ft_text_buffer* out) {
       break;
     }
     if(keep) {
-      add_name_once(name, have, &have_count);
+      add_name_once(name, have, &have_count, count);
     } else {
-      add_name_once(name, gone, &gone_count);
+      add_name_once(name, gone, &gone_count, count);
     }
   }
   ft_append_text(out, "{");

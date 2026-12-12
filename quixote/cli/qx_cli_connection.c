@@ -381,7 +381,7 @@ qx_cli_read_result qx_cli_connection_read(qx_cli_connection* connection,
         return QX_CLI_READ_STOPPED;
       case SOCKET_TIMED_OUT:
         ft_fail(error, "nothing heard in %u ms", (unsigned)idle_timeout_ms);
-        return QX_CLI_READ_FAILED;
+        return QX_CLI_READ_TIMED_OUT;
       case SOCKET_FAILED:
         ft_fail(error, "the connection broke");
         return QX_CLI_READ_FAILED;

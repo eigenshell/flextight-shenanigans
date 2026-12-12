@@ -41,6 +41,8 @@ typedef struct radio_script {
   uint32_t scan_starts;
   uint32_t join_starts;
   char joined_ssid[64];
+  uint32_t networks_seen;
+  const char* network_name_or_null;
 } radio_script;
 
 typedef struct client {
@@ -51,6 +53,7 @@ typedef struct client {
   char reply[REPLY_BYTES];
   size_t reply_length;
   uint32_t local_ipv4_network_order;
+  bool is_slow_to_read;
 } client;
 
 static radio_script g_script;
@@ -70,11 +73,21 @@ static int32_t scan_start(void* ctx) {
 
 static int32_t scan_results(void* ctx, sc_setup_network* out, uint32_t capacity,
                             bool* is_busy) {
-  (void)ctx;
-  (void)out;
-  (void)capacity;
+  const radio_script* script = ctx;
   *is_busy = false;
-  return 0;
+  uint32_t count =
+    script->networks_seen < capacity ? script->networks_seen : capacity;
+  for(uint32_t i = 0; i < count; i++) {
+    memset(&out[i], 0, sizeof out[i]);
+    memset(out[i].ssid, 'n', SC_CONFIG_SSID_MAX);
+    snprintf(out[i].ssid, sizeof out[i].ssid, "%s-%02u",
+             script->network_name_or_null != NULL ? script->network_name_or_null
+                                                  : "network",
+             (unsigned)i);
+    out[i].ssid[strlen(out[i].ssid)] = 'n';
+    out[i].rssi_dbm = (int16_t)(-40 - (int16_t)i);
+  }
+  return (int32_t)count;
 }
 
 static int32_t join_start(void* ctx, const char* ssid, const char* psk) {
@@ -160,6 +173,7 @@ static int32_t read_what_the_client_sent(void* context, char* bytes, size_t n) {
 
 static int32_t write_to_the_client(void* context, const char* bytes, size_t n) {
   client* to = context;
+  if(to->is_slow_to_read) return SC_CONN_AGAIN;
   CHECK(to->reply_length + n < sizeof to->reply);
   memcpy(to->reply + to->reply_length, bytes, n);
   to->reply_length += n;
@@ -471,6 +485,48 @@ static void test_query_strings_reach_sc_setup(void) {
   check_closed_and_not_stored(reply);
 }
 
+static void answer_a_new_scan_over_https_while_port_80_waits(void) {
+  static sc_http_request head;
+  static sc_api_reply over_https;
+  g_script.network_name_or_null = "other";
+  memset(&head, 0, sizeof head);
+  head.method = "GET";
+  head.raw_target = "/setup/scan";
+  snprintf(head.decoded_path, sizeof head.decoded_path, "/setup/scan");
+  sc_conn_request request = {&head, NULL, 0, false, the_station()};
+  memset(&over_https, 0, sizeof over_https);
+  CHECK(sc_portal_route(&request, &over_https));
+  sc_api_reply_end(&over_https);
+}
+
+static void test_a_slow_port_80_reply_keeps_its_own_setup_answer(void) {
+  static const char scan[] = "GET /setup/scan HTTP/1.1\r\nHost: " AP "\r\n\r\n";
+  fresh_portal_on_the_ap();
+  g_script.networks_seen = SC_SETUP_SCAN_MAX;
+  begin_a_connection(the_ap(), scan, sizeof scan - 1);
+  g_client.bytes_sent_so_far = sizeof scan - 1;
+  g_client.is_slow_to_read = true;
+  for(uint32_t turn = 0; turn < TURNS_MAX; turn++) {
+    sc_conn_input(&g_conn, START_MS);
+    sc_conn_output(&g_conn, START_MS);
+  }
+  CHECK(g_client.reply_length == 0);
+  answer_a_new_scan_over_https_while_port_80_waits();
+  g_client.is_slow_to_read = false;
+  for(uint32_t turn = 0; turn < TURNS_MAX && g_conn.state != SC_CONN_CLOSED;
+      turn++) {
+    sc_conn_input(&g_conn, START_MS);
+    sc_conn_output(&g_conn, START_MS);
+  }
+  CHECK(g_conn.state == SC_CONN_CLOSED);
+  CHECK(status_of(g_client.reply) == 200);
+  const char* body = body_of(g_client.reply);
+  static const char list_start[] = "{\"busy\":false,\"networks\":[";
+  CHECK(strncmp(body, list_start, strlen(list_start)) == 0);
+  CHECK(has(body, "other-") == false);
+  CHECK(strcmp(body + strlen(body) - 2, "]}") == 0);
+}
+
 static void pull_whole_reply(sc_api_reply* reply, char* text, size_t capacity) {
   static char piece[SC_API_PULL_MIN];
   size_t length = 0;
@@ -528,6 +584,7 @@ int main(void) {
   test_a_chunked_body_is_refused();
   test_a_trickling_client_is_closed_10_s_after_its_exchange_began();
   test_query_strings_reach_sc_setup();
+  test_a_slow_port_80_reply_keeps_its_own_setup_answer();
   test_the_setup_reply_is_mapped_and_borrowed_not_copied();
   return TEST_DONE();
 }

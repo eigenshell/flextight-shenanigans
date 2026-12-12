@@ -223,6 +223,8 @@ static int32_t call_record(qx_json* in, ft_text_buffer* out, ft_err* error) {
   qx_json* read = qx_json_get(in, "read");
   const qx_json* n = qx_json_get(in, "n");
   const qx_json* record = qx_json_get(in, "out");
+  if(qx_json_is_object(record) == false)
+    return ft_fail(error, "record: out is not an object");
   record_refusal refusal = {read, n, qx_json_get(record, "file"), false};
   if(qx_json_string_is(qx_json_get(read, "state"), "ok") == false)
     return write_record_refusal(&refusal, out, error);

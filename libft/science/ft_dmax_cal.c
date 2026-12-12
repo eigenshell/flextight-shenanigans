@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ft_geom.h"
 #include "ft_noise_model.h"
 
 #define SAME_SCALE_TOLERANCE_PPI 1e-6
@@ -119,7 +120,10 @@ int32_t ft_measure_dmax(const uint16_t* calibration_raw, uint32_t lines,
                         ft_dmax_measure* measure_out, ft_err* error) {
   const uint16_t* calibration = calibration_raw;
   double scale_ppi = optical_scale_ppi;
-  if(lines < 1 || pixels < 1 || lines > FT_NOISE_MAX_CALIBRATION_LINES) {
+  if(lines < 1 ||
+     pixels < 1 ||
+     lines > FT_NOISE_MAX_CALIBRATION_LINES ||
+     pixels > FT_CCD_PIXELS_READ) {
     return ft_fail(error, "dmax: %u calibration lines of %u pixels",
                    (unsigned)lines, (unsigned)pixels);
   }

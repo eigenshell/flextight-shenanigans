@@ -72,7 +72,9 @@ static void append_member_without_key_check(qx_json* container,
   container->count++;
 }
 
-qx_json* qx_json_new_copy(const qx_json* value) {
+qx_json* qx_json_new_copy(const qx_json* value_or_null) {
+  if(value_or_null == NULL) return NULL;
+  const qx_json* value = value_or_null;
   qx_json* copy = new_value(value->type);
   if(copy == NULL) return NULL;
   copy->is_true = value->is_true;

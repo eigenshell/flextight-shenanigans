@@ -991,6 +991,34 @@ def test_engine_dmax_is_measured_never_modelled(tools, tmp_path):
     assert r.returncode == 1 and "dark" in r.stderr
 
 
+PX_WHOSE_6_BYTES_WRAP_A_64_BIT_SIZE_T_TO_2048 = (2 ** 64 + 2048) // 6
+PX_WHOSE_6_BYTES_WRAP_A_32_BIT_SIZE_T_TO_2 = (2 ** 32 + 2) // 6
+FT_CCD_PIXELS_READ = 7992
+
+
+def write_calibration_burst_claiming_px(base, px, line_bytes):
+    Path(str(base) + ".cal").write_bytes(bytes(line_bytes * 200))
+    Path(str(base) + ".txt").write_text("px=%d\nppi=525\nbin=12\n" % px)
+
+
+DMAX_PX_PAST_THE_CCD = (
+    (PX_WHOSE_6_BYTES_WRAP_A_64_BIT_SIZE_T_TO_2048, 2048),
+    (PX_WHOSE_6_BYTES_WRAP_A_32_BIT_SIZE_T_TO_2, 2),
+    (FT_CCD_PIXELS_READ + 1, (FT_CCD_PIXELS_READ + 1) * 6),
+)
+
+
+@needs_cc
+@pytest.mark.parametrize("px,line_bytes", DMAX_PX_PAST_THE_CCD)
+def test_engine_dmax_refuses_a_px_past_the_ccd_before_reading(
+        tools, tmp_path, px, line_bytes):
+    write_calibration_burst_claiming_px(tmp_path / "pv", px, line_bytes)
+    r = subprocess.run([str(tools), "--dmax-measure", str(tmp_path / "pv"),
+                        "2026-11-18"], capture_output=True, text=True)
+    assert r.returncode == 1, r.stderr
+    assert "px, ppi and bin do not fit the .cal" in r.stderr
+
+
 
 OLDEST_NODE_WHOSE_GC_SURVIVES_WASM_MEMORY_GROWTH = 22
 
@@ -1157,6 +1185,20 @@ def test_wasm_dmax_is_native(wasm, tools, tmp_path):
                            text=True)
         assert n.returncode == 0 and w.returncode == 0, w.stderr
         assert w.stdout == n.stdout
+
+
+@needs_cc
+@needs_wasm
+@pytest.mark.parametrize("px,line_bytes", DMAX_PX_PAST_THE_CCD)
+def test_wasm_dmax_refuses_a_px_past_the_ccd_before_reading(
+        wasm, tmp_path, px, line_bytes):
+    write_calibration_burst_claiming_px(tmp_path / "pv", px, line_bytes)
+    w = subprocess.run([NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
+                        str(wasm.ftdev), str(tmp_path), "--dmax-measure",
+                        str(tmp_path / "pv"), "2026-11-18"],
+                       capture_output=True, text=True)
+    assert w.returncode == 1, w.stderr
+    assert "px, ppi and bin do not fit the .cal" in w.stderr
 
 
 PAGE_WORKER_OPS_IN_NODE_JS = r'''
@@ -4560,6 +4602,20 @@ def test_engine_live_begin_takes_calibration_bytes_live_rows_take_samples(
         {"px": LIVE_PX, "dark": LIVE_DARK, "white": LIVE_WHITE})
     assert as_bytes_only_the_dark_half[0] == REFUSED
     assert as_samples_the_line_and_a_half == [1, REFUSED]
+
+
+@needs_cc
+@needs_wasm
+def test_engine_live_refuses_a_px_past_the_ccd(wasm):
+    begun = engine_exports(wasm, """
+        const px = data.px, cal = [];
+        for (let line = 0; line < 20; line++)
+            for (let i = 0; i < px * 3; i++)
+                cal.push(line < 10 ? data.dark : data.white);
+        const [c, samples] = u16(cal);
+        return [X.ftw_live_begin(w, c, samples * 2, px), err()];""",
+        {"px": 7993, "dark": LIVE_DARK, "white": LIVE_WHITE})
+    assert begun[0] == REFUSED, begun
 
 
 @needs_cc

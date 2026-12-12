@@ -12,6 +12,8 @@
 #include "sc_pico_scsi.h"
 #include "test/ftest.h"
 
+void sc_run_reset_session(void) {}
+
 #define SIMULATED_NS_PER_READ 1000u
 #define NS_PER_US 1000u
 #define NS_PER_MS 1000000ull

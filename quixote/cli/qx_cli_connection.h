@@ -24,6 +24,7 @@ typedef enum qx_cli_read_result {
   QX_CLI_READ_BYTES,
   QX_CLI_READ_PEER_CLOSED,
   QX_CLI_READ_STOPPED,
+  QX_CLI_READ_TIMED_OUT,
   QX_CLI_READ_FAILED
 } qx_cli_read_result;
 

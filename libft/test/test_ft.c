@@ -62,12 +62,20 @@ static void test_hash_label_is_fnv1a_32_of_the_labels_bytes(void) {
         ft_hash_label("2026-11-26_002", 14));
 }
 
+static void test_fail_may_wrap_the_message_already_in_the_error(void) {
+  ft_err error;
+  ft_fail(&error, "disk full");
+  CHECK(ft_fail(&error, "strip.dng: %s", error.message) == -1);
+  CHECK(strcmp(error.message, "strip.dng: disk full") == 0);
+}
+
 int main(void) {
   test_free_image_is_safe_without_pixels_and_twice();
   test_init_image_has_no_pixels_and_linear_srgb_colour();
   test_allocate_image_refuses_a_0_size_and_starts_at_0();
   test_rotate_image_refuses_an_angle_but_0_90_180_or_270();
   test_hash_label_is_fnv1a_32_of_the_labels_bytes();
+  test_fail_may_wrap_the_message_already_in_the_error();
   ft_err e;
   CHECK(ft_fail(&e, "line %d: %s", 7, "bad") == -1);
   CHECK(strcmp(e.message, "line 7: bad") == 0);
