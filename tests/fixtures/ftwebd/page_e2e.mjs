@@ -628,6 +628,11 @@ const barNow = `(()=>{const c=document.getElementById("live"),x=c.getContext("2d
 
 const invOn = 'invOn()===1 && invShown()',
   invOff = 'invOn()===0 && !invShown()';
+const ENGINE_REFUSES_STRIP_PRINTS = `(()=>{const p=W.postMessage;window.__refuseStrip=1;
+W.postMessage=(m,t)=>{if(!__refuseStrip||m.op!=="stripPrint")return p(m,t);
+__ops.stripRefused=(__ops.stripRefused||0)+1;
+setTimeout(()=>W.onmessage({data:{id:m.id,err:"strip: no preview rows"}}),0)}})()`;
+const REFUSED_FOR_MS = 400;
 async function live(out) {
   out.invDefault = await ev("invOn()");
   await ev("invToggle()");
@@ -635,6 +640,13 @@ async function live(out) {
   out.during = await ev(barNow);
   out.invDuring = await ev('!invAvailable()');
   await ev(COUNT_WORKER_CALLS);
+  await ev(ENGINE_REFUSES_STRIP_PRINTS);
+  await ev("invReset(),drawStrip()");
+  await sleep(REFUSED_FOR_MS);
+  out.refusedWhileStreaming = await ev("[__ops.stripRefused||0,!!pvOpen()]");
+  await ev("__refuseStrip=0");
+  await ev("invToggle()");
+  await until(invOff + " && !inv.busy", "plain after the refusals");
   const lineAtFlip = await ev("liveBar.line");
   await ev("invToggle()");
   await until(invOn + ' && !inv.busy && (inv.key.endsWith("|end") || +inv.key.split("|").pop() >= ' + lineAtFlip + ')',

@@ -23,7 +23,7 @@ async function invRender() {
     b = pvImg || liveBar.scannedRows,
     k = [s, scanStockId(), filmPaperKey, previewStreaming ? liveBar.line : "end"].join("|");
   if (!b || inv.busy || k === inv.key) return;
-  if (previewStreaming && inv.img && Date.now() - inv.at < INV_REPRINT_EVERY_MS) {
+  if (previewStreaming && Date.now() - inv.at < INV_REPRINT_EVERY_MS) {
     if (!inv.trailing)
       inv.trailing = clockAfter(INV_REPRINT_EVERY_MS, () => {
         inv.trailing = null;

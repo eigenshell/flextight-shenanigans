@@ -1277,6 +1277,9 @@ def test_page_live_bar(livebar):
     assert d["lit"] > 0.9 * d["px"], d
     assert d["w"] == out["lines"] == PREVIEW_IMAGE_LINES and d["h"] == 666, d
     assert out["invDuring"] is False
+    refused, still_streaming = out["refusedWhileStreaming"]
+    assert still_streaming
+    assert refused == 1, refused
     positive_so_far = out["invLive"]
     assert positive_so_far["open"] and \
         positive_so_far["pressed"] == "true", positive_so_far
