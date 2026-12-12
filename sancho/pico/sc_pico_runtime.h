@@ -14,6 +14,8 @@ void sc_pico_run_on_core0_stack(void (*function)(void))
 
 void sc_pico_runtime_wake(void* context);
 
+void sc_pico_runtime_wake_ends_the_radio_wait_too(void);
+
 bool sc_pico_runtime_take_wake(void);
 
 size_t sc_pico_core0_stack_peak_bytes(void);

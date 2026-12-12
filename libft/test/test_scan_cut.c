@@ -107,6 +107,19 @@ static void test_bad_type_repeated_frame_or_bin_5_is_refused(void) {
   CHECK(ft_parse_scan_metadata(buf, strlen(buf), &m, &e) == -1);
 }
 
+static void test_a_frame_beyond_any_holder_is_refused(void) {
+  const char* far[] = {
+    "scan_frame=5 full 10 1e300 0 30\n", "scan_frame=5 full 1e300 30 0 30\n",
+    "scan_frame=5 full 10 30 -1e300 30\n", "scan_frame=5 full 10 30 0 inf\n",
+    "scan_frame=5 full 10 inf 0 30\n"};
+  for(size_t index = 0; index < sizeof far / sizeof far[0]; index++) {
+    strcpy(buf, WINDOW_TXT);
+    strcat(buf, far[index]);
+    CHECK(ft_parse_scan_metadata(buf, strlen(buf), &m, &e) == -1);
+    CHECK(strstr(e.message, "bad scan_frame") != NULL);
+  }
+}
+
 static void test_format_writes_only_the_scans_included_frames(void) {
   memset(&j, 0, sizeof j);
   strcpy(j.holder_type, "24x217");
@@ -216,6 +229,7 @@ int main(void) {
   test_user_type_word_reads_through_scan_frame();
   test_each_required_key_missing_is_refused();
   test_bad_type_repeated_frame_or_bin_5_is_refused();
+  test_a_frame_beyond_any_holder_is_refused();
   test_format_writes_only_the_scans_included_frames();
   test_formatted_keys_parse_back_with_the_scans_own_keys();
   test_format_listed_frames_user_frame_slide_and_base();

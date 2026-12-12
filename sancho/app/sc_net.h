@@ -22,8 +22,9 @@ typedef struct sc_net {
   void (*set_unacknowledged_data_timeout)(void* context, sc_net_handle handle,
                                           uint32_t ms);
   uint32_t (*local_ipv4_network_order)(void* context, sc_net_handle handle);
-  void (*flush)(void* context, sc_net_handle handle);
+  void (*flush_or_null)(void* context, sc_net_handle handle);
   void (*close)(void* context, sc_net_handle handle, bool is_graceful);
+  void (*stop_sending_or_null)(void* context, sc_net_handle handle);
 } sc_net;
 
 #endif

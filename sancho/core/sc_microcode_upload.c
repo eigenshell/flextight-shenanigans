@@ -11,6 +11,7 @@
 #include "io_scsi.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
+#include "sc_run.h"
 
 #define CHUNK_OR_TRAILER_TIMEOUT_MS 10000
 #define COMMIT_TIMEOUT_MS 60000
@@ -209,6 +210,6 @@ sc_upload_result sc_upload_microcode(io_scanner_handle* scanner,
     return SC_UPLOAD_NO_MICROCODE_ANSWER;
   sc_say(message, SC_MESSAGE_OUT,
          "upload complete. Don't upload again until a power cycle\n");
-  sc_has_sent_scan_descriptor_since_the_microcode_started = false;
+  sc_run_reset_session();
   return SC_UPLOAD_DONE;
 }

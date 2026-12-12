@@ -602,6 +602,7 @@ static int32_t write_crops_of_v7_stats(const void* context,
       double score = strtod(after_offset + 1, &after_score);
       if(after_score == after_offset + 1 ||
          isfinite(score) == false ||
+         isfinite(offset) == false ||
          floor(offset) != offset)
         break;
       ft_append_text(buffer, is_first ? "[" : ",[");

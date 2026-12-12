@@ -285,6 +285,28 @@ static uint32_t length_within_the_apps_cap(size_t length) {
   return (uint32_t)length;
 }
 
+static void release_the_copy(void* copy) { free(copy); }
+
+static void reply_with_a_copy_another_request_cannot_overwrite(
+  sc_api_reply* reply, const sc_setup_reply* answer) {
+  if(answer->body == NULL || answer->body_length == 0) {
+    sc_portal_reply_from_setup(reply, answer);
+    return;
+  }
+  void* copy = malloc(answer->body_length);
+  if(copy == NULL) {
+    sc_api_reply_error(reply, OUT_OF_MEMORY_CODE, "out of memory");
+    return;
+  }
+  memcpy(copy, answer->body, answer->body_length);
+  sc_api_reply_owned(reply, answer->status, answer->content_type,
+                     SC_SETUP_REPLY_CACHE_CONTROL, copy, answer->body_length,
+                     release_the_copy);
+  reply->head.encoding = answer->content_encoding;
+  reply->head.location = answer->location;
+  reply->head.is_keep_alive = false;
+}
+
 static void answer_from_setup(const sc_conn_request* request,
                               sc_api_reply* reply) {
   const sc_http_request* head = request->head;
@@ -293,7 +315,7 @@ static void answer_from_setup(const sc_conn_request* request,
   sc_setup_handle(g_portal.setup_or_null, head->method, host_or_empty(head),
                   head->raw_target, body_or_null,
                   length_within_the_apps_cap(request->body_length), &answer);
-  sc_portal_reply_from_setup(reply, &answer);
+  reply_with_a_copy_another_request_cannot_overwrite(reply, &answer);
 }
 
 static void redirect_to_https_without_the_port(const sc_conn_request* request,
@@ -357,28 +379,6 @@ static bool is_portal_path(const char* path) {
     if(strcmp(path, PORTAL_PATHS[i]) == 0) return true;
   }
   return false;
-}
-
-static void release_the_copy(void* copy) { free(copy); }
-
-static void reply_with_a_copy_another_request_cannot_overwrite(
-  sc_api_reply* reply, const sc_setup_reply* answer) {
-  if(answer->body == NULL || answer->body_length == 0) {
-    sc_portal_reply_from_setup(reply, answer);
-    return;
-  }
-  void* copy = malloc(answer->body_length);
-  if(copy == NULL) {
-    sc_api_reply_error(reply, OUT_OF_MEMORY_CODE, "out of memory");
-    return;
-  }
-  memcpy(copy, answer->body, answer->body_length);
-  sc_api_reply_owned(reply, answer->status, answer->content_type,
-                     SC_SETUP_REPLY_CACHE_CONTROL, copy, answer->body_length,
-                     release_the_copy);
-  reply->head.encoding = answer->content_encoding;
-  reply->head.location = answer->location;
-  reply->head.is_keep_alive = false;
 }
 
 bool sc_portal_route(const sc_conn_request* request, sc_api_reply* reply) {

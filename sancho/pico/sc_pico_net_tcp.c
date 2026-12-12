@@ -246,7 +246,7 @@ sc_net sc_pico_net_tcp_interface(sc_pico_net_tcp* tcp_outliving_the_interface) {
     .send = send_bytes,
     .set_unacknowledged_data_timeout = set_unacknowledged_data_timeout,
     .local_ipv4_network_order = local_ipv4_network_order,
-    .flush = flush,
+    .flush_or_null = flush,
     .close = close_connection,
   };
   return interface;

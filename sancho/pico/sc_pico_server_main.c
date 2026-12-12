@@ -30,31 +30,11 @@ bi_decl(bi_program_version_string(SC_STAMP));
 
 static volatile bool is_bootsel_touched;
 
-static void do_nothing_the_wake_alone_ends_the_radio_wait(
-  async_context_t* context, async_when_pending_worker_t* worker) {
-  (void)context;
-  (void)worker;
-}
-
-static async_when_pending_worker_t usb_event_ends_the_radio_wait = {
-  .do_work = do_nothing_the_wake_alone_ends_the_radio_wait,
-};
-
 void tud_event_hook_cb(uint8_t rhport, uint32_t event_id, bool in_isr) {
   (void)rhport;
   (void)event_id;
   (void)in_isr;
-  if(sc_pico_wifi_is_on()) {
-    async_context_set_work_pending(cyw43_arch_async_context(),
-                                   &usb_event_ends_the_radio_wait);
-  } else
-    sc_pico_runtime_wake(NULL);
-}
-
-static void wake_on_usb_events_while_the_radio_sleeps_the_loop(void) {
-  if(sc_pico_wifi_is_on() == false) return;
-  async_context_add_when_pending_worker(cyw43_arch_async_context(),
-                                        &usb_event_ends_the_radio_wait);
+  sc_pico_runtime_wake(NULL);
 }
 
 void tud_cdc_line_coding_cb(uint8_t interface,
@@ -88,7 +68,7 @@ static void start_usb_before_the_radio_whose_start_holds_up_enumeration(void) {
 static void run(void) {
   start_usb_before_the_radio_whose_start_holds_up_enumeration();
   sc_pico_wifi_setup();
-  wake_on_usb_events_while_the_radio_sleeps_the_loop();
+  sc_pico_runtime_wake_ends_the_radio_wait_too();
   sc_pico_sancho_setup();
   for(;;) {
     watchdog_update();

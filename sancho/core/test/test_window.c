@@ -960,7 +960,13 @@ static void compare_log_with_fixture_or_skip(const char* mode_word,
   free(want);
 }
 
-typedef enum { MODE_PINS, MODE_REFUSE, MODE_WINDOWS, MODE_UNKNOWN } test_mode;
+typedef enum {
+  MODE_PINS,
+  MODE_REFUSE,
+  MODE_WINDOWS,
+  MODE_UNPLUG,
+  MODE_UNKNOWN
+} test_mode;
 
 static test_mode classify_mode(const char* word) {
   static const struct {
@@ -970,6 +976,7 @@ static test_mode classify_mode(const char* word) {
     {"pins", MODE_PINS},
     {"refuse", MODE_REFUSE},
     {"windows", MODE_WINDOWS},
+    {"unplug", MODE_UNPLUG},
   };
   for(uint32_t index = 0; index < sizeof MODES / sizeof MODES[0]; index++) {
     if(strcmp(MODES[index].word, word) == 0) return MODES[index].mode;
@@ -1110,6 +1117,46 @@ static void test_line_period_byte_is_set_capped_and_restored_in_one_scan(void) {
   free(log);
 }
 
+static int32_t unplug_the_scanner_on_an_image_line(void* context,
+                                                   const uint8_t* line,
+                                                   uint32_t length) {
+  note_image_line(context, line, length);
+  CHECK(setenv("FTIO_FAKE_DEVS", "gone", 1) == 0);
+  return 0;
+}
+
+static sc_fields_scan stretched_crop(uint8_t line_period_byte_or_0) {
+  sc_fields_scan scan;
+  memset(&scan, 0, sizeof scan);
+  scan.name = "crop";
+  scan.what = "stretched crop";
+  scan.fields = plan(make_window(5000, 5000, 5000, 200000, 1000, 0, 0));
+  scan.keep_lines = 3;
+  scan.fields.line_period_byte_or_0_to_leave_it = line_period_byte_or_0;
+  scan.hold_ms = JOB_HOLD_MS;
+  return scan;
+}
+
+static void test_a_microcode_upload_forgets_a_line_period_byte_left_unrestored(
+  void) {
+  static uint8_t image[FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT];
+  open_scanner();
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  g_sinks.image_line = unplug_the_scanner_on_an_image_line;
+  sc_scan_result result;
+  sc_fields_scan slowed = stretched_crop(255);
+  CHECK(sc_scan_fields(g_scanner, &slowed, &context, &result) != 0);
+  CHECK(strstr(last_error, "line-period byte 2:") != NULL);
+  CHECK(setenv("FTIO_FAKE_DEVS", "loader-up-scan", 1) == 0);
+  open_scanner();
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, NULL, NULL) ==
+        SC_UPLOAD_DONE);
+  context = make_context(JOB_LAMP, 0);
+  sc_fields_scan stock = stretched_crop(0);
+  CHECK(sc_scan_fields(g_scanner, &stock, &context, &result) == 0);
+  CHECK(result.window_lines == stock.fields.lines);
+}
+
 static uint32_t descriptor_field(const char* set_window_line, uint32_t at) {
   const char* hex = strstr(set_window_line, "24000000000000540000 ");
   CHECK(hex != NULL);
@@ -1176,6 +1223,9 @@ int main(int argc, char** argv) {
       test_preview_when_the_move_ends_before_the_first_poll();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       test_exposure_slows_the_drum_in_the_descriptor();
+      break;
+    case MODE_UNPLUG:
+      test_a_microcode_upload_forgets_a_line_period_byte_left_unrestored();
       break;
     case MODE_UNKNOWN:
       CHECK(mode != MODE_UNKNOWN);

@@ -9,6 +9,7 @@
 
 #define METHOD_MAX 8
 #define WEBSOCKET_KEY_MAX 32
+#define ASCII_DELETE 0x7F
 static const char HEADERS_END[] = "\r\n\r\n";
 static const char NONE[] = "";
 
@@ -152,6 +153,14 @@ static bool read_content_length(const char* text, uint32_t* length) {
   return true;
 }
 
+static bool has_a_control_byte(const char* line, size_t length) {
+  for(size_t at = 0; at < length; at++) {
+    uint8_t byte = (uint8_t)line[at];
+    if((byte < ' ' && byte != '\t') || byte == ASCII_DELETE) return true;
+  }
+  return false;
+}
+
 static sc_http_feed_result parse_whole_head(char* head, size_t length,
                                             sc_http_request* request) {
   headers h = {NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE};
@@ -159,6 +168,9 @@ static sc_http_feed_result parse_whole_head(char* head, size_t length,
   char* line = head;
   for(size_t at = 0; at + 1 < length; at++) {
     if(head[at] != '\r' || head[at + 1] != '\n') continue;
+    if(has_a_control_byte(line, (size_t)(head + at - line))) {
+      return SC_HTTP_BAD;
+    }
     head[at] = 0;
     head[at + 1] = 0;
     if(head + at > line) {
@@ -179,6 +191,7 @@ static sc_http_feed_result parse_whole_head(char* head, size_t length,
   char* version = strchr(target, ' ');
   if(version != NULL) *version++ = 0;
   if(strlen(method) >= METHOD_MAX || *target == 0) return SC_HTTP_BAD;
+  if(strchr(target, '\t') != NULL) return SC_HTTP_BAD;
   if(h.transfer_encoding != NONE) return SC_HTTP_CHUNKED_BODY;
 
   memset(request, 0, sizeof *request);

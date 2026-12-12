@@ -3,11 +3,14 @@
 
 #include <hardware/sync.h>
 #include <malloc.h>
+#include <pico/cyw43_arch.h>
 #include <pico/mutex.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <unistd.h>
+
+#include "sc_pico_wifi.h"
 
 #define UNUSED_STACK_WORD_PAINT 0x5ac0c0deu
 #define AAPCS_STACK_ALIGNMENT_BYTES 8u
@@ -70,10 +73,30 @@ void sc_pico_run_on_core0_stack(void (*function)(void)) {
   set_limit_before_stack_then_call(core0_stack, core0_stack + words, function);
 }
 
+static void do_nothing_the_wake_alone_ends_the_radio_wait(
+  async_context_t* context, async_when_pending_worker_t* worker) {
+  (void)context;
+  (void)worker;
+}
+
+static async_when_pending_worker_t a_wake_ends_the_radio_wait = {
+  .do_work = do_nothing_the_wake_alone_ends_the_radio_wait,
+};
+
+void sc_pico_runtime_wake_ends_the_radio_wait_too(void) {
+  if(sc_pico_wifi_is_on() == false) return;
+  async_context_add_when_pending_worker(cyw43_arch_async_context(),
+                                        &a_wake_ends_the_radio_wait);
+}
+
 void sc_pico_runtime_wake(void* context) {
   (void)context;
   is_woken = true;
   __sev();
+  if(sc_pico_wifi_is_on()) {
+    async_context_set_work_pending(cyw43_arch_async_context(),
+                                   &a_wake_ends_the_radio_wait);
+  }
 }
 
 bool sc_pico_runtime_take_wake(void) {

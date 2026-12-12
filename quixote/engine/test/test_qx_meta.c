@@ -43,6 +43,14 @@ static void test_the_last_line_needs_no_newline(void) {
         3);
 }
 
+static void test_a_number_past_a_whole_int64_is_minus_one(void) {
+  static const char PAST[] = "a=1e30\nb=-1e30\nc=nan\nd=inf\n";
+  CHECK(qx_meta_whole_number_or_minus1(PAST, strlen(PAST), "a") == -1);
+  CHECK(qx_meta_whole_number_or_minus1(PAST, strlen(PAST), "b") == -1);
+  CHECK(qx_meta_whole_number_or_minus1(PAST, strlen(PAST), "c") == -1);
+  CHECK(qx_meta_whole_number_or_minus1(PAST, strlen(PAST), "d") == -1);
+}
+
 int main(void) {
   test_a_key_gives_its_number();
   test_a_missing_key_is_minus_one();
@@ -51,5 +59,6 @@ int main(void) {
   test_a_whole_number_drops_the_fraction();
   test_a_value_too_long_to_be_a_number_is_skipped();
   test_the_last_line_needs_no_newline();
+  test_a_number_past_a_whole_int64_is_minus_one();
   return TEST_DONE();
 }

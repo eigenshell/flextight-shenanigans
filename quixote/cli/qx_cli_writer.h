@@ -44,6 +44,7 @@ typedef struct qx_cli_writer_task {
 typedef struct qx_cli_writer_sink {
   int32_t handle;
   FILE* file;
+  bool has_a_file_not_yet_kept;
   uint64_t bytes;
   bool is_done;
   bool is_dead;

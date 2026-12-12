@@ -170,6 +170,19 @@ static void test_ppi_lands_in_x_and_y_resolution(void) {
   free(file);
 }
 
+static void test_ppi_too_large_for_thousandths_lands_whole(void) {
+  ft_dng_stream_info info = {
+    4, 3, 5000000, "", "", FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES, NULL};
+  ft_dng_stream dng;
+  uint8_t* file = build_header_only(&info, &dng);
+  uint32_t x_at = tag_value(file, TAG_X_RESOLUTION);
+  uint32_t y_at = tag_value(file, TAG_Y_RESOLUTION);
+  CHECK(ft_read_little_endian32(file + x_at) == 5000000);
+  CHECK(ft_read_little_endian32(file + x_at + 4) == 1);
+  CHECK(memcmp(file + x_at, file + y_at, 8) == 0);
+  free(file);
+}
+
 static void test_tags_are_written_in_ascending_order(void) {
   const double profile[6] = {1e-5, 1e-9, 1e-5, 1e-9, 1e-5, 1e-9};
   ft_dng_stream_info info = {4,
@@ -567,6 +580,7 @@ int main(void) {
   test_quantise_clamps_and_rounds_to_nearest();
   test_colour_matrix_reads_back_as_ft_images_srgb_from_xyz();
   test_ppi_lands_in_x_and_y_resolution();
+  test_ppi_too_large_for_thousandths_lands_whole();
   test_tags_are_written_in_ascending_order();
   test_empty_description_and_date_write_no_tag();
   test_description_limit_includes_the_nul();

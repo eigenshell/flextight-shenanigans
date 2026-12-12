@@ -24,6 +24,7 @@
 #define MM_PER_INCH 25.4
 #define STRIP_LINE_BYTES 160
 #define STRIP_VALUES_PER_FRAME 4
+#define OFFSET_STEPS_FAR_BEYOND_ANY_FOCUS 1e12
 
 static const char* const EDGE_VERDICT_WORDS[] = {"none", "learning", "in",
                                                  "out"};
@@ -478,6 +479,20 @@ qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
   return judged;
 }
 
+static bool is_offset_a_focus_can_hold(double offset_steps) {
+  return offset_steps >= -OFFSET_STEPS_FAR_BEYOND_ANY_FOCUS &&
+         offset_steps <= OFFSET_STEPS_FAR_BEYOND_ANY_FOCUS;
+}
+
+static bool is_strip_frame_a_focus_can_hold(
+  const double values[STRIP_VALUES_PER_FRAME]) {
+  return isfinite(values[0]) &&
+         values[1] >= 1 &&
+         values[1] <= INT32_MAX &&
+         is_offset_a_focus_can_hold(values[2]) &&
+         values[3] >= 0;
+}
+
 int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length) {
   size_t at = 0;
   focus->strip_frame_count = 0;
@@ -508,7 +523,10 @@ int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length) {
       if(next == cursor) break;
       cursor = next;
     }
-    if(got != STRIP_VALUES_PER_FRAME || !isfinite(values[0])) continue;
+    if(frame > INT32_MAX ||
+       got != STRIP_VALUES_PER_FRAME ||
+       is_strip_frame_a_focus_can_hold(values) == false)
+      continue;
     qx_focus_strip_frame* result =
       &focus->strip_frames[focus->strip_frame_count++];
     result->frame_number = (int32_t)frame;
@@ -527,7 +545,7 @@ int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,
   if(frame_number < 1 ||
      !isfinite(band_mm) ||
      bucket < 1 ||
-     !isfinite(offset_steps) ||
+     is_offset_a_focus_can_hold(offset_steps) == false ||
      !(top >= 0)) {
     return ft_fail(error_or_null,
                    "strip focus: frame, band, bucket, offset, top");

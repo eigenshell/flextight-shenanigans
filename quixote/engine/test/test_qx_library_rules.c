@@ -117,6 +117,27 @@ static void test_record_gives_the_review_its_change_when_it_holds(void) {
     "\"existing\":true,\"keeps_the_older_jpeg\":true}}"));
 }
 
+static void test_record_without_an_out_object_or_raw_size_is_safe(void) {
+  CHECK(call_is_refused_with(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1}]}},"
+    "\"n\":1,\"review_holds\":false}",
+    "record: out is not an object"));
+  CHECK(call_is_refused_with(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1}]}},"
+    "\"n\":1,\"out\":\"out/a.jpg\",\"review_holds\":false}",
+    "record: out is not an object"));
+  CHECK(call_gives_exactly(
+    "record",
+    "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"file\":\"raw/a.dng\",\"columns\":null}}]}},"
+    "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"},\"review_holds\":false}",
+    "{\"why\":\"\",\"scan\":{\"frames\":[{\"n\":1,"
+    "\"raw\":{\"file\":\"raw/a.dng\",\"columns\":null,\"rows\":null},"
+    "\"out\":{\"file\":\"out/a.jpg\"}}]},\"change\":null}"));
+}
+
 static void test_turn_is_the_canvas_transform_of_each_orientation(void) {
   static const char* const WANT[] = {
     "{\"transform\":[1,0,0,1,0,0]}",   "{\"transform\":[1,0,0,1,0,0]}",
@@ -147,6 +168,7 @@ int main(void) {
   test_record_refuses_a_broken_scan_or_a_gone_frame();
   test_record_keeps_the_earlier_jpeg_and_fills_the_raw_size();
   test_record_gives_the_review_its_change_when_it_holds();
+  test_record_without_an_out_object_or_raw_size_is_safe();
   test_turn_is_the_canvas_transform_of_each_orientation();
   test_an_unknown_call_or_bad_json_is_refused();
   return TEST_DONE();

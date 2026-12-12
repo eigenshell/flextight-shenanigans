@@ -6,7 +6,9 @@
 #include <string.h>
 
 #define CONNECT_TIMEOUT_MS 10000
+#ifndef REPLY_IDLE_TIMEOUT_MS
 #define REPLY_IDLE_TIMEOUT_MS 10000
+#endif
 #define SEND_TIMEOUT_MS 10000
 #define READ_CHUNK_BYTES 16384
 #define FIRST_BODY_CAPACITY 1024
@@ -30,6 +32,7 @@ typedef struct body_collector {
 typedef enum exchange_try {
   EXCHANGE_TRY_WHOLE,
   EXCHANGE_TRY_NOTHING_HEARD,
+  EXCHANGE_TRY_UNANSWERED,
   EXCHANGE_TRY_BROKEN,
   EXCHANGE_TRY_STOPPED
 } exchange_try;
@@ -186,6 +189,9 @@ static exchange_try read_reply(qx_cli_client* client,
         break;
       case QX_CLI_READ_STOPPED:
         return EXCHANGE_TRY_STOPPED;
+      case QX_CLI_READ_TIMED_OUT:
+        return has_heard_anything ? EXCHANGE_TRY_BROKEN
+                                  : EXCHANGE_TRY_UNANSWERED;
       case QX_CLI_READ_FAILED:
         return has_heard_anything ? EXCHANGE_TRY_BROKEN
                                   : EXCHANGE_TRY_NOTHING_HEARD;
@@ -253,7 +259,9 @@ static qx_cli_exchange exchange_with_body(qx_cli_client* client,
     if(result == EXCHANGE_TRY_WHOLE) return QX_CLI_EXCHANGED;
     qx_cli_connection_close(&client->connection);
     if(result == EXCHANGE_TRY_STOPPED) return QX_CLI_STOPPED;
-    if(result == EXCHANGE_TRY_BROKEN || is_kept_connection == false) break;
+    bool may_the_server_have_it =
+      result == EXCHANGE_TRY_UNANSWERED || result == EXCHANGE_TRY_BROKEN;
+    if(may_the_server_have_it || is_kept_connection == false) break;
   }
   return QX_CLI_UNREACHABLE;
 }

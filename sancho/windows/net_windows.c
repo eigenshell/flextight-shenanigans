@@ -127,17 +127,16 @@ static uint32_t local_ipv4_network_order(void* context, sc_net_handle handle) {
   return local.sin_addr.s_addr;
 }
 
-static void flush_nothing_windows_sends_at_once(void* context,
-                                                sc_net_handle handle) {
-  (void)context;
-  (void)handle;
-}
-
 static void close_the_socket(void* context, sc_net_handle handle,
                              bool is_graceful) {
   (void)context;
   (void)is_graceful;
   closesocket(socket_of(handle));
+}
+
+static void stop_sending(void* context, sc_net_handle handle) {
+  (void)context;
+  shutdown(socket_of(handle), SD_SEND);
 }
 
 sc_net net_windows_interface(net_windows* net_outliving_the_interface) {
@@ -149,8 +148,8 @@ sc_net net_windows_interface(net_windows* net_outliving_the_interface) {
     .send = send_bytes,
     .set_unacknowledged_data_timeout = break_after_unacknowledged_ms,
     .local_ipv4_network_order = local_ipv4_network_order,
-    .flush = flush_nothing_windows_sends_at_once,
     .close = close_the_socket,
+    .stop_sending_or_null = stop_sending,
   };
   return interface;
 }

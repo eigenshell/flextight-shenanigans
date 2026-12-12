@@ -479,8 +479,60 @@ static void test_delete_refusal_names_the_first_live_task_of_the_strip(void) {
     call_gives_exactly("deleteRefusal", "{\"strip\":\"s\"}", "{\"why\":\"\"}"));
 }
 
+#define MANY_MEMBERS 2000
+#define MEMBER_BYTES 64
+
+static char* write_object_of_many(const char* before, const char* member_format,
+                                  const char* after) {
+  size_t capacity =
+    strlen(before) + strlen(after) + (size_t)MANY_MEMBERS * MEMBER_BYTES + 1;
+  char* text = malloc(capacity);
+  CHECK(text != NULL);
+  size_t length = (size_t)snprintf(text, capacity, "%s{", before);
+  for(int i = 0; i < MANY_MEMBERS; i++) {
+    length += (size_t)snprintf(text + length, capacity - length,
+                               "%s\"m%d\":", i > 0 ? "," : "", i);
+    length +=
+      (size_t)snprintf(text + length, capacity - length, member_format, i + 1);
+  }
+  snprintf(text + length, capacity - length, "}%s", after);
+  return text;
+}
+
+static void check_answers(const char* call, const char* input) {
+  ft_err error;
+  char* got = qx_queue(call, input, strlen(input), &error);
+  CHECK(got != NULL);
+  free(got);
+}
+
+static void test_objects_where_lists_belong_stay_inside_their_buffers(void) {
+  static const struct {
+    const char* call;
+    const char* before;
+    const char* member;
+    const char* after;
+  } CASES[] = {
+    {"table", "{\"frames\":{\"a\":1,\"b\":2},\"landed\":", "%d", "}"},
+    {"table", "{\"tasks\":", "{\"frames\":{\"a\":%d,\"b\":-1}}", "}"},
+    {"step", "{\"q\":{\"tasks\":[]},\"last\":{},\"tasks\":", "{\"id\":%d}",
+     "}"},
+    {"recover", "{\"landed\":[],\"ring\":", "{\"kind\":\"scan\",\"frame\":%d}",
+     "}"},
+    {"winFiles", "{\"boot\":1,\"wholes\":", "[\"w01_h%08x\",1,1]", "}"},
+    {"spoolSweep", "{\"landed\":[],\"spools\":", "[\"w01_h%08x\",1,1]", "}"},
+  };
+  for(size_t i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+    char* input =
+      write_object_of_many(CASES[i].before, CASES[i].member, CASES[i].after);
+    check_answers(CASES[i].call, input);
+    free(input);
+  }
+}
+
 int main(void) {
   test_ledger_lists_only_the_records_whose_scan_is_the_labels_hash();
+  test_objects_where_lists_belong_stay_inside_their_buffers();
   test_table_of_the_page();
   test_post_sends_rescans_first_then_adds_in_todo_order();
   test_post_drops_a_frame_unconfirmed_or_in_an_open_window();

@@ -10,6 +10,7 @@
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/timeouts.h"
+#include "pico/time.h"
 #include "pico/unique_id.h"
 #include "sc_pico_log.h"
 #include "sc_pico_net.h"
@@ -94,6 +95,12 @@ static char logged_line[LOG_LINE_BYTES];
 static struct netif station;
 
 u32_t sys_now(void) { return stub_now_ms; }
+
+absolute_time_t get_absolute_time(void) {
+  return (absolute_time_t)stub_now_ms * 1000u;
+}
+
+uint64_t to_us_since_boot(absolute_time_t t) { return t; }
 
 void sys_timeouts_init(void) { stub_sys_timeouts_init_calls++; }
 

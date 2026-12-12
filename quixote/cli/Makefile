@@ -21,7 +21,7 @@ SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
 	qx_cli_frames qx_cli_tasks qx_cli_develop qx_cli_scan \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
 	qx_cli_focusmap qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window \
-	qx_cli_dust qx_cli_dust_frames
+	qx_cli_dust qx_cli_dust_choice qx_cli_dust_frames
 SETUP_UNITS = qx_cli_microcode qx_cli_setup qx_cli_untested
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
 	$(SCAN_UNITS) $(SETUP_UNITS)
@@ -83,7 +83,16 @@ prefix: $(CLI_OBJ) $(GPU_OBJ)
 PARSER_TESTS = test/test_qx_cli_http test/test_qx_cli_sse \
 	test/test_qx_cli_trust test/test_qx_cli_record
 FRAME_TESTS = test/test_qx_cli_websocket
-TESTS = $(PARSER_TESTS) $(FRAME_TESTS)
+CLIENT_TESTS = test/test_qx_cli_client
+POSTING_TESTS = test/test_qx_cli_tasks
+CHOICE_TESTS = test/test_qx_cli_dust_choice
+TESTS = $(PARSER_TESTS) $(FRAME_TESTS) $(CLIENT_TESTS) $(POSTING_TESTS) \
+	$(CHOICE_TESTS)
+$(CHOICE_TESTS): test/%: test/%.c qx_cli_dust_choice.c qx_cli_dust_choice.h \
+		$(ENGINE)/qx_json.c $(ENGINE)/qx_text.c $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(INC) -I$(LIBFT) -o $@ $< qx_cli_dust_choice.c \
+	    $(ENGINE)/qx_json.c $(ENGINE)/qx_text.c $(LIBFT)/libft.a -lm
+
 $(PARSER_TESTS): test/%: test/%.c $(PARSER_UNITS:=.c) $(PARSER_UNITS:=.h) \
 		$(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -I$(LIBFT) -o $@ $< $(PARSER_UNITS:=.c) \
@@ -94,6 +103,21 @@ $(FRAME_TESTS): test/%: test/%.c $(FRAME_UNITS_ON_TLS_HASHES:=.c) \
 		$(MBEDTLS_ARCHIVES) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I$(LIBFT) -o $@ $< \
 	    $(FRAME_UNITS_ON_TLS_HASHES:=.c) $(LIBFT)/libft.a $(TLS_LIBS) -lm
+
+CLIENT_UNITS = qx_cli_client qx_cli_connection qx_cli_http qx_cli_address \
+	qx_cli_trust
+REPLY_IDLE_TIMEOUT_MS_IN_TESTS = 300
+$(CLIENT_TESTS): test/%: test/%.c $(CLIENT_UNITS:=.c) $(CLIENT_UNITS:=.h) \
+		$(LIBFT)/libft.a $(MBEDTLS_ARCHIVES) | mbedtls-3.6
+	$(CC) $(CFLAGS) $(THREADS) $(TLS_CFLAGS) $(INC) -I$(LIBFT) \
+	    -DREPLY_IDLE_TIMEOUT_MS=$(REPLY_IDLE_TIMEOUT_MS_IN_TESTS) -o $@ $< \
+	    $(CLIENT_UNITS:=.c) $(LIBFT)/libft.a $(TLS_LIBS) -lm
+
+POSTING_ENGINE_SOURCES = $(ENGINE)/qx_json.c $(ENGINE)/qx_text.c
+$(POSTING_TESTS): test/%: test/%.c qx_cli_tasks.c qx_cli_tasks.h \
+		$(POSTING_ENGINE_SOURCES) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(INC) -I$(LIBFT) -o $@ $< qx_cli_tasks.c \
+	    $(POSTING_ENGINE_SOURCES) $(LIBFT)/libft.a -lm
 
 ENGINE_OBJ_ON_A_FAKE_GPU = $(addprefix $(BUILD)/engine/,$(addsuffix .o,ftweb \
 	$(filter-out qx_dust_gpu_none,$(QX_UNITS))))

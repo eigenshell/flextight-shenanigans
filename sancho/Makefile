@@ -380,6 +380,7 @@ test: layering $(TESTS) test-setup contract fuzz-replay
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) \
 		./core/test/test_window windows $(SC_FIXTURES)
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window unplug
 	rm -f $(WINDOW_LOG)
 
 clean:

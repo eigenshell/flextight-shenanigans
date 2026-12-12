@@ -110,6 +110,7 @@ static void forget_the_slot(sc_server_slot* slot) {
   slot->handle = 0;
   slot->taken_ms = 0;
   slot->http_began_ms = 0;
+  slot->lingering_until_ms = 0;
   slot->is_tls = false;
   slot->is_tls_waiting_for_room_to_write = false;
   slot->is_broken = false;
@@ -128,6 +129,35 @@ static void close_slot(sc_server_slot* slot, bool is_graceful) {
   }
   slot->net->close(slot->net->context, slot->handle, is_orderly);
   forget_the_slot(slot);
+}
+
+static bool is_lingering(const sc_server_slot* slot) {
+  return slot->phase == SC_SERVER_SLOT_LINGERING_UNTIL_THE_PEER_STOPS_SENDING;
+}
+
+static void close_after_the_peer_stops_sending(sc_server_slot* slot,
+                                               uint32_t now) {
+  if(slot->is_broken || slot->net->stop_sending_or_null == NULL) {
+    close_slot(slot, true);
+    return;
+  }
+  if(slot->phase == SC_SERVER_SLOT_HTTP) sc_conn_close(&slot->http);
+  if(slot->is_tls) sc_tls_session_end(&slot->tls, true);
+  slot->is_tls = false;
+  slot->net->stop_sending_or_null(slot->net->context, slot->handle);
+  slot->phase = SC_SERVER_SLOT_LINGERING_UNTIL_THE_PEER_STOPS_SENDING;
+  slot->lingering_until_ms = now + SC_SERVER_LINGER_AFTER_A_GRACEFUL_CLOSE_MS;
+}
+
+static bool has_the_peer_stopped_sending(sc_server_slot* slot, char* discarded,
+                                         size_t capacity) {
+  for(uint32_t read = 0; read < SC_SERVER_LINGER_READS_PER_LOOK; read++) {
+    int32_t got = slot->net->receive(slot->net->context, slot->handle,
+                                     (uint8_t*)discarded, capacity);
+    if(got == SC_NET_AGAIN) return false;
+    if(got <= 0) return true;
+  }
+  return false;
 }
 
 static void close_if_too_slow_to_start(sc_server_slot* slot, uint32_t now) {
@@ -226,7 +256,7 @@ static void step_http(sc_server_slot* slot, uint32_t now) {
   sc_conn_input(&slot->http, now);
   sc_conn_output(&slot->http, now);
   if(slot->http.state == SC_CONN_CLOSED) {
-    close_slot(slot, true);
+    close_after_the_peer_stops_sending(slot, now);
     return;
   }
   bool was_idle_between_requests = sc_conn_is_idle(&slot->http);
@@ -235,14 +265,28 @@ static void step_http(sc_server_slot* slot, uint32_t now) {
     close_slot(slot, was_idle_between_requests);
 }
 
+static void step_lingering(const sc_server* server, sc_server_slot* slot,
+                           uint32_t now) {
+  sc_conn_buffers buffers = buffers_of(server->config, slot);
+  bool is_past_the_linger = (int32_t)(now - slot->lingering_until_ms) >= 0;
+  if(has_the_peer_stopped_sending(slot, buffers.in, buffers.in_bytes) ||
+     is_past_the_linger) {
+    close_slot(slot, true);
+  }
+}
+
 static void step_slot(const sc_server* server, sc_server_slot* slot,
                       uint32_t now) {
   if(slot->phase == SC_SERVER_SLOT_FIRST_BYTE_DECIDES_TLS_OR_PLAIN)
     take_the_first_byte(server, slot, now);
   if(slot->phase == SC_SERVER_SLOT_HANDSHAKE) shake_hands(server, slot, now);
   if(slot->phase == SC_SERVER_SLOT_HTTP) step_http(slot, now);
-  if(slot->phase != SC_SERVER_SLOT_FREE)
-    slot->net->flush(slot->net->context, slot->handle);
+  if(is_lingering(slot)) {
+    step_lingering(server, slot, now);
+    return;
+  }
+  if(slot->phase != SC_SERVER_SLOT_FREE && slot->net->flush_or_null != NULL)
+    slot->net->flush_or_null(slot->net->context, slot->handle);
 }
 
 static bool is_taking_input(const sc_server_slot* slot) {
@@ -251,6 +295,7 @@ static bool is_taking_input(const sc_server_slot* slot) {
       return false;
     case SC_SERVER_SLOT_FIRST_BYTE_DECIDES_TLS_OR_PLAIN:
     case SC_SERVER_SLOT_HANDSHAKE:
+    case SC_SERVER_SLOT_LINGERING_UNTIL_THE_PEER_STOPS_SENDING:
       return true;
     case SC_SERVER_SLOT_HTTP:
       return sc_conn_is_taking_input(&slot->http);
@@ -314,6 +359,9 @@ static sc_server_slot* find_free_slot_or_null(const sc_server* server) {
   for(uint32_t index = 0; index < config->slot_count; index++) {
     if(config->slots[index].phase == SC_SERVER_SLOT_FREE)
       return &config->slots[index];
+  }
+  for(uint32_t index = 0; index < config->slot_count; index++) {
+    if(is_lingering(&config->slots[index])) return &config->slots[index];
   }
   return NULL;
 }
@@ -521,7 +569,9 @@ uint32_t sc_server_connections_in_use(const sc_server* server) {
   const sc_server_config* config = server->config;
   uint32_t count = 0;
   for(uint32_t index = 0; index < config->slot_count; index++) {
-    if(config->slots[index].phase != SC_SERVER_SLOT_FREE) count++;
+    const sc_server_slot* slot = &config->slots[index];
+    if(slot->phase != SC_SERVER_SLOT_FREE && is_lingering(slot) == false)
+      count++;
   }
   return count;
 }

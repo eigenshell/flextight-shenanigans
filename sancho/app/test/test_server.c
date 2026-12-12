@@ -76,6 +76,7 @@ typedef struct byte_pipe {
 typedef struct fake_connection {
   bool is_closed;
   bool is_closed_gracefully;
+  bool has_stopped_sending;
   bool has_the_client_left;
   bool is_broken;
   size_t send_room;
@@ -235,6 +236,24 @@ static void close_connection(void* context, sc_net_handle handle,
   connection->is_closed_gracefully = is_graceful;
 }
 
+static void stop_sending(void* context, sc_net_handle handle) {
+  (void)context;
+  open_connection_of(handle)->has_stopped_sending = true;
+}
+
+static const sc_net g_fake_net_that_lingers = {
+  .context = &g_net,
+  .take_accepted_or_false = take_accepted,
+  .peek_first_byte = peek_first_byte,
+  .receive = receive,
+  .send = send_to_the_client,
+  .set_unacknowledged_data_timeout = set_unacknowledged_data_timeout,
+  .local_ipv4_network_order = local_address,
+  .flush_or_null = flush,
+  .close = close_connection,
+  .stop_sending_or_null = stop_sending,
+};
+
 static const sc_net g_fake_net = {
   .context = &g_net,
   .take_accepted_or_false = take_accepted,
@@ -243,7 +262,7 @@ static const sc_net g_fake_net = {
   .send = send_to_the_client,
   .set_unacknowledged_data_timeout = set_unacknowledged_data_timeout,
   .local_ipv4_network_order = local_address,
-  .flush = flush,
+  .flush_or_null = flush,
   .close = close_connection,
 };
 
@@ -1279,12 +1298,68 @@ static void test_interest_and_next_look_follow_streams_and_pending_tls_bytes(
   end_the_server();
 }
 
+static uint32_t answer_a_closing_request_on_a_net_that_lingers(void) {
+  g_server_config.net = &g_fake_net_that_lingers;
+  uint32_t client = connect_a_client();
+  client_sends(client, "GET /bye HTTP/1.1\r\nConnection: close\r\n\r\n");
+  poll_the_server();
+  CHECK(has(what_the_client_got(client), "served /bye"));
+  CHECK(connection(client)->has_stopped_sending);
+  CHECK(connection(client)->is_closed == false);
+  CHECK(in_use() == 0);
+  return client;
+}
+
+static void test_a_graceful_close_reads_on_until_the_peer_stops_sending(void) {
+  start_a_server(false);
+  uint32_t client = answer_a_closing_request_on_a_net_that_lingers();
+  interest_seen seen = interest_now();
+  CHECK(seen.wants_read[client]);
+  client_sends(client, "the rest of a body the server never wanted");
+  g_now_ms += SC_SERVER_LINGER_AFTER_A_GRACEFUL_CLOSE_MS - 1;
+  poll_the_server();
+  CHECK(unread(&connection(client)->to_server) == 0);
+  CHECK(connection(client)->is_closed == false);
+  connection(client)->has_the_client_left = true;
+  poll_the_server();
+  CHECK(connection(client)->is_closed);
+  CHECK(connection(client)->is_closed_gracefully);
+  end_the_server();
+}
+
+static void test_a_peer_that_keeps_its_side_open_is_closed_after_the_linger(
+  void) {
+  start_a_server(false);
+  uint32_t client = answer_a_closing_request_on_a_net_that_lingers();
+  g_now_ms += SC_SERVER_LINGER_AFTER_A_GRACEFUL_CLOSE_MS - 1;
+  poll_the_server();
+  CHECK(connection(client)->is_closed == false);
+  g_now_ms += 1;
+  poll_the_server();
+  CHECK(connection(client)->is_closed);
+  end_the_server();
+}
+
+static void test_a_lingering_slot_gives_way_to_a_new_connection(void) {
+  start_a_server_with_slots(false, 1);
+  uint32_t lingering = answer_a_closing_request_on_a_net_that_lingers();
+  uint32_t next = connect_a_client();
+  client_sends(next, "GET /next HTTP/1.1\r\nHost: x\r\n\r\n");
+  poll_the_server();
+  CHECK(connection(lingering)->is_closed);
+  CHECK(has(what_the_client_got(next), "served /next"));
+  end_the_server();
+}
+
 int main(void) {
   seed_the_client_random_bits();
   configure_the_tls_clients();
   start_the_api();
   test_no_memory_for_a_session_keeps_the_waiter_queued();
   test_a_plain_request_is_answered_and_kept_alive();
+  test_a_graceful_close_reads_on_until_the_peer_stops_sending();
+  test_a_peer_that_keeps_its_side_open_is_closed_after_the_linger();
+  test_a_lingering_slot_gives_way_to_a_new_connection();
   test_each_requests_local_address_reaches_the_route();
   test_each_slot_keeps_its_own_buffers_across_polls();
   test_a_silent_preconnect_does_not_hold_up_a_waiting_request();

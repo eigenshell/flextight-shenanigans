@@ -6,6 +6,7 @@
 
 #include "ft_dmax_cal.h"
 #include "ft_dmax_text.h"
+#include "ft_geom.h"
 #include "test/ftest.h"
 
 #define LINES 250
@@ -138,6 +139,15 @@ static void test_no_lines_no_pixels_or_no_scale_is_refused(void) {
   CHECK(ft_measure_dmax(burst, LINES, 0, 6300, &m, &e) == -1);
   CHECK(ft_measure_dmax(burst, LINES, PIXELS, 0, &m, &e) == -1);
   CHECK(ft_measure_dmax(burst, LINES, PIXELS, NAN, &m, &e) == -1);
+}
+
+static void test_pixels_past_the_ccd_are_refused_before_reading(void) {
+  ft_dmax_measure m;
+  ft_err e;
+  CHECK(ft_measure_dmax(burst, LINES, FT_CCD_PIXELS_READ + 1, 6300, &m, &e) ==
+        -1);
+  CHECK(strstr(e.message, "pixels") != NULL);
+  CHECK(ft_measure_dmax(burst, LINES, UINT32_MAX, 6300, &m, &e) == -1);
 }
 
 static void test_too_few_white_lines_are_refused(void) {
@@ -299,6 +309,7 @@ int main(void) {
   test_channel_ten_times_noisier_is_refused_as_not_clean();
   test_too_few_dark_lines_before_the_white_are_refused();
   test_no_lines_no_pixels_or_no_scale_is_refused();
+  test_pixels_past_the_ccd_are_refused_before_reading();
   test_too_few_white_lines_are_refused();
   test_channel_without_span_is_refused();
   test_newest_row_of_a_scale_replaces_its_old_one_at_the_end();

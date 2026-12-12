@@ -359,6 +359,13 @@ static void as_v7_with_peek_and_a_sweep(qx_json* r) {
              "{\"offset\":-5,\"scale\":4900,\"source\":\"offset\","
              "\"sweep\":[],\"stats\":\"\"}");
 }
+static void as_v7_with_an_infinite_probe_offset(qx_json* r) {
+  as_v7_with_peek_and_a_sweep(r);
+  set_string(frame_of(r, 0), "focus",
+             "{\"offset\":-1077,\"scale\":4900,\"source\":\"search\","
+             "\"sweep\":[-2700,-900,900],"
+             "\"stats\":\"sharp=-2700:0.0730,Infinity:0.1194,900:0.0573\"}");
+}
 static void as_v6_without_hdr(qx_json* r) {
   as_v7_with_peek_and_a_sweep(r);
   set_string(r, "schema", "6");
@@ -533,6 +540,17 @@ static void test_v7_peek_and_sweep_are_read_as_focus_probe_and_crops(void) {
   qx_json_free(value);
 }
 
+static void test_v7_crops_stop_at_an_offset_that_is_not_a_number(void) {
+  qx_json* value =
+    read_changed_expecting_ok(as_v7_with_an_infinite_probe_offset);
+  qx_json* focus =
+    qx_json_get(frame_of(qx_json_get(value, "scan"), 0), "focus");
+  const qx_json* crops = qx_json_get(focus, "crops");
+  CHECK(crops->count == 1);
+  CHECK(crops->first->first->number == -2700);
+  qx_json_free(value);
+}
+
 static void test_v8_refuses_the_v7_peek_key(void) {
   CHECK(
     check_says(as_v8_with_a_leftover_peek, "frames[0].peek is an unknown key"));
@@ -588,6 +606,7 @@ int main(void) {
   test_dust_page_v2_drops_focus_checked_adds_focus_last_as_js();
   test_v1_is_brought_up_to_5_keeping_its_dust();
   test_v7_peek_and_sweep_are_read_as_focus_probe_and_crops();
+  test_v7_crops_stop_at_an_offset_that_is_not_a_number();
   test_v8_refuses_the_v7_peek_key();
   test_v9_refuses_the_v8_stock_key();
   test_v8_stock_and_look_are_read_as_emulsion_and_paper();

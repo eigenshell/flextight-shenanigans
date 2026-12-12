@@ -8,6 +8,7 @@
 
 #define QUERY_VALUE_SMALL_ENOUGH_TO_TRUNCATE 8
 #define QUERY_VALUE_LARGE 256
+#define ASCII_DELETE 0x7F
 
 static void require_in_head_and_ended_or_absent_empty(
   const sc_http_parser* parser, const char* text) {
@@ -35,12 +36,21 @@ static void read_query_both_sizes(const char* raw_query, const char* key) {
                "a query value ends inside a large buffer");
 }
 
+static bool has_a_control_byte_or_space(const char* text) {
+  for(const char* at = text; *at != 0; at++) {
+    if((uint8_t)*at <= ' ' || (uint8_t)*at == ASCII_DELETE) return true;
+  }
+  return false;
+}
+
 static void check_request(const sc_http_parser* parser,
                           const sc_http_request* request) {
   fuzz_require(request->method != NULL && request->raw_target != NULL,
                "a parsed head has a method and a target");
   require_in_head_and_ended_or_absent_empty(parser, request->method);
   require_in_head_and_ended_or_absent_empty(parser, request->raw_target);
+  fuzz_require(has_a_control_byte_or_space(request->raw_target) == false,
+               "a target holds no space or control byte");
   require_in_head_and_ended_or_absent_empty(parser, request->raw_query);
   require_in_head_and_ended_or_absent_empty(parser, request->host);
   require_in_head_and_ended_or_absent_empty(parser, request->last_event_id);

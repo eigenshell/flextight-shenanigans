@@ -36,8 +36,8 @@ static uint8_t last_failed_id = 0;
 static char error_text[ERROR_TEXT_CAPACITY];
 static sc_pico_diary live_diary;
 static sc_pico_diary wedge_snapshot;
-static uint32_t wedge_snapshots_published = 0;
-static uint32_t wedge_snapshots_taken = 0;
+static uint32_t wedge_snapshot_sequence_odd_while_copied = 0;
+static uint32_t wedge_snapshot_sequence_taken = 0;
 
 static uint8_t get_candidate_id(uint32_t index) {
   if(last_answered_id == NO_ANSWERED_ID) return (uint8_t)index;
@@ -173,16 +173,22 @@ static void note_in_the_diary(const uint8_t* cdb, int32_t cdb_length,
   if(sc_pico_diary_note_is_worth_keeping(&live_diary, &entry,
                                          is_bus_still_busy) == false)
     return;
+  __atomic_add_fetch(&wedge_snapshot_sequence_odd_while_copied, 1,
+                     __ATOMIC_RELAXED);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
   wedge_snapshot = live_diary;
-  __atomic_add_fetch(&wedge_snapshots_published, 1, __ATOMIC_RELEASE);
+  __atomic_add_fetch(&wedge_snapshot_sequence_odd_while_copied, 1,
+                     __ATOMIC_RELEASE);
 }
 
 bool io_scsi_pico_take_a_new_wedge_text(char* out, size_t capacity) {
-  uint32_t published =
-    __atomic_load_n(&wedge_snapshots_published, __ATOMIC_ACQUIRE);
-  if(published == wedge_snapshots_taken) return false;
-  wedge_snapshots_taken = published;
+  uint32_t* sequence = &wedge_snapshot_sequence_odd_while_copied;
+  uint32_t before = __atomic_load_n(sequence, __ATOMIC_ACQUIRE);
+  if(before == wedge_snapshot_sequence_taken || before % 2 != 0) return false;
   sc_pico_diary_write_wedge_text(&wedge_snapshot, out, capacity);
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  if(__atomic_load_n(sequence, __ATOMIC_RELAXED) != before) return false;
+  wedge_snapshot_sequence_taken = before;
   return true;
 }
 

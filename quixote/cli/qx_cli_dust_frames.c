@@ -5,59 +5,19 @@
 #include <stdio.h>
 
 #include "ftweb.h"
+#include "qx_cli_dust_choice.h"
 #include "qx_cli_gpu.h"
 #include "qx_cli_library.h"
 #include "qx_cli_look.h"
 #include "qx_cli_viewer.h"
 #include "qx_json.h"
 
-typedef struct dust_frames {
-  int32_t kept_on[QX_CLI_RENDER_FRAMES_MAX];
-  uint32_t kept_on_count;
-  int32_t rendered[QX_CLI_RENDER_FRAMES_MAX];
-  uint32_t rendered_count;
-} dust_frames;
-
-static bool is_frame_number(const qx_json* entry) {
-  const qx_json* n = qx_json_get(entry, "n");
-  return n != NULL && n->type == QX_JSON_NUMBER;
-}
-
-static bool has_its_jpeg_with_dust_removal(const qx_json* entry) {
-  return qx_json_is_js_truthy(qx_json_get(qx_json_get(entry, "out"), "dust"));
-}
-
-static void choose_one_frame(const qx_json* entry, int32_t frame,
-                             dust_frames* chosen) {
-  if(qx_json_is_js_truthy(qx_json_get(entry, "dust")) == false) {
-    chosen->kept_on[chosen->kept_on_count++] = frame;
-  }
-  chosen->rendered[chosen->rendered_count++] = frame;
-}
-
-static void choose_every_scanned_frame(const qx_json* scan,
-                                       dust_frames* chosen) {
-  const qx_json* list = qx_json_get(scan, "frames");
-  for(const qx_json* entry = list != NULL ? list->first : NULL;
-      entry != NULL && chosen->rendered_count < QX_CLI_RENDER_FRAMES_MAX;
-      entry = entry->next) {
-    if(is_frame_number(entry) == false ||
-       qx_json_is_js_truthy(qx_json_get(entry, "raw")) == false) {
-      continue;
-    }
-    int32_t frame = (int32_t)qx_json_get(entry, "n")->number;
-    if(qx_json_is_js_truthy(qx_json_get(entry, "dust")) == false) {
-      chosen->kept_on[chosen->kept_on_count++] = frame;
-    }
-    if(has_its_jpeg_with_dust_removal(entry) == false) {
-      chosen->rendered[chosen->rendered_count++] = frame;
-    }
-  }
-}
+typedef char a_dust_choice_fits_one_render
+  [QX_CLI_DUST_CHOICE_FRAMES_MAX <= QX_CLI_RENDER_FRAMES_MAX ? 1 : -1];
 
 static int32_t choose_the_frames(ftw* engine,
                                  const qx_cli_render_options* options,
-                                 dust_frames* chosen, ft_err* error) {
+                                 qx_cli_dust_choice* chosen, ft_err* error) {
   if(qx_cli_viewer_check_scan_id(options->scan_id, error) != 0 ||
      qx_cli_library_check(options->library_folder, engine, error) != 0) {
     return -1;
@@ -78,10 +38,10 @@ static int32_t choose_the_frames(ftw* engine,
       result =
         ft_fail(error, "scan %s has no frame %d", options->scan_id, (int)frame);
     } else {
-      choose_one_frame(entry, frame, chosen);
+      qx_cli_dust_choose_one_frame(entry, frame, chosen);
     }
   } else {
-    choose_every_scanned_frame(scan, chosen);
+    qx_cli_dust_choose_every_scanned_frame(scan, chosen);
   }
   qx_json_free(read);
   return result;
@@ -89,7 +49,8 @@ static int32_t choose_the_frames(ftw* engine,
 
 static int32_t keep_dust_removal_on(ftw* engine,
                                     const qx_cli_render_options* options,
-                                    const dust_frames* chosen, ft_err* error) {
+                                    const qx_cli_dust_choice* chosen,
+                                    ft_err* error) {
   for(uint32_t index = 0; index < chosen->kept_on_count; index++) {
     if(qx_cli_look_keep_dust_on(engine, options->library_folder,
                                 options->scan_id, chosen->kept_on[index],
@@ -107,7 +68,7 @@ qx_cli_exit qx_cli_dust_frames(const qx_cli_render_options* options) {
     return QX_CLI_EXIT_FAILED;
   }
   ft_err error = {""};
-  dust_frames chosen = {{0}, 0, {0}, 0};
+  qx_cli_dust_choice chosen = {{0}, 0, {0}, 0};
   char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES];
   int32_t result = qx_cli_gpu_open_for_dust(adapter_name, &error);
   if(result == 0) result = choose_the_frames(engine, options, &chosen, &error);

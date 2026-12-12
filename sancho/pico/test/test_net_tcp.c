@@ -173,7 +173,7 @@ static void send_a_reply(sc_net_handle handle) {
   memset(reply, 'r', sizeof reply);
   CHECK(g_net.send(g_net.context, handle, reply, sizeof reply) ==
         (int32_t)sizeof reply);
-  g_net.flush(g_net.context, handle);
+  g_net.flush_or_null(g_net.context, handle);
 }
 
 static void close_the_server_side(sc_net_handle handle, bool is_graceful) {
@@ -304,7 +304,7 @@ static void test_a_graceful_close_sends_a_fin_and_an_abortive_one_a_reset(
   sc_net_handle first = take_one();
   sc_net_handle second = take_one();
   CHECK(send_text(first, "bye") == 3);
-  g_net.flush(g_net.context, first);
+  g_net.flush_or_null(g_net.context, first);
   close_the_server_side(first, true);
   close_the_server_side(second, false);
   deliver();
@@ -385,7 +385,7 @@ static void test_an_ack_keeps_a_late_graceful_close_graceful(void) {
   memset(lots, 'x', sizeof lots);
   CHECK(g_net.send(g_net.context, handle, lots, sizeof lots) ==
         (int32_t)sizeof lots);
-  g_net.flush(g_net.context, handle);
+  g_net.flush_or_null(g_net.context, handle);
   g_now_ms += SC_PICO_NET_TCP_NO_ACK_MS_MEANS_THE_PEER_IS_GONE;
   deliver();
   CHECK(full.got_length > 0 && full.got_length < sizeof lots);
@@ -434,7 +434,7 @@ static void test_send_takes_what_the_send_buffer_holds_then_says_again(void) {
   memset(lots, 'x', sizeof lots);
   CHECK(g_net.send(g_net.context, handle, lots, sizeof lots) == TCP_SND_BUF);
   CHECK(g_net.send(g_net.context, handle, lots, sizeof lots) == SC_NET_AGAIN);
-  g_net.flush(g_net.context, handle);
+  g_net.flush_or_null(g_net.context, handle);
   deliver();
   CHECK(slow.got_length == TCP_SND_BUF);
   CHECK(g_net.send(g_net.context, handle, lots, REPLY_BYTES) == REPLY_BYTES);

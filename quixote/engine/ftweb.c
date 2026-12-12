@@ -260,6 +260,27 @@ static void preview_frame_free(preview_frame* p) {
   ft_free_image(&p->stats_proxy);
 }
 
+static void forget_which_frame_a_slot_holds(preview_frame* p) {
+  p->frame = 0;
+  p->balance_measured_for = NO_BALANCE;
+}
+
+static void empty_a_vacated_slot(preview_frame* p) {
+  ft_init_image(&p->image);
+  ft_init_image(&p->dust_removed);
+  ft_init_image(&p->noise_reduced);
+  ft_init_image(&p->stats_proxy);
+  forget_which_frame_a_slot_holds(p);
+}
+
+static void remove_preview_slot_at(ftw* w, int k) {
+  preview_frame_free(&w->preview_frames[k]);
+  for(; k + 1 < w->preview_frame_count; k++)
+    w->preview_frames[k] = w->preview_frames[k + 1];
+  w->preview_frame_count--;
+  empty_a_vacated_slot(&w->preview_frames[w->preview_frame_count]);
+}
+
 static void preview_free(ftw* w) {
   int i;
   for(i = 0; i < w->preview_frame_count; i++)
@@ -424,18 +445,24 @@ int ftw_dmax_load(ftw* w, const char* text, size_t n) {
                                                              : 0;
 }
 
+static bool is_cal_whole_lines_of_px_on_the_ccd(int64_t px, size_t cal_n) {
+  if(px < 1 || px > FT_CCD_PIXELS_READ || cal_n == 0) return false;
+  size_t line_bytes = (size_t)px * RAW_BYTES_PER_PIXEL;
+  return cal_n % line_bytes == 0 && cal_n / line_bytes <= UINT32_MAX;
+}
+
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,
                      size_t taken_n) {
-  long px = qx_meta_whole_number_or_minus1(meta, meta_n, "px"),
-       bin = qx_meta_whole_number_or_minus1(meta, meta_n, "bin");
+  int64_t px = qx_meta_whole_number_or_minus1(meta, meta_n, "px"),
+          bin = qx_meta_whole_number_or_minus1(meta, meta_n, "bin");
   double ppi = qx_meta_number_or_minus1(meta, meta_n, "ppi");
   ft_dmax_measure m;
   ft_err e;
-  size_t i, line_bytes = (size_t)(px > 0 ? px : 0) * RAW_BYTES_PER_PIXEL;
+  size_t i;
   static char text[4096];
   size_t len;
-  if(px < 1 || bin < 1 || !(ppi > 0) || cal_n == 0 || cal_n % line_bytes)
+  if(!is_cal_whole_lines_of_px_on_the_ccd(px, cal_n) || bin < 1 || !(ppi > 0))
     return fail(w, "dmax: the .txt's px, ppi and bin do not fit the .cal");
   if(taken_n == 0 || taken_n >= sizeof m.taken_text_or_empty)
     return fail(w, "dmax: taken must be one word");
@@ -443,8 +470,8 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
     if(taken[i] <= ' ' || taken[i] == 0x7f)
       return fail(w, "dmax: taken must be one word");
   if(ft_measure_dmax(u16_samples_of_little_endian_bytes(cal),
-                     (uint32_t)(cal_n / line_bytes), (uint32_t)px, ppi * bin,
-                     &m, &e))
+                     (uint32_t)(cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL)),
+                     (uint32_t)px, ppi * (double)bin, &m, &e))
     return fail_e(w, &e);
   memcpy(m.taken_text_or_empty, taken, taken_n);
   m.taken_text_or_empty[taken_n] = 0;
@@ -516,10 +543,7 @@ static int find_preview_slot_or_fail(ftw* w, int frame) {
 static void drop_preview_frame(ftw* w, int frame) {
   int k = find_preview_slot_or_minus1(w, frame);
   if(k < 0) return;
-  preview_frame_free(&w->preview_frames[k]);
-  for(; k + 1 < w->preview_frame_count; k++)
-    w->preview_frames[k] = w->preview_frames[k + 1];
-  w->preview_frame_count--;
+  remove_preview_slot_at(w, k);
 }
 
 static int refuse_open_preview(ftw* w) {
@@ -753,31 +777,31 @@ typedef enum cut_result {
   CUT_MADE = 1
 } cut_result;
 
+static long nearest_index_within(double mm, double index_0_centre_mm,
+                                 double mm_per_index, int count) {
+  double index = (mm - index_0_centre_mm) / mm_per_index + 0.5;
+  if(isnan(index) || index <= 0) return 0;
+  if(index >= (double)count) return count;
+  return (long)index;
+}
+
 static cut_result cut_preview_frame(const float* aligned_rows, int line_count,
                                     int pixels_per_line, const ft_axes* axes,
                                     const ft_job_frame* f, preview_frame* cut,
                                     ft_err* e) {
   ft_develop_options co;
-  long l0 = (long)((f->along_start_mm - axes->line_0_centre_along_mm) /
-                     axes->mm_per_line +
-                   0.5),
-       l1 = (long)((f->along_start_mm +
-                    f->along_length_mm -
-                    axes->line_0_centre_along_mm) /
-                     axes->mm_per_line +
-                   0.5),
-       c0 = (long)((f->across_start_mm - axes->pixel_0_centre_across_mm) /
-                     axes->mm_per_pixel +
-                   0.5),
-       c1 = (long)((f->across_start_mm +
-                    f->across_width_mm -
-                    axes->pixel_0_centre_across_mm) /
-                     axes->mm_per_pixel +
-                   0.5);
-  if(l0 < 0) l0 = 0;
-  if(c0 < 0) c0 = 0;
-  if(l1 > line_count) l1 = line_count;
-  if(c1 > pixels_per_line) c1 = pixels_per_line;
+  long l0 =
+         nearest_index_within(f->along_start_mm, axes->line_0_centre_along_mm,
+                              axes->mm_per_line, line_count),
+       l1 = nearest_index_within(f->along_start_mm + f->along_length_mm,
+                                 axes->line_0_centre_along_mm,
+                                 axes->mm_per_line, line_count),
+       c0 = nearest_index_within(f->across_start_mm,
+                                 axes->pixel_0_centre_across_mm,
+                                 axes->mm_per_pixel, pixels_per_line),
+       c1 = nearest_index_within(f->across_start_mm + f->across_width_mm,
+                                 axes->pixel_0_centre_across_mm,
+                                 axes->mm_per_pixel, pixels_per_line);
   if(l1 - l0 < MIN_CUT_SIDE_PIXELS || c1 - c0 < MIN_CUT_SIDE_PIXELS)
     return CUT_OFF_PREVIEW;
   memset(&co, 0, sizeof co);
@@ -940,11 +964,11 @@ int ftw_preview_dusted(ftw* w, int frame) {
 }
 
 int ftw_live_begin(ftw* w, const unsigned short* cal, size_t cal_n, int px) {
-  size_t line_bytes = px > 0 ? (size_t)px * RAW_BYTES_PER_PIXEL : 0;
   ft_err error = {""};
   qx_flat_free(&w->live_bar_flat);
-  if(!cal || !line_bytes || cal_n % line_bytes || !(cal_n / line_bytes))
+  if(!cal || !is_cal_whole_lines_of_px_on_the_ccd(px, cal_n))
     return fail(w, "live: no calibration of whole lines");
+  size_t line_bytes = (size_t)px * RAW_BYTES_PER_PIXEL;
   w->live_bar_flat.pixels_per_line = px;
   if(qx_flat_begin(&w->live_bar_flat, cal, cal_n / line_bytes, NULL, 0,
                    &error) != 0)
@@ -956,7 +980,7 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
   size_t i, lines = px > 0 ? n / ((size_t)px * 3) : 0;
   unsigned char* o;
   float* t;
-  if(px <= 0 || n % ((size_t)px * 3) || !lines) {
+  if(px <= 0 || px > FT_CCD_PIXELS_READ || n % ((size_t)px * 3) || !lines) {
     snprintf(w->err, sizeof w->err, "live: not whole lines of %d px", px);
     return -1;
   }
@@ -1215,6 +1239,10 @@ int ftw_render_abort(ftw* w) {
   return 0;
 }
 
+static int at_most(int value, int limit) {
+  return value < limit ? value : limit;
+}
+
 static long count_rows_read_one_in(long dng_rows, long row_step) {
   return (dng_rows + row_step - 1) / row_step;
 }
@@ -1268,7 +1296,8 @@ static int begin_look(ftw* w, int frame, const ft_dng_header* h, int long_edge,
      qx_box_average_begin(&l->copy[COPY_DUST_REMOVED], l->look_height,
                           l->look_width, l->look_width, l->look_height, NULL) ||
      qx_box_average_begin(&l->balance_boxes, l->dng_rows_read, l->dng_columns,
-                          (int)pw, (int)ph, NULL)) {
+                          at_most((int)pw, l->dng_columns),
+                          at_most((int)ph, (int)l->dng_rows_read), NULL)) {
     look_free(l);
     return fail(w, "out of memory");
   }
@@ -1550,6 +1579,7 @@ static int32_t take_detected_frame(void* taker, const ft_stream_frame* detected,
   if(qx_frames_add_detected(&w->frames, detected, base_transmittance,
                             has_film_base, &added, e))
     return -1;
+  forget_which_frame_a_slot_holds(&w->preview_frames[w->preview_frame_count]);
   if(cut_preview_frame(w->stream.rows, (int)w->stream.row_count,
                        w->stream.pixels_per_line, &w->stream.axes, &added,
                        &w->preview_frames[w->preview_frame_count], e) < 0)
@@ -1599,25 +1629,23 @@ static int recut_edited(ftw* w, int frame, ft_err* e) {
   int i = qx_frames_find_slot_or_minus1(j, frame);
   int k = find_preview_slot_or_minus1(w, frame);
   if(w->stream.state == QX_STREAM_NONE || i < 0) return 0;
-  if(k >= 0) {
-    preview_frame_free(&w->preview_frames[k]);
-  } else if(w->preview_frame_count < FT_MAX_FRAMES_PER_STRIP) {
+  bool is_new_slot = k < 0;
+  if(is_new_slot) {
+    if(w->preview_frame_count >= FT_MAX_FRAMES_PER_STRIP) return 0;
     k = w->preview_frame_count;
   } else {
+    preview_frame_free(&w->preview_frames[k]);
+  }
+  forget_which_frame_a_slot_holds(&w->preview_frames[k]);
+  cut_result cut = cut_preview_frame(w->stream.rows, (int)w->stream.row_count,
+                                     w->stream.pixels_per_line, &w->stream.axes,
+                                     &j->frames[i], &w->preview_frames[k], e);
+  if(cut == CUT_MADE) {
+    if(is_new_slot) w->preview_frame_count++;
     return 0;
   }
-  if(cut_preview_frame(w->stream.rows, (int)w->stream.row_count,
-                       w->stream.pixels_per_line, &w->stream.axes,
-                       &j->frames[i], &w->preview_frames[k], e) < 0)
-    return -1;
-  if(k == w->preview_frame_count && w->preview_frames[k].frame == frame)
-    w->preview_frame_count++;
-  else if(w->preview_frames[k].frame != frame) {
-    for(; k + 1 < w->preview_frame_count; k++)
-      w->preview_frames[k] = w->preview_frames[k + 1];
-    w->preview_frame_count--;
-  }
-  return 0;
+  if(is_new_slot == false) remove_preview_slot_at(w, k);
+  return cut == CUT_FAILED ? -1 : 0;
 }
 
 int ftw_stream_windows(ftw* w, const char* text, size_t n) {

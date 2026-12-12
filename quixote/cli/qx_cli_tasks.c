@@ -232,19 +232,26 @@ static bool is_a_focus_probe(const qx_json* record) {
   return qx_json_get(focus, "sweep") != NULL;
 }
 
+static int32_t check_room_and_name(const qx_cli_posted* posted,
+                                   const qx_json* record, ft_err* error) {
+  if(posted->count >= QX_CLI_TASKS_MAX) return ft_fail(error, "too many tasks");
+  const qx_json* name = qx_json_get(record, "name");
+  if(name == NULL ||
+     name->type != QX_JSON_STRING ||
+     name->string_length >= QX_CLI_TASKS_NAME_BYTES) {
+    return ft_fail(error, "plan: a task without a name");
+  }
+  return 0;
+}
+
 static int32_t keep_posted(qx_cli_posted* posted, uint32_t id,
                            const qx_json* record, ft_err* error) {
-  if(posted->count >= QX_CLI_TASKS_MAX) return ft_fail(error, "too many tasks");
+  if(check_room_and_name(posted, record, error) != 0) return -1;
   qx_cli_posted_task* task = &posted->tasks[posted->count];
   memset(task, 0, sizeof *task);
   task->id = id;
   const qx_json* name = qx_json_get(record, "name");
   const qx_json* keys = qx_json_get(record, "keys");
-  if(name == NULL ||
-     name->type != QX_JSON_STRING ||
-     name->string_length >= sizeof task->name) {
-    return ft_fail(error, "plan: a task without a name");
-  }
   snprintf(task->name, sizeof task->name, "%s", name->string);
   const qx_json* frames = qx_json_get(record, "frames");
   for(const qx_json* n = frames != NULL ? frames->first : NULL;
@@ -458,9 +465,31 @@ typedef enum group_outcome {
   GROUP_FAILED
 } group_outcome;
 
+static void delete_the_untracked_task(const qx_cli_tasks_poster* poster,
+                                      uint32_t id) {
+  char path[TASK_PATH_BYTES];
+  snprintf(path, sizeof path, "/api/tasks/%u", (unsigned)id);
+  qx_cli_stop_flag* stop = poster->client->stop_or_null;
+  poster->client->stop_or_null = NULL;
+  ft_err error = {""};
+  qx_cli_reply reply;
+  if(qx_cli_client_request(poster->client, "DELETE", path, poster->token,
+                           &reply, &error) == QX_CLI_EXCHANGED) {
+    fprintf(stderr, "qx: task %u deleted (%d)\n", (unsigned)id,
+            reply.status_code);
+    qx_cli_reply_free(&reply);
+  } else {
+    fprintf(stderr, "qx: task %u not deleted: %s\n", (unsigned)id,
+            error.message);
+  }
+  poster->client->stop_or_null = stop;
+}
+
 static group_outcome post_one_task(const qx_cli_tasks_poster* poster,
                                    const qx_json* planned,
                                    qx_cli_posted* posted, ft_err* error) {
+  const qx_json* record = qx_json_get(planned, "record");
+  if(check_room_and_name(posted, record, error) != 0) return GROUP_FAILED;
   uint32_t id = 0;
   switch(send_the_task(poster, planned, &id, error)) {
     case POST_TAKEN:
@@ -475,7 +504,8 @@ static group_outcome post_one_task(const qx_cli_tasks_poster* poster,
     case POST_REFUSED:
       return GROUP_FAILED;
   }
-  if(keep_posted(posted, id, qx_json_get(planned, "record"), error) != 0) {
+  if(keep_posted(posted, id, record, error) != 0) {
+    delete_the_untracked_task(poster, id);
     return GROUP_FAILED;
   }
   const qx_cli_posted_task* task = &posted->tasks[posted->count - 1];

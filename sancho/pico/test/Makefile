@@ -23,7 +23,7 @@ THREAD_SOURCES = test_thread_pico.c ../sc_thread_pico.c
 THREAD_HEADERS = ../../core/sc_thread.h ../sc_pico_flash.h ../sc_pico_runtime.h \
 	../../../libft/test/ftest.h $(wildcard sdk/*/*.h)
 LWIP = $(PICO_SDK_PATH)/lib/lwip/src
-DHCP_INC = -Ilwip -I$(LWIP)/include -I.. -I../../setup -I../../core \
+DHCP_INC = -Ilwip -Isdk -I$(LWIP)/include -I.. -I../../setup -I../../core \
 	-I../../../libft
 DHCP_SOURCES = test_dhcp.c ../sc_pico_dhcp.c \
 	$(addprefix $(LWIP)/core/,init.c def.c mem.c memp.c netif.c pbuf.c udp.c \

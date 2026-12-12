@@ -5,6 +5,7 @@
 #include <string.h>
 
 #define VALUE_BYTES_WITH_NUL 24
+#define INT64_ROUNDED_DOWN_TO_A_DOUBLE 9.2e18
 
 double qx_meta_number_or_minus1(const char* meta, size_t meta_length,
                                 const char* key) {
@@ -30,5 +31,9 @@ double qx_meta_number_or_minus1(const char* meta, size_t meta_length,
 
 int64_t qx_meta_whole_number_or_minus1(const char* meta, size_t meta_length,
                                        const char* key) {
-  return (int64_t)qx_meta_number_or_minus1(meta, meta_length, key);
+  double value = qx_meta_number_or_minus1(meta, meta_length, key);
+  if(!(value > -INT64_ROUNDED_DOWN_TO_A_DOUBLE &&
+       value < INT64_ROUNDED_DOWN_TO_A_DOUBLE))
+    return -1;
+  return (int64_t)value;
 }
