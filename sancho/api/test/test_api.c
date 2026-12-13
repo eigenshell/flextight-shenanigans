@@ -488,6 +488,14 @@ static int32_t fake_check(void* context, const char* name, const char* text,
   return 0;
 }
 
+static char g_last_file_stored[32];
+static int g_files_stored;
+static void note_the_file_stored(void* context, const char* name) {
+  (void)context;
+  g_files_stored++;
+  snprintf(g_last_file_stored, sizeof g_last_file_stored, "%s", name);
+}
+
 static int g_gone;
 static void fake_gone(void* context) {
   (void)context;
@@ -531,6 +539,7 @@ static sc_api_config make_config(uint32_t alive_ms) {
   config.controller_alive_ms = alive_ms;
   config.version = "1.2.3";
   config.check_file = fake_check;
+  config.after_storing_file_or_null = note_the_file_stored;
   config.data_ring = &g_api_data;
   config.data_socket_ping_ms = 1000;
   config.on_no_page_alive_or_null = fake_gone;
@@ -645,11 +654,18 @@ static void test_routes(void) {
   route("PUT", "/api/focus.txt", token, "bad", false);
   CHECK(code() == 422 && strstr(body(), "not a lens") != NULL);
   CHECK(g_stored_name[0] == 0);
+  CHECK(g_files_stored == 0);
+  route("PUT", "/api/focus.txt", token, "film = 1", false);
+  CHECK(code() == 200 &&
+        g_files_stored == 1 &&
+        strcmp(g_last_file_stored, "focus.txt") == 0);
   route("PUT", "/api/dmax.txt", token, "1 2", false);
   CHECK(code() == 200 &&
         strcmp(g_stored_name, "dmax.txt") == 0 &&
         strcmp(g_stored, "1 2") == 0 &&
-        g_checks == 2);
+        g_checks == 3 &&
+        g_files_stored == 2 &&
+        strcmp(g_last_file_stored, "dmax.txt") == 0);
   route("GET", "/api/focus.txt", token, "", false);
   CHECK(code() == 200 && strcmp(body(), "focus.txt") == 0);
   route("POST", "/api/focus.txt", token, "", false);
@@ -663,6 +679,13 @@ static void test_routes(void) {
                "\"store_failed\":false}") == 0);
   route("PUT", "/api/focusmap", token, "nonsense\n", false);
   CHECK(code() == 400);
+  route("PUT", "/api/focusmap", token, "24x217 4000 offset -350 3 20261114\n",
+        false);
+  CHECK(code() == 200);
+  route("DELETE", "/api/focusmap", token, "", false);
+  CHECK(code() == 200 && strcmp(body(), "{\"ok\":true}") == 0);
+  route("GET", "/api/focusmap/status", token, "", false);
+  CHECK(strstr(body(), "\"records\":0,\"dirty\":false") != NULL);
   route("GET", "/api/ledger", "", "", false);
   CHECK(code() == 200 && strcmp(body(), "[]") == 0);
 
@@ -706,6 +729,81 @@ static void test_a_request_with_the_controllers_token_keeps_it_alive(void) {
   sc_api_run_watchdog(&g_api);
   CHECK(g_log[0] == 0);
   CHECK(sc_api_touch(&g_api, token) == SC_API_CONTROLLER);
+  sc_queue_destroy(&g_api_queue);
+  sc_ledger_destroy(&g_api_ledger);
+  sc_focusmap_destroy(&g_api_focusmap);
+}
+
+static char g_focusmap_stored[1024];
+static bool g_focusmap_store_fails;
+
+static int32_t keep_the_focusmap(void* context, const char* text,
+                                 size_t length) {
+  (void)context;
+  if(g_focusmap_store_fails) return -1;
+  snprintf(g_focusmap_stored, sizeof g_focusmap_stored, "%.*s", (int)length,
+           text);
+  return 0;
+}
+
+static char g_focusmap_text[1024];
+
+static char* lend_the_focusmap_text(void* context, size_t bytes) {
+  (void)context;
+  return bytes <= sizeof g_focusmap_text ? g_focusmap_text : NULL;
+}
+
+static void take_back_the_focusmap_text(void* context, char* bytes) {
+  (void)context;
+  (void)bytes;
+}
+
+static int32_t store_the_test_focus_map_now(void) {
+  const sc_focusmap_buffer buffer = {lend_the_focusmap_text,
+                                     take_back_the_focusmap_text, NULL};
+  return sc_focusmap_flush(&g_api_focusmap, &buffer);
+}
+
+static void test_a_focusmap_put_with_store_stores_it_at_once(void) {
+  sc_queue_config config;
+  memset(&config, 0, sizeof config);
+  config.lens = &ft_lens_default;
+  config.lamp = 255;
+  config.ledger = &g_api_ledger;
+  sc_ledger_init(&g_api_ledger, 7);
+  sc_queue_init(&g_api_queue, &config);
+  sc_focusmap_init(&g_api_focusmap, keep_the_focusmap, NULL);
+  sc_events_init(&g_api_events, 7);
+  sc_api_config api = make_config(1000);
+  api.store_the_focus_map_now = store_the_test_focus_map_now;
+  sc_api_init(&g_api, &api);
+  route("POST", "/api/session", "", "", false);
+  const char* token = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf";
+  g_focusmap_stored[0] = 0;
+
+  route("PUT", "/api/focusmap", token, "24x217 4000 offset -350 3 20261114\n",
+        false);
+  CHECK(code() == 200 && g_focusmap_stored[0] == 0);
+  route("PUT", "/api/focusmap?store=1", token,
+        "24x217 3000 offset -300 1 20261114\n", false);
+  CHECK(code() == 200 &&
+        strcmp(body(), "{\"ok\":true,\"changed\":1}") == 0 &&
+        strstr(g_focusmap_stored, "24x217 4000 offset -350 3") != NULL &&
+        strstr(g_focusmap_stored, "24x217 3000 offset -300 1") != NULL);
+  route("GET", "/api/focusmap/status", token, "", false);
+  CHECK(strstr(body(), "\"dirty\":false,\"store_failed\":false") != NULL);
+
+  g_focusmap_store_fails = true;
+  route("PUT", "/api/focusmap?store=1", token,
+        "24x217 2000 offset -200 1 20261114\n", false);
+  CHECK(code() == 500 &&
+        strstr(body(), "merged but not stored (the store failed)") != NULL);
+  route("GET", "/api/focusmap/status", token, "", false);
+  CHECK(strstr(body(), "\"dirty\":true,\"store_failed\":true") != NULL);
+  g_focusmap_store_fails = false;
+  route("PUT", "/api/focusmap?store=1", token, "nonsense\n", false);
+  CHECK(code() == 400);
+  CHECK(strstr(g_focusmap_stored, "24x217 2000") == NULL);
   sc_queue_destroy(&g_api_queue);
   sc_ledger_destroy(&g_api_ledger);
   sc_focusmap_destroy(&g_api_focusmap);
@@ -963,6 +1061,8 @@ int main(void) {
   test_snapshot_rendered_live_from_the_queue();
   test_routes();
   test_a_request_with_the_controllers_token_keeps_it_alive();
+  test_a_focusmap_put_with_store_stores_it_at_once();
+  test_a_focusmap_put_with_store_stores_it_at_once();
   test_event_stream();
   test_data_socket();
   return TEST_DONE();

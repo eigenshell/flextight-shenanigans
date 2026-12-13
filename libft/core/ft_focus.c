@@ -89,9 +89,30 @@ static int64_t round_non_negative_to_step(double non_negative_steps) {
   return (int64_t)(non_negative_steps + 0.5);
 }
 
+static double find_ccd_position_with_its_own_focal_length(const ft_lens* lens,
+                                                          double magnification,
+                                                          double scale_ppi) {
+  double object_to_image_distance =
+    lens->ccd_focal_length_steps_or_0_same_as_lens *
+    (2 + magnification + 1 / magnification);
+  return lens->film_steps +
+         ft_get_lens_correction(lens, scale_ppi) +
+         lens->image_distance_offset_steps -
+         object_to_image_distance;
+}
+
 int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                                  int64_t* ccd_steps, int64_t* lens_steps) {
   if(is_scale_in_range(scale_ppi) == false) return -1;
+  return ft_find_optics_positions_at_any_scale(lens, scale_ppi, ccd_steps,
+                                               lens_steps);
+}
+
+int32_t ft_find_optics_positions_at_any_scale(const ft_lens* lens,
+                                              double scale_ppi,
+                                              int64_t* ccd_steps,
+                                              int64_t* lens_steps) {
+  if(isfinite(scale_ppi) == false || !(scale_ppi > 0)) return -1;
   if(is_lens_finite_and_positive(lens) == false) return -1;
 
   double magnification = lens->pixel_pitch_inches * scale_ppi;
@@ -101,7 +122,10 @@ int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                          object_distance +
                          ft_get_lens_correction(lens, scale_ppi);
   double ccd_position =
-    lens_position + lens->image_distance_offset_steps - image_distance;
+    lens->ccd_focal_length_steps_or_0_same_as_lens > 0
+      ? find_ccd_position_with_its_own_focal_length(lens, magnification,
+                                                    scale_ppi)
+      : lens_position + lens->image_distance_offset_steps - image_distance;
   if(is_position_valid(lens_position) == false) return -1;
   if(is_position_valid(ccd_position) == false) return -1;
 

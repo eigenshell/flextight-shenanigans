@@ -275,6 +275,27 @@ static bool is_data_segment_read(const uint8_t* cdb) {
          read_big_endian16_at(cdb + 2) == DATA_SEGMENT;
 }
 
+#define FACTORY_PAGE_SEGMENT_HIGH_BYTE 0xd8
+#define FACTORY_PAGE_SCANNER_ID_OFFSET 0x37
+
+static void put_the_scanner_id_into_a_factory_page_read(const uint8_t* cdb,
+                                                        uint8_t* data,
+                                                        uint32_t data_len) {
+  const char* scanner_id = getenv("FTIO_FAKE_SCANNER_ID");
+  if(scanner_id == NULL ||
+     cdb[0] != READ_BUFFER_OPCODE ||
+     cdb[2] != FACTORY_PAGE_SEGMENT_HIGH_BYTE) {
+    return;
+  }
+  uint32_t address = ((uint32_t)cdb[3] << 16) | read_big_endian16_at(cdb + 4);
+  for(uint32_t i = 0; scanner_id[i] != '\0'; i++) {
+    uint32_t at = FACTORY_PAGE_SCANNER_ID_OFFSET + i;
+    if(at >= address && at - address < data_len) {
+      data[at - address] = (uint8_t)scanner_id[i];
+    }
+  }
+}
+
 static long read_drum_position_big_endian(const uint8_t* data) {
   const uint8_t* drum = data + DESCRIPTOR_DRUM_OFFSET;
   return ((long)drum[0] << 24) |
@@ -401,6 +422,7 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
       return (int)data_len;
     }
     for(i = 0; i < data_len; i++) data[i] = (uint8_t)i;
+    put_the_scanner_id_into_a_factory_page_read(cdb, data, data_len);
     return (int)data_len;
   }
   if(cdb[0] == SET_WINDOW_OPCODE && strcmp(p, "micro-scan") == 0) {

@@ -31,6 +31,7 @@
 #include "ft_job.h"
 #include "ft_jpeg.h"
 #include "ft_microcode.h"
+#include "ft_motor_positions.h"
 #include "ft_noise_model.h"
 #include "ft_nr_backend.h"
 #include "ft_nr_stream.h"
@@ -437,6 +438,54 @@ int ftw_holder_decide(ftw* w, const char* choice, const char* code) {
 int ftw_lens(ftw* w, const char* text, size_t n) {
   ft_err e;
   return ft_parse_lens(&w->lens, text, n, &e) ? fail_e(w, &e) : 0;
+}
+
+int ftw_motor_positions_import(ftw* w, const char* text, size_t n) {
+  ft_motor_positions_import import;
+  ft_err e;
+  char* focusmap = malloc(n + 1);
+  if(focusmap == NULL) return fail(w, "motor positions import: out of memory");
+  if(ft_import_motor_positions(text, n, &import, focusmap, n + 1, &e)) {
+    free(focusmap);
+    return fail_e(w, &e);
+  }
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"focus_txt\":");
+  rc = rc ? rc : out_json_string(w, import.focus_txt);
+  rc = rc ? rc : outf(w, ",\"scanner_id\":");
+  rc = rc ? rc : out_json_string(w, import.scanner_id_or_empty);
+  rc = rc ? rc : outf(w, ",\"focusmap\":");
+  rc = rc                        ? rc
+       : import.carries_focusmap ? out_json_string(w, focusmap)
+                                 : outf(w, "null");
+  free(focusmap);
+  return rc ? rc : outf(w, "}");
+}
+
+int ftw_motor_positions_export(ftw* w, const char* focus_txt,
+                               size_t focus_txt_bytes, const char* focusmap,
+                               size_t focusmap_bytes, const char* scanner_id,
+                               size_t scanner_id_bytes) {
+  ft_motor_positions_export_input input = {focus_txt,  focus_txt_bytes,
+                                           focusmap,   focusmap_bytes,
+                                           scanner_id, scanner_id_bytes};
+  size_t capacity =
+    ft_motor_positions_export_capacity(focus_txt_bytes, focusmap_bytes);
+  char* file = malloc(capacity);
+  if(file == NULL) return fail(w, "motor positions export: out of memory");
+  ft_motor_positions_export exported;
+  ft_err e;
+  if(ft_export_motor_positions(&input, file, capacity, &exported, &e)) {
+    free(file);
+    return fail_e(w, &e);
+  }
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"file\":");
+  rc = rc ? rc : out_json_string(w, file);
+  rc = rc ? rc : outf(w, ",\"scanner_id\":");
+  rc = rc ? rc : out_json_string(w, exported.scanner_id_or_empty);
+  free(file);
+  return rc ? rc : outf(w, "}");
 }
 
 int ftw_dmax_load(ftw* w, const char* text, size_t n) {

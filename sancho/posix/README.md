@@ -138,8 +138,8 @@ Then open `https://<box>:8080/` (ftwebd listens on every interface;
 HTTPS below).
 Run as root: the scanner's sg node is root-only (`/dev/sg1` root:root
 0600). `focus.txt` (the lens model,
-read once at start) is optional (without it the built-in curve, and
-`/api/focus.txt` answers 404). After a power-up ftwebd uploads the
+read at start and after each PUT) is optional (without it the built-in
+curve, and `/api/focus.txt` answers 404). After a power-up ftwebd uploads the
 scanner's microcode by itself (at start, or before the next scan when
 the scanner comes back later): the stored image, kept in
 `microcode.flash` in `--state-dir` (default `/var/lib/ftwebd`) as the
@@ -338,7 +338,7 @@ TLS runs on the loop only.
 | `GET /`, `/index.html`, `/<file>` | *viewer*; the page's files (from `--www`; ETag, 304 while unchanged) |
 | `GET /setup/microcode` | *viewer*; `{"scanner":"loader\|microcode\|none","stored":null\|{"sha256","version","models"},"state":"idle\|uploading\|failed","error":null\|".."}` (scanner: what answered at the last open; state: the last upload of an image) |
 | `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir`'s `microcode.flash` (two copies) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it as the executor's next job (all SCSI is the executor's; poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
-| `GET /api/status` | *viewer*; `{"version"}` |
+| `GET /api/status` | *viewer*; `{"version"}`, plus `"scanner_id"` once the scanner's ID is read from its flash (a scan's page reads, or the loader's page before the microcode's upload; forgotten when an open finds the loader or no scanner) |
 | `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
 | `DELETE /api/session` | release; 409 `busy` during a job |
 | `GET /api/tasks` | *viewer*; `{rev, boot, is_park_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
@@ -348,10 +348,11 @@ TLS runs on the loop only.
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
 | `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
-| `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next start; GET 404: none (the built-in curve) |
+| `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next task on (a running task keeps its curve); GET 404: none (the built-in curve) |
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
 | `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"scan","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
-| `GET\|PUT /api/focusmap` | the focus map, text (chunked: a record a piece; `focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop |
+| `GET\|PUT /api/focusmap[?store=1]` | the focus map, text (chunked: a record a piece; `focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop; `store=1` (a restore) writes it at once too: 500 when that store fails (still merged; `dirty` and `store_failed` set) |
+| `DELETE /api/focusmap` | empties the focus map and writes it to `focusmap.txt` at once: 200 `{"ok":true}`; 500 when the store fails (empty in RAM; `dirty` and `store_failed` set) |
 | `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","records","dirty","store_failed"}` (state: how the map started) |
 
 ## Linux

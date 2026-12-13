@@ -54,7 +54,6 @@ typedef struct poll_state {
 } poll_state;
 
 static const sc_app_config* g_config;
-static ft_lens g_lens;
 static sc_ledger g_ledger;
 static sc_focusmap g_focusmap;
 static sc_queue g_queue;
@@ -89,23 +88,23 @@ static void give_back_record(const char* bytes_or_null) {
   platform->give_back_record(platform->context, bytes_or_null);
 }
 
-static void load_the_lens_or_the_built_in_curve(void) {
+static ft_lens load_the_lens_or_the_built_in_curve(void) {
   size_t length = 0;
   const char* text = borrow_record_or_null(LENS_RECORD, &length);
-  g_lens = ft_lens_default;
   if(text == NULL) {
     log_line("focus.txt: none; the built-in curve");
-    return;
+    return ft_lens_default;
   }
+  ft_lens lens;
   ft_err error;
-  int32_t parsed = ft_parse_lens(&g_lens, text, length, &error);
+  int32_t parsed = ft_parse_lens(&lens, text, length, &error);
   give_back_record(text);
   if(parsed != 0) {
-    g_lens = ft_lens_default;
     log_line("focus.txt: %s; the built-in curve", error.message);
-    return;
+    return ft_lens_default;
   }
   log_line("focus.txt: this scanner's fit");
+  return lens;
 }
 
 static int32_t store_the_focus_map(void* context, const char* text,
@@ -128,13 +127,14 @@ static void release_the_focus_map_text(void* context, char* bytes) {
   free(bytes);
 }
 
-static void flush_the_focus_map(void) {
+static int32_t store_the_focus_map_now(void) {
   const sc_focusmap_buffer buffer = {allocate_the_focus_map_text_or_null,
                                      release_the_focus_map_text, NULL};
-  if(sc_focusmap_flush(&g_focusmap, &buffer) ==
-     SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY) {
+  int32_t stored = sc_focusmap_flush(&g_focusmap, &buffer);
+  if(stored == SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY) {
     log_line("the focus map is not stored (out of memory)");
   }
+  return stored;
 }
 
 static void set_the_record_aside(const char* name) {
@@ -182,6 +182,14 @@ static int32_t check_focus_or_dmax_text(void* context, const char* name,
   return result != 0 ? -1 : 0;
 }
 
+static void load_the_stored_lens_for_the_next_task(void* context,
+                                                   const char* name) {
+  (void)context;
+  if(strcmp(name, LENS_RECORD) != 0) return;
+  ft_lens lens = load_the_lens_or_the_built_in_curve();
+  sc_queue_change_lens(&g_queue, &lens);
+}
+
 static void drop_unsaved_data_when_no_page_is_alive(void* context) {
   (void)context;
   sc_data_drop(sc_outputs_data_ring());
@@ -227,13 +235,13 @@ static void start_microcode_and_scanner(void) {
   sc_scanner_init(&g_scanner);
 }
 
-static void start_queue_and_api(void) {
+static void start_queue_and_api(const ft_lens* lens) {
   const sc_platform* platform = g_config->platform;
   sc_queue_config queue;
   memset(&queue, 0, sizeof queue);
   queue.changed = platform->wake;
   queue.changed_context = platform->context;
-  queue.lens = &g_lens;
+  queue.lens = lens;
   queue.lamp = QUEUE_SCAN_LAMP_LEVEL;
   queue.first_hold_ms = SC_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
   queue.outputs = sc_outputs_for_queue();
@@ -250,11 +258,13 @@ static void start_queue_and_api(void) {
   api.queue = &g_queue;
   api.ledger = &g_ledger;
   api.focusmap = &g_focusmap;
+  api.store_the_focus_map_now = store_the_focus_map_now;
   api.events = &g_events;
   api.platform = platform;
   api.controller_alive_ms = g_config->controller_alive_ms;
   api.version = g_config->version;
   api.check_file = check_focus_or_dmax_text;
+  api.after_storing_file_or_null = load_the_stored_lens_for_the_next_task;
   api.data_ring = sc_outputs_data_ring();
   api.data_socket_ping_ms = g_config->data_socket_ping_ms;
   api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
@@ -363,11 +373,11 @@ static void make_the_connection_config(void) {
 int32_t sc_app_start(const sc_app_config* config_outliving_the_run) {
   g_config = config_outliving_the_run;
   memset(&g_poll, 0, sizeof g_poll);
-  load_the_lens_or_the_built_in_curve();
+  ft_lens lens = load_the_lens_or_the_built_in_curve();
   load_the_focus_map_or_an_empty_one();
   start_events_outputs_and_ledger();
   start_microcode_and_scanner();
-  start_queue_and_api();
+  start_queue_and_api(&lens);
   make_the_connection_config();
   if(sc_scanner_post_first_open(&g_queue) == false)
     log_line("cannot post the scanner's first open");
@@ -418,7 +428,7 @@ static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
   if(has_a_task_newer_than_the_newest_seen()) g_poll.had_job = true;
   bool has_job = sc_queue_has_job(&g_queue);
   bool is_job_end = g_poll.had_job && has_job == false;
-  if(is_job_end) flush_the_focus_map();
+  if(is_job_end) store_the_focus_map_now();
   g_poll.had_job = has_job;
 }
 
@@ -537,7 +547,7 @@ uint32_t sc_app_poll(uint32_t now_ms) {
 int32_t sc_app_stop(void) {
   log_line("stopping");
   int32_t parked = sc_queue_stop(&g_queue);
-  flush_the_focus_map();
+  store_the_focus_map_now();
   sc_events_stop(&g_events);
   sc_scanner_close();
   log_line(parked == 0 ? "stopped" : "stopped (the park failed)");

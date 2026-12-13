@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef SANCHO_H
 #define SANCHO_H
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "io_scsi.h"
@@ -35,6 +36,10 @@ scanner_info sc_find_and_open_scanner(
 #define SC_KEPT_INQUIRY_LENGTH 96
 
 int32_t sc_copy_kept_inquiry(uint8_t response_out[SC_KEPT_INQUIRY_LENGTH]);
+
+#define SC_SCANNER_ID_LENGTH 10
+
+bool sc_copy_kept_scanner_id(char scanner_id_out[SC_SCANNER_ID_LENGTH + 1]);
 
 void sc_close_scanner(scanner_info* info);
 

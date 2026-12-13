@@ -2029,6 +2029,58 @@ async function landing(out) {
   await look(out.look = {});
 }
 
+const MOTOR_POSITIONS_FILE = readFileSync(new URL("../motor_positions/FP00804010.txt", import.meta.url), "utf8");
+const MP_SAY = 'document.getElementById("mp-say")';
+const pickMotorPositionsFile = text => ev(`(()=>{const input=document.getElementById("mp-file"),picked=new DataTransfer();
+  picked.items.add(new File([${JSON.stringify(text)}],"FP00804010.txt",{type:"text/plain"}));
+  input.files=picked.files;input.dispatchEvent(new Event("change"))})()`);
+const MP_SOURCE = 'document.getElementById("mp-source").textContent';
+const FOCUS_TXT_NOW = 'fetch("/api/focus.txt",{headers:H()}).then(r=>r.status===404?null:r.text())';
+const answerConfirmWith = yes => ev(`window.confirm=m=>((window.mpAsked=m),${yes})`);
+async function motorpositions(out) {
+  await ev('location.hash="#settings"');
+  await until('!document.getElementById("settings").hidden && document.getElementById("mp-import") && ctl()', "setup screen");
+  out.button = await ev('document.getElementById("mp-import").textContent');
+  await until(MP_SOURCE + '!==""', "focus curve source");
+  out.sourceBefore = await ev(MP_SOURCE);
+  await ev('api("/api/focus.txt",{method:"PUT",body:"film = 1468601\\nw = 268105\\nfl = 317836\\np = 0.00034799\\n"}).then(mpReadSource)');
+  out.sourceFit = await ev(MP_SOURCE);
+  out.warning = await ev('document.getElementById("mp-warn").textContent');
+  out.seeded = await ev('api("/api/focusmap",{method:"PUT",body:"24x217 4000 offset -350 3 20261114\\n"})');
+  await pickMotorPositionsFile("Hello\n");
+  await until(MP_SAY + '.classList.contains("err")', "refusal said", 20000);
+  out.refused = await ev(MP_SAY + ".textContent");
+  await answerConfirmWith(false);
+  await pickMotorPositionsFile(MOTOR_POSITIONS_FILE);
+  await until('/cancelled/.test(' + MP_SAY + '.textContent)', "cancel said", 20000);
+  out.cancelled = { asked: await ev("window.mpAsked"), said: await ev(MP_SAY + ".textContent"), source: await ev(MP_SOURCE), focusTxt: await ev(FOCUS_TXT_NOW) };
+  await answerConfirmWith(true);
+  await pickMotorPositionsFile(MOTOR_POSITIONS_FILE);
+  await until('/imported/.test(' + MP_SAY + '.textContent)', "import said", 20000);
+  out.imported = { said: await ev(MP_SAY + ".textContent"), err: await ev(MP_SAY + '.classList.contains("err")') };
+  out.sourceAfter = await ev(MP_SOURCE);
+  out.focusmapAfter = await ev('fetch("/api/focusmap",{headers:H()}).then(r=>r.text())');
+  out.exportButton = await ev('document.getElementById("mp-export").textContent');
+  out.besideTheImport = await ev('document.getElementById("mp-import").nextElementSibling.id+" "+document.getElementById("mp-export").nextElementSibling.id');
+  out.seededForExport = await ev('api("/api/focusmap",{method:"PUT",body:"24x217 4000 offset -350 3 20261114\\n24x217 6300 peaks -785/20261124/5/370/312/66000\\n"})');
+  out.before = await serverFocusTxtAndMap();
+  await ev(`(()=>{window.mpSaved=null;HTMLAnchorElement.prototype.click=function(){const a=this;
+    fetch(a.href).then(r=>r.text()).then(text=>{window.mpSaved={name:a.download,text}})}})()`);
+  await ev('document.getElementById("mp-export").click()');
+  out.exported = await until("window.mpSaved", "export saved", 20000);
+  await until('api("/api/focusmap/status").then(s=>!s.dirty)', "the job end stored the focus map", 240000);
+  await ev('api("/api/focusmap",{method:"DELETE"})');
+  await ev('api("/api/focus.txt",{method:"PUT",body:"film = 1468601\\nw = 268105\\nfl = 317836\\np = 0.00034799\\n"})');
+  await ev("window.mpAsked=null");
+  await pickMotorPositionsFile(out.exported.text);
+  await until('/restored/.test(' + MP_SAY + '.textContent)', "restore said", 20000);
+  out.restored = { said: await ev(MP_SAY + ".textContent"), err: await ev(MP_SAY + '.classList.contains("err")'), asked: await ev("window.mpAsked") };
+  out.after = await serverFocusTxtAndMap();
+  out.afterStatus = await ev('api("/api/focusmap/status")');
+}
+const serverFocusTxtAndMap = () => ev(`(async()=>({focusTxt:await fetch("/api/focus.txt",{headers:H()}).then(r=>r.text()),
+  focusmap:await fetch("/api/focusmap",{headers:H()}).then(r=>r.text())}))()`);
+
 async function nogpu(out) {
   out.scanFile = await ev(SCAN_JSON);
   await previewEnd();
@@ -2057,7 +2109,7 @@ async function softgpu(out) {
   out.landingSkip = await landingSkip();
 }
 
-const MODES = { nogpu, softgpu, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer", "softgpu"].includes(R().mode))
     await scan(out);

@@ -323,6 +323,24 @@ static void test_flush_without_a_store_only_clears_dirty(void) {
   sc_focusmap_destroy(&storeless);
 }
 
+static void test_emptying_stores_the_empty_map_at_once(void) {
+  char reason[SC_FOCUSMAP_REASON_MAX];
+  CHECK(sc_focusmap_load(&g_focusmap, ONE, strlen(ONE), reason) ==
+        SC_FOCUSMAP_LOADED);
+  g_is_store_failing = true;
+  CHECK(sc_focusmap_empty_and_store(&g_focusmap) == -1);
+  sc_focusmap_status status = sc_focusmap_get_status(&g_focusmap);
+  CHECK(status.holder_bucket_records == 0 &&
+        status.is_dirty &&
+        status.is_store_failed);
+  g_is_store_failing = false;
+  uint32_t stores_before = g_stores;
+  CHECK(sc_focusmap_empty_and_store(&g_focusmap) == 0);
+  CHECK(g_stores == stores_before + 1 && strcmp(g_stored, HEADER) == 0);
+  status = sc_focusmap_get_status(&g_focusmap);
+  CHECK(!status.is_dirty && !status.is_store_failed);
+}
+
 int main(void) {
   sc_focusmap_init(&g_focusmap, store_text_in_ram, NULL);
   test_missing_file_gives_an_empty_clean_map();
@@ -342,6 +360,7 @@ int main(void) {
   test_old_cells_dropped_on_load_clean_and_left_out_of_next_store();
   test_the_store_may_call_back_and_a_merge_meanwhile_stays_dirty();
   test_out_of_memory_stores_nothing_and_stays_dirty();
+  test_emptying_stores_the_empty_map_at_once();
   sc_focusmap_destroy(&g_focusmap);
   test_flush_without_a_store_only_clears_dirty();
   return TEST_DONE();

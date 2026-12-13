@@ -1349,6 +1349,7 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("GET", "/api/dmax.txt", None),
     ("PUT", "/api/dmax.txt", "junk\n"),
     ("PUT", "/api/focusmap", "junk\n"),
+    ("DELETE", "/api/focusmap", None),
 ])
 def test_token_checks(ctl, method, path, body):
     assert ctl.req(method, path, body, raw=True, token="")[0] == 401
@@ -1987,6 +1988,38 @@ def test_status_version(binary, srv):
     assert (r.returncode, r.stdout) == (0, "ftwebd 1.0.0-alpha1\n")
 
 
+def test_status_names_the_scanner_id_read_from_its_flash_in_a_scan(
+        binary, tmp_path):
+    s = fake(binary, tmp_path, env={"FTIO_FAKE_SCANNER_ID": "FP00000001"})
+    try:
+        s.claim()
+        assert s.req("GET", "/api/status")[1] == {"version": "1.0.0-alpha1"}
+        assert s.wait(s.add(scan_task()))["state"] == "done"
+        assert s.req("GET", "/api/status")[1] == \
+            {"version": "1.0.0-alpha1", "scanner_id": "FP00000001"}
+    finally:
+        s.close()
+
+
+def test_status_names_the_scanner_id_its_loader_read_before_uploading(
+        binary, tmp_path):
+    (tmp_path / "MICROCOD.3XX").write_bytes(
+        SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST)
+    s = fake(binary, tmp_path, devs="loader-up",
+             args=["--microcode", tmp_path / "MICROCOD.3XX"],
+             env={"FTIO_FAKE_SCANNER_ID": "FP00000001"})
+    try:
+        s.wait_for(lambda: "microcode running" in s.output())
+        assert s.req("GET", "/api/status")[1]["scanner_id"] == "FP00000001"
+    finally:
+        s.close()
+
+
+def test_status_names_no_scanner_id_when_the_flash_holds_none(ctl):
+    assert ctl.wait(ctl.add(scan_task()))["state"] == "done"
+    assert ctl.req("GET", "/api/status")[1] == {"version": "1.0.0-alpha1"}
+
+
 @pytest.mark.parametrize("code", [None, "none", "7706"])
 def test_preview_reads_the_holder_code(binary, tmp_path, code):
     image = tmp_path / "image.bin"
@@ -2109,6 +2142,76 @@ def test_focusmap_loaded_at_start(binary, tmp_path):
         s.close()
 
 
+def test_focusmap_delete_empties_and_stores_it(binary, tmp_path):
+    (tmp_path / "focusmap.txt").write_text(MAP_ONE)
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert s.req("DELETE", "/api/focusmap") == (200, {"ok": True})
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_HEAD.encode())
+        assert (tmp_path / "focusmap.txt").read_text() == MAP_HEAD
+        assert s.req("GET", "/api/focusmap/status")[1] == {
+            "state": "loaded", "records": 0, "dirty": False,
+            "store_failed": False}
+    finally:
+        s.close()
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_HEAD.encode())
+    finally:
+        s.close()
+
+
+def test_focusmap_delete_whose_store_fails_says_so(ctl):
+    ctl.req("PUT", "/api/focusmap", LINE)
+    (ctl.cwd / "focusmap.txt.tmp").mkdir()
+    assert ctl.req("DELETE", "/api/focusmap") == (500, {
+        "error": "the focus map is empty but not stored (the store failed)"})
+    assert ctl.req("GET", "/api/focusmap", raw=True) == \
+        (200, MAP_HEAD.encode())
+    status = ctl.req("GET", "/api/focusmap/status")[1]
+    assert status["dirty"] is True and status["store_failed"] is True
+    (ctl.cwd / "focusmap.txt.tmp").rmdir()
+    assert ctl.req("DELETE", "/api/focusmap") == (200, {"ok": True})
+    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_HEAD
+
+
+def test_focusmap_put_with_store_merges_and_stores_it_at_once(binary,
+                                                              tmp_path):
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert s.req("PUT", "/api/focusmap?store=1", LINE) == \
+            (200, {"ok": True, "changed": 1})
+        assert (tmp_path / "focusmap.txt").read_text() == MAP_ONE
+        assert s.req("GET", "/api/focusmap/status")[1]["dirty"] is False
+    finally:
+        s.close()
+    s = fake(binary, tmp_path)
+    try:
+        s.claim()
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_ONE.encode())
+    finally:
+        s.close()
+
+
+def test_focusmap_put_with_store_whose_store_fails_says_so(ctl):
+    (ctl.cwd / "focusmap.txt.tmp").mkdir()
+    assert ctl.req("PUT", "/api/focusmap?store=1", LINE) == (500, {
+        "error": "the focus map is merged but not stored (the store failed)"})
+    assert ctl.req("GET", "/api/focusmap", raw=True) == \
+        (200, MAP_ONE.encode())
+    status = ctl.req("GET", "/api/focusmap/status")[1]
+    assert status["dirty"] is True and status["store_failed"] is True
+    (ctl.cwd / "focusmap.txt.tmp").rmdir()
+    assert ctl.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
+    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
+
+
 def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
     (tmp_path / "focusmap.txt").write_text("garbage\n")
     s = fake(binary, tmp_path)
@@ -2170,6 +2273,76 @@ def test_focus_txt_unreadable_stays_in_place_on_the_built_in_curve(
         assert focus.is_symlink() and not (tmp_path / "focus.txt.bad").exists()
     finally:
         s.close()
+
+
+SET_WINDOW_PIXELS_AT = 22
+SET_WINDOW_CCD_AT = 56
+SET_WINDOW_LENS_AT = 60
+FOCUS_TXT_WITH_THE_FILM_MOVED = GOOD_FOCUS_TXT.replace("film = 1468601",
+                                                       "film = 1470601")
+
+
+def ccd_and_lens_of_a_window_scanned(s, name):
+    assert s.wait(s.add(scan_task(name=name)))["state"] == "done"
+    scanned = [w for w in logged_set_window_data_hex(s)
+               if set_window_field_hex(w, SET_WINDOW_PIXELS_AT) != "00000000"]
+    return (int(set_window_field_hex(scanned[-1], SET_WINDOW_CCD_AT), 16),
+            int(set_window_field_hex(scanned[-1], SET_WINDOW_LENS_AT), 16))
+
+
+def ccd_and_lens_after_a_restart_with(binary, cwd, focus_txt):
+    cwd.mkdir()
+    (cwd / "focus.txt").write_text(focus_txt)
+    s = fake(binary, cwd)
+    try:
+        s.claim()
+        return ccd_and_lens_of_a_window_scanned(s, "w01")
+    finally:
+        s.close()
+
+
+def test_focus_txt_put_moves_the_next_window_onto_it_without_a_restart(
+        binary, ctl):
+    on_the_built_in_curve = ccd_and_lens_of_a_window_scanned(ctl, "w01")
+    assert ctl.req("PUT", "/api/focus.txt", FOCUS_TXT_WITH_THE_FILM_MOVED) \
+        == (200, {"ok": True})
+    after_the_put = ccd_and_lens_of_a_window_scanned(ctl, "w02")
+    after_a_restart = ccd_and_lens_after_a_restart_with(
+        binary, ctl.cwd / "restarted", FOCUS_TXT_WITH_THE_FILM_MOVED)
+    assert after_a_restart != on_the_built_in_curve
+    assert after_the_put == after_a_restart
+
+
+def test_focus_txt_refused_leaves_the_curve_in_use(ctl):
+    on_the_built_in_curve = ccd_and_lens_of_a_window_scanned(ctl, "w01")
+    assert ctl.req("PUT", "/api/focus.txt", FOCUS_TXT_WITH_THE_FILM_MOVED) \
+        == (200, {"ok": True})
+    on_the_saved_curve = ccd_and_lens_of_a_window_scanned(ctl, "w02")
+    assert on_the_saved_curve != on_the_built_in_curve
+    assert ctl.req("PUT", "/api/focus.txt", "film = 1\n")[0] == 422
+    assert (ctl.cwd / "focus.txt").read_text() == FOCUS_TXT_WITH_THE_FILM_MOVED
+    assert ccd_and_lens_of_a_window_scanned(ctl, "w03") == on_the_saved_curve
+
+
+KEPT_MOTOR_POSITIONS = (
+    "".join("slot = %d %d %d %d\n" % (i, 300000 + i, 900000 - i, 25800)
+            for i in range(20)) +
+    "info = 0 Flextight\ninfo = 2\ninfo = 5 FP00804010\n")
+
+
+def test_focus_txt_with_kept_motor_positions_is_accepted_and_moves_nothing(
+        ctl):
+    assert ctl.req("PUT", "/api/focus.txt", FOCUS_TXT_WITH_THE_FILM_MOVED) \
+        == (200, {"ok": True})
+    on_the_curve = ccd_and_lens_of_a_window_scanned(ctl, "w01")
+    with_kept = FOCUS_TXT_WITH_THE_FILM_MOVED + KEPT_MOTOR_POSITIONS
+    assert ctl.req("PUT", "/api/focus.txt", with_kept) == (200, {"ok": True})
+    assert (ctl.cwd / "focus.txt").read_text() == with_kept
+    assert ccd_and_lens_of_a_window_scanned(ctl, "w02") == on_the_curve
+    assert ctl.req("PUT", "/api/focus.txt", with_kept + "slot = 20 1 2 3\n") \
+        == (422, {"error": "focus file line %d: expected slot = 0 to 19, "
+                  "then CCD, OPTIC and DRUM steps"
+                  % (len(with_kept.splitlines()) + 1)})
 
 
 def test_focusmap_unreadable_stays_in_place_and_is_not_overwritten(

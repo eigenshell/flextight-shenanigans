@@ -22,6 +22,12 @@ int ftw_holders(ftw* w);
 int ftw_holder_decide(ftw* w, const char* choice, const char* code);
 
 int ftw_lens(ftw* w, const char* focus_txt, size_t focus_txt_bytes);
+int ftw_motor_positions_import(ftw* w, const char* motor_positions_file,
+                               size_t file_bytes);
+int ftw_motor_positions_export(ftw* w, const char* focus_txt,
+                               size_t focus_txt_bytes, const char* focusmap,
+                               size_t focusmap_bytes, const char* scanner_id,
+                               size_t scanner_id_bytes);
 int ftw_dmax_load(ftw* w, const char* text, size_t n);
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,

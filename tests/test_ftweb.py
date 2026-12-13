@@ -1020,6 +1020,158 @@ def test_engine_dmax_refuses_a_px_past_the_ccd_before_reading(
 
 
 
+MOTOR_POSITIONS_FILE = (ROOT / "tests" / "fixtures" / "motor_positions" /
+                        "FP00804010.txt")
+FLEXCOLOR_FIT_K0_K1_K2_K3 = (5.5043335, 4.68534899, 3.22504366e-06,
+                             3.22211304e-06)
+
+
+def import_motor_positions(tools, path):
+    return subprocess.run([str(tools), "--motor-positions-import", str(path)],
+                          capture_output=True, text=True)
+
+
+LENS_KEYS = {"film", "w", "fl", "flc", "p"}
+
+
+def focus_txt_values(text):
+    pairs = (line.split("=") for line in text.splitlines()
+             if line and not line.startswith("#"))
+    return {k.strip(): float(v) for k, v in pairs if k.strip() in LENS_KEYS}
+
+
+@needs_cc
+def test_engine_imports_flexcolors_fit_from_a_motor_positions_file(tools,
+                                                                  tmp_path):
+    r = import_motor_positions(tools, MOTOR_POSITIONS_FILE)
+    assert r.returncode == 0, r.stderr
+    imported = json.loads(r.stdout)
+    assert imported["scanner_id"] == "FP00804010"
+    k0, k1, k2, k3 = FLEXCOLOR_FIT_K0_K1_K2_K3
+    lens = focus_txt_values(imported["focus_txt"])
+    assert lens == {"film": pytest.approx(k1 / k3, abs=1),
+                    "w": pytest.approx(k0 / k2 - k1 / k3, abs=1),
+                    "fl": pytest.approx(1 / k3, abs=1),
+                    "flc": pytest.approx(1 / k2, abs=1),
+                    "p": pytest.approx(9e-4 / 2.54, rel=1e-12)}
+    focus_txt = tmp_path / "focus.txt"
+    focus_txt.write_text(imported["focus_txt"])
+    r = subprocess.run([str(tools), "--resolutions", "--lens", str(focus_txt),
+                        "3200"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+@needs_cc
+def test_engine_import_names_the_motor_positions_file_in_focus_txt(tools,
+                                                                    tmp_path):
+    r = import_motor_positions(tools, MOTOR_POSITIONS_FILE)
+    assert r.returncode == 0, r.stderr
+    focus_txt = json.loads(r.stdout)["focus_txt"]
+    assert focus_txt.splitlines()[0] == "# motor positions file FP00804010"
+    lens = tmp_path / "focus.txt"
+    lens.write_text(focus_txt)
+    r = subprocess.run([str(tools), "--resolutions", "--lens", str(lens),
+                        "3200"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+@needs_cc
+def test_engine_import_keeps_the_files_slots_and_info_in_focus_txt(tools):
+    imported = json.loads(import_motor_positions(tools,
+                                                 MOTOR_POSITIONS_FILE).stdout)
+    lines = imported["focus_txt"].splitlines()
+    assert "slot = 1 462608 871470 25800" in lines
+    assert "slot = 15 0 0 3995" in lines
+    assert "info = 5 FP00804010" in lines
+    assert len([x for x in lines if x.startswith("slot = ")]) == 20
+    assert imported["focusmap"] is None
+
+
+FOCUSMAP_TEXT = ("# focusmap 3\n"
+                 "# holder scale peaks offset/date/crops/miss/width/top ...\n"
+                 "# holder scale offset offset conf date\n"
+                 "# holder scale edge strips blocks mean_nm m2_nm2\n"
+                 "24x217 4000 offset -350 3 20261116\n"
+                 "24x217 4000 edge 6 120 23000 1500000000\n"
+                 "24x217 6300 peaks " +
+                 " ".join("-78%d/2026112%d/5/370/312/66000" % (i, i)
+                          for i in range(9)) + "\n")
+
+
+def export_motor_positions(tools, *args):
+    r = subprocess.run([str(tools), "--motor-positions-export",
+                        *map(str, args)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@needs_cc
+def test_engine_exports_kept_slots_or_flexcolors_defaults(tools, tmp_path):
+    imported = json.loads(import_motor_positions(tools,
+                                                 MOTOR_POSITIONS_FILE).stdout)
+    focus_txt = tmp_path / "focus.txt"
+    focus_txt.write_text(imported["focus_txt"])
+    kept = export_motor_positions(tools, focus_txt, "-")
+    assert kept["scanner_id"] == "FP00804010"
+    assert "CCD1=462608\nOPTIC1=871470\nDRUM1=25800\n" in kept["file"]
+    assert "DRUM3=576000\n" in kept["file"]
+    defaults = export_motor_positions(tools, "-", "-", "FP00804011")
+    assert defaults["scanner_id"] == "FP00804011"
+    assert "CCD1=461200\nOPTIC1=875800\nDRUM1=25800\n" in defaults["file"]
+    assert "INFO5=FP00804011\n" in defaults["file"]
+    assert all(len(line) <= 250 for line in defaults["file"].splitlines())
+
+
+@needs_cc
+def test_engine_export_then_import_gives_back_focus_txt_and_focusmap(
+        tools, tmp_path):
+    imported = json.loads(import_motor_positions(tools,
+                                                 MOTOR_POSITIONS_FILE).stdout)
+    focus_txt = tmp_path / "focus.txt"
+    focus_txt.write_text(imported["focus_txt"])
+    focusmap = tmp_path / "focusmap.txt"
+    focusmap.write_text(FOCUSMAP_TEXT)
+    exported = tmp_path / "FP00804010.txt"
+    exported.write_text(export_motor_positions(tools, focus_txt, focusmap,
+                                               "FP00804010")["file"])
+    r = import_motor_positions(tools, exported)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {"focus_txt": focus_txt.read_text(),
+                                    "scanner_id": "FP00804010",
+                                    "focusmap": FOCUSMAP_TEXT}
+
+
+@needs_cc
+def test_engine_imports_a_crlf_motor_positions_file_like_lf(tools, tmp_path):
+    crlf = tmp_path / "FP00804010.txt"
+    crlf.write_bytes(MOTOR_POSITIONS_FILE.read_bytes().replace(b"\n",
+                                                               b"\r\n"))
+    lf = import_motor_positions(tools, MOTOR_POSITIONS_FILE)
+    assert lf.returncode == 0, lf.stderr
+    assert import_motor_positions(tools, crlf).stdout == lf.stdout
+
+
+@needs_cc
+@pytest.mark.parametrize("edit, reason", [
+    (lambda t: t.replace("OPTIC7=530000\n", ""),
+     "motor positions file: focus point 7 has no OPTIC"),
+    (lambda t: t + "CCD16=466453\n",
+     "motor positions file line 73: CCD16 twice"),
+    (lambda t: t.replace("CCD18=57377", "CCD18=5000"),
+     "motor positions file: focus point 18 (CCD 5000, OPTIC 217608) is"
+     " outside the safe motor range"),
+    (lambda t: "Hello\n", "motor positions file: focus point 3 has no CCD"),
+])
+def test_engine_refuses_a_motor_positions_file_with_a_reason(tools, tmp_path,
+                                                             edit, reason):
+    path = tmp_path / "FP00804010.txt"
+    path.write_text(edit(MOTOR_POSITIONS_FILE.read_text()))
+    r = import_motor_positions(tools, path)
+    assert (r.returncode, r.stdout, r.stderr) == \
+        (1, "", "ftdev: %s\n" % reason)
+
+
+
 OLDEST_NODE_WHOSE_GC_SURVIVES_WASM_MEMORY_GROWTH = 22
 
 

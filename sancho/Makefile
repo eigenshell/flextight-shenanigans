@@ -226,7 +226,7 @@ FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = core/test/window.log
 CORE_TESTS = core/test/test_window core/test/test_ledger \
 	core/test/test_session core/test/test_queue core/test/test_focusmap \
-	core/test/test_data core/test/test_lock
+	core/test/test_data core/test/test_lock core/test/test_connect
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
@@ -354,6 +354,7 @@ test: layering $(TESTS) test-setup contract fuzz-replay
 	./core/test/test_queue
 	./core/test/test_focusmap
 	./core/test/test_lock
+	FTIO_FAKE_DEVS=loader ./core/test/test_connect
 	./core/test/test_data
 	./api/test/test_http
 	./api/test/test_ws

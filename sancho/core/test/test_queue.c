@@ -89,6 +89,7 @@ static void run_during_scan(void) {
 static bool g_is_calibration_reused_per_scan[16];
 static int32_t g_exposure_x100_per_scan[16];
 static uint32_t g_window_scan_count;
+static double g_film_steps_of_the_last_scan;
 
 static sc_window_outcome scan_window(void* context, const sc_window* window,
                                      int64_t keep_lines, uint32_t hold_ms,
@@ -105,6 +106,7 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   CHECK(keep_lines == SC_WINDOW_ALL_LINES);
   CHECK(hold_ms == SC_QUEUE_SCAN_HOLD_MS);
   CHECK(task->lamp_level_or_keep == 255);
+  g_film_steps_of_the_last_scan = task->lens->film_steps;
   trace("scan x=%" PRId32 " y=%" PRId32 " w=%" PRId32 " h=%" PRId32
         " ppi=%" PRId32 " bin=%" PRId32 " offset=%" PRId64 "\n",
         window->x_um, window->y_um, window->w_um, window->h_um, window->ppi,
@@ -869,6 +871,56 @@ static void test_sweep_crops_then_answered_offset_scans_the_window(void) {
   finish_queue();
 }
 
+static void test_a_new_lens_waits_for_the_running_task_to_end(void) {
+  start_queue();
+  ft_lens film_moved = ft_lens_default;
+  film_moved.film_steps = 1470601.0;
+  static const int64_t SWEEP[] = {0};
+  sc_task sweep = make_sweep_task("w01", SWEEP, 1);
+  uint32_t id = add(&sweep);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(g_film_steps_of_the_last_scan == 1468601.0);
+  sc_queue_change_lens(&g_queue, &film_moved);
+  sc_focus answer;
+  memset(&answer, 0, sizeof answer);
+  answer.form = SC_FOCUS_OFFSET;
+  char reason[SC_REASON_TEXT_BYTES];
+  CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
+        SC_ANSWER_ACCEPTED);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(id, SC_TASK_DONE, "");
+  CHECK(g_film_steps_of_the_last_scan == 1468601.0);
+  sc_task next = make_offset_task("s1", "w02", SC_THEN_WAIT);
+  add(&next);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(g_film_steps_of_the_last_scan == 1470601.0);
+  finish_queue();
+}
+
+static void test_an_answer_is_checked_on_the_curve_its_task_started_on(void) {
+  start_queue();
+  ft_lens off_every_motor_range = ft_lens_default;
+  off_every_motor_range.film_steps += 1000000.0;
+  static const int64_t SWEEP[] = {0};
+  sc_task sweep = make_sweep_task("w01", SWEEP, 1);
+  uint32_t id = add(&sweep);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  sc_queue_change_lens(&g_queue, &off_every_motor_range);
+  sc_focus answer;
+  memset(&answer, 0, sizeof answer);
+  answer.form = SC_FOCUS_OFFSET;
+  char reason[SC_REASON_TEXT_BYTES];
+  CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
+        SC_ANSWER_ACCEPTED);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(id, SC_TASK_DONE, "");
+  uint32_t refused_id = SC_NO_TASK;
+  sc_task next = make_offset_task("s1", "w02", SC_THEN_WAIT);
+  CHECK(sc_queue_add(&g_queue, &next, &refused_id, reason) ==
+        SC_ADD_UNSAFE_WINDOW);
+  finish_queue();
+}
+
 static void test_focus_crops_of_an_hdr_window_scan_at_stock_exposure(void) {
   start_queue();
   static const int64_t SWEEP[] = {-500, 0, 500};
@@ -1549,6 +1601,8 @@ int main(void) {
   test_hold_ends_on_time_across_the_clock_wrap();
   test_task_window_focus_offset_gives_way_to_its_focus();
   test_sweep_crops_then_answered_offset_scans_the_window();
+  test_a_new_lens_waits_for_the_running_task_to_end();
+  test_an_answer_is_checked_on_the_curve_its_task_started_on();
   test_focus_crops_of_an_hdr_window_scan_at_stock_exposure();
   test_snapshot_counts_the_crops_done();
   test_status_after_reads_the_next_task_by_id();

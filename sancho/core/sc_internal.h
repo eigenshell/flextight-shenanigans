@@ -19,6 +19,9 @@ extern bool sc_has_sent_scan_descriptor_since_the_microcode_started;
   (SC_LONGEST_HOST_PATH_THE_DRIVER_MAY_NAME + SC_WORDS_AROUND_A_PATH_BYTES)
 #endif
 
+void sc_keep_scanner_id_from_flash(
+  const uint8_t flash_bytes[SC_SCANNER_ID_LENGTH]);
+
 void sc_say(const sc_message_target* message_or_null, sc_message_stream stream,
             const char* format, ...);
 

@@ -960,6 +960,9 @@ static void usage(void) {
           "       ftdev --dmax-measure scan.raw taken|- [dmax.txt]"
           "\n             (more scans: a call each, its stdout the next"
           " one's dmax.txt)\n"
+          "       ftdev --motor-positions-import FP<serial>.txt\n"
+          "       ftdev --motor-positions-export focus.txt|- focusmap|-"
+          " [scanner ID]\n"
           "       ftdev --tasks job strip lens|- map|- holder"
           " strip.focus|- px[:1]...\n"
           "       ftdev --keys job px frame...\n"
@@ -1114,6 +1117,46 @@ static int dmax_measure(ftw* w, int argc, char** argv) {
   return rc;
 }
 
+static int motor_positions_import(ftw* w, int argc, char** argv) {
+  if(argc != 1) return EXIT_BAD_COMMAND_LINE;
+  if(pass_text_file_to(w, argv[0], ftw_motor_positions_import)) return 1;
+  fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
+  printf("\n");
+  return 0;
+}
+
+static char* read_text_file_unless_dash_or_null(const char* path_or_dash,
+                                                size_t* length) {
+  *length = 0;
+  if(strcmp(path_or_dash, "-") == 0) return calloc(1, 1);
+  char* text = read_whole_file_or_null(path_or_dash, length);
+  if(text == NULL) fprintf(stderr, "ftdev: %s: cannot read\n", path_or_dash);
+  return text;
+}
+
+static int motor_positions_export(ftw* w, int argc, char** argv) {
+  if(argc != 2 && argc != 3) return EXIT_BAD_COMMAND_LINE;
+  const char* scanner_id = argc == 3 ? argv[2] : "";
+  size_t focus_txt_length, focusmap_length;
+  char* focus_txt =
+    read_text_file_unless_dash_or_null(argv[0], &focus_txt_length);
+  char* focusmap =
+    read_text_file_unless_dash_or_null(argv[1], &focusmap_length);
+  int rc = focus_txt == NULL || focusmap == NULL ? 1
+           : ftw_motor_positions_export(w, focus_txt, focus_txt_length,
+                                        focusmap, focusmap_length, scanner_id,
+                                        strlen(scanner_id)) < 0
+             ? report_engine_error(w)
+             : 0;
+  if(rc == 0) {
+    fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
+    printf("\n");
+  }
+  free(focus_txt);
+  free(focusmap);
+  return rc;
+}
+
 static int resolutions(ftw* w, int argc, char** argv) {
   double ppi[64];
   int n = 0, i;
@@ -1143,6 +1186,8 @@ static const struct {
 } COMMANDS[] = {
   {"--dmax", dmax},
   {"--dmax-measure", dmax_measure},
+  {"--motor-positions-import", motor_positions_import},
+  {"--motor-positions-export", motor_positions_export},
   {"--tasks", tasks},
   {"--keys", keys},
   {"--strip-focus", strip_focus},

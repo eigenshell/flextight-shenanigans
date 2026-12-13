@@ -60,13 +60,12 @@ static sc_window crop_at_stock_exposure_at_offset(const sc_task* task,
   return window;
 }
 
-static bool is_window_safe_locked(const sc_queue* queue,
-                                  const sc_window* window,
-                                  char reason[SC_REASON_TEXT_BYTES]) {
+static bool is_window_safe_on(const ft_lens* lens, const sc_window* window,
+                              char reason[SC_REASON_TEXT_BYTES]) {
   sc_window_fields fields;
   sc_message_target refusal = {keep_refusal, reason};
   reason[0] = 0;
-  if(sc_plan_window(window, queue->config.lens, &fields, &refusal) == 0) {
+  if(sc_plan_window(window, lens, &fields, &refusal) == 0) {
     reason[0] = 0;
     return true;
   }
@@ -108,20 +107,20 @@ static sc_add_result check_fields(const sc_task* task,
   return SC_ADD_MALFORMED_FIELD;
 }
 
-static bool is_task_safe_locked(const sc_queue* queue, const sc_task* task,
-                                char reason[SC_REASON_TEXT_BYTES]) {
+static bool is_task_safe_on(const ft_lens* lens, const sc_task* task,
+                            char reason[SC_REASON_TEXT_BYTES]) {
   if(task->kind == SC_TASK_PREVIEW) return true;
   const sc_focus* focus = &task->focus;
   if(focus->form == SC_FOCUS_OFFSET) {
     sc_window window = window_at_offset(task, focus->offset_from_curve_steps);
-    return is_window_safe_locked(queue, &window, reason);
+    return is_window_safe_on(lens, &window, reason);
   }
   sc_window window = window_at_offset(task, 0);
-  if(is_window_safe_locked(queue, &window, reason) == false) return false;
+  if(is_window_safe_on(lens, &window, reason) == false) return false;
   for(uint32_t index = 0; index < focus->sweep_count; index++) {
     sc_window crop =
       crop_at_stock_exposure_at_offset(task, focus->sweep[index]);
-    if(is_window_safe_locked(queue, &crop, reason) == false) return false;
+    if(is_window_safe_on(lens, &crop, reason) == false) return false;
   }
   return true;
 }
@@ -321,6 +320,8 @@ void sc_queue_init(sc_queue* queue, const sc_queue_config* config) {
   memset(queue, 0, sizeof *queue);
   queue->config = *config;
   queue->next_id = 1;
+  queue->lens_for_the_next_task = *config->lens;
+  queue->lens_of_the_running_task = *config->lens;
   sc_lock_init(&queue->lock, "queue", SC_LOCK_MAY_NEST_UNDER_SCANNER);
 }
 
@@ -333,7 +334,7 @@ sc_add_result sc_queue_add(sc_queue* queue, const sc_task* task, uint32_t* id,
   sc_add_result answer = check_fields(task, reason);
   if(answer != SC_ADD_QUEUED) return answer;
   sc_lock_take(&queue->lock);
-  if(is_task_safe_locked(queue, task, reason) == false) {
+  if(is_task_safe_on(&queue->lens_for_the_next_task, task, reason) == false) {
     give_lock_then_tell(queue, NULL);
     return SC_ADD_UNSAFE_WINDOW;
   }
@@ -389,7 +390,7 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
   } else if(answer->form == SC_FOCUS_OFFSET) {
     sc_window window =
       window_at_offset(&slot->task, answer->offset_from_curve_steps);
-    if(is_window_safe_locked(queue, &window, reason)) {
+    if(is_window_safe_on(&queue->lens_of_the_running_task, &window, reason)) {
       slot->window_focus_offset = answer->offset_from_curve_steps;
       slot->phase = SC_PHASE_WINDOW;
       slot->state = SC_TASK_RUNNING;
@@ -406,7 +407,8 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
         index < answer->sweep_count && result == SC_ANSWER_ACCEPTED; index++) {
       sc_window crop =
         crop_at_stock_exposure_at_offset(&slot->task, answer->sweep[index]);
-      if(is_window_safe_locked(queue, &crop, reason) == false) {
+      if(is_window_safe_on(&queue->lens_of_the_running_task, &crop, reason) ==
+         false) {
         result = SC_ANSWER_UNSAFE_OFFSET;
       }
     }
@@ -610,7 +612,7 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.lamp_level_or_keep = queue->config.lamp;
   context.first_hold_ms = queue->config.first_hold_ms;
   context.is_calibration_reused = crop > FIRST_SWEEP_CROP;
-  context.lens = queue->config.lens;
+  context.lens = &queue->lens_of_the_running_task;
   context.sinks = &sinks;
   context.progress = report_progress;
   context.progress_context = &target;
@@ -814,6 +816,12 @@ static sc_step_result end_job_and_unlock(sc_queue* queue) {
   return SC_STEP_ENDED_JOB;
 }
 
+void sc_queue_change_lens(sc_queue* queue, const ft_lens* lens) {
+  sc_lock_take(&queue->lock);
+  queue->lens_for_the_next_task = *lens;
+  give_lock_then_tell(queue, NULL);
+}
+
 bool sc_queue_post_call(sc_queue* queue, sc_queued_call* function,
                         void* context) {
   sc_lock_take(&queue->lock);
@@ -862,6 +870,7 @@ sc_step_result sc_queue_step(sc_queue* queue) {
       return unlock_then_park(queue, NULL);
     }
     if(head->state == SC_TASK_QUEUED) {
+      queue->lens_of_the_running_task = queue->lens_for_the_next_task;
       head->state = SC_TASK_RUNNING;
       head->has_run = true;
       if(head->task.kind == SC_TASK_PREVIEW ||

@@ -66,6 +66,8 @@ typedef struct sc_focusmap_buffer {
 int32_t sc_focusmap_flush(sc_focusmap* focusmap,
                           const sc_focusmap_buffer* buffer);
 
+int32_t sc_focusmap_empty_and_store(sc_focusmap* focusmap);
+
 size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity);
 
 #define SC_FOCUSMAP_PIECE_MAX FT_FOCUSMAP_PIECE_BYTES

@@ -24,17 +24,20 @@
 typedef int32_t sc_api_check_file_function(void* context, const char* file_name,
                                            const char* text, size_t text_length,
                                            char reason[SC_API_REASON_MAX]);
+typedef void sc_api_file_stored_function(void* context, const char* file_name);
 
 typedef struct sc_api_config {
   sc_queue* queue;
   sc_ledger* ledger;
   sc_focusmap* focusmap;
+  int32_t (*store_the_focus_map_now)(void);
   sc_events* events;
   const sc_platform* platform;
   uint32_t controller_alive_ms;
   const char* version;
   sc_api_check_file_function* check_file;
   void* check_context;
+  sc_api_file_stored_function* after_storing_file_or_null;
   sc_data* data_ring;
   uint32_t data_socket_ping_ms;
   void (*on_no_page_alive_or_null)(void* context);

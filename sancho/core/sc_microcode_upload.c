@@ -116,6 +116,9 @@ static void read_loader_page_d800_before_chunks_as_flexcolor_does(
                     LOADER_D800_PAGE_LENGTH, SC_COMMAND_TIMEOUT_MS);
   sc_say(message, SC_MESSAGE_OUT, "loader page d800 (0x42): %s\n",
          response < 0 ? io_describe_last_failure(response) : "ok");
+  if(response >= SC_SCANNER_ID_FLASH_OFFSET + SC_SCANNER_ID_LENGTH) {
+    sc_keep_scanner_id_from_flash(page_out + SC_SCANNER_ID_FLASH_OFFSET);
+  }
 }
 
 static int32_t send_chunks_or_fail_before_any_trailer(

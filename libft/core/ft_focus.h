@@ -18,6 +18,7 @@ typedef struct ft_lens {
   uint32_t correction_count;
   double correction_scale_ppi[FT_LENS_CORRECTION_MAX];
   double correction_tandem_steps[FT_LENS_CORRECTION_MAX];
+  double ccd_focal_length_steps_or_0_same_as_lens;
 } ft_lens;
 
 extern const ft_lens ft_lens_default;
@@ -51,6 +52,11 @@ bool ft_is_ppi_supported(double ppi);
 
 int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                                  int64_t* ccd_steps, int64_t* lens_steps);
+
+int32_t ft_find_optics_positions_at_any_scale(const ft_lens* lens,
+                                              double scale_ppi,
+                                              int64_t* ccd_steps,
+                                              int64_t* lens_steps);
 
 int32_t ft_find_focused_optics_positions(const ft_lens* lens, double scale_ppi,
                                          int64_t tandem_offset_steps,

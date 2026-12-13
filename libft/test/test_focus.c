@@ -208,7 +208,7 @@ static void test_default_curve_reproduces_the_eight_measured_peaks(void) {
 
 static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
   void) {
-  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}}, l = keep;
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0}, l = keep;
   ft_err e;
   char big[400];
   static const char* bad[] = {
@@ -245,7 +245,7 @@ static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
 }
 
 static void test_focus_file_from_a_buffer_reads_only_its_length(void) {
-  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}}, l = keep, s;
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0}, l = keep, s;
   ft_err e;
   static const char good_without_last_newline[] =
     "# fit\n  # x\nfilm = 1\nw = 2\nfl = 3\n"
@@ -331,6 +331,32 @@ static void test_correction_scales_must_ascend(void) {
         0);
 }
 
+static void test_ccd_focal_length_moves_only_the_ccd(void) {
+  static const char without_flc[] =
+    "film = 1000000\nw = 10000\nfl = 100000\np = 0.0005\n";
+  static const char with_flc[] =
+    "film = 1000000\nw = 10000\nfl = 100000\nflc = 60000\np = 0.0005\n";
+  ft_lens lens;
+  ft_err e;
+  int64_t c, o;
+  CHECK(ft_parse_lens(&lens, without_flc, sizeof without_flc - 1, &e) == 0);
+  CHECK(ft_find_optics_positions(&lens, 2000, &c, &o) == 0);
+  CHECK(o == 800000 && c == 610000);
+  CHECK(ft_parse_lens(&lens, with_flc, sizeof with_flc - 1, &e) == 0);
+  CHECK(ft_find_optics_positions(&lens, 2000, &c, &o) == 0);
+  CHECK(o == 800000 && c == 770000);
+}
+
+static void test_ccd_focal_length_must_be_positive(void) {
+  static const char text[] =
+    "film = 1000000\nw = 10000\nfl = 100000\nflc = -1\np = 0.0005\n";
+  ft_lens lens = ft_lens_default;
+  ft_err e;
+  CHECK(ft_parse_lens(&lens, text, sizeof text - 1, &e) == -1);
+  CHECK(strcmp(e.message, "focus file: flc must be positive") == 0);
+  CHECK(lens.film_steps == ft_lens_default.film_steps);
+}
+
 static void test_depth_of_field_matches_the_survey_within_10_percent(void) {
   CHECK(FT_DEPTH_OF_FIELD95_K == 980.0);
   CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 6300, 1), 636,
@@ -405,6 +431,8 @@ int main(void) {
   test_focus_file_from_a_buffer_reads_only_its_length();
   test_long_comment_is_fine_but_a_key_line_of_159_is_too_long();
   test_correction_scales_must_ascend();
+  test_ccd_focal_length_moves_only_the_ccd();
+  test_ccd_focal_length_must_be_positive();
   test_depth_of_field_matches_the_survey_within_10_percent();
   test_depth_of_field_scales_with_bin_and_counts_bin_0_as_1();
   test_depth_of_field_uses_the_lens_pixel_pitch();
