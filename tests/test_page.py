@@ -1619,6 +1619,63 @@ def check_end_to_end(tmp_path, out, box):
 
 landing = run_fixture("landing", "landing")
 
+CONNECTED_SCANNER_ID = "FP00000001"
+motorpositions = run_fixture(
+    "motorpositions", "motorpositions",
+    env={"FTIO_FAKE_SCANNER_ID": CONNECTED_SCANNER_ID})
+MOTOR_POSITIONS_FILE = (ROOT / "tests" / "fixtures" / "motor_positions" /
+                        "FP00804010.txt")
+
+
+@needs_chrome
+def test_page_setup_imports_a_motor_positions_file_as_the_focus_curve(
+        motorpositions):
+    out, box, _ = motorpositions
+    assert out["button"].lower() == "import motor positions file"
+    assert out["sourceBefore"] == "In use: built-in."
+    assert out["sourceFit"] == "In use: this scanner's fit."
+    assert out["warning"] == "This overrides learned settings."
+    assert out["seeded"] == {"ok": True, "changed": 1}
+    assert out["refused"] == "motor positions file: focus point 3 has no CCD"
+    assert out["cancelled"] == {
+        "asked": "This motor positions file is for scanner FP00804010, but"
+                 " scanner %s is connected. Import it anyway?"
+                 % CONNECTED_SCANNER_ID,
+        "said": "Import cancelled: the file is for scanner FP00804010.",
+        "source": "In use: this scanner's fit.",
+        "focusTxt": "film = 1468601\nw = 268105\nfl = 317836\n"
+                    "p = 0.00034799\n"}
+    assert out["imported"] == {"said": "Focus curve imported from FP00804010.",
+                               "err": False}
+    assert out["sourceAfter"] == \
+        "In use: imported from motor positions file FP00804010."
+    make("-C", FTWEB)
+    r = subprocess.run([str(FTWEB / "ftdev"), "--motor-positions-import",
+                        str(MOTOR_POSITIONS_FILE)], capture_output=True,
+                       text=True)
+    assert r.returncode == 0, r.stderr
+    assert (box / "focus.txt").read_text() == \
+        json.loads(r.stdout)["focus_txt"]
+    assert out["focusmapAfter"].startswith("# focusmap 3\n")
+    assert [line for line in out["focusmapAfter"].splitlines()
+            if not line.startswith("#")] == []
+    assert out["exportButton"] == "Export motor positions file"
+    assert out["besideTheImport"] == "mp-export mp-warn"
+    assert out["seededForExport"] == {"ok": True, "changed": 2}
+    assert "24x217 6300 peaks" in out["before"]["focusmap"]
+    assert out["exported"]["name"] == CONNECTED_SCANNER_ID + ".txt"
+    assert "\nVDS export 1\n" in out["exported"]["text"]
+    assert "INFO5=%s\n" % CONNECTED_SCANNER_ID in out["exported"]["text"]
+    assert out["restored"] == {
+        "said": "Focus curve and focus map restored from %s."
+                % CONNECTED_SCANNER_ID,
+        "err": False, "asked": None}
+    assert out["after"] == out["before"]
+    assert out["afterStatus"]["dirty"] is False
+    assert out["afterStatus"]["store_failed"] is False
+    assert (box / "focusmap.txt").read_text() == out["after"]["focusmap"]
+
+
 
 def answer_crops_with_amplitudes(table):
     def rule(px, head):

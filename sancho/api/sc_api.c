@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sancho.h"
 #include "sc_api_reply.h"
 #include "sc_body.h"
 #include "sc_caps.h"
@@ -293,6 +294,8 @@ static void check_and_store_file(sc_api* api, const char* name,
     sc_api_reply_error(reply, 500, message);
     return;
   }
+  if(api->config.after_storing_file_or_null != NULL)
+    api->config.after_storing_file_or_null(api->config.check_context, name);
   sc_api_reply_json(reply, 200, "{\"ok\":true}");
 }
 
@@ -321,6 +324,12 @@ static int32_t next_focusmap_piece(void* state, char* out, size_t capacity) {
     sc_focusmap_text_piece(text->focusmap, &text->next, out));
 }
 
+static bool is_store_asked(const sc_api_request* request) {
+  char store[4];
+  return sc_http_param(request->raw_query, "store", store, sizeof store) == 0 &&
+         strcmp(store, "1") == 0;
+}
+
 static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
                            char** seg, method m, sc_api_reply* reply) {
   sc_focusmap* focusmap = api->config.focusmap;
@@ -338,6 +347,13 @@ static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
     switch(sc_focusmap_merge(focusmap, request->body, request->body_length,
                              &changed, reason)) {
       case FT_FOCUSMAP_OK:
+        if(is_store_asked(request) == true &&
+           api->config.store_the_focus_map_now() != 0) {
+          sc_api_reply_error(
+            reply, 500,
+            "the focus map is merged but not stored (the store failed)");
+          break;
+        }
         sc_api_reply_json(reply, 200, "{\"ok\":true,\"changed\":%u}",
                           (unsigned)changed);
         break;
@@ -348,6 +364,15 @@ static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
         sc_api_reply_error(reply, 507, reason);
         break;
     }
+    return;
+  }
+  if(n == 2 && m.is_delete) {
+    if(sc_focusmap_empty_and_store(focusmap) != 0) {
+      sc_api_reply_error(
+        reply, 500, "the focus map is empty but not stored (the store failed)");
+      return;
+    }
+    sc_api_reply_json(reply, 200, "{\"ok\":true}");
     return;
   }
   if(n == 3 && strcmp(seg[2], "status") == 0 && m.is_get) {
@@ -481,7 +506,15 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
     return SC_API_REPLIED;
   }
   if(n == 2 && strcmp(name, "status") == 0 && m.is_get) {
-    sc_api_reply_json(reply, 200, "{\"version\":\"%s\"}", api->config.version);
+    char scanner_id[SC_SCANNER_ID_LENGTH + 1];
+    if(sc_copy_kept_scanner_id(scanner_id)) {
+      sc_api_reply_json(reply, 200,
+                        "{\"version\":\"%s\",\"scanner_id\":\"%s\"}",
+                        api->config.version, scanner_id);
+    } else {
+      sc_api_reply_json(reply, 200, "{\"version\":\"%s\"}",
+                        api->config.version);
+    }
     return SC_API_REPLIED;
   }
   if(strcmp(name, "focusmap") == 0) {

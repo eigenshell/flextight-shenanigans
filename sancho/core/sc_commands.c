@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "io_scsi.h"
+#include "sancho.h"
 
 static const uint8_t CDB_INQUIRY[6] = {0x12, 0, 0, 0, 0x60, 0};
 static const uint8_t CDB_POLL[6] = {0xdf, 0, 0, 0, 0x02, 0};
@@ -44,8 +45,9 @@ static void write_big_endian24(uint8_t* at, uint32_t value) {
 
 const sc_read_buffer_page
   sc_flexcolor_page_burst[SC_FLEXCOLOR_PAGE_BURST_COUNT] = {
-    {0xd8, 0x000000, 0x0042, "descriptor page"},
-    {0xd8, 0x000037, 0x000a, "descriptor tail"},
+    {SC_FACTORY_PAGE_SEGMENT_HIGH_BYTE, 0x000000, 0x0042, "descriptor page"},
+    {SC_FACTORY_PAGE_SEGMENT_HIGH_BYTE, SC_SCANNER_ID_FLASH_OFFSET,
+     SC_SCANNER_ID_LENGTH, "descriptor tail"},
     {0xe0, 0x000400, 0x0016, "FaulPixs header"},
     {0xe0, 0x000400, 0x013e, "FaulPixs table"},
     {0xe0, 0x000000, 0x0400, "buffer e0/400"},

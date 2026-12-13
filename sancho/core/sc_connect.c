@@ -10,6 +10,11 @@
 uint8_t sc_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
 int32_t sc_kept_inquiry_length;
 
+static char kept_scanner_id[SC_SCANNER_ID_LENGTH];
+static uint32_t kept_scanner_id_writes_begun_and_ended;
+
+#define SCANNER_ID_COPY_ATTEMPTS_BEFORE_SAYING_UNKNOWN 64
+
 typedef char
   inquiry_capacity_fits_int32_t[SC_KEPT_INQUIRY_LENGTH <= INT32_MAX ? 1 : -1];
 
@@ -37,6 +42,74 @@ static void say_open_failure(void* message_target_pointer, const char* text) {
   const sc_message_target* message =
     *(const sc_message_target**)message_target_pointer;
   sc_say(message, SC_MESSAGE_ERROR, "%s", text);
+}
+
+static bool is_scanner_id_being_written(uint32_t writes_begun_and_ended) {
+  return writes_begun_and_ended % 2 == 1;
+}
+
+static void write_kept_scanner_id(const char scanner_id[SC_SCANNER_ID_LENGTH]) {
+  uint32_t writes =
+    __atomic_load_n(&kept_scanner_id_writes_begun_and_ended, __ATOMIC_RELAXED);
+  __atomic_store_n(&kept_scanner_id_writes_begun_and_ended, writes + 1,
+                   __ATOMIC_RELAXED);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  for(uint32_t i = 0; i < SC_SCANNER_ID_LENGTH; i++) {
+    __atomic_store_n(&kept_scanner_id[i], scanner_id[i], __ATOMIC_RELAXED);
+  }
+  __atomic_store_n(&kept_scanner_id_writes_begun_and_ended, writes + 2,
+                   __ATOMIC_RELEASE);
+}
+
+static void forget_the_scanner_id(void) {
+  static const char no_scanner_id[SC_SCANNER_ID_LENGTH] = {0};
+  write_kept_scanner_id(no_scanner_id);
+}
+
+static bool is_scanner_id_character(uint8_t byte) {
+  return (byte >= '0' && byte <= '9') ||
+         (byte >= 'A' && byte <= 'Z') ||
+         (byte >= 'a' && byte <= 'z');
+}
+
+void sc_keep_scanner_id_from_flash(
+  const uint8_t flash_bytes[SC_SCANNER_ID_LENGTH]) {
+  char scanner_id[SC_SCANNER_ID_LENGTH];
+  for(uint32_t i = 0; i < SC_SCANNER_ID_LENGTH; i++) {
+    if(is_scanner_id_character(flash_bytes[i]) == false) {
+      forget_the_scanner_id();
+      return;
+    }
+    scanner_id[i] = (char)flash_bytes[i];
+  }
+  write_kept_scanner_id(scanner_id);
+}
+
+static bool copy_kept_scanner_id_if_unchanged(
+  char scanner_id_out[SC_SCANNER_ID_LENGTH]) {
+  uint32_t writes_before =
+    __atomic_load_n(&kept_scanner_id_writes_begun_and_ended, __ATOMIC_ACQUIRE);
+  for(uint32_t i = 0; i < SC_SCANNER_ID_LENGTH; i++) {
+    scanner_id_out[i] = __atomic_load_n(&kept_scanner_id[i], __ATOMIC_RELAXED);
+  }
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  uint32_t writes_after =
+    __atomic_load_n(&kept_scanner_id_writes_begun_and_ended, __ATOMIC_RELAXED);
+  return is_scanner_id_being_written(writes_before) == false &&
+         writes_before == writes_after;
+}
+
+bool sc_copy_kept_scanner_id(char scanner_id_out[SC_SCANNER_ID_LENGTH + 1]) {
+  bool is_copied = false;
+  for(uint32_t attempt = 0;
+      attempt < SCANNER_ID_COPY_ATTEMPTS_BEFORE_SAYING_UNKNOWN &&
+      is_copied == false;
+      attempt++) {
+    is_copied = copy_kept_scanner_id_if_unchanged(scanner_id_out);
+  }
+  if(is_copied == false) scanner_id_out[0] = '\0';
+  scanner_id_out[SC_SCANNER_ID_LENGTH] = '\0';
+  return scanner_id_out[0] != '\0';
 }
 
 static void keep_inquiry_of(const scanner_info* info) {
@@ -117,6 +190,7 @@ scanner_info sc_find_and_open_scanner(sc_connect_mode mode,
   if(loader_found.device_handle != IO_NO_SCANNER) {
     keep_inquiry_of(&loader_found);
   }
+  forget_the_scanner_id();
   return loader_found;
 }
 

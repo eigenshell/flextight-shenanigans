@@ -164,6 +164,9 @@ static void read_page_burst(io_scanner_handle scanner,
     if(response < 0) {
       sc_say(message, SC_MESSAGE_OUT, "%s: %s\n", page->name,
              io_describe_last_failure(response));
+    } else if(page->offset == SC_SCANNER_ID_FLASH_OFFSET &&
+              response >= SC_SCANNER_ID_LENGTH) {
+      sc_keep_scanner_id_from_flash(buffer);
     }
   }
 }

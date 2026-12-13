@@ -199,6 +199,8 @@ typedef struct sc_queue {
   sc_thread thread;
   sc_queued_call* posted_call;
   void* posted_call_context;
+  ft_lens lens_for_the_next_task;
+  ft_lens lens_of_the_running_task;
   sc_lock lock;
 } sc_queue;
 
@@ -231,6 +233,8 @@ bool sc_queue_status_after(sc_queue* queue, uint32_t after_id,
 
 uint64_t sc_queue_wait_for_change(sc_queue* queue, uint64_t since_revision,
                                   uint32_t timeout_ms);
+
+void sc_queue_change_lens(sc_queue* queue, const ft_lens* lens);
 
 bool sc_queue_post_call(sc_queue* queue, sc_queued_call* function,
                         void* context);

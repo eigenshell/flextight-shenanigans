@@ -215,6 +215,9 @@ const ops = {
   holderDecide: (pickedAutoOrType, holderCodeOrNull) =>
     withPut([pickedAutoOrType, holderCodeOrNull || ""], (c, cn, k) => (ok(X.ftw_holder_decide(w, c, k)), JSON.parse(text()))),
   lens: t => load(X.ftw_lens)(t),
+  motorPositionsImport: t => withPut([t], (...a) => (ok(X.ftw_motor_positions_import(w, ...a)), JSON.parse(text()))),
+  motorPositionsExport: (focusTxt, focusmap, scannerId) =>
+    withPut([focusTxt, focusmap, scannerId], (...a) => (ok(X.ftw_motor_positions_export(w, ...a)), JSON.parse(text()))),
   dmaxLoad: t => load(X.ftw_dmax_load)(t),
   dmaxMeasure: (calBytes, metaText, takenDate) =>
     withPut([calBytes, metaText, takenDate], (...a) => (ok(X.ftw_dmax_measure(w, ...a)), text())),

@@ -91,12 +91,39 @@ static char* format_the_text_or_null(const ft_focusmap* map,
   return text;
 }
 
-int32_t sc_focusmap_flush(sc_focusmap* focusmap,
-                          const sc_focusmap_buffer* buffer) {
-  sc_lock_take(&focusmap->lock);
+static void wait_while_flushing(sc_focusmap* focusmap) {
   while(focusmap->is_flushing) {
     sc_lock_wait(&focusmap->lock, SC_FOCUSMAP_FLUSH_RECHECK_MS);
   }
+}
+
+static size_t format_the_header_alone(const ft_focusmap* map,
+                                      char out[FT_FOCUSMAP_PIECE_BYTES]) {
+  return ft_format_focusmap_piece(map, 0, out);
+}
+
+static int32_t store_outside_the_lock_then_give_it(sc_focusmap* focusmap,
+                                                   const char* text,
+                                                   size_t length) {
+  focusmap->is_dirty = false;
+  focusmap->is_flushing = true;
+  sc_focusmap_store* store = focusmap->store;
+  void* context = focusmap->store_context;
+  sc_lock_give(&focusmap->lock);
+  int32_t result = store(context, text, length);
+  sc_lock_take(&focusmap->lock);
+  focusmap->is_flushing = false;
+  focusmap->is_store_failed = result != 0;
+  if(result != 0) focusmap->is_dirty = true;
+  sc_lock_wake(&focusmap->lock);
+  sc_lock_give(&focusmap->lock);
+  return result == 0 ? 0 : -1;
+}
+
+int32_t sc_focusmap_flush(sc_focusmap* focusmap,
+                          const sc_focusmap_buffer* buffer) {
+  sc_lock_take(&focusmap->lock);
+  wait_while_flushing(focusmap);
   if(focusmap->is_dirty && focusmap->store == NULL) focusmap->is_dirty = false;
   if(focusmap->is_dirty == false) {
     sc_lock_give(&focusmap->lock);
@@ -109,20 +136,23 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap,
     sc_lock_give(&focusmap->lock);
     return SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY;
   }
-  focusmap->is_dirty = false;
-  focusmap->is_flushing = true;
-  sc_focusmap_store* store = focusmap->store;
-  void* context = focusmap->store_context;
-  sc_lock_give(&focusmap->lock);
-  int32_t result = store(context, text, length);
+  int32_t result = store_outside_the_lock_then_give_it(focusmap, text, length);
   buffer->release(buffer->context, text);
+  return result;
+}
+
+int32_t sc_focusmap_empty_and_store(sc_focusmap* focusmap) {
+  char empty_text[FT_FOCUSMAP_PIECE_BYTES];
   sc_lock_take(&focusmap->lock);
-  focusmap->is_flushing = false;
-  focusmap->is_store_failed = result != 0;
-  if(result != 0) focusmap->is_dirty = true;
-  sc_lock_wake(&focusmap->lock);
-  sc_lock_give(&focusmap->lock);
-  return result == 0 ? 0 : -1;
+  wait_while_flushing(focusmap);
+  ft_clear_focusmap(&focusmap->map);
+  if(focusmap->store == NULL) {
+    focusmap->is_dirty = false;
+    sc_lock_give(&focusmap->lock);
+    return 0;
+  }
+  size_t length = format_the_header_alone(&focusmap->map, empty_text);
+  return store_outside_the_lock_then_give_it(focusmap, empty_text, length);
 }
 
 size_t sc_focusmap_text(sc_focusmap* focusmap, char* text, size_t capacity) {
