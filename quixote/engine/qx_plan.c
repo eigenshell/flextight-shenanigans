@@ -37,23 +37,6 @@ static double number_as_passed_to_wasm(const qx_json* value) {
   return value->type == QX_JSON_NULL ? 0 : NAN;
 }
 
-static void write_as_js_string_of_number(double number,
-                                         ft_text_buffer* buffer) {
-  if(number == 0) {
-    ft_append_text(buffer, "0");
-  } else if(number == floor(number)) {
-    qx_json_write_js_whole(number, buffer);
-  } else {
-    char text[32];
-    for(int digits = 1; digits <= 17; digits++) {
-      ft_text_buffer try_buffer = {text, sizeof text, 0};
-      ft_append_format(&try_buffer, "%.*g", digits, number);
-      if(strtod(text, NULL) == number) break;
-    }
-    ft_append_text(buffer, text);
-  }
-}
-
 static void write_as_js_text(const qx_json* value, ft_text_buffer* buffer,
                              bool is_inside_join) {
   if(value == NULL || value->type == QX_JSON_NULL) {
@@ -66,7 +49,7 @@ static void write_as_js_text(const qx_json* value, ft_text_buffer* buffer,
       ft_append_text(buffer, value->is_true ? "true" : "false");
       break;
     case QX_JSON_NUMBER:
-      write_as_js_string_of_number(value->number, buffer);
+      qx_json_write_js_number(value->number, buffer);
       break;
     case QX_JSON_STRING:
       ft_append_text(buffer, value->string);
@@ -94,10 +77,6 @@ static void write_frames_said(const qx_json* frames, ft_text_buffer* buffer) {
   }
 }
 
-static void write_round_trip_number(double number, ft_text_buffer* buffer) {
-  ft_append_format(buffer, "%.17g", number);
-}
-
 static void write_key(const char* key, bool is_first_member,
                       ft_text_buffer* buffer) {
   if(is_first_member == false) ft_append_text(buffer, ",");
@@ -108,7 +87,7 @@ static void write_key(const char* key, bool is_first_member,
 static void write_number_member(const char* key, double number,
                                 ft_text_buffer* buffer) {
   write_key(key, false, buffer);
-  write_round_trip_number(number, buffer);
+  qx_json_write_number(number, buffer);
 }
 
 static void write_json_or_null(const qx_json* value_or_null,
@@ -142,7 +121,7 @@ static bool array_holds_string(const qx_json* list, const char* text,
 static qx_json* member_named_by_number(const qx_json* object, double number) {
   char key[32];
   ft_text_buffer buffer = {key, sizeof key, 0};
-  write_as_js_string_of_number(number, &buffer);
+  qx_json_write_js_number(number, &buffer);
   return qx_json_get(object, key);
 }
 
@@ -455,7 +434,7 @@ static int32_t write_band(const void* context, ft_text_buffer* buffer,
   (void)error;
   const double* band = context;
   ft_append_text(buffer, "{\"y0\":");
-  write_round_trip_number(band[0], buffer);
+  qx_json_write_number(band[0], buffer);
   write_number_member("ny", band[1], buffer);
   write_number_member("x0", band[2], buffer);
   write_number_member("nx", band[3], buffer);
@@ -529,7 +508,7 @@ static int32_t write_check(const void* context, ft_text_buffer* buffer,
   const double* check = context;
   ft_append_text(buffer, "{\"check\":");
   if(isfinite(*check)) {
-    write_round_trip_number(*check, buffer);
+    qx_json_write_number(*check, buffer);
   } else {
     ft_append_text(buffer, "null");
   }
@@ -604,7 +583,7 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
     write_number_member("offset", offset, buffer);
     write_number_member("half", half, buffer);
     ft_append_text(buffer, ",\"focus_body\":{\"offset\":");
-    write_round_trip_number(offset, buffer);
+    qx_json_write_number(offset, buffer);
     ft_append_text(buffer, "},\"found\":{\"peak\":");
     qx_json_write(peak, buffer);
     for(size_t key = 0;
@@ -615,7 +594,7 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
                                     buffer);
     ft_append_text(buffer, "}");
     ft_append_text(buffer, ",\"focus\":{\"offset\":");
-    write_round_trip_number(offset, buffer);
+    qx_json_write_number(offset, buffer);
     write_number_member("scale", p->asked->ppi * p->asked->bin, buffer);
     ft_append_text(buffer, ",\"source\":\"probe\"");
     write_optics_at(p, offset, buffer);
@@ -684,7 +663,7 @@ static int32_t write_step(const void* context, ft_text_buffer* buffer,
       return ft_fail(error, "focus probe: crop %.17g has no offset", crop);
     if(crop > step->crops_measured + 1) ft_append_text(buffer, ",");
     ft_append_text(buffer, "[");
-    write_round_trip_number(crop, buffer);
+    qx_json_write_number(crop, buffer);
     ft_append_text(buffer, ",");
     qx_json_write(offset, buffer);
     ft_append_text(buffer, "]");
@@ -737,7 +716,7 @@ static int32_t write_names(const void* context, ft_text_buffer* buffer,
 char* qx_plan_frame_names(double frame) {
   char nn[40];
   ft_text_buffer buffer = {nn + 1, sizeof nn - 1, 0};
-  write_as_js_string_of_number(frame, &buffer);
+  qx_json_write_js_number(frame, &buffer);
   const char* from = nn + 1;
   if(buffer.length < 2) {
     nn[0] = '0';

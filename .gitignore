@@ -96,6 +96,7 @@ libft/test/fuzz_*
 !libft/test/fuzz_*.h
 quixote/engine/test/fuzz_*
 !quixote/engine/test/fuzz_*.c
+!quixote/engine/test/fuzz_*.h
 sancho/core.syms
 sancho/*/test/test_*
 !sancho/*/test/test_*.c

@@ -607,7 +607,9 @@ static int32_t write_crops_of_v7_stats(const void* context,
         break;
       ft_append_text(buffer, is_first ? "[" : ",[");
       qx_json_write_js_whole(offset, buffer);
-      ft_append_format(buffer, ",%.17g]", score);
+      ft_append_text(buffer, ",");
+      qx_json_write_number(score, buffer);
+      ft_append_text(buffer, "]");
       is_first = false;
       if(*after_score != ',') break;
       at = after_score + 1;

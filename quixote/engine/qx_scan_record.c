@@ -487,11 +487,7 @@ static void write_js_string_of_number(const qx_json* n, char* text,
                                       size_t text_capacity_bytes) {
   ft_text_buffer buffer = {text, text_capacity_bytes, 0};
   double number = number_or_nan(n);
-  if(isfinite(number) && floor(number) == number) {
-    qx_json_write_js_whole(number, &buffer);
-  } else {
-    ft_append_format(&buffer, "%.17g", number);
-  }
+  qx_json_write_js_number(number, &buffer);
 }
 
 static int decode_frame(const qx_json* entry, qx_json* read) {

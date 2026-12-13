@@ -730,6 +730,14 @@ char* qx_json_to_text(const qx_json* value) {
   return qx_write_into_new_text(write_json, value, NULL);
 }
 
+void qx_json_write_number(double number, ft_text_buffer* buffer) {
+  if(isfinite(number) == false) {
+    ft_append_text(buffer, "null");
+  } else {
+    ft_append_format(buffer, "%.*g", DOUBLE_ROUND_TRIP_DIGITS, number);
+  }
+}
+
 void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
   switch(value->type) {
     case QX_JSON_NULL:
@@ -739,12 +747,7 @@ void qx_json_write(const qx_json* value, ft_text_buffer* buffer) {
       ft_append_text(buffer, value->is_true ? "true" : "false");
       return;
     case QX_JSON_NUMBER:
-      if(isfinite(value->number) == false) {
-        ft_append_text(buffer, "null");
-      } else {
-        ft_append_format(buffer, "%.*g", DOUBLE_ROUND_TRIP_DIGITS,
-                         value->number);
-      }
+      qx_json_write_number(value->number, buffer);
       return;
     case QX_JSON_STRING:
       qx_json_write_string_bytes(value->string, value->string_length, buffer);

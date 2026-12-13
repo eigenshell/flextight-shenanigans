@@ -26,7 +26,6 @@
 
 #define RAW_BYTES_PER_PIXEL 6
 #define DNG_SAMPLE_FULL_SCALE 65535.0f
-#define THUMB_FILE_FIRST_CAPACITY_BYTES 16384
 
 struct qx_output_jpeg {
   int frame;
@@ -55,8 +54,7 @@ struct qx_output_jpeg {
   float* thumb_row_average;
   unsigned char* thumb_row_bytes;
   ft_jpeg_stream* thumb_jpeg_stream;
-  unsigned char* thumb_file;
-  size_t thumb_file_length, thumb_file_capacity;
+  qx_out thumb_file;
   int has_noise_profile;
   double noise_profile[6];
   ft_look_detail noise_reduction;
@@ -110,7 +108,7 @@ static void jpeg_free(qx_output_jpeg* j) {
   free(j->thumb_row_average);
   free(j->thumb_row_bytes);
   ft_free_jpeg_stream(j->thumb_jpeg_stream);
-  free(j->thumb_file);
+  qx_out_free(&j->thumb_file);
   free(j->noise_stream_memory);
   if(j->balance_boxes) qx_box_average_free(j->balance_boxes);
   free(j->balance_boxes);
@@ -144,19 +142,7 @@ static int32_t jpeg_sink_to_reply(void* context, const uint8_t* bytes,
 static int32_t thumb_sink_to_file(void* context, const uint8_t* bytes,
                                   size_t length) {
   qx_output_jpeg* j = context;
-  if(j->thumb_file_length + length > j->thumb_file_capacity) {
-    size_t capacity = j->thumb_file_capacity ? j->thumb_file_capacity
-                                             : THUMB_FILE_FIRST_CAPACITY_BYTES;
-    unsigned char* grown;
-    while(capacity < j->thumb_file_length + length) capacity *= 2;
-    grown = realloc(j->thumb_file, capacity);
-    if(!grown) return -1;
-    j->thumb_file = grown;
-    j->thumb_file_capacity = capacity;
-  }
-  memcpy(j->thumb_file + j->thumb_file_length, bytes, length);
-  j->thumb_file_length += length;
-  return 0;
+  return qx_out_append_bytes(&j->thumb_file, bytes, length, NULL);
 }
 
 static int64_t thumb_column_of(const qx_output_jpeg* j, int64_t frame_column) {
@@ -596,8 +582,8 @@ static int32_t finish_jpeg_and_thumb(qx_output_jpeg* j,
     status = fail_because(error_or_null, &e);
   } else {
     jpeg_bytes = j->reply->length;
-    if(j->thumb_file_length &&
-       qx_out_append_bytes(j->reply, j->thumb_file, j->thumb_file_length,
+    if(j->thumb_file.length &&
+       qx_out_append_bytes(j->reply, j->thumb_file.bytes, j->thumb_file.length,
                            NULL)) {
       status = ft_fail(error_or_null, "out of memory");
     }
