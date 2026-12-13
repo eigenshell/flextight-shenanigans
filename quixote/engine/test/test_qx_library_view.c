@@ -404,6 +404,22 @@ static void test_merge_drops_a_choice_the_editor_left_undefined(void) {
     "\"scan\":{\"emulsion\":\"b\",\"frames\":"));
 }
 
+static void test_frame_whose_raw_has_no_file_or_bytes_is_n_a(void) {
+  static const char* const RAWS[] = {"{\"bytes\":7}",
+                                     "{\"file\":\"raw/01.dng\"}", "true",
+                                     "{\"file\":7,\"bytes\":7}"};
+  for(size_t i = 0; i < sizeof RAWS / sizeof *RAWS; i++) {
+    char input[512];
+    snprintf(input, sizeof input,
+             "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
+             "\"proxy\":\"raw/strip.dng\",\"frames\":[{\"n\":1,\"raw\":%s}]}},"
+             "\"n\":1}",
+             RAWS[i]);
+    CHECK(
+      view_gives_exactly(qx_library_view_frame, input, "{\"why\":\"n/a\"}"));
+  }
+}
+
 int main(void) {
   test_words_open_library();
   test_words_without_folder_api_hide_the_picker_and_say_so_twice();
@@ -422,6 +438,7 @@ int main(void) {
   test_numbers_read_as_js_string_of_number();
   test_note_names_an_unknown_stock_by_its_id();
   test_frame();
+  test_frame_whose_raw_has_no_file_or_bytes_is_n_a();
   test_editor();
   test_editor_frame_with_a_jpeg_is_rendered_whatever_its_recipe();
   test_fit_turn_0_swaps_the_sides_at_2_px_per_css_px();

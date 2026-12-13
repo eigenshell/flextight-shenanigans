@@ -434,6 +434,17 @@ static void test_step_stamps_a_wait_only_for_crops_not_seen_waiting(void) {
     "[\"keep\",3],[\"pull\",3],[\"follow\",3],[\"answer\",3],[\"show\"]]}"));
 }
 
+static void test_step_refuses_to_stamp_a_wait_without_now(void) {
+  CHECK(call_is_refused_with(
+    "step",
+    "{\"q\":{\"tasks\":[{\"id\":3,\"strip\":\"s\",\"kind\":\"scan\","
+    "\"state\":\"waiting\",\"crops\":4}]},\"last\":{},\"strip\":\"s\","
+    "\"review\":true,\"control\":true,\"reviewed\":\"s\",\"tasks\":[{\"id\":"
+    "3,\"kind\":\"scan\",\"state\":\"waiting\",\"wait\":[2],\"body\":true}],"
+    "\"kept\":[null]}",
+    "step: no now to stamp task 3's wait"));
+}
+
 static void test_window_names_are_w_two_digit_frames_h_8_hex_optional_g(void) {
   CHECK(call_gives_exactly(
     "winFiles",
@@ -545,6 +556,7 @@ int main(void) {
   test_step_keeps_a_queued_task_newer_than_the_snapshot();
   test_step_a_preview_ended_while_live_is_not_closed_unseen();
   test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
+  test_step_refuses_to_stamp_a_wait_without_now();
   test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen();
   test_recover_says_what_ended_while_away_and_the_frames_left();
   test_recover_names_each_unwritten_frame_of_a_failed_window();

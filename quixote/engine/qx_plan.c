@@ -231,7 +231,6 @@ void qx_plan_sizes_free(qx_plan_sizes* sizes) {
 
 static int32_t write_dofs(const void* context, ft_text_buffer* buffer,
                           ft_err* error) {
-  (void)error;
   const qx_json* frames = context;
   bool first = true;
   ft_append_text(buffer, "{");
@@ -241,6 +240,8 @@ static int32_t write_dofs(const void* context, ft_text_buffer* buffer,
     char key[32];
     ft_text_buffer key_buffer = {key, sizeof key, 0};
     write_as_js_text(qx_json_get(f, "n"), &key_buffer, false);
+    if(key_buffer.length == 0)
+      return ft_fail(error, "dofs: a scanned frame's n writes no key");
     write_key(key, first, buffer);
     write_json_or_null(dof, buffer);
     first = false;

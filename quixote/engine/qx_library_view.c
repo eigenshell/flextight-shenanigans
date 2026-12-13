@@ -857,8 +857,15 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
               "cannot be rendered");
     return;
   }
-  *found_frame = f;
   const qx_json* raw = member(f, "raw");
+  const qx_json* raw_file = member(raw, "file");
+  if(member(raw, "bytes") == NULL ||
+     raw_file == NULL ||
+     raw_file->type != QX_JSON_STRING) {
+    grow_text(why, "n/a");
+    return;
+  }
+  *found_frame = f;
   if(size == NULL || size->type == QX_JSON_NULL) return;
   if(is_js_strictly_equal(size, member(raw, "bytes"))) return;
   grow_js_string_of(why, member(raw, "file"));
