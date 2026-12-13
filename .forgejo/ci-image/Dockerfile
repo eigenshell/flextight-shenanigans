@@ -19,7 +19,7 @@ ENV PATH=$ARM_TOOLCHAIN/bin:$PATH
 RUN apt-get update -q \
  && apt-get install -yq --no-install-recommends \
       build-essential pkg-config liblcms2-dev libjpeg-dev libmbedtls-dev openssl \
-      cmake ninja-build python3 xz-utils bzip2 \
+      cmake ninja-build python3 xz-utils bzip2 jq \
       default-jre-headless postgresql-client \
  && apt-get install -yq chromium mesa-vulkan-drivers \
  && rm -rf /var/lib/apt/lists/*

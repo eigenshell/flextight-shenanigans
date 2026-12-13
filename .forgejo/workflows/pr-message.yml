@@ -8,7 +8,7 @@ jobs:
   message:
     runs-on: docker
     container:
-      image: ft-ci:0695d86c65ae
+      image: ft-ci:a699dca306fd
     steps:
       - uses: https://github.com/actions/checkout@v7
         with:
