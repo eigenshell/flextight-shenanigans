@@ -39,7 +39,8 @@ $(ON_A_FAKE_GPU): test/%: test/%.c $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< \
 	    $(filter-out $(NO_GPU_FOR_NETWORKS),$(QX_OBJ)) $(LIBFT)/libft.a -lm
 
-QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record
+QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record test/fuzz_qx_queue \
+	test/fuzz_qx_library_view test/fuzz_qx_plan
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 $(QX_FUZZ): test/%: test/%.c $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I$(LIBFT)/test -I. -o $@ $< \

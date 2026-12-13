@@ -346,6 +346,13 @@ static void test_nearest_frame_by_middle_first_of_equals(void) {
                            "{\"frames\":[[0,10],[20,10]],\"f\":[10,10]}", "0"));
   CHECK(call_is_refused_with("nearest", "{\"frames\":[],\"f\":[1,1]}",
                              "Reduce of empty"));
+  CHECK(call_is_refused_with("nearest", "{\"frames\":[1],\"f\":[1,1]}",
+                             "nearest: frame 0 is not an [x, width] pair"));
+  CHECK(call_is_refused_with("nearest",
+                             "{\"frames\":[[0,10],[1,\"a\"]],\"f\":[1,1]}",
+                             "nearest: frame 1 is not an [x, width] pair"));
+  CHECK(call_is_refused_with("nearest", "{\"frames\":[[0,10]],\"f\":[1,null]}",
+                             "nearest: f is not an [x, width] pair"));
 }
 
 static void test_post_sends_rescans_first_then_adds_in_todo_order(void) {
@@ -432,6 +439,16 @@ static void test_step_stamps_a_wait_only_for_crops_not_seen_waiting(void) {
     "{\"do\":[[\"seen\",[3]],[\"warn\"],[\"set\",3,{\"srv\":\"waiting\","
     "\"crops\":4,\"wait\":[4,5],\"state\":\"waiting\"},[[\"reason\"]]],"
     "[\"keep\",3],[\"pull\",3],[\"follow\",3],[\"answer\",3],[\"show\"]]}"));
+}
+
+static void test_table_keys_a_frame_by_its_js_string(void) {
+  static const char INPUT[] =
+    "{\"frames\":[0.1],\"dec\":{\"0.1\":\"confirmed\"}}";
+  ft_err error;
+  char* got = qx_queue("table", INPUT, strlen(INPUT), &error);
+  static const char WANT[] = "{\"state\":{\"0.1\":\"confirmed\"}";
+  CHECK(got != NULL && strncmp(got, WANT, sizeof WANT - 1) == 0);
+  free(got);
 }
 
 static void test_step_refuses_to_stamp_a_wait_without_now(void) {
@@ -557,6 +574,7 @@ int main(void) {
   test_step_a_preview_ended_while_live_is_not_closed_unseen();
   test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
   test_step_refuses_to_stamp_a_wait_without_now();
+  test_table_keys_a_frame_by_its_js_string();
   test_step_a_task_failed_page_fell_behind_carries_its_reason_and_fails_unseen();
   test_recover_says_what_ended_while_away_and_the_frames_left();
   test_recover_names_each_unwritten_frame_of_a_failed_window();

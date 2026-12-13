@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ft_text.h"
+#include "qx_json.h"
 #include "qx_text.h"
 
 #define LARGEST_ARRAY_INDEX 4294967294.0
@@ -220,7 +221,7 @@ static int32_t write_changed_numbers(const void* context,
     const frame_words* b = find_frame(changed->after, number);
     if(a != NULL && b != NULL && same_words(a, b)) continue;
     if(first == false) ft_append_text(buffer, ",");
-    ft_append_format(buffer, "%.17g", number);
+    qx_json_write_number(number, buffer);
     first = false;
   }
   ft_append_text(buffer, "]");

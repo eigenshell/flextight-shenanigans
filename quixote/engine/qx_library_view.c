@@ -13,6 +13,7 @@
 #include "ft_pm.h"
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_out.h"
 
 #define ELLIPSIS "\xe2\x80\xa6"
 #define MIDDLE_DOT "\xc2\xb7"
@@ -33,16 +34,13 @@ typedef struct heap_text {
 
 static bool grow_room_for(heap_text* text, size_t more_bytes) {
   if(text->ran_out_of_memory) return false;
-  if(text->length + more_bytes + 1 <= text->capacity) return true;
-  size_t capacity = text->capacity > 0 ? text->capacity : 256;
-  while(capacity < text->length + more_bytes + 1) capacity *= 2;
-  char* bytes = realloc(text->bytes, capacity);
-  if(bytes == NULL) {
+  qx_out grown = {(uint8_t*)text->bytes, text->length, text->capacity};
+  if(qx_out_reserve_more(&grown, more_bytes, NULL) != 0) {
     text->ran_out_of_memory = true;
     return false;
   }
-  text->bytes = bytes;
-  text->capacity = capacity;
+  text->bytes = (char*)grown.bytes;
+  text->capacity = grown.capacity;
   return true;
 }
 

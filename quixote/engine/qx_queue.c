@@ -75,20 +75,6 @@ static bool js_includes_number(const qx_json* list, double number) {
   return false;
 }
 
-static void write_js_string_of_number(double number, ft_text_buffer* out) {
-  if(number == 0) {
-    ft_append_text(out, "0");
-  } else if(isfinite(number) && number == floor(number)) {
-    qx_json_write_js_whole(number, out);
-  } else {
-    ft_append_format(out, "%.17g", number);
-  }
-}
-
-static void write_json_number(double number, ft_text_buffer* out) {
-  ft_append_format(out, "%.17g", number);
-}
-
 static void write_js_string_of(const qx_json* value_or_undefined,
                                ft_text_buffer* out) {
   const qx_json* value = value_or_undefined;
@@ -104,7 +90,7 @@ static void write_js_string_of(const qx_json* value_or_undefined,
       ft_append_text(out, value->is_true ? "true" : "false");
       break;
     case QX_JSON_NUMBER:
-      write_js_string_of_number(value->number, out);
+      qx_json_write_js_number(value->number, out);
       break;
     case QX_JSON_STRING:
       ft_append_text(out, value->string);
@@ -124,7 +110,7 @@ static void write_js_string_of(const qx_json* value_or_undefined,
 static const qx_json* decision_of_frame(const page_facts* page, double number) {
   char key[40];
   ft_text_buffer buffer = {key, sizeof key, 0};
-  write_js_string_of_number(number, &buffer);
+  qx_json_write_js_number(number, &buffer);
   return get(page->decision_by_frame, key);
 }
 
@@ -206,7 +192,7 @@ static void write_numbers(const unique_numbers* set, ft_text_buffer* out) {
   ft_append_text(out, "[");
   for(size_t i = 0; i < set->count; i++) {
     if(i > 0) ft_append_text(out, ",");
-    write_json_number(set->at[i], out);
+    qx_json_write_number(set->at[i], out);
   }
   ft_append_text(out, "]");
 }
@@ -232,7 +218,7 @@ static void write_comma_unless_first(bool* first, ft_text_buffer* out) {
 
 static void write_frame(double number, ft_text_buffer* out) {
   ft_append_text(out, "frame ");
-  write_js_string_of_number(number, out);
+  qx_json_write_js_number(number, out);
 }
 
 static int write_as_json_string(ft_text_buffer* out, qx_write_function* write,
@@ -305,7 +291,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
     if(f != page.frame_numbers_in_strip_order->first) ft_append_text(out, ",");
     ft_append_text(out, "\"");
-    write_js_string_of_number(f->number, out);
+    qx_json_write_js_number(f->number, out);
     ft_append_text(out, "\":");
     qx_json_write_string(shown_state_of_frame(&page, f->number), out);
   }
@@ -319,7 +305,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
        (!js_includes_number(page.written_frames, n) ||
         js_includes_number(page.rescan_frames, n))) {
       write_comma_unless_first(&first, out);
-      write_json_number(n, out);
+      qx_json_write_number(n, out);
     }
   }
   const qx_json* sources[] = {page.frame_numbers_in_strip_order,
@@ -372,11 +358,11 @@ static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
     if(f != page.frame_numbers_in_strip_order->first) ft_append_text(out, ",");
     ft_append_text(out, "\"");
-    write_js_string_of_number(f->number, out);
+    qx_json_write_js_number(f->number, out);
     ft_append_text(out, "\":{\"next\":");
     const qx_json* next = next_pending_frame_wrapping(&page, index);
     if(next != NULL) {
-      write_json_number(next->number, out);
+      qx_json_write_number(next->number, out);
     } else {
       ft_append_text(out, "null");
     }
@@ -454,7 +440,7 @@ static void write_comma_led_paths_as_list(const char* comma_led_paths,
 static void write_task_action(const char* what, double id,
                               ft_text_buffer* out) {
   ft_append_format(out, ",[\"%s\",", what);
-  write_json_number(id, out);
+  qx_json_write_number(id, out);
   ft_append_text(out, "]");
 }
 
@@ -639,7 +625,7 @@ static int call_step(const qx_json* in, ft_text_buffer* out, ft_err* error) {
     undefined_text[0] = 0;
     bool none = true;
     ft_append_text(out, ",[\"set\",");
-    write_json_number(id, out);
+    qx_json_write_number(id, out);
     ft_append_text(out, ",{");
     write_member("srv", state, &none, out, &undefined);
     write_member("reason", get(x, "reason"), &none, out, &undefined);
@@ -686,7 +672,7 @@ static int call_step(const qx_json* in, ft_text_buffer* out, ft_err* error) {
     if(ended(state) && !j->closed && !j->ending) {
       j->ending = true;
       ft_append_text(out, ",[\"set\",");
-      write_json_number(id, out);
+      qx_json_write_number(id, out);
       ft_append_text(out, ",{\"ending\":1},[]]");
       write_task_action("done", id, out);
     }
@@ -972,7 +958,7 @@ static int call_recover(const qx_json* in, ft_text_buffer* out) {
   FOR_EACH_MEMBER(f, page.frame_numbers_in_strip_order) {
     if(is_frame_left_to_scan(&page, in, f->number)) {
       write_comma_unless_first(&first, out);
-      write_json_number(f->number, out);
+      qx_json_write_number(f->number, out);
     }
   }
   ft_append_text(out, "]}");
@@ -1190,11 +1176,26 @@ static int call_undo_refusal(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
+static bool is_x_width_pair(const qx_json* value) {
+  return count_of(value) == 2 &&
+         is_number(value->first) &&
+         is_number(value->last);
+}
+
 static int call_nearest(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* f = get(in, "f");
   const qx_json* frames = get(in, "frames");
   if(count_of(frames) == 0 || count_of(f) != 2)
     return ft_fail(error, "Reduce of empty array with no initial value");
+  if(is_x_width_pair(f) == false)
+    return ft_fail(error, "nearest: f is not an [x, width] pair");
+  size_t checked = 0;
+  FOR_EACH_MEMBER(o, frames) {
+    if(is_x_width_pair(o) == false)
+      return ft_fail(error, "nearest: frame %zu is not an [x, width] pair",
+                     checked);
+    checked++;
+  }
   double f_x = f->first->number;
   double f_w = f->last->number;
   const qx_json* best = frames->first;
@@ -1260,7 +1261,7 @@ static int call_post(const qx_json* in, ft_text_buffer* out) {
       } else {
         ft_append_text(out, ",");
       }
-      write_json_number(f->number, out);
+      qx_json_write_number(f->number, out);
       first_frame = false;
     }
     if(first_frame == false)

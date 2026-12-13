@@ -29,7 +29,9 @@ static int32_t write_state(const void* context, ft_text_buffer* buffer,
   qx_json_write_string(library->state, buffer);
   ft_append_text(buffer, ",\"why\":");
   qx_json_write_string(library->why, buffer);
-  ft_append_format(buffer, ",\"schema\":%.17g}", library->schema);
+  ft_append_text(buffer, ",\"schema\":");
+  qx_json_write_number(library->schema, buffer);
+  ft_append_text(buffer, "}");
   return 0;
 }
 

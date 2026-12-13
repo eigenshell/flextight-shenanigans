@@ -4,8 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "fuzz_require.h"
-#include "qx_json.h"
+#include "fuzz_answer.h"
 #include "qx_scan_record.h"
 
 typedef enum {
@@ -16,20 +15,6 @@ typedef enum {
   RECORD_NEW,
   RECORD_KINDS
 } record_call;
-
-static void require_answer_is_json_or_a_reason(char* answer,
-                                               const ft_err* error) {
-  if(answer == NULL) {
-    fuzz_require(error->message[0] != 0, "a refused record says why");
-    return;
-  }
-  ft_err parse_error;
-  memset(&parse_error, 0, sizeof parse_error);
-  qx_json* parsed = qx_json_parse(answer, strlen(answer), &parse_error);
-  fuzz_require(parsed != NULL, "every scan.json answer is valid JSON");
-  qx_json_free(parsed);
-  free(answer);
-}
 
 static void read_print(const char* text, size_t length) {
   qx_scan_record_print print;
