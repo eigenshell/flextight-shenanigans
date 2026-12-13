@@ -184,8 +184,9 @@ def test_no_codename_reaches_what_users_see(tmp_path, path, text, refused):
     assert (check.returncode != 0) == refused, check.stdout
 
 
-needs_jq = pytest.mark.skipif(shutil.which("jq") is None,
-                              reason="tools/pr.sh needs jq")
+needs_jq = pytest.mark.skipif(
+    shutil.which("jq") is None and os.environ.get("CI") != "true",
+    reason="tools/pr.sh needs jq")
 SHARED_FILE_LINES = [f"line {n}\n" for n in range(1, 11)]
 OTHER_PR_NUMBER = 7
 UNFETCHABLE_PR_NUMBER = 8
