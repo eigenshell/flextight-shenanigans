@@ -339,6 +339,20 @@ static void clamp_rgb(float rgb[3]) {
   }
 }
 
+void ft_borrow_output_tables(const ft_output* output,
+                             ft_output_tables* tables) {
+  tables->is_soft_gamut = output->gamut == FT_GAMUT_SOFT;
+  tables->is_clip_only =
+    output->gamut == FT_GAMUT_CLIP || output->space == FT_SPACE_REC2020;
+  tables->linear_rec2020_to_linear_target =
+    output->linear_rec2020_to_linear_target;
+  tables->target_linear_to_xyz = output->target_linear_to_xyz;
+  tables->xyz_to_target_linear = output->xyz_to_target_linear;
+  tables->target_max_chroma = &output->target_max_chroma[0][0];
+  tables->rec2020_max_chroma = &output->rec2020_max_chroma[0][0];
+  tables->curve_by_sqrt_value = output->curve_by_sqrt_value;
+}
+
 static void set_black(float rgb[3]) {
   rgb[0] = 0;
   rgb[1] = 0;

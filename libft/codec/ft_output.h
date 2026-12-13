@@ -43,6 +43,19 @@ ft_output* ft_new_output(void);
 
 void ft_free_output(ft_output* output);
 
+typedef struct ft_output_tables {
+  uint32_t is_soft_gamut;
+  uint32_t is_clip_only;
+  const float* linear_rec2020_to_linear_target;
+  const double* target_linear_to_xyz;
+  const double* xyz_to_target_linear;
+  const float* target_max_chroma;
+  const float* rec2020_max_chroma;
+  const float* curve_by_sqrt_value;
+} ft_output_tables;
+
+void ft_borrow_output_tables(const ft_output* output, ft_output_tables* tables);
+
 int32_t ft_compile_output(ft_space space, ft_gamut gamut, ft_output* output,
                           ft_err* error);
 

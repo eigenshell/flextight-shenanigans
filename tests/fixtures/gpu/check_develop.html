@@ -1,0 +1,136 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<script src="gpu.js"></script>
+<script>
+"use strict";
+(async () => {
+  const lines = [];
+  try {
+    const opened = await QxGpu.open();
+    if (!opened.gpu) throw new Error(opened.error + ": " + opened.detail);
+    const adapterInfo = opened.gpu.device.adapterInfo;
+    lines.push("adapter " + JSON.stringify({ vendor: adapterInfo.vendor, architecture: adapterInfo.architecture,
+                                             fallback: adapterInfo.isFallbackAdapter,
+                                             name: opened.gpu.adapterName }));
+    let M = null, rgb8 = 0;
+    const thrower = () => { throw new Error("not here"); };
+    const { instance } = await WebAssembly.instantiateStreaming(fetch("ref.wasm"), {
+      wasi_snapshot_preview1: new Proxy({}, { get: () => () => 0 }),
+      qx_gpu: {
+        quantise_jpeg_blocks: thrower, reduce_noise: thrower,
+        develop_open: new WebAssembly.Suspending(frame => QxGpu.openDevelop(opened.gpu, M, frame)),
+        develop_band: new WebAssembly.Suspending((develop, rows, rowCount, firstRow, coefficients, thumbSums) =>
+          QxGpu.developBandAlsoReadingTheWholeBlockRgb8ItFedTheDct(opened.gpu, M, develop, rows, rowCount, firstRow, coefficients, thumbSums, rgb8)),
+        develop_close: develop => QxGpu.closeDevelop(opened.gpu, develop) } });
+    const X = instance.exports;
+    M = X.memory;
+    const openOnGpu = WebAssembly.promising(X.qx_develop_open);
+    const bandOnGpu = WebAssembly.promising(X.qx_develop_band);
+    const BAND_ROWS = 128, ERROR_BYTES = 1024, QUALITY = 95;
+    const SPECIAL = [NaN, Infinity, -Infinity, -0.5, 0, 1e-7, 1.5, 3.16e-5, 1.26];
+    const SPECIAL_EVERY = 211, GRAIN = 0.03;
+    const patchColour = (patchX, patchY, channel) =>
+      0.02 + (Math.imul(patchX * 73856093 ^ patchY * 19349663 ^ channel * 83492791, 0x9e3779b1) >>> 0) / 4294967296;
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+    const kinds = ["classic-negative", "finish-with-colour-stage", "finish-without-colour-stage", "black-and-white"];
+    const sizes = [[41, 128], [41, 300], [41, 7], [263, 128], [263, 300], [263, 7]];
+    const output = X.ref_srgb_soft_output();
+    const tables = X.ref_alloc(2560);
+    X.ft_build_jpeg_block_tables(QUALITY, tables);
+    const error = X.ref_alloc(ERROR_BYTES);
+    const errorText = () => {
+      const bytes = new Uint8Array(M.buffer, error, ERROR_BYTES);
+      return new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)));
+    };
+    const NO_THUMBNAIL = 0;
+    const cases = kinds.flatMap((_, kind) => sizes.map(([width, height]) =>
+      [kind, width, height, Math.ceil(width / 8)]));
+    cases.push([0, 263, 300, NO_THUMBNAIL]);
+    const prints = kinds.map((name, kind) => X.ref_print_or_null_unless_of_kind(kind));
+    {
+      for (const [kind, width, height, thumbWidth] of cases) {
+        const print = prints[kind];
+        if (!print || !output) throw new Error(kinds[kind] + ": the C made no such print");
+        const name = kinds[kind] + "/" + width + "x" + height + (thumbWidth ? "" : "/no-thumbnail");
+        const rowValues = width * 3, blocksAcross = Math.ceil(width / 8);
+        const frame = X.ref_frame(print, output, tables, width, height, thumbWidth);
+        const rows = X.ref_alloc(height * rowValues * 4);
+        const transmittance = new Float32Array(M.buffer, rows, height * rowValues);
+        for (let i = 0; i < transmittance.length; i++) {
+          const x = (i / 3 | 0) % width, y = (i / rowValues) | 0, channel = i % 3;
+          const smooth = 0.1 + 0.35 * (1 + Math.sin(x / 7 + channel) * Math.cos(y / 11));
+          const isSaturatedPatch = ((x >> 3) + (y >> 3)) % 3 === 0;
+          transmittance[i] = (i % SPECIAL_EVERY === 0 ? SPECIAL[(i / SPECIAL_EVERY | 0) % SPECIAL.length]
+                              : (isSaturatedPatch ? patchColour(x >> 3, y >> 3, channel) : smooth) +
+                                GRAIN * (random() - 0.5));
+        }
+        const coefficientCount = blocksAcross * 16 * 3 * 64;
+        const gpuCoefficients = X.ref_alloc(coefficientCount * 2), cpuCoefficients = X.ref_alloc(coefficientCount * 2);
+        const standaloneCoefficients = X.ref_alloc(coefficientCount * 2);
+        const sumBytes = Math.max(8, BAND_ROWS * thumbWidth * 3 * 8);
+        const gpuSums = X.ref_alloc(sumBytes), cpuSums = X.ref_alloc(sumBytes);
+        const cpuRgb8 = X.ref_alloc(BAND_ROWS * rowValues), printedRow = X.ref_alloc(rowValues * 4);
+        rgb8 = X.ref_alloc(BAND_ROWS * rowValues);
+        const SENTINEL_NO_THUMBNAIL_SUM_OVERWRITES = 12345.5;
+        new Float64Array(M.buffer, gpuSums, 1)[0] = SENTINEL_NO_THUMBNAIL_SUM_OVERWRITES;
+        const gpuDevelop = await openOnGpu(frame, error);
+        const cpuDevelop = X.qx_develop_open_on_cpu(frame, error);
+        if (!gpuDevelop || !cpuDevelop) throw new Error(name + ": develop did not open: " + errorText());
+        let samples = 0, samplesDiffering = 0, largestStep = 0;
+        let blocks = 0, blocksDiffering = 0, largestCoefficientStep = 0;
+        let worstRelative = 0;
+        for (let firstRow = 0; firstRow < height; firstRow += BAND_ROWS) {
+          const rowCount = Math.min(BAND_ROWS, height - firstRow), blockRows = Math.ceil(rowCount / 8);
+          const bandRows = rows + firstRow * rowValues * 4;
+          if (await bandOnGpu(gpuDevelop, bandRows, rowCount, firstRow, gpuCoefficients, gpuSums, error) !== 0 ||
+              X.qx_develop_band_on_cpu(cpuDevelop, bandRows, rowCount, firstRow, cpuCoefficients, cpuSums, error) !== 0)
+            throw new Error(name + ": a band failed: " + errorText());
+          X.ref_rgb8_band_qx_develop_cpu_feeds_its_dct(frame, bandRows, rowCount, firstRow, printedRow, cpuRgb8);
+          const gpuBytes = new Uint8Array(M.buffer, rgb8, blockRows * 8 * rowValues);
+          const cpuBytes = new Uint8Array(M.buffer, cpuRgb8, rowCount * rowValues);
+          for (let y = 0; y < blockRows * 8; y++) {
+            const repeated = Math.min(y, rowCount - 1);
+            for (let i = 0; i < rowValues; i++) {
+              const step = Math.abs(gpuBytes[y * rowValues + i] - cpuBytes[repeated * rowValues + i]);
+              samples++;
+              if (step) samplesDiffering++;
+              largestStep = Math.max(largestStep, step);
+            }
+          }
+          const bandBlocks = blocksAcross * blockRows * 3;
+          await QxGpu.quantiseJpegBlocks(opened.gpu, M, rgb8, width, blockRows, tables, standaloneCoefficients);
+          const a = new Int16Array(M.buffer, standaloneCoefficients, bandBlocks * 64);
+          const b = new Int16Array(M.buffer, gpuCoefficients, bandBlocks * 64);
+          for (let block = 0; block < bandBlocks; block++) {
+            let differs = false;
+            for (let i = block * 64; i < block * 64 + 64; i++) {
+              const step = Math.abs(a[i] - b[i]);
+              if (step) differs = true;
+              largestCoefficientStep = Math.max(largestCoefficientStep, step);
+            }
+            blocks++;
+            if (differs) blocksDiffering++;
+          }
+          const sumCount = rowCount * thumbWidth * 3;
+          const c = new Float64Array(M.buffer, cpuSums, sumCount), g = new Float64Array(M.buffer, gpuSums, sumCount);
+          for (let i = 0; i < sumCount; i++) {
+            const relative = Math.abs(c[i] - g[i]) / Math.max(Math.abs(c[i]), 1e-3);
+            if (!(relative <= worstRelative)) worstRelative = relative;
+          }
+        }
+        if (!thumbWidth && new Float64Array(M.buffer, gpuSums, 1)[0] !== SENTINEL_NO_THUMBNAIL_SUM_OVERWRITES)
+          worstRelative = Infinity;
+        X.qx_develop_close(gpuDevelop);
+        X.qx_develop_close_on_cpu(cpuDevelop);
+        lines.push("rgb8 " + name + " " + samples + " " + samplesDiffering + " " + largestStep);
+        lines.push("coefficients " + name + " " + blocks + " " + blocksDiffering + " " + largestCoefficientStep);
+        lines.push("thumb " + name + " " + worstRelative);
+      }
+    }
+  } catch (e) {
+    lines.push("error " + (e && e.stack || e));
+  }
+  fetch("/result", { method: "POST", body: lines.join("\n") });
+})();
+</script>

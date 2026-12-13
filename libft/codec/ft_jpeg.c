@@ -591,18 +591,8 @@ int32_t ft_begin_jpeg_stream(uint32_t width, uint32_t height,
   if(sink == NULL) return ft_fail(error, "jpeg: a stream needs a sink");
   ft_jpeg_stream* made = calloc(1, sizeof *made);
   if(made == NULL) return ft_fail(error, "jpeg: out of memory");
-  size_t band_pixels = (size_t)width * BAND_ROWS;
-  size_t band_blocks =
-    (size_t)get_blocks_across(width) * FT_JPEG_BAND_BLOCK_ROWS;
-  made->band = malloc(band_pixels * 3);
-  made->band_coefficients = malloc(band_blocks *
-                                   FT_JPEG_COMPONENTS *
-                                   FT_JPEG_BLOCK_COEFFICIENTS *
-                                   sizeof *made->band_coefficients);
   made->out.bytes = malloc(OUTPUT_BUFFER_BYTES);
-  if(made->band == NULL ||
-     made->band_coefficients == NULL ||
-     made->out.bytes == NULL) {
+  if(made->out.bytes == NULL) {
     ft_free_jpeg_stream(made);
     return ft_fail(error, "jpeg: out of memory");
   }
@@ -644,6 +634,26 @@ static void encode_band_repeating_its_last_row(ft_jpeg_stream* stream) {
   stream->rows_in_band = 0;
 }
 
+static int32_t allocate_the_band_only_rows_need(ft_jpeg_stream* stream,
+                                                ft_err* error) {
+  if(stream->band != NULL) return 0;
+  size_t band_blocks =
+    (size_t)get_blocks_across(stream->width) * FT_JPEG_BAND_BLOCK_ROWS;
+  stream->band = malloc((size_t)stream->width * BAND_ROWS * 3);
+  stream->band_coefficients = malloc(band_blocks *
+                                     FT_JPEG_COMPONENTS *
+                                     FT_JPEG_BLOCK_COEFFICIENTS *
+                                     sizeof *stream->band_coefficients);
+  if(stream->band == NULL || stream->band_coefficients == NULL) {
+    free(stream->band);
+    free(stream->band_coefficients);
+    stream->band = NULL;
+    stream->band_coefficients = NULL;
+    return ft_fail(error, "jpeg: out of memory");
+  }
+  return 0;
+}
+
 int32_t ft_push_jpeg_rows(ft_jpeg_stream* stream, const uint8_t* rows,
                           uint32_t row_count, ft_err* error) {
   size_t row_bytes = (size_t)stream->width * 3;
@@ -655,6 +665,8 @@ int32_t ft_push_jpeg_rows(ft_jpeg_stream* stream, const uint8_t* rows,
                    (unsigned)(stream->rows_pushed + row_count),
                    (unsigned)stream->height);
   }
+  if(row_count > 0 && allocate_the_band_only_rows_need(stream, error) != 0)
+    return -1;
   for(uint32_t index = 0; index < row_count; index++) {
     memcpy(stream->band + stream->rows_in_band * row_bytes,
            rows + index * row_bytes, row_bytes);
@@ -664,6 +676,43 @@ int32_t ft_push_jpeg_rows(ft_jpeg_stream* stream, const uint8_t* rows,
       encode_band_repeating_its_last_row(stream);
     }
   }
+  flush_output(&stream->out);
+  if(stream->out.has_sink_failed) {
+    stream->is_failed = true;
+    return ft_fail(error, "jpeg: the sink failed");
+  }
+  return 0;
+}
+
+const ft_jpeg_block_tables* ft_get_jpeg_block_tables_matching_the_headers(
+  const ft_jpeg_stream* stream) {
+  return &stream->state.block_tables;
+}
+
+int32_t ft_push_jpeg_coefficients(
+  ft_jpeg_stream* stream, const int16_t* coefficients_by_block_then_component,
+  uint32_t block_rows, ft_err* error) {
+  if(stream->is_failed || stream->is_ended) {
+    return ft_fail(error, "jpeg: the stream is over");
+  }
+  if(stream->rows_in_band != 0) {
+    return ft_fail(error,
+                   "jpeg: coefficients pushed into a partly filled band");
+  }
+  uint32_t rows_remaining = stream->height - stream->rows_pushed;
+  uint32_t block_rows_remaining =
+    (rows_remaining + FT_JPEG_BLOCK_SIDE - 1) / FT_JPEG_BLOCK_SIDE;
+  if(block_rows > block_rows_remaining) {
+    return ft_fail(error, "jpeg: %u block rows past the %u left",
+                   (unsigned)block_rows, (unsigned)block_rows_remaining);
+  }
+  code_blocks(&stream->state, &stream->out,
+              coefficients_by_block_then_component,
+              block_rows * get_blocks_across(stream->width),
+              stream->previous_dc_by_component);
+  uint32_t rows_coded = block_rows * FT_JPEG_BLOCK_SIDE;
+  stream->rows_pushed +=
+    rows_coded < rows_remaining ? rows_coded : rows_remaining;
   flush_output(&stream->out);
   if(stream->out.has_sink_failed) {
     stream->is_failed = true;

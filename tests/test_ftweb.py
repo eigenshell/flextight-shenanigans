@@ -1045,7 +1045,8 @@ WASI_IMPORTS_THE_PAGE_STUBS = {"clock_time_get", "fd_close", "fd_seek",
                                "fd_write"}
 GPU_IMPORTS = {"reduce_noise", "quantise_jpeg_blocks", "dust_buffer",
                "dust_write", "dust_bind", "dust_dispatch", "dust_copy",
-               "dust_submit", "dust_read", "dust_release"}
+               "dust_submit", "dust_read", "dust_release", "develop_open",
+               "develop_band", "develop_close"}
 
 
 WasmBuilds = collections.namedtuple(
@@ -1068,7 +1069,8 @@ def test_page_links_the_gpu_backends_and_never_libfts_cpu_ones():
              for line in commands if "-mexec-model=reactor" in line}
     page = links["ftweb.wasm"]
     node = links["ftweb_on_cpu_for_node_without_webgpu.wasm"]
-    for backend_on_cpu in ("wasm/ft_nr_cpu.o", "wasm/ft_jpeg_blocks_cpu.o"):
+    for backend_on_cpu in ("wasm/ft_nr_cpu.o", "wasm/ft_jpeg_blocks_cpu.o",
+                           "wasm/qx_develop_cpu.o"):
         assert backend_on_cpu not in page and backend_on_cpu in node
     assert "wasm/qx_gpu.o" in page and "wasm/qx_gpu.o" not in node
     assert "-Dft_" not in r.stdout
@@ -1430,6 +1432,149 @@ def test_wasm_render_and_digest_are_native(
     assert said["after"] == "render: none begun"
     assert said["review"] == [0, 0, 0, 0]
     assert said["bad"] == "dng: not a little-endian TIFF"
+
+
+LOST_GPU_IN_NODE_JS = r"""
+(async () => {
+  const fs = require("fs"), vm = require("vm");
+  const [jsPath, wasmPath, raw, proxy, job, win, print, pv] = process.argv.slice(1);
+  const bytes = f => new Uint8Array(fs.readFileSync(f));
+  const read = f => fs.readFileSync(f, "utf8");
+  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
+    { headers: { "content-type": "application/wasm" } });
+  const waits = new Map();
+  let next = 1, opened = 0, lossArmed = true, bandsSinceArmed = 0;
+  const stillOpen = new Set();
+  globalThis.importScripts = () => {};
+  const noop = () => 0;
+  // a GPU that dies on the second band of the frame it is developing, as a
+  // driver reset does; every other band answers zeros, so the frames
+  // developed afterwards are well defined
+  const widths = new Map();
+  const bandsAtLoss = [];
+  const QxGpu = {
+    open: async () => ({ gpu: {} }),
+    dustImports: () => ({ dust_buffer: noop, dust_write: noop, dust_bind: noop,
+      dust_dispatch: noop, dust_copy: noop, dust_submit: noop, dust_read: noop,
+      dust_release: noop }),
+    quantiseJpegBlocks: async () => 0,
+    reduceNoise: async () => 0,
+    openDevelop: async (gpu, memory, frame) => {
+      const v = new DataView(memory.buffer);
+      stillOpen.add(++opened);
+      widths.set(opened, [v.getUint32(frame, true), v.getUint32(frame + 8, true)]);
+      return opened;
+    },
+    developBand: async (gpu, memory, develop, rows, rowCount, firstRow, coefficients, thumbSums) => {
+      if (lossArmed && ++bandsSinceArmed === 2) {
+        lossArmed = false;
+        bandsAtLoss.push(bandsSinceArmed);
+        throw Object.assign(new Error("the graphics card stopped responding: reload the page"),
+                            { detail: "device lost: reset" });
+      }
+      const [width, thumbWidth] = widths.get(develop);
+      const blocks = Math.ceil(width / 8) * Math.ceil(rowCount / 8);
+      new Uint8Array(memory.buffer, coefficients, blocks * 3 * 64 * 2).fill(0);
+      if (thumbWidth) new Uint8Array(memory.buffer, thumbSums, rowCount * thumbWidth * 3 * 4).fill(0);
+    },
+    closeDevelop: (gpu, develop) => stillOpen.delete(develop),
+  };
+  globalThis.self = {
+    QxGpu,
+    postMessage(m) {
+      const [ok, no] = waits.get(m.id);
+      waits.delete(m.id);
+      if (m.err) no(new Error(m.err));
+      else ok(m.r);
+    },
+  };
+  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
+  const ft = (op, ...a) => new Promise((ok, no) => {
+    const id = next++;
+    waits.set(id, [ok, no]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  const said = p => p.then(() => "ok", e => e.message);
+  const b = bytes(raw);
+  const head = b.subarray(0, Math.min(b.length, 262144));
+  const develop = async () => {
+    const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
+      cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
+      thumb: 96 }, bytes(proxy), head, b.length);
+    for (let at = r.data; ; at += 64 * r.rowBytes)
+      if (!(await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes))).left) break;
+    for (let at = r.data; ; at += 64 * r.rowBytes)
+      if (!(await ft("renderRows", b.subarray(at, at + 64 * r.rowBytes))).left) break;
+    return ft("renderEnd");
+  };
+  const lost = await said(develop());
+  await ft("renderAbort");
+  const end = await develop();
+  const renderEnds = Array.from(end.jpg.subarray(end.jpg.length - 2));
+  // the scan's frame JPEG: one frame's develop fails, its DNG finishes, the
+  // next frame develops
+  await ft("printLoad", read(print));
+  await ft("streamBegin", bytes(pv + ".raw.cal"), read(pv + ".raw.txt"), null, 0);
+  await ft("streamFeed", bytes(pv + ".raw"));
+  await ft("streamEnd");
+  const cal = bytes(win + ".cal"), meta = read(win + ".txt");
+  const scanFrame = async () => {
+    const j = await ft("jpegBegin", 1, cal, meta, null, null, 96);
+    const d = await ft("dngBegin", 1, cal, meta, null, "", "");
+    const f = await ft("feed", [d.handle], [j.handle], bytes(win));
+    const dngEnd = f.dng[0].err ? null : await ft("dngEnd", d.handle);
+    const dngSha256 = dngEnd && require("crypto").createHash("sha256")
+      .update(Buffer.concat([d.head, f.dng[0].bytes])).digest("hex");
+    return { j, jpegError: f.jpeg[0].err || null, dngSha256, dngBytes: dngEnd && dngEnd.bytes };
+  };
+  lossArmed = true;
+  bandsSinceArmed = 0;
+  const bad = await scanFrame();
+  const badBands = bandsSinceArmed;
+  await ft("jpegAbort", bad.j.handle);
+  const good = await scanFrame();
+  const goodEnd = await ft("jpegEnd", good.j.handle);
+  console.log(JSON.stringify({ lost, renderEnds, opened, bandsAtLoss, badBands,
+    stillOpen: stillOpen.size, jpegError: bad.jpegError, dng: bad.dngSha256,
+    dngBytes: bad.dngBytes, nextError: good.jpegError, nextDng: good.dngSha256,
+    scanEnds: Array.from(goodEnd.jpg.subarray(goodEnd.jpg.length - 2)) }));
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+THE_PAGES_WORD_FOR_THE_GPU = "graphics card"
+THE_BAND_THE_GPU_IS_LOST_ON_AFTER_ONE_DEVELOPED = 2
+
+
+@needs_cc
+@needs_wasm
+def test_a_lost_gpu_fails_the_develop_and_the_next_frame_still_develops(
+        wasm, tools, synthetic_share_window_scan, tmp_path):
+    job, proxy, _, dngs, wins = made_scan(
+        tools, tmp_path, synthetic_share_window_scan)
+    assert dng_columns_and_rows((dngs / "dng_frame02.dng").read_bytes())["rows"] > 256
+    r = subprocess.run([NODE, "--no-warnings", "-e", LOST_GPU_IN_NODE_JS,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm.page), str(dngs / "dng_frame02.dng"),
+                        str(proxy), str(job), str(wins[0]),
+                        str(wins[0].parent / "strip.print"), str(tmp_path / "pv" / "strip")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    said = json.loads(r.stdout)
+    assert THE_PAGES_WORD_FOR_THE_GPU in said["lost"], said
+    assert said["renderEnds"] == [0xFF, 0xD9]
+    assert said["bandsAtLoss"] == [
+        THE_BAND_THE_GPU_IS_LOST_ON_AFTER_ONE_DEVELOPED] * 2, said
+    assert said["badBands"] == THE_BAND_THE_GPU_IS_LOST_ON_AFTER_ONE_DEVELOPED
+    assert THE_PAGES_WORD_FOR_THE_GPU in said["jpegError"], said
+    want = (dngs / "dng_frame01.dng").read_bytes()
+    assert said["dngBytes"] == len(want)
+    assert said["dng"] == said["nextDng"] == hashlib.sha256(want).hexdigest()
+    assert said["nextError"] is None and said["scanEnds"] == [0xFF, 0xD9]
+    assert said["opened"] == 4 and said["stillOpen"] == 0
 
 
 HOLDER_DECIDE_OP_IN_NODE_JS = r"""
@@ -5040,6 +5185,76 @@ def dng_at_ppi(dng_path, ppi, tmp_path):
     out = tmp_path / ("at_%d_ppi.dng" % ppi)
     out.write_bytes(b)
     return str(out)
+
+
+DEVELOP_THE_DNG_JS = """
+    const [p, n] = s(data.print);
+    if (X.ftw_print_load(w, p, n) ||
+        (data.nrOff && X.ftw_detail(w, 1, 0, 0)))
+        throw new Error(err());
+    const [dng, dngBytes] = file(data.dng);
+    if (X.ftw_render_begin(w, 1, dng, 256 * 1024, dngBytes, 256))
+        throw new Error(err());
+    const f = Object.fromEntries(ftwText().trim().split("\\n").map(
+        l => l.split("=")).map(([k, v]) => [k, Number(v)]));
+    const first = dng + f.data, all = f.row_bytes * f.rows;
+    if (X.ftw_render_measure(w, first, all) !== 0) throw new Error(err());
+    const jpeg = [out()];
+    if (X.ftw_render_rows(w, first, all) !== 0) throw new Error(err());
+    jpeg.push(out());
+    const tail = X.ftw_render_end(w);
+    if (tail < 0) throw new Error(err());
+    const end = out();
+    const sha = b => require("crypto").createHash("sha256").update(b)
+        .digest("hex");
+    return [sha(Buffer.concat([...jpeg, end.slice(0, tail)])),
+            sha(end.slice(tail))];
+"""
+
+DEVELOP_BAND_ROWS = 128
+WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS = {"columns": 1626, "rows": 2452}
+JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED = (
+    "f13851e556703cbd3f935093b5cd900db370ee85d066937f5cbc73c909503375",
+    "75590eeb63284d2d9e66e8f5d01cfb3d03e3f9b3fae2a9530fc38fa90b1578f4")
+JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED = (
+    "916e667578f49e30f49c6f1ac45fbf34736f2edb98d2aaf17a35c4c769f078be",
+    "441610302ac01276e57fe428343e7435235c95245cf2c84b64e19016d1556c9a")
+
+
+@needs_cc
+@needs_wasm
+def test_develop_in_bands_keeps_the_jpeg_bytes_of_a_frame_whose_last_band_is_short(
+        tools, wasm, tmp_path):
+    run_make("-C", LIBFT, "test/window_dump")
+    subprocess.run([str(LIBFT / "test" / "window_dump"),
+                    str(tmp_path / "job_win01"), "1730"], check=True,
+                   capture_output=True)
+    strip_print = tmp_path / "strip.print"
+    strip_print.write_text("emulsion = generic-neg\n\n[frame 1]\n"
+                           "cmyd = 0 0 0 0\n")
+    dngs, _, r = dng_run(tools, tmp_path, [tmp_path / "job_win01.raw"],
+                         "--frame", 1, "--print", strip_print)
+    assert r.returncode == 0, r.stderr
+    dng = dngs / "dng_frame01.dng"
+    size = dng_columns_and_rows(dng.read_bytes())
+    assert size == WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS
+    assert size["rows"] % DEVELOP_BAND_ROWS != 0
+    jpg, r = render_run(tools, dng, None, strip_print, 1, tmp_path / "jpg",
+                        "--thumb", 256)
+    assert jpg is not None, r.stderr
+    thumb = (tmp_path / "jpg" / "render_frame01.thumb.jpg").read_bytes()
+    assert (hashlib.sha256(jpg).hexdigest(),
+            hashlib.sha256(thumb).hexdigest()) == \
+        JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED
+    for is_noise_reduction_off, want in (
+            (False,
+             JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED),
+            (True,
+             JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED)):
+        got = engine_exports(wasm, DEVELOP_THE_DNG_JS, {
+            "print": strip_print.read_text(), "dng": str(dng),
+            "nrOff": is_noise_reduction_off})
+        assert tuple(got) == want
 
 
 def every_kept_row(dng_path, tmp_path):

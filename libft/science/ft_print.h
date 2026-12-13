@@ -79,6 +79,20 @@ ft_print_render* ft_new_print_render(void);
 
 void ft_free_print_render(ft_print_render* render);
 
+typedef struct ft_print_tables {
+  uint32_t is_finish;
+  uint32_t has_colour_stage;
+  uint32_t is_black_and_white;
+  const float* bw_luminance_weights;
+  const float* film_to_linear;
+  const float* scanner_to_rec2020;
+  const float* output_curve;
+  const float* cube_nodes_or_null_without_colour_stage;
+} ft_print_tables;
+
+void ft_borrow_print_tables(const ft_print_render* render,
+                            ft_print_tables* tables);
+
 typedef struct ft_print_module {
   const char* name;
   void (*set_recipe_paper)(const void* parameters, ft_recipe* recipe);

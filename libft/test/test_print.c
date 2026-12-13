@@ -400,6 +400,90 @@ static void test_median_sorts_its_values_in_place(void) {
   CHECK(v[0] == 1 && v[1] == 2 && v[2] == 3);
 }
 
+static void test_print_tables_name_the_kind(void) {
+  ft_print_tables t;
+  ft_recipe recipe;
+  ft_err err;
+  ft_init_recipe(&recipe, FT_RENDER_NEGATIVE);
+  CHECK(ft_compile_print(&CLASSIC, &recipe, pr, &err) == 0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_finish == 0 && t.has_colour_stage == 0);
+  CHECK(t.is_black_and_white == 0);
+  CHECK(t.cube_nodes_or_null_without_colour_stage == NULL);
+  CHECK(t.film_to_linear == &pr->compiled.render.film_to_linear[0][0]);
+  CHECK(t.output_curve == &pr->compiled.render.output_curve[0][0]);
+  CHECK(t.scanner_to_rec2020 == pr->compiled.render.scanner_to_rec2020);
+  CHECK(t.bw_luminance_weights == pr->compiled.render.bw_luminance_weights);
+
+  ft_finish_parameters finish = ft_finish_neutral;
+  finish.saturation_factor = 1.1f;
+  ft_print_module_finish.set_recipe_paper(&finish, &recipe);
+  CHECK(ft_print_module_finish.compile(&finish, &recipe, pr, &err) == 0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_finish == 1 && t.has_colour_stage == 1);
+  CHECK(t.is_black_and_white == 0);
+  CHECK(t.cube_nodes_or_null_without_colour_stage == pr->compiled.finish.nodes);
+  CHECK(t.film_to_linear == &pr->compiled.finish.render.film_to_linear[0][0]);
+
+  ft_init_recipe(&recipe, FT_RENDER_BW);
+  CHECK(ft_compile_print(&BW, &recipe, pr, &err) == 0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_black_and_white == 1 && t.is_finish == 0);
+
+  ft_init_recipe(&recipe, FT_RENDER_NEGATIVE);
+  CHECK(ft_print_module_finish.compile(&ft_finish_neutral, &recipe, pr, &err) ==
+        0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_finish == 1 &&
+        t.has_colour_stage == 0 &&
+        t.cube_nodes_or_null_without_colour_stage == NULL);
+}
+
+enum { GREEN_CHANNEL_THE_BW_PRINT_USES = 1 };
+
+static uint32_t count_output_curve_entries_apart_from_the_square_gpu_js_uses(
+  const ft_print_tables* tables) {
+  uint32_t apart = 0;
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    if(tables->is_black_and_white && channel != GREEN_CHANNEL_THE_BW_PRINT_USES)
+      continue;
+    const float* curve =
+      tables->output_curve + (size_t)channel * FT_RENDER_OUTPUT_CURVE_SIZE;
+    for(uint32_t index = 0; index < FT_RENDER_OUTPUT_CURVE_SIZE; index++) {
+      double square_root = (double)index / (FT_RENDER_OUTPUT_CURVE_SIZE - 1);
+      double square = square_root * square_root;
+      float want = (float)(square > 1.0 ? 1.0 : square);
+      if(curve[index] != want) apart++;
+    }
+  }
+  return apart;
+}
+
+static void test_output_curve_is_the_clipped_square_gpu_js_recomputes(void) {
+  ft_print_tables t;
+  ft_recipe recipe;
+  ft_err err;
+  ft_init_recipe(&recipe, FT_RENDER_NEGATIVE);
+  CHECK(ft_compile_print(&CLASSIC, &recipe, pr, &err) == 0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_finish == 0 && t.is_black_and_white == 0);
+  CHECK(count_output_curve_entries_apart_from_the_square_gpu_js_uses(&t) == 0);
+
+  ft_finish_parameters finish = ft_finish_neutral;
+  finish.saturation_factor = 1.1f;
+  ft_print_module_finish.set_recipe_paper(&finish, &recipe);
+  CHECK(ft_print_module_finish.compile(&finish, &recipe, pr, &err) == 0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_finish == 1);
+  CHECK(count_output_curve_entries_apart_from_the_square_gpu_js_uses(&t) == 0);
+
+  ft_init_recipe(&recipe, FT_RENDER_BW);
+  CHECK(ft_compile_print(&BW, &recipe, pr, &err) == 0);
+  ft_borrow_print_tables(pr, &t);
+  CHECK(t.is_black_and_white == 1);
+  CHECK(count_output_curve_entries_apart_from_the_square_gpu_js_uses(&t) == 0);
+}
+
 int main(void) {
   pr = ft_new_print_render();
   CHECK(pr != NULL);
@@ -445,6 +529,9 @@ int main(void) {
   test_the_stats_proxy_is_512_px_on_the_long_side_never_upscaled();
   test_median_of_odd_and_even_counts();
   test_median_sorts_its_values_in_place();
+
+  test_print_tables_name_the_kind();
+  test_output_curve_is_the_clipped_square_gpu_js_recomputes();
 
   ft_free_image(&im);
   ft_free_image(&underexposed);
