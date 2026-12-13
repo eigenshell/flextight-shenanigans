@@ -18,6 +18,9 @@ typedef struct qx_cli_dust {
   char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES];
 } qx_cli_dust;
 
+int32_t qx_cli_dust_open_the_gpu(
+  char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES], ft_err* error);
+
 int32_t qx_cli_dust_begin(qx_cli_dust* dust, ftw* engine, int32_t columns,
                           int32_t rows, double ppi, ft_err* error);
 

@@ -4,13 +4,13 @@
 #include <string.h>
 
 #include "qx_dust.h"
-#include "qx_dust_gpu.h"
+#include "qx_net_gpu.h"
 #include "test/ftest.h"
 
 static void test_there_is_no_buffer_and_no_read(void) {
-  CHECK(qx_dust_gpu_buffer(16, QX_DUST_GPU_STORAGE) == 0);
+  CHECK(qx_net_gpu_buffer(16, QX_NET_GPU_STORAGE) == 0);
   uint8_t into[4] = {7, 7, 7, 7};
-  CHECK(qx_dust_gpu_read(1, sizeof into, into) == -1);
+  CHECK(qx_net_gpu_read(1, sizeof into, into) == -1);
   CHECK(into[0] == 7);
 }
 

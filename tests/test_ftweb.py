@@ -1195,9 +1195,9 @@ needs_wasm = pytest.mark.skipif(
 
 WASI_IMPORTS_THE_PAGE_STUBS = {"clock_time_get", "fd_close", "fd_seek",
                                "fd_write"}
-GPU_IMPORTS = {"reduce_noise", "quantise_jpeg_blocks", "dust_buffer",
-               "dust_write", "dust_bind", "dust_dispatch", "dust_copy",
-               "dust_submit", "dust_read", "dust_release", "develop_open",
+GPU_IMPORTS = {"reduce_noise", "quantise_jpeg_blocks", "net_buffer",
+               "net_write", "net_bind", "net_dispatch", "net_copy",
+               "net_submit", "net_read", "net_release", "develop_open",
                "develop_band", "develop_close"}
 
 
@@ -1606,9 +1606,9 @@ LOST_GPU_IN_NODE_JS = r"""
   const bandsAtLoss = [];
   const QxGpu = {
     open: async () => ({ gpu: {} }),
-    dustImports: () => ({ dust_buffer: noop, dust_write: noop, dust_bind: noop,
-      dust_dispatch: noop, dust_copy: noop, dust_submit: noop, dust_read: noop,
-      dust_release: noop }),
+    networkImports: () => ({ net_buffer: noop, net_write: noop, net_bind: noop,
+      net_dispatch: noop, net_copy: noop, net_submit: noop, net_read: noop,
+      net_release: noop }),
     quantiseJpegBlocks: async () => 0,
     reduceNoise: async () => 0,
     openDevelop: async (gpu, memory, frame) => {

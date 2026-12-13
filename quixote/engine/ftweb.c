@@ -64,6 +64,7 @@
 #include "qx_library_rules.h"
 #include "qx_library_view.h"
 #include "qx_meta.h"
+#include "qx_orient.h"
 #include "qx_out.h"
 #include "qx_output.h"
 #include "qx_plan.h"
@@ -178,6 +179,7 @@ struct ftw {
   editor_look* look;
   qx_dust_network dust_network;
   qx_dust* dust_cleaners[DUST_FRAMES_AT_ONCE];
+  qx_orient_network orient_network;
   qx_out out;
   char* fields_json;
   char text[FT_FRAME_PRINT_TEXT_BYTES];
@@ -302,6 +304,7 @@ void ftw_free(ftw* w) {
   for(int handle = 0; handle < DUST_FRAMES_AT_ONCE; handle++)
     qx_dust_free(w->dust_cleaners[handle]);
   qx_dust_network_close(&w->dust_network);
+  qx_orient_network_close(&w->orient_network);
   qx_out_free(&w->out);
   free(w->fields_json);
   free(w);
@@ -944,7 +947,8 @@ static const ft_image* choose_preview_pixels(ftw* w, preview_frame* p,
   return &p->noise_reduced;
 }
 
-int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
+static int out_preview_rgba(ftw* w, int frame, int long_edge,
+                            bool is_turned_as_printed, int* pw, int* ph) {
   qx_frame_print print;
   const ft_image* src;
   ft_image d;
@@ -957,9 +961,14 @@ int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
      !(src = choose_preview_pixels(w, &w->preview_frames[i], &print.detail)) ||
      resize_to_long_edge_never_up(w, src, long_edge, &d))
     return -1;
-  rc = out_print_rgba(w, &print, &d, print.clockwise_degrees, pw, ph);
+  rc = out_print_rgba(
+    w, &print, &d, is_turned_as_printed ? print.clockwise_degrees : 0, pw, ph);
   ft_free_image(&d);
   return rc;
+}
+
+int ftw_preview_print(ftw* w, int frame, int long_edge, int* pw, int* ph) {
+  return out_preview_rgba(w, frame, long_edge, true, pw, ph);
 }
 
 int ftw_preview_px(void) { return FT_PREVIEW_PIXEL_COUNT; }
@@ -2275,6 +2284,81 @@ int ftw_dust_end(ftw* w, int handle) {
     w->dust_cleaners[handle - 1] = NULL;
   }
   return status_or_fail(w, status, &error);
+}
+
+static int open_orient_network(ftw* w, const unsigned char* orient_bin,
+                               size_t n, bool is_digest_checked) {
+  ft_err error = {""};
+  qx_orient_model model;
+  qx_orient_network_close(&w->orient_network);
+  int rc = is_digest_checked
+             ? qx_orient_model_read(orient_bin, n, &model, &error)
+             : qx_orient_model_read_without_digest_check(orient_bin, n, &model,
+                                                         &error);
+  if(rc == 0) rc = qx_orient_network_open(&model, &w->orient_network, &error);
+  qx_orient_model_free(&model);
+  return status_or_fail(w, rc, &error);
+}
+
+int ftw_orient_open(ftw* w, const unsigned char* orient_bin, size_t n) {
+  return open_orient_network(w, orient_bin, n, true);
+}
+
+int ftw_orient_open_stand_in(ftw* w, const unsigned char* orient_bin,
+                             size_t n) {
+  return open_orient_network(w, orient_bin, n, false);
+}
+
+static int classify_preview_frame(ftw* w, int frame,
+                                  float probabilities[QX_ORIENT_CLASSES]) {
+  ft_err error = {""};
+  int width = 0, height = 0;
+  if(out_preview_rgba(w, frame, QX_ORIENT_INPUT_SIDE_PIXELS, false, &width,
+                      &height))
+    return -1;
+  return qx_orient_classify(&w->orient_network, w->out.bytes, width, height,
+                            probabilities, &error);
+}
+
+typedef struct orient_said {
+  int frame;
+  int rotate;
+  float probabilities[QX_ORIENT_CLASSES];
+} orient_said;
+
+int ftw_orient_preview(ftw* w, const int* frames, int count) {
+  ft_err error = {""};
+  orient_said said[FT_MAX_FRAMES_PER_STRIP];
+  memset(said, 0, sizeof said);
+  int classified = 0;
+  int turned = 0;
+  for(int k = 0; w->orient_network.is_open && k < count; k++) {
+    orient_said* one = &said[classified];
+    if(classified == FT_MAX_FRAMES_PER_STRIP ||
+       find_preview_slot_or_minus1(w, frames[k]) < 0 ||
+       qx_print_rotation_of(&w->print, frames[k], &error) != 0 ||
+       classify_preview_frame(w, frames[k], one->probabilities) != 0)
+      continue;
+    int32_t degrees = qx_orient_rotation_to_turn(
+      one->probabilities, w->orient_network.shapes_without_weights.cutoff);
+    bool is_turned =
+      degrees != 0 &&
+      qx_print_set_rotation(&w->print, frames[k], degrees, &error) == 0;
+    one->frame = frames[k];
+    one->rotate = is_turned ? (int)degrees : 0;
+    turned += is_turned ? 1 : 0;
+    classified++;
+  }
+  w->err[0] = '\0';
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"frames\":[");
+  for(int k = 0; rc == 0 && k < classified; k++)
+    rc =
+      outf(w, "%s{\"n\":%d,\"rotate\":%d,\"p\":[%.9g,%.9g,%.9g,%.9g]}",
+           k > 0 ? "," : "", said[k].frame, said[k].rotate,
+           (double)said[k].probabilities[0], (double)said[k].probabilities[1],
+           (double)said[k].probabilities[2], (double)said[k].probabilities[3]);
+  return rc == 0 && outf(w, "]}") == 0 ? turned : -1;
 }
 
 int ftw_keymaps(ftw* w) { return out_take_owned_text(w, qx_keymap_json()); }

@@ -6,7 +6,9 @@ const slideOf = () => scanFacts().film === "slide",
     (await scanRule("header", { head: partHeader || "", px: liveBar.px })).header,
   standardPreviewHeader = () => partHeaderOrStandard("");
 async function streamStart(screenOnlyKeepJob) {
-  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "" };
+  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "",
+                      framesBefore: new Set(frames.map((f) => f.n)), oriented: new Set() };
+  if (!screenOnlyKeepJob) orientReady();
   if (!screenOnlyKeepJob) {
     frames = [];
     sel = 0;
@@ -46,6 +48,7 @@ async function sealed(r) {
   if (!r || streamedPreview.keep) return;
   if (r.grid) streamedPreview.grid = 1;
   if (!r.frames.length) return;
+  if (!jobBeforePreviewAgain) await turnNewPreviewFramesRightSideUp(r.frames.map((f) => f.n));
   for (const f of r.frames) frames.push(f);
   drawMarks();
   jobs();
@@ -54,6 +57,14 @@ async function sealed(r) {
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
+}
+async function turnNewPreviewFramesRightSideUp(numbers) {
+  if (!streamedPreview.framesBefore) return;
+  const fresh = numbers.filter((n) => !streamedPreview.framesBefore.has(n) && !streamedPreview.oriented.has(n));
+  for (const n of fresh) streamedPreview.oriented.add(n);
+  const turned = await orientNewPreviewFrames(fresh);
+  for (const t of turned) await readPrint(t.n);
+  if (turned.length) scanSave();
 }
 async function previewDone(ok, j) {
   const s = cur,
@@ -104,7 +115,10 @@ async function previewDone(ok, j) {
     await recoverQueue(s);
     return;
   }
-  if (ok && jobBeforePreviewAgain) await redetectNow();
+  if (ok && jobBeforePreviewAgain) {
+    await redetectNow();
+    await turnNewPreviewFramesRightSideUp(frames.map((f) => f.n));
+  }
   if (streamedPreview.p) meta = await partHeaderOrStandard(streamedPreview.p.head);
   if (ok && frames.length && openScan) openScan.detected = await ft("jobText");
   await proxyWrite(s);

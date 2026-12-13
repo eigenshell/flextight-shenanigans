@@ -231,7 +231,7 @@ certificate refused.
 Dust removal runs the page's own WGSL (`quixote/engine/dust/*.wgsl`,
 built into `qx`) through wgpu-native, WebGPU's C API, on the graphics
 card; the engine's `qx_dust` holds every rule and drives the GPU through
-the eight calls of `qx_dust_gpu.h`, which `qx_cli_gpu_wgpu.c` answers as
+the eight calls of `qx_net_gpu.h`, which `qx_cli_gpu_wgpu.c` answers as
 the page's `gpu.js` does. Nothing is computed on the CPU instead: with
 no GPU adapter, a CPU one (llvmpipe, lavapipe, SwiftShader) or a `qx`
 built without wgpu-native, a frame with dust removal on says why and is
@@ -255,6 +255,19 @@ installing), else `../www/dust.bin` from `qx` in the source tree.
 scan screen's toggle does: those frames' JPEGs are rendered from their
 DNGs, with dust removal, once the frames are written (`develop` does the
 same for a frame with dust removal on).
+
+## Preview frame orientation
+
+After a preview, `qx` turns each preview frame right side up as the page
+does: the engine's orientation step runs `orient.bin` (the orientation
+network, its WGSL in `quixote/engine/orient/*.wgsl`) on the GPU through
+wgpu-native and writes the rotation into the frame's print in
+`scan.json`. A frame the network is unsure about keeps 0 degrees. Like
+the page it needs a hardware GPU and the network its SHA-256 pins, and
+is silent without them (docs/adr/0001): no GPU, a CPU adapter, a `qx`
+built without wgpu-native or no `orient.bin` leave every rotation as it
+was. `qx` takes `$QX_ORIENT_BIN`, else `orient.bin` beside `qx`, else
+`../www/orient.bin` from `qx` in the source tree.
 
 ## Trust
 

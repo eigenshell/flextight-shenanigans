@@ -55,7 +55,21 @@ def write_comparison(out):
 PLAYGROUND_OWN_FILES = ["index.html", "model.js", "negative.js", "playground.js"]
 PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT = ["ftweb.js", "gpu.js", "dust.js", "dust_wgsl.js", "ftweb.wasm"]
 DUST_MODEL = "dust.bin"
-DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN = "dust.bin.txt"
+ORIENT_MODEL_SHIPPED_ONCE_TRAINED = "orient.bin"
+MODELS = [DUST_MODEL, ORIENT_MODEL_SHIPPED_ONCE_TRAINED]
+BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN = ".txt"
+
+
+def write_models_as_base64_text(folder):
+    for name in MODELS:
+        model_path = os.path.join(ROOT, "quixote", "www", name)
+        if not os.path.isfile(model_path):
+            continue
+        with open(model_path, "rb") as model:
+            encoded = base64.encodebytes(model.read()).decode("ascii")
+        with open(os.path.join(folder, name + BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN), "w",
+                  encoding="ascii") as text:
+            text.write(encoded)
 
 
 def write_playground(out):
@@ -65,10 +79,7 @@ def write_playground(out):
         shutil.copyfile(os.path.join(SITE, "playground", name), os.path.join(playground, name))
     for name in PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT:
         shutil.copyfile(os.path.join(ROOT, "quixote", "www", name), os.path.join(playground, name))
-    with open(os.path.join(ROOT, "quixote", "www", DUST_MODEL), "rb") as model:
-        encoded = base64.encodebytes(model.read()).decode("ascii")
-    with open(os.path.join(playground, DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN), "w", encoding="ascii") as text:
-        text.write(encoded)
+    write_models_as_base64_text(playground)
     return True
 
 
@@ -101,13 +112,10 @@ def write_scan_client_on_the_server_in_the_browser(out):
     os.makedirs(scanner, exist_ok=True)
     for name in sorted(os.listdir(SCAN_CLIENT_FOLDER)):
         source = os.path.join(SCAN_CLIENT_FOLDER, name)
-        if name == DUST_MODEL or name.startswith(".") or not os.path.isfile(source):
+        if name in MODELS or name.startswith(".") or not os.path.isfile(source):
             continue
         shutil.copyfile(source, os.path.join(scanner, name))
-    with open(os.path.join(SCAN_CLIENT_FOLDER, DUST_MODEL), "rb") as model:
-        encoded = base64.encodebytes(model.read()).decode("ascii")
-    with open(os.path.join(scanner, DUST_MODEL_AS_BASE64_TEXT_BECAUSE_ARTIFACTS_SERVE_NO_BIN), "w", encoding="ascii") as text:
-        text.write(encoded)
+    write_models_as_base64_text(scanner)
     shutil.copyfile(os.path.join(SITE, "playground", "model.js"), os.path.join(scanner, "model.js"))
     for name in sorted(os.listdir(BROWSER_SERVER_FOLDER)):
         if name.endswith(".js"):

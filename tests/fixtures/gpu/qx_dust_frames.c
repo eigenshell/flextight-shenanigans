@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
   }
   char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES];
   ft_err error = {""};
-  if(qx_cli_gpu_open_for_dust(adapter_name, &error) != 0) {
+  if(qx_cli_gpu_open(adapter_name, &error) != 0) {
     fprintf(stderr, "%s\n", error.message);
     return THE_GPU_DID_NOT_OPEN;
   }

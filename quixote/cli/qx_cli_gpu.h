@@ -8,8 +8,8 @@
 
 #define QX_CLI_GPU_ADAPTER_NAME_BYTES 256
 
-int32_t qx_cli_gpu_open_for_dust(
-  char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES], ft_err* error);
+int32_t qx_cli_gpu_open(char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES],
+                        ft_err* error);
 
 const char* qx_cli_gpu_failure_or_empty(void);
 

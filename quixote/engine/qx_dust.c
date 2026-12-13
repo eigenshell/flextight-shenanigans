@@ -7,8 +7,8 @@
 #include <string.h>
 
 #include "ft_text.h"
-#include "qx_dust_gpu.h"
 #include "qx_json.h"
+#include "qx_net_gpu.h"
 
 static const int32_t MEASURED_PPIS[] = {525,  1220, 1730, 2450, 3000,
                                         3460, 4000, 4800, 6300};
@@ -130,11 +130,11 @@ enum pipeline {
 };
 
 static const char* const PIPELINE_NAMES[] = {
-  [PIPELINE_PREP] = "prep",     [PIPELINE_BLUR] = "blur",
-  [PIPELINE_CONV] = "conv",     [PIPELINE_POOL] = "pool",
-  [PIPELINE_HEAD] = "head",     [PIPELINE_ACCEPT] = "accept",
-  [PIPELINE_SPOTS] = "spots",   [PIPELINE_DILATE] = "dilate",
-  [PIPELINE_LIFTED] = "lifted", [PIPELINE_OUT] = "out",
+  [PIPELINE_PREP] = "dust/prep",     [PIPELINE_BLUR] = "dust/blur",
+  [PIPELINE_CONV] = "dust/conv",     [PIPELINE_POOL] = "dust/pool",
+  [PIPELINE_HEAD] = "dust/head",     [PIPELINE_ACCEPT] = "dust/accept",
+  [PIPELINE_SPOTS] = "dust/spots",   [PIPELINE_DILATE] = "dust/dilate",
+  [PIPELINE_LIFTED] = "dust/lifted", [PIPELINE_OUT] = "dust/out",
 };
 
 #define MOST_STORAGE_BUFFERS 8
@@ -278,20 +278,20 @@ int qx_dust_network_open(const uint8_t* dust_bin, size_t length_bytes,
                          FLOATS_PER_VEC4 *
                          GPU_BUFFER_ALIGN_BYTES;
   int rc = 0;
-  network->weights_buffer = qx_dust_gpu_buffer(
-    weights_bytes, QX_DUST_GPU_STORAGE | QX_DUST_GPU_COPY_DST);
+  network->weights_buffer =
+    qx_net_gpu_buffer(weights_bytes, QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_DST);
   if(network->weights_buffer == 0) {
     rc = refuse_without_a_gpu_buffer(weights_bytes, error);
   } else {
-    qx_dust_gpu_write(network->weights_buffer, 0,
-                      model.malloced_shader_weights_and_biases, weights_bytes);
-    network->kernels_buffer = qx_dust_gpu_buffer(
-      kernels_bytes, QX_DUST_GPU_STORAGE | QX_DUST_GPU_COPY_DST);
+    qx_net_gpu_write(network->weights_buffer, 0,
+                     model.malloced_shader_weights_and_biases, weights_bytes);
+    network->kernels_buffer = qx_net_gpu_buffer(
+      kernels_bytes, QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_DST);
     if(network->kernels_buffer == 0) {
       rc = refuse_without_a_gpu_buffer(kernels_bytes, error);
     } else {
-      qx_dust_gpu_write(network->kernels_buffer, 0, taps,
-                        tap_count * FLOAT_BYTES);
+      qx_net_gpu_write(network->kernels_buffer, 0, taps,
+                       tap_count * FLOAT_BYTES);
     }
   }
   qx_dust_model_free(&model);
@@ -303,7 +303,7 @@ int qx_dust_network_open(const uint8_t* dust_bin, size_t length_bytes,
 }
 
 static void release_unless_none(uint32_t* id) {
-  if(*id != 0) qx_dust_gpu_release(*id);
+  if(*id != 0) qx_net_gpu_release(*id);
   *id = 0;
 }
 
@@ -352,7 +352,7 @@ static void dispatch(qx_dust* dust, enum slot to, const uint32_t groups[3],
                      const uint32_t* uniform_words, size_t word_count) {
   memcpy(dust->uniforms + (size_t)to * UNIFORM_SLOT_BYTES, uniform_words,
          word_count * UNIFORM_WORD_BYTES);
-  qx_dust_gpu_dispatch(dust->bind_groups[to], groups[0], groups[1], groups[2]);
+  qx_net_gpu_dispatch(dust->bind_groups[to], groups[0], groups[1], groups[2]);
 }
 
 static void dispatch_blur_pair(qx_dust* dust, enum slot along_x,
@@ -521,9 +521,9 @@ static void run_tile(qx_dust* dust, uint32_t tile_top_row,
     workgroups_covering(own_columns),
     workgroups_covering(tile_end_row - tile_top_row), 1};
   dispatch(dust, SLOT_HEAD + lift_index, head_groups, head, COUNT_OF(head));
-  qx_dust_gpu_write(dust->buffers[BUFFER_UNIFORMS], 0, dust->uniforms,
-                    STAGE_UNIFORM_BYTES);
-  qx_dust_gpu_submit();
+  qx_net_gpu_write(dust->buffers[BUFFER_UNIFORMS], 0, dust->uniforms,
+                   STAGE_UNIFORM_BYTES);
+  qx_net_gpu_submit();
 }
 
 static int run_sub_band(qx_dust* dust, uint32_t from_row, uint32_t end_row,
@@ -574,14 +574,14 @@ static int run_sub_band(qx_dust* dust, uint32_t from_row, uint32_t end_row,
     (out_words + OUT_SHADER_WORKGROUP_SIZE - 1) / OUT_SHADER_WORKGROUP_SIZE, 1,
     1};
   dispatch(dust, SLOT_OUT, out_groups, repair_words, repair_word_count);
-  qx_dust_gpu_write(dust->buffers[BUFFER_UNIFORMS], STAGE_UNIFORM_BYTES,
-                    dust->uniforms + STAGE_UNIFORM_BYTES, STAGE_UNIFORM_BYTES);
-  qx_dust_gpu_copy(dust->buffers[BUFFER_OUT], 0, dust->buffers[BUFFER_READ], 0,
-                   read_bytes);
-  qx_dust_gpu_submit();
+  qx_net_gpu_write(dust->buffers[BUFFER_UNIFORMS], STAGE_UNIFORM_BYTES,
+                   dust->uniforms + STAGE_UNIFORM_BYTES, STAGE_UNIFORM_BYTES);
+  qx_net_gpu_copy(dust->buffers[BUFFER_OUT], 0, dust->buffers[BUFFER_READ], 0,
+                  read_bytes);
+  qx_net_gpu_submit();
   if(qx_out_reserve_more(finished_rows, read_bytes, error) != 0) return -1;
-  if(qx_dust_gpu_read(dust->buffers[BUFFER_READ], read_bytes,
-                      finished_rows->bytes + finished_rows->length) != 0)
+  if(qx_net_gpu_read(dust->buffers[BUFFER_READ], read_bytes,
+                     finished_rows->bytes + finished_rows->length) != 0)
     return ft_fail(error, "dust removal: the GPU gave no repaired rows");
   finished_rows->length += (size_t)samples * SAMPLE_BYTES;
   return 0;
@@ -598,7 +598,7 @@ static int run_tile_row(qx_dust* dust, uint32_t tile_row_index,
   size_t samples =
     (size_t)(band_end - band_top) * dust->columns * SAMPLES_PER_PIXEL;
   uint32_t lift_index = tile_row_index % LIFT_COUNT;
-  qx_dust_gpu_write(
+  qx_net_gpu_write(
     dust->buffers[BUFFER_BAND], 0,
     dust->held_samples + (band_top - dust->held_top_row) * row_bytes(dust),
     (size_t)(samples + (samples & 1)) * SAMPLE_BYTES);
@@ -606,11 +606,11 @@ static int run_tile_row(qx_dust* dust, uint32_t tile_row_index,
     uint32_t above_band_top =
       minus_or_zero(tile_top, QX_DUST_TILE_SIDE_PIXELS + CARRIED_ROWS);
     size_t pixel_bytes = (size_t)dust->columns * LIFT_PIXEL_BYTES;
-    qx_dust_gpu_copy(dust->buffers[BUFFER_LIFT + 1 - lift_index],
-                     (band_top - above_band_top) * pixel_bytes,
-                     dust->buffers[BUFFER_LIFT + lift_index], 0,
-                     (tile_top - band_top) * pixel_bytes);
-    qx_dust_gpu_submit();
+    qx_net_gpu_copy(dust->buffers[BUFFER_LIFT + 1 - lift_index],
+                    (band_top - above_band_top) * pixel_bytes,
+                    dust->buffers[BUFFER_LIFT + lift_index], 0,
+                    (tile_top - band_top) * pixel_bytes);
+    qx_net_gpu_submit();
   }
   for(uint32_t left = 0; left < dust->columns;
       left += QX_DUST_TILE_SIDE_PIXELS) {
@@ -666,7 +666,7 @@ static int create_buffers(qx_dust* dust, ft_err* error) {
   uint32_t usages[BUFFER_COUNT];
   for(int which = 0; which < BUFFER_COUNT; which++) {
     sizes[which] = plane_bytes;
-    usages[which] = QX_DUST_GPU_STORAGE;
+    usages[which] = QX_NET_GPU_STORAGE;
   }
   sizes[BUFFER_INPUT] = QX_DUST_INPUT_PLANES * span * span * FLOAT_BYTES;
   sizes[BUFFER_BLUR_BETWEEN_AXES] =
@@ -674,23 +674,23 @@ static int create_buffers(qx_dust* dust, ft_err* error) {
   set_level_sizes(dust, sizes);
   sizes[BUFFER_BAND] =
     bytes_of_16_bit_samples_in_whole_u32s(MOST_BAND_ROWS * row_samples);
-  usages[BUFFER_BAND] |= QX_DUST_GPU_COPY_DST;
+  usages[BUFFER_BAND] |= QX_NET_GPU_COPY_DST;
   for(int lift = BUFFER_LIFT; lift < BUFFER_LIFT + LIFT_COUNT; lift++) {
     sizes[lift] = LIFT_ROWS * (size_t)dust->columns * LIFT_PIXEL_BYTES;
-    usages[lift] |= QX_DUST_GPU_COPY_SRC | QX_DUST_GPU_COPY_DST;
+    usages[lift] |= QX_NET_GPU_COPY_SRC | QX_NET_GPU_COPY_DST;
   }
   for(int planes = BUFFER_CHROMA; planes <= BUFFER_CHROMA_SMOOTHED; planes++)
     sizes[planes] = REPAIR_COLOURS * plane_bytes;
   sizes[BUFFER_OUT] =
     bytes_of_16_bit_samples_in_whole_u32s(QX_DUST_SUB_BAND_ROWS * row_samples);
-  usages[BUFFER_OUT] |= QX_DUST_GPU_COPY_SRC;
+  usages[BUFFER_OUT] |= QX_NET_GPU_COPY_SRC;
   sizes[BUFFER_READ] = sizes[BUFFER_OUT];
-  usages[BUFFER_READ] = QX_DUST_GPU_MAP_READ | QX_DUST_GPU_COPY_DST;
+  usages[BUFFER_READ] = QX_NET_GPU_MAP_READ | QX_NET_GPU_COPY_DST;
   sizes[BUFFER_UNIFORMS] = sizeof dust->uniforms;
-  usages[BUFFER_UNIFORMS] = QX_DUST_GPU_UNIFORM | QX_DUST_GPU_COPY_DST;
+  usages[BUFFER_UNIFORMS] = QX_NET_GPU_UNIFORM | QX_NET_GPU_COPY_DST;
   for(int which = 0; which < BUFFER_COUNT; which++) {
     size_t size = gpu_buffer_size_bytes(sizes[which]);
-    dust->buffers[which] = qx_dust_gpu_buffer(size, usages[which]);
+    dust->buffers[which] = qx_net_gpu_buffer(size, usages[which]);
     if(dust->buffers[which] == 0)
       return refuse_without_a_gpu_buffer(size, error);
   }
@@ -708,7 +708,7 @@ static void bind_stages(qx_dust* dust) {
     uint32_t storage_buffers[MOST_STORAGE_BUFFERS];
     for(uint32_t n = 0; n < count; n++)
       storage_buffers[n] = dust->buffers[STAGE_BINDINGS_IN_SLOT_ORDER[at++]];
-    dust->bind_groups[slot] = qx_dust_gpu_bind(
+    dust->bind_groups[slot] = qx_net_gpu_bind(
       PIPELINE_NAMES[binding >> BINDING_COUNT_BITS],
       dust->buffers[BUFFER_UNIFORMS], (size_t)slot * UNIFORM_SLOT_BYTES,
       UNIFORM_BINDING_BYTES, storage_buffers, count);

@@ -18,6 +18,7 @@
 #include "qx_cli_frames.h"
 #include "qx_cli_keeper.h"
 #include "qx_cli_library.h"
+#include "qx_cli_orient.h"
 #include "qx_cli_preview.h"
 #include "qx_cli_probe.h"
 #include "qx_cli_render.h"
@@ -559,6 +560,25 @@ static int32_t save_what_the_preview_found(scan_run* run,
   return result;
 }
 
+static int32_t turn_the_new_frames_right_side_up(scan_run* run,
+                                                 const qx_cli_preview* preview,
+                                                 ft_err* error) {
+  if(preview->frames_found == 0) return 0;
+  char* scan_json = qx_cli_scan_file_text(&run->scan);
+  if(scan_json == NULL) return ft_fail(error, "out of memory");
+  char* change = NULL;
+  qx_cli_orient_preview_of_a_new_scan(
+    run->engine, scan_json, preview->header != NULL ? preview->header : "",
+    &change);
+  free(scan_json);
+  int32_t result = change != NULL
+                     ? qx_cli_scan_file_change(
+                         &run->scan, qx_cli_engine_write_text, change, error)
+                     : 0;
+  free(change);
+  return result;
+}
+
 static void say_preview_done(const scan_run* run,
                              const qx_cli_preview* preview) {
   if(run->options->is_json) {
@@ -604,6 +624,7 @@ static qx_cli_exit judge_the_preview(scan_run* run,
   }
   ft_err error = {""};
   if(qx_cli_preview_end(preview, &error) != 0 ||
+     turn_the_new_frames_right_side_up(run, preview, &error) != 0 ||
      save_what_the_preview_found(run, preview, &error) != 0) {
     fprintf(stderr, "qx: preview: %s\n", error.message);
     return QX_CLI_EXIT_FAILED;

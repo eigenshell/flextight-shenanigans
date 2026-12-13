@@ -32,13 +32,13 @@ async function openGpu() {
     return { error: "the graphics card could not be opened", detail: "WebGPU: " + (e && e.message || e) };
   }
 }
-const DUST_SEAM_CALLS = ["buffer", "write", "bind", "dispatch", "copy", "submit", "read", "release"];
+const NETWORK_SEAM_CALLS = ["buffer", "write", "bind", "dispatch", "copy", "submit", "read", "release"];
 function gpuImports(opened) {
   const needed = () => { throw Object.assign(new Error(opened.error), { detail: opened.detail }); };
   return {
     ...(self.QxGpu
-      ? self.QxGpu.dustImports(opened.gpu, () => M)
-      : Object.fromEntries(DUST_SEAM_CALLS.map((call) => ["dust_" + call, needed]))),
+      ? self.QxGpu.networkImports(opened.gpu, () => M)
+      : Object.fromEntries(NETWORK_SEAM_CALLS.map((call) => ["net_" + call, needed]))),
     quantise_jpeg_blocks: opened.gpu
       ? new WebAssembly.Suspending((rows, width, blockRows, tables, coefficients) =>
           self.QxGpu.quantiseJpegBlocks(opened.gpu, M, rows, width, blockRows, tables, coefficients))
@@ -58,8 +58,28 @@ function gpuImports(opened) {
   };
 }
 const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_jpeg_end", "ftw_render_rows",
-                                "ftw_render_end", "ftw_preview_print", "ftw_dust_rows"];
+                                "ftw_render_end", "ftw_preview_print", "ftw_dust_rows",
+                                "ftw_orient_preview"];
 let gpuOpened = null;
+const DUST_CHROMIUM_LINUX_GPU_FLAGS = "Chromium on Linux: --enable-unsafe-webgpu " +
+  "--enable-features=Vulkan --use-angle=gl-egl; chrome://gpu says what WebGPU runs on";
+const DUST_CHROMIUM_LINUX_HINT = ": on Linux, turn on WebGPU in chrome://flags";
+function dustRefusalText(refused) {
+  if (refused.hasNoWebGpu) return "this browser has no WebGPU, which dust removal needs: use Chrome or Edge";
+  if (refused.hasNoAdapter) return "dust removal found no graphics card to run on" + DUST_CHROMIUM_LINUX_HINT;
+  if (refused.isSoftware) {
+    return "dust removal needs a graphics card, and this browser runs WebGPU without one" + DUST_CHROMIUM_LINUX_HINT;
+  }
+  return refused.error;
+}
+const LOAD_WGSL_OF_EACH_NETWORK = {
+  dust: () => importScripts("dust_wgsl.js"),
+  orient: () => importScripts("orient_wgsl.js"),
+};
+function wgslOf(network) {
+  if (!(self.QxWgsl && self.QxWgsl[network])) LOAD_WGSL_OF_EACH_NETWORK[network]();
+  return self.QxWgsl[network];
+}
 const ready = (async () => {
   gpuOpened = await openGpu();
   const r = await WebAssembly.instantiateStreaming(fetch("ftweb.wasm"),
@@ -440,15 +460,32 @@ const ops = {
   libraryNew: () => (ok(X.ftw_library_new(w)), text()),
   keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
   dustGpu: () => {
-    if (gpuOpened.gpu && !self.QxDustWgsl) importScripts("dust_wgsl.js");
-    return self.QxGpu.openDust(gpuOpened, self.QxDustWgsl);
+    const refused = self.QxGpu.refusalOf(gpuOpened);
+    if (refused) {
+      const linuxFlags = refused.hasNoAdapter || refused.isSoftware ? "; " + DUST_CHROMIUM_LINUX_GPU_FLAGS : "";
+      throw Object.assign(new Error(dustRefusalText(refused)), { detail: refused.detail + linuxFlags });
+    }
+    return self.QxGpu.openNetwork(gpuOpened, "dust", wgslOf("dust"));
   },
   gpuState: () => {
-    const canDevelop = !!gpuOpened.gpu && !self.QxGpu.isSoftwareAdapter(gpuOpened.gpu);
-    const why = canDevelop ? "" : gpuOpened.gpu
+    const refused = gpuOpened.gpu ? self.QxGpu.refusalOf(gpuOpened) : gpuOpened;
+    const why = !refused ? "" : refused.isSoftware
       ? "WebGPU runs on the CPU here (" + gpuOpened.gpu.adapterName + "), not on a graphics card"
-      : gpuOpened.error;
-    return { canDevelop, why };
+      : refused.error;
+    return { canDevelop: !refused, why };
+  },
+  orientGpu: () => (self.QxGpu.refusalOf(gpuOpened) ? "" : self.QxGpu.openNetwork(gpuOpened, "orient", wgslOf("orient"))),
+  orientOpen: bytes => withPut([bytes], (p, n) => (ok(X.ftw_orient_open(w, p, n)), null)),
+  orientOpenStandIn: bytes => withPut([bytes], (p, n) => (ok(X.ftw_orient_open_stand_in(w, p, n)), null)),
+  orientPreview: async frames => {
+    const p = frames.length ? X.ftw_alloc(frames.length * 4) : 0;
+    try {
+      if (p) new Int32Array(M.buffer, p, frames.length).set(frames);
+      ok(await X.ftw_orient_preview(w, p, frames.length));
+      return JSON.parse(text());
+    } finally {
+      if (p) X.ftw_release(p);
+    }
   },
   dustOpen: bytes => withPut([bytes], (p, n) => (ok(X.ftw_dust_open(w, p, n)), null)),
   dustBegin: (columns, rows, ppi, isCheckBeforeTheGpuOpens) =>
