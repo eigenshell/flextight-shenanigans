@@ -23,11 +23,23 @@ SHARE_WINDOW_PPI = WINDOW_DUMP_FULL_PPI // 2
 JPEG_SOF0_MARKER = b"\xff\xc0"
 
 
+def cpus_this_container_may_use():
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            return max(1, min(len(os.sched_getaffinity(0)),
+                              int(quota) // int(period)))
+    except (OSError, ValueError):
+        pass
+    return len(os.sched_getaffinity(0))
+
+
 def run_make(*args):
     with open(ONE_MAKE_AT_A_TIME_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return subprocess.run(["make", *map(str, args)], capture_output=True,
-                              text=True)
+        return subprocess.run(
+            ["make", "-j%d" % cpus_this_container_may_use(), *map(str, args)],
+            capture_output=True, text=True)
 
 
 def jpeg_size(jpeg_bytes):
@@ -48,8 +60,7 @@ def synthetic_share_window_scan(tmp_path_factory):
     return base
 
 BUILD_ONLY_FIXTURES_EVERY_WORKER_MAY_RUN = {"binary", "built", "fake", "tools", "wasm"}
-SORT_KEY_SLOWEST_MODULES_FIRST = {"test_page.py": -3, "test_ftwebd.py": -2, "test_ftweb.py": -1,
-              "test_libft.py": -1}
+SORT_KEY_SLOWEST_MODULES_FIRST = {"test_page.py": -3, "test_ftwebd.py": -2, "test_ftweb.py": -1}
 
 
 def join_the_xdist_group_of_its_shared_module_fixture(item):

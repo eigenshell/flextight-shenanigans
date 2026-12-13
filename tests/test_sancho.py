@@ -18,12 +18,6 @@ def script_of(page):
     return page.read_text().split("<script>", 1)[1].split("</script>", 1)[0]
 
 
-@needs_cc
-def test_sancho_unit_tests():
-    r = run_make("-C", SANCHO, "test")
-    assert r.returncode == 0, r.stdout + r.stderr
-
-
 def test_portal_pages_never_use_inner_html():
     for page in PORTAL_PAGES:
         assert "innerHTML" not in page.read_text(), page

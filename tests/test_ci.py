@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import ROOT, needs_cc
+from tests.conftest import ROOT, needs_cc, run_make
 
 JOBS_BRANCH_PROTECTION_REQUIRES = {"format", "hygiene", "lint", "sanitize"}
 
@@ -108,6 +108,8 @@ def test_only_the_shared_atomic_rule_runs_ar():
 
 @needs_cc
 def test_the_top_level_make_builds_libft_once_and_no_directory_again():
+    built = run_make("-C", ROOT / "libft")
+    assert built.returncode == 0, built.stdout + built.stderr
     r = subprocess.run(["make", "-n", "-C", str(ROOT)], capture_output=True,
                        text=True, timeout=120)
     assert r.returncode == 0, r.stderr
