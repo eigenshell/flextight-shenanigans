@@ -129,9 +129,6 @@ ft_focusmap_base_source ft_get_focusmap_base(const ft_focusmap* map,
 double ft_get_focusmap_width(const ft_focusmap* map, const char* holder,
                              int32_t bucket);
 
-double ft_get_focusmap_typical(const ft_focusmap* map, const char* holder,
-                               int32_t bucket);
-
 #define FT_FOCUSMAP_SKIP_NEWEST_PROBES 20
 #define FT_FOCUSMAP_SKIP_MIN_PROBES 8
 

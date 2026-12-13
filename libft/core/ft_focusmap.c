@@ -830,17 +830,12 @@ ft_focusmap_base_source ft_get_focusmap_base(const ft_focusmap* map,
   return FT_FOCUSMAP_BASE_CURVE;
 }
 
-typedef enum peak_field { PEAK_WIDTH, PEAK_TOP } peak_field;
-
-static int64_t median_of_measured(const ft_focusmap_trust* trust,
-                                  peak_field field) {
+static int64_t median_of_measured_width(const ft_focusmap_trust* trust) {
   int64_t values[FT_FOCUSMAP_PEAKS_MAX];
   uint32_t count = 0;
   for(uint32_t index = 0; index < trust->peak_count; index++) {
     uint32_t value =
-      field == PEAK_WIDTH
-        ? trust->peaks_newest_last[index].measured_k_per_model_thousandths_or_0
-        : trust->peaks_newest_last[index].in_focus_score_millionths_or_0;
+      trust->peaks_newest_last[index].measured_k_per_model_thousandths_or_0;
     if(value > 0) values[count++] = value;
   }
   return count > 0 ? median_of(values, count) : 0;
@@ -850,25 +845,7 @@ double ft_get_focusmap_width(const ft_focusmap* map, const char* holder,
                              int32_t bucket) {
   const ft_focusmap_trust* trust = ft_find_focusmap_trust(map, holder, bucket);
   if(trust == NULL) return 0;
-  return (double)median_of_measured(trust, PEAK_WIDTH) / 1000;
-}
-
-double ft_get_focusmap_typical(const ft_focusmap* map, const char* holder,
-                               int32_t bucket) {
-  int64_t best = 0, best_distance = 0;
-  for(uint32_t at = 0; at < map->trust_count; at++) {
-    const ft_focusmap_trust* t = &map->trusts[at];
-    if(strcmp(t->holder, holder) != 0) continue;
-    int64_t top = median_of_measured(t, PEAK_TOP);
-    if(top == 0) continue;
-    int64_t distance = (int64_t)t->bucket - bucket;
-    if(distance < 0) distance = -distance;
-    if(best == 0 || distance < best_distance) {
-      best = top;
-      best_distance = distance;
-    }
-  }
-  return (double)best / 1e6;
+  return (double)median_of_measured_width(trust) / 1000;
 }
 
 static uint32_t keep_newest(uint32_t* dates, int64_t* misses, uint32_t count,
