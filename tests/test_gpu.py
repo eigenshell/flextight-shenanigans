@@ -252,9 +252,10 @@ DEVELOP_CASE_COUNT = (DEVELOP_CASES_WITH_A_THUMBNAIL
 FUSED_COEFFICIENTS_MATCH_THE_GPU_SHADER_NOT_THE_C = (
     "the fused pass must quantise exactly as the page's standalone "
     "quantise_blocks does on the same RGB8 band; that shader's f32 trellis, "
-    "already shipping, tie-breaks apart from the C's double on 1-6 % of these "
-    "blocks on SwiftShader and 2.5-11 % on a Radeon 610M (step 1), and "
-    "check_jpeg keeps parity with the C")
+    "already shipping, tie-breaks apart from the C's double on about 2 % of "
+    "these blocks on SwiftShader and 5 % on a Radeon (step 1), which the "
+    "parity lines bound")
+SHARE_OF_DEVELOPED_BLOCKS_F32_TRELLIS_ON_GPU_MAY_TIE_BREAK_OTHERWISE = 0.08
 SHARE_OF_SAMPLES_F32_ON_GPU_MAY_ROUND_APART_FROM_THE_C = 0.01
 LARGEST_STEP_F32_ON_GPU_MOVES_A_SAMPLE = 1
 RELATIVE_TOLERANCE_THUMB_SUMS_IN_F32 = 1e-4
@@ -263,7 +264,8 @@ RELATIVE_TOLERANCE_THUMB_SUMS_IN_F32 = 1e-4
 def test_develop_band_on_the_gpu_is_the_c_up_to_f32_rounding(tmp_path):
     ref = build_reference_with_qx_develop_cpu_renamed_on_cpu(tmp_path)
     lines = run_check_page_in_chromium(tmp_path, "check_develop.html", ref)
-    assert len(lines) == 3 * DEVELOP_CASE_COUNT, lines
+    assert len(lines) == 4 * DEVELOP_CASE_COUNT, lines
+    blocks_of_every_case = blocks_apart_from_the_c = 0
     for line in lines:
         stage, name, *numbers = line.split()
         if stage == "rgb8":
@@ -276,10 +278,18 @@ def test_develop_band_on_the_gpu_is_the_c_up_to_f32_rounding(tmp_path):
             blocks, differing, largest = map(int, numbers)
             assert differing == 0 and largest == 0, (
                 line, FUSED_COEFFICIENTS_MATCH_THE_GPU_SHADER_NOT_THE_C)
+        elif stage == "parity":
+            blocks, differing, largest = map(int, numbers)
+            blocks_of_every_case += blocks
+            blocks_apart_from_the_c += differing
+            assert largest <= LARGEST_STEP_A_TIE_BREAK_MOVES_A_COEFFICIENT, line
         else:
             assert stage == "thumb", line
             assert float(numbers[0]) <= \
                 RELATIVE_TOLERANCE_THUMB_SUMS_IN_F32, line
+    assert blocks_apart_from_the_c <= blocks_of_every_case * \
+        SHARE_OF_DEVELOPED_BLOCKS_F32_TRELLIS_ON_GPU_MAY_TIE_BREAK_OTHERWISE, (
+        blocks_apart_from_the_c, blocks_of_every_case)
 
 
 WWW = ROOT / "quixote" / "www"
