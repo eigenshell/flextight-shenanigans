@@ -443,6 +443,366 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+  const DEVELOP_GROUP = 64;
+  const DEVELOP_BAND_ROWS = 128;
+  const DEVELOP_DISPATCH_GROUPS_MOST = 65535;
+  const FILM_TO_LINEAR_VALUES = 3 * 15591;
+  const CUBE_VALUES = 25 * 25 * 25 * 3;
+  const MAX_CHROMA_VALUES = 129 * 257;
+  const OUTPUT_CURVE_VALUES = 16384;
+  const DEVELOP_FRAME_UNIFORM_BYTES = 64 + 16 + 4 * 48;
+  const DEVELOP_SHADER = `
+struct Frame {
+  width: u32, row_count: u32, first_row: u32, thumb_width: u32,
+  has_colour_stage: u32, is_black_and_white: u32, is_clip_only: u32, band_bytes: u32,
+  film_at: u32, cube_at: u32, target_chroma_at: u32, rec2020_chroma_at: u32,
+  curve_at: u32, first_column_at: u32, words_across: u32, unused: u32,
+  bw_weights: vec4f,
+  scanner_to_rec2020: array<vec4f, 3>,
+  rec2020_to_target: array<vec4f, 3>,
+  target_to_xyz: array<vec4f, 3>,
+  xyz_to_target: array<vec4f, 3>,
+}
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> tables: array<f32>;
+@group(0) @binding(2) var<storage, read> transmittance: array<f32>;
+@group(0) @binding(3) var<storage, read_write> printed: array<f32>;
+@group(0) @binding(4) var<storage, read_write> thumb_sums: array<f32>;
+@group(0) @binding(5) var<storage, read_write> rgb8: array<u32>;
+
+const INPUT_SHIFT = 13u;
+const INPUT_FIRST_KEY = 114725u;
+const INPUT_SIZE = 15591u;
+const INPUT_FRACTION_MASK = 0x1fffu;
+const TRANSMITTANCE_FLOOR_BITS = 0x3804a2b3u;
+const MAX_TRANSMITTANCE_BITS = 0x3fa147aeu;
+const INFINITY_BITS = 0x7f800000u;
+const ONE_BITS = 0x3f800000u;
+const PRINT_CURVE_LAST = 16383u;
+const CUBE_SIDE = 25u;
+const CUBE_LAST_CORNER = 23u;
+const OUTPUT_CURVE_LAST = 16383u;
+const LIGHTNESS_STEPS = 128.0;
+const HUE_STEPS = 256.0;
+const HUE_COLUMNS = 257u;
+const TWO_PI = 6.283185307179586;
+const KNEE_SHARE_OF_BOUNDARY = 0.8;
+const GREY_MAX_CHROMA = 1e-5;
+const ACES_POWER = 1.2;
+const DITHER_UNIFORM_BITS_SCALE = 1.0 / 16777216.0;
+
+const OKLAB_M1 = array<vec3f, 3>(
+  vec3f(0.8190224426, 0.3619062605, -0.1288737860),
+  vec3f(0.0329836559, 0.9292868603, 0.0361446659),
+  vec3f(0.0481771938, 0.2642395277, 0.6335478283));
+const OKLAB_M2 = array<vec3f, 3>(
+  vec3f(0.2104542553, 0.7936177850, -0.0040720468),
+  vec3f(1.9779984951, -2.4285922050, 0.4505937099),
+  vec3f(0.0259040371, 0.7827717662, -0.8086757660));
+const LAB_TO_LMS = array<vec3f, 3>(
+  vec3f(0.9999999984505199, 0.39633779217376786, 0.21580375806075877),
+  vec3f(1.0000000088817607, -0.10556134232365634, -0.063854174771705893),
+  vec3f(1.0000000546724108, -0.089484182094965753, -1.2914855378640917));
+const LMS_TO_XYZ = array<vec3f, 3>(
+  vec3f(1.2268798683314697, -0.55781499359524622, 0.28139105244024526),
+  vec3f(-0.040575747350531759, 1.1122868053781236, -0.071711058134508787),
+  vec3f(-0.076372944091338227, -0.42149332243093923, 1.5869240173438854));
+
+// NaN and inf by their bits: no NaN compare for a compiler to optimise away
+fn is_finite(value: f32) -> bool {
+  return (bitcast<u32>(value) & INFINITY_BITS) != INFINITY_BITS;
+}
+
+fn is_all_finite(value: vec3f) -> bool {
+  return is_finite(value.x) && is_finite(value.y) && is_finite(value.z);
+}
+
+// value > 0, false for NaN
+fn is_above_zero(value: f32) -> bool {
+  let bits = bitcast<u32>(value);
+  return bits != 0u && bits <= INFINITY_BITS;
+}
+
+fn times_rows(rows: array<vec3f, 3>, v: vec3f) -> vec3f {
+  return vec3f(rows[0].x * v.x + rows[0].y * v.y + rows[0].z * v.z,
+               rows[1].x * v.x + rows[1].y * v.y + rows[1].z * v.z,
+               rows[2].x * v.x + rows[2].y * v.y + rows[2].z * v.z);
+}
+
+fn times_frame_rows(rows: array<vec4f, 3>, v: vec3f) -> vec3f {
+  return times_rows(array<vec3f, 3>(rows[0].xyz, rows[1].xyz, rows[2].xyz), v);
+}
+
+// ft_render.c look_up_input_linear_between_nodes, clamping by the bits
+fn look_up_film(channel: u32, value: f32) -> f32 {
+  var bits = bitcast<u32>(value);
+  if (bits > INFINITY_BITS || bits < TRANSMITTANCE_FLOOR_BITS) { bits = TRANSMITTANCE_FLOOR_BITS; }
+  if (bits > MAX_TRANSMITTANCE_BITS) { bits = MAX_TRANSMITTANCE_BITS; }
+  let node = (bits >> INPUT_SHIFT) - INPUT_FIRST_KEY;
+  let fraction = f32(bits & INPUT_FRACTION_MASK) * (1.0 / f32(INPUT_FRACTION_MASK + 1u));
+  let at = frame.film_at + channel * INPUT_SIZE + node;
+  return tables[at] + (tables[at + 1u] - tables[at]) * fraction;
+}
+
+// the print's output curve: clip((i/16383)^2) in every row the print uses
+fn print_curve_entry(index: u32) -> f32 {
+  let square_root = f32(index) / f32(PRINT_CURVE_LAST);
+  return min(square_root * square_root, 1.0);
+}
+
+fn look_up_print_curve(value: f32) -> f32 {
+  if (!is_above_zero(value)) { return print_curve_entry(0u); }
+  if (value >= 1.0) { return print_curve_entry(PRINT_CURVE_LAST); }
+  let position = sqrt(value) * f32(PRINT_CURVE_LAST);
+  let index = min(u32(position), PRINT_CURVE_LAST - 1u);
+  let below = print_curve_entry(index);
+  return below + (print_curve_entry(index + 1u) - below) * (position - f32(index));
+}
+
+fn cube_node(corner: vec3u) -> vec3f {
+  let at = frame.cube_at + 3u * ((corner.z * CUBE_SIDE + corner.y) * CUBE_SIDE + corner.x);
+  return vec3f(tables[at], tables[at + 1u], tables[at + 2u]);
+}
+
+fn clamp_unit_keeping_nan_out(value: f32) -> f32 {
+  if (!is_above_zero(value)) { return 0.0; }
+  if (bitcast<u32>(value) >= ONE_BITS) { return 1.0; }
+  return value;
+}
+
+// ft_apply_finish's colour stage (ft_interpolate_cube_tetrahedral)
+fn colour_through_cube(colour: vec3f) -> vec3f {
+  var position: vec3f;
+  for (var k = 0u; k < 3u; k++) {
+    var value = colour[k];
+    if (!is_above_zero(value)) { value = 0.0; }
+    if (value > 1.0) { value = 1.0; }
+    position[k] = sqrt(value) * f32(CUBE_SIDE - 1u);
+  }
+  let corner = min(vec3u(position), vec3u(CUBE_LAST_CORNER));
+  let fraction = position - vec3f(corner);
+  let r = fraction.x;
+  let g = fraction.y;
+  let b = fraction.z;
+  let c000 = cube_node(corner);
+  let c111 = cube_node(corner + vec3u(1u, 1u, 1u));
+  var out: vec3f;
+  if (r >= g) {
+    if (g >= b) {
+      let c100 = cube_node(corner + vec3u(1u, 0u, 0u));
+      let c110 = cube_node(corner + vec3u(1u, 1u, 0u));
+      out = c000 + r * (c100 - c000) + g * (c110 - c100) + b * (c111 - c110);
+    } else if (r >= b) {
+      let c100 = cube_node(corner + vec3u(1u, 0u, 0u));
+      let c101 = cube_node(corner + vec3u(1u, 0u, 1u));
+      out = c000 + r * (c100 - c000) + b * (c101 - c100) + g * (c111 - c101);
+    } else {
+      let c001 = cube_node(corner + vec3u(0u, 0u, 1u));
+      let c101 = cube_node(corner + vec3u(1u, 0u, 1u));
+      out = c000 + b * (c001 - c000) + r * (c101 - c001) + g * (c111 - c101);
+    }
+  } else {
+    if (b > g) {
+      let c001 = cube_node(corner + vec3u(0u, 0u, 1u));
+      let c011 = cube_node(corner + vec3u(0u, 1u, 1u));
+      out = c000 + b * (c001 - c000) + g * (c011 - c001) + r * (c111 - c011);
+    } else if (b > r) {
+      let c010 = cube_node(corner + vec3u(0u, 1u, 0u));
+      let c011 = cube_node(corner + vec3u(0u, 1u, 1u));
+      out = c000 + g * (c010 - c000) + b * (c011 - c010) + r * (c111 - c011);
+    } else {
+      let c010 = cube_node(corner + vec3u(0u, 1u, 0u));
+      let c110 = cube_node(corner + vec3u(1u, 1u, 0u));
+      out = c000 + g * (c010 - c000) + r * (c110 - c010) + b * (c111 - c110);
+    }
+  }
+  for (var k = 0u; k < 3u; k++) {
+    var value = out[k];
+    if (!is_above_zero(value)) { value = 0.0; }
+    if (value > 1.0) { value = 1.0; }
+    out[k] = value;
+  }
+  return out;
+}
+
+// ft_apply_print: ft_apply_render, then a finish's colour stage
+fn print_pixel(source: vec3f) -> vec3f {
+  var out: vec3f;
+  if (frame.is_black_and_white != 0u) {
+    let w = frame.bw_weights;
+    let luminance = w.x * source.x + w.y * source.y + w.z * source.z;
+    out = vec3f(look_up_print_curve(look_up_film(1u, luminance)));
+  } else {
+    let linear = vec3f(look_up_film(0u, source.x), look_up_film(1u, source.y),
+                       look_up_film(2u, source.z));
+    let mixed = times_frame_rows(frame.scanner_to_rec2020, linear);
+    out = vec3f(look_up_print_curve(mixed.x), look_up_print_curve(mixed.y),
+                look_up_print_curve(mixed.z));
+  }
+  if (frame.has_colour_stage != 0u) { out = colour_through_cube(out); }
+  return out;
+}
+
+fn clamp_rgb(rgb: vec3f) -> vec3f {
+  return vec3f(clamp_unit_keeping_nan_out(rgb.x), clamp_unit_keeping_nan_out(rgb.y),
+               clamp_unit_keeping_nan_out(rgb.z));
+}
+
+fn cube_root(value: f32) -> f32 {
+  return sign(value) * pow(abs(value), 1.0 / 3.0);
+}
+
+fn max_chroma_at(at: u32, row: u32, column: u32) -> f32 {
+  return tables[at + row * HUE_COLUMNS + column];
+}
+
+// ft_output.c look_up_max_chroma_bilinear
+fn look_up_max_chroma(at: u32, lightness: f32, hue: f32) -> f32 {
+  var x = lightness * LIGHTNESS_STEPS;
+  var y = hue / TWO_PI * HUE_STEPS;
+  if (!is_finite(x) || !is_finite(y)) { return 0.0; }
+  y = y - floor(y / HUE_STEPS) * HUE_STEPS;
+  x = clamp(x, 0.0, LIGHTNESS_STEPS);
+  let row = min(u32(x), u32(LIGHTNESS_STEPS) - 1u);
+  let column = min(u32(y), u32(HUE_STEPS) - 1u);
+  let row_weight = x - f32(row);
+  let column_weight = y - f32(column);
+  return (1.0 - row_weight) * ((1.0 - column_weight) * max_chroma_at(at, row, column) +
+                               column_weight * max_chroma_at(at, row, column + 1u)) +
+         row_weight * ((1.0 - column_weight) * max_chroma_at(at, row + 1u, column) +
+                       column_weight * max_chroma_at(at, row + 1u, column + 1u));
+}
+
+fn compress_chroma_aces(chroma: f32, knee: f32, source_max: f32, target_max: f32) -> f32 {
+  let above_knee = chroma - knee;
+  let source_room = source_max - knee;
+  let target_room = target_max - knee;
+  if (above_knee <= 0.0) { return chroma; }
+  if (target_room <= 0.0) { return target_max; }
+  if (source_room <= target_room) { return min(chroma, target_max); }
+  let scale = source_room / pow(pow(source_room / target_room, ACES_POWER) - 1.0, 1.0 / ACES_POWER);
+  return knee + above_knee / pow(1.0 + pow(above_knee / scale, ACES_POWER), 1.0 / ACES_POWER);
+}
+
+// ft_map_output_gamut, in f32 where the C is in double. The hue's cosine
+// and sine are a/chroma and b/chroma: no trigonometry to lose bits in.
+fn map_gamut(rgb: vec3f) -> vec3f {
+  if (!is_all_finite(rgb)) { return vec3f(0.0); }
+  if (frame.is_clip_only != 0u) { return clamp_rgb(rgb); }
+  let xyz = times_frame_rows(frame.target_to_xyz, rgb);
+  let lms = times_rows(OKLAB_M1, xyz);
+  let lab = times_rows(OKLAB_M2, vec3f(cube_root(lms.x), cube_root(lms.y), cube_root(lms.z)));
+  let chroma = sqrt(lab.y * lab.y + lab.z * lab.z);
+  let hue = atan2(lab.z, lab.y);
+  if (!is_finite(chroma) || !is_finite(hue) || !is_finite(lab.x)) { return vec3f(0.0); }
+  let lightness = clamp(lab.x, 0.0, 1.0);
+  let target_chroma = look_up_max_chroma(frame.target_chroma_at, lightness, hue);
+  let knee = KNEE_SHARE_OF_BOUNDARY * target_chroma;
+  if (chroma <= knee || chroma <= GREY_MAX_CHROMA) { return clamp_rgb(rgb); }
+  let source_chroma = max(look_up_max_chroma(frame.rec2020_chroma_at, lightness, hue), chroma);
+  let scale = compress_chroma_aces(chroma, knee, source_chroma, target_chroma) / chroma;
+  let back_lms = times_rows(LAB_TO_LMS, vec3f(lightness, lab.y * scale, lab.z * scale));
+  let back_xyz = times_rows(LMS_TO_XYZ, back_lms * back_lms * back_lms);
+  return clamp_rgb(times_frame_rows(frame.xyz_to_target, back_xyz));
+}
+
+fn encode(value: f32) -> f32 {
+  let at = frame.curve_at;
+  if (!is_above_zero(value)) { return tables[at]; }
+  if (value >= 1.0) { return tables[at + OUTPUT_CURVE_LAST]; }
+  let position = sqrt(value) * f32(OUTPUT_CURVE_LAST);
+  let index = u32(position);
+  if (index >= OUTPUT_CURVE_LAST) { return tables[at + OUTPUT_CURVE_LAST]; }
+  let fraction = position - f32(index);
+  return tables[at + index] + fraction * (tables[at + index + 1u] - tables[at + index]);
+}
+
+// ft_apply_output
+fn output_pixel(linear_rec2020: vec3f) -> vec3f {
+  var rgb = linear_rec2020;
+  if (!is_all_finite(rgb)) { rgb = vec3f(0.0); }
+  let in_target = map_gamut(times_frame_rows(frame.rec2020_to_target, rgb));
+  return vec3f(encode(in_target.x), encode(in_target.y), encode(in_target.z));
+}
+
+fn hash_lowbias32(value: u32) -> u32 {
+  var x = value;
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+
+// ft_quantise_output8 with its TPDF dither by sample number
+fn quantise_sample(value: f32, sample: u32) -> u32 {
+  if (!is_above_zero(value)) { return 0u; }
+  if (value >= 1.0) { return 255u; }
+  let dither = (f32(hash_lowbias32(2u * sample) >> 8u) -
+                f32(hash_lowbias32(2u * sample + 1u) >> 8u)) * DITHER_UNIFORM_BITS_SCALE;
+  return u32(clamp(floor(value * 255.0 + 0.5 + dither), 0.0, 255.0));
+}
+
+fn pixel_value_at(id: vec3u) -> u32 {
+  return (id.y * frame.width + id.x) * 3u;
+}
+
+@compute @workgroup_size(${DEVELOP_GROUP})
+fn print_pixels(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= frame.width || id.y >= frame.row_count) { return; }
+  let at = pixel_value_at(id);
+  let colour = print_pixel(vec3f(transmittance[at], transmittance[at + 1u], transmittance[at + 2u]));
+  printed[at] = colour.x;
+  printed[at + 1u] = colour.y;
+  printed[at + 2u] = colour.z;
+}
+
+@compute @workgroup_size(${DEVELOP_GROUP})
+fn sum_thumb_columns(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= frame.thumb_width || id.y >= frame.row_count) { return; }
+  let first = u32(tables[frame.first_column_at + id.x]);
+  let end = u32(tables[frame.first_column_at + id.x + 1u]);
+  var sum = vec3f(0.0);
+  for (var column = first; column < end; column++) {
+    let at = (id.y * frame.width + column) * 3u;
+    sum += vec3f(printed[at], printed[at + 1u], printed[at + 2u]);
+  }
+  let out = (id.y * frame.thumb_width + id.x) * 3u;
+  thumb_sums[out] = sum.x;
+  thumb_sums[out + 1u] = sum.y;
+  thumb_sums[out + 2u] = sum.z;
+}
+
+@compute @workgroup_size(${DEVELOP_GROUP})
+fn output_pixels(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= frame.width || id.y >= frame.row_count) { return; }
+  let at = pixel_value_at(id);
+  let encoded = output_pixel(vec3f(printed[at], printed[at + 1u], printed[at + 2u]));
+  printed[at] = encoded.x;
+  printed[at + 1u] = encoded.y;
+  printed[at + 2u] = encoded.z;
+}
+
+// four 8-bit samples a word; rows past the band repeat its bottom row
+@compute @workgroup_size(${DEVELOP_GROUP})
+fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
+  let word = id.y * frame.words_across + id.x;
+  if (word * 4u >= frame.band_bytes) { return; }
+  let row_values = frame.width * 3u;
+  var packed = 0u;
+  for (var k = 0u; k < 4u; k++) {
+    let byte = word * 4u + k;
+    if (byte >= frame.band_bytes) { break; }
+    let row = min(byte / row_values, frame.row_count - 1u);
+    let in_row = byte % row_values;
+    let sample = (frame.first_row + row) * row_values + in_row;
+    packed |= quantise_sample(printed[row * row_values + in_row], sample) << (8u * k);
+  }
+  rgb8[word] = packed;
+}
+`;
+
   function pushScopesSinceARefusedStepThrowsNothing(device) {
     device.pushErrorScope("out-of-memory");
     device.pushErrorScope("validation");
@@ -481,6 +841,15 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
                detail: "jpeg shader compile: " + jpegErrors[0].lineNum + ":" + jpegErrors[0].linePos + " " +
                  jpegErrors[0].message };
     }
+    const developModule = device.createShaderModule({ code: DEVELOP_SHADER });
+    const developErrors = (await developModule.getCompilationInfo()).messages
+      .filter(message => message.type === "error");
+    if (developErrors.length > 0) {
+      device.destroy();
+      return { error: "developing does not run on this graphics card",
+               detail: "develop shader compile: " + developErrors[0].lineNum + ":" + developErrors[0].linePos + " " +
+                 developErrors[0].message };
+    }
     const step = (entry, bindingsInAutoLayout, fromModule = module) => ({
       pipeline: device.createComputePipeline({
         layout: "auto", compute: { module: fromModule, entryPoint: entry } }),
@@ -495,6 +864,12 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
       smoothHorizontal: step("smooth_horizontal", [0, 6, 7, 8, 9]),
       finishShrink: step("finish_shrink", [0, 5, 6, 9]),
       quantiseJpegBlocks: step("quantise_blocks", [0, 1, 2, 3], jpegModule),
+      printPixels: step("print_pixels", [0, 1, 2, 3], developModule),
+      sumThumbColumns: step("sum_thumb_columns", [0, 1, 3, 4], developModule),
+      outputPixels: step("output_pixels", [0, 1, 3], developModule),
+      quantiseBytes: step("quantise_bytes", [0, 3, 5], developModule),
+      developments: new Map(),
+      nextDevelopment: 1,
       adapterName: [info.vendor, info.architecture, info.device, info.description]
         .filter(Boolean).join(" ") || "an adapter without a name",
       isFallbackAdapter: Boolean(info.isFallbackAdapter || adapter.isFallbackAdapter),
@@ -721,6 +1096,221 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
     }
   }
 
+  const QX_GPU_DEVELOP_FRAME_OFFSETS_QX_GPU_C_STATIC_ASSERTS = {
+    width: 0, height: 4, thumbWidth: 8, isBlackAndWhite: 12, isClipOnly: 16,
+    bwLuminanceWeights: 20, scannerToRec2020: 32, linearRec2020ToLinearTarget: 68,
+    targetLinearToXyz: 104, xyzToTargetLinear: 140, filmToLinear: 176, cubeNodes: 180,
+    targetMaxChroma: 184, rec2020MaxChroma: 188, curveBySqrtValue: 192,
+    thumbColumnOfColumn: 196, jpegTables: 200, bytes: 204 };
+  const DEVELOP_UNIFORM_ROW_COUNT_AT = 4;
+  const DEVELOP_UNIFORM_BAND_BYTES_AT = 28;
+  const DEVELOP_UNIFORM_WORDS_ACROSS_AT = 56;
+
+  function throwIfLost(gpu) {
+    if (gpu.lostReason !== null) throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
+  }
+
+  async function popScopes(device, what) {
+    for (const scope of ["validation", "out-of-memory"]) {
+      const error = await device.popErrorScope();
+      if (error) throw gpuError(GPU_STOPPED, what + " " + scope + ": " + error.message);
+    }
+  }
+
+  function makeDevelopFrameUniform(view, tablesAt) {
+    const F = QX_GPU_DEVELOP_FRAME_OFFSETS_QX_GPU_C_STATIC_ASSERTS;
+    const bytes = new ArrayBuffer(DEVELOP_FRAME_UNIFORM_BYTES);
+    const uniform = new DataView(bytes);
+    const u32 = at => view.getUint32(at, true);
+    [u32(F.width), 0, 0, u32(F.thumbWidth), u32(F.cubeNodes) !== 0 ? 1 : 0, u32(F.isBlackAndWhite),
+     u32(F.isClipOnly), 0, tablesAt.film, tablesAt.cube, tablesAt.targetChroma, tablesAt.rec2020Chroma,
+     tablesAt.curve, tablesAt.firstColumn, 0, 0].forEach((value, i) => uniform.setUint32(4 * i, value, true));
+    for (let k = 0; k < 3; k++) {
+      uniform.setFloat32(64 + 4 * k, view.getFloat32(F.bwLuminanceWeights + 4 * k, true), true);
+    }
+    [F.scannerToRec2020, F.linearRec2020ToLinearTarget, F.targetLinearToXyz, F.xyzToTargetLinear]
+      .forEach((matrixAt, m) => {
+        for (let row = 0; row < 3; row++) {
+          for (let column = 0; column < 3; column++) {
+            uniform.setFloat32(80 + 48 * m + 16 * row + 4 * column,
+                               view.getFloat32(matrixAt + 4 * (3 * row + column), true), true);
+          }
+        }
+      });
+    return bytes;
+  }
+
+  function firstFrameColumnOfEachThumbColumnThenTheWidth(thumbColumnOfColumnRunningLeftToRight, thumbWidth) {
+    const width = thumbColumnOfColumnRunningLeftToRight.length;
+    const firstColumns = new Float32Array(thumbWidth + 1);
+    let thumbColumn = 0;
+    for (let column = 0; column < width; column++) {
+      while (thumbColumn <= thumbColumnOfColumnRunningLeftToRight[column]) firstColumns[thumbColumn++] = column;
+    }
+    while (thumbColumn <= thumbWidth) firstColumns[thumbColumn++] = width;
+    return firstColumns;
+  }
+
+  async function openDevelop(gpu, memory, qxGpuDevelopFrameByteOffset) {
+    throwIfLost(gpu);
+    const F = QX_GPU_DEVELOP_FRAME_OFFSETS_QX_GPU_C_STATIC_ASSERTS;
+    const device = gpu.device;
+    const view = new DataView(memory.buffer, qxGpuDevelopFrameByteOffset, F.bytes);
+    const u32 = at => view.getUint32(at, true);
+    const width = u32(F.width), thumbWidth = u32(F.thumbWidth);
+    const hasCube = u32(F.cubeNodes) !== 0;
+    const tablesAt = {};
+    let values = 0;
+    for (const [name, count] of [["film", FILM_TO_LINEAR_VALUES], ["cube", hasCube ? CUBE_VALUES : 0],
+                                 ["targetChroma", MAX_CHROMA_VALUES], ["rec2020Chroma", MAX_CHROMA_VALUES],
+                                 ["curve", OUTPUT_CURVE_VALUES], ["firstColumn", thumbWidth ? thumbWidth + 1 : 0]]) {
+      tablesAt[name] = values;
+      values += count;
+    }
+    const frameTablesUploadedOnceForEveryBand = new Float32Array(values);
+    const floats = (pointer, count) => new Float32Array(memory.buffer, pointer, count);
+    frameTablesUploadedOnceForEveryBand.set(floats(u32(F.filmToLinear), FILM_TO_LINEAR_VALUES), tablesAt.film);
+    if (hasCube) frameTablesUploadedOnceForEveryBand.set(floats(u32(F.cubeNodes), CUBE_VALUES), tablesAt.cube);
+    frameTablesUploadedOnceForEveryBand.set(floats(u32(F.targetMaxChroma), MAX_CHROMA_VALUES), tablesAt.targetChroma);
+    frameTablesUploadedOnceForEveryBand.set(floats(u32(F.rec2020MaxChroma), MAX_CHROMA_VALUES), tablesAt.rec2020Chroma);
+    frameTablesUploadedOnceForEveryBand.set(floats(u32(F.curveBySqrtValue), OUTPUT_CURVE_VALUES), tablesAt.curve);
+    if (thumbWidth) {
+      const mapQxDevelopOpenChecked = new Uint32Array(memory.buffer, u32(F.thumbColumnOfColumn), width);
+      frameTablesUploadedOnceForEveryBand.set(
+        firstFrameColumnOfEachThumbColumnThenTheWidth(mapQxDevelopOpenChecked, thumbWidth), tablesAt.firstColumn);
+    }
+    const jpegTables = new Uint8Array(memory.buffer, u32(F.jpegTables), JPEG_TABLES_BYTES).slice();
+    const frameUniform = makeDevelopFrameUniform(view, tablesAt);
+    const blocksAcross = Math.ceil(width / 8);
+    const bandValues = DEVELOP_BAND_ROWS * width * 3;
+    const coefficientBytesMost = blocksAcross * (DEVELOP_BAND_ROWS / 8) * 3 * 64 * 2;
+    const thumbBytesMost = DEVELOP_BAND_ROWS * thumbWidth * 3 * 4;
+    const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    const made = [];
+    const makeBuffer = (bytes, usage) => {
+      const buffer = device.createBuffer({ size: Math.max(4, bytes), usage });
+      made.push(buffer);
+      return buffer;
+    };
+    pushScopesSinceARefusedStepThrowsNothing(device);
+    const d = {
+      width, thumbWidth, blocksAcross, frameUniform, made, readbackWithRgb8: null,
+      uniform: makeBuffer(DEVELOP_FRAME_UNIFORM_BYTES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      jpegUniform: makeBuffer(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST),
+      tables: makeBuffer(frameTablesUploadedOnceForEveryBand.byteLength, storage),
+      jpegTables: makeBuffer(JPEG_TABLES_BYTES, storage),
+      transmittance: makeBuffer(bandValues * 4, storage),
+      printed: makeBuffer(bandValues * 4, GPUBufferUsage.STORAGE),
+      thumbSums: makeBuffer(thumbBytesMost, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC),
+      rgb8: makeBuffer(Math.ceil(bandValues / 4) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC),
+      coefficients: makeBuffer(coefficientBytesMost, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC),
+      readback: makeBuffer(coefficientBytesMost + thumbBytesMost,
+                           GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST),
+    };
+    try {
+      device.queue.writeBuffer(d.tables, 0, frameTablesUploadedOnceForEveryBand);
+      device.queue.writeBuffer(d.jpegTables, 0, jpegTables);
+      const buffers = [d.uniform, d.tables, d.transmittance, d.printed, d.thumbSums, d.rgb8];
+      const bind = (step, buffersByBinding) => device.createBindGroup({
+        layout: step.pipeline.getBindGroupLayout(0),
+        entries: step.bindingsInAutoLayout.map(binding => ({
+          binding, resource: { buffer: buffersByBinding[binding] } })),
+      });
+      d.groups = {
+        print: bind(gpu.printPixels, buffers),
+        sum: bind(gpu.sumThumbColumns, buffers),
+        output: bind(gpu.outputPixels, buffers),
+        bytes: bind(gpu.quantiseBytes, buffers),
+        blocks: bind(gpu.quantiseJpegBlocks, [d.jpegUniform, d.rgb8, d.jpegTables, d.coefficients]),
+      };
+      await popScopes(device, "develop open");
+    } catch (e) {
+      made.forEach(buffer => buffer.destroy());
+      throw e;
+    }
+    const develop = gpu.nextDevelopment++;
+    gpu.developments.set(develop, d);
+    return develop;
+  }
+
+  async function developBandInOnePassOneSubmitOneReadbackReadingRgb8OrNot(gpu, memory, develop, rowsByteOffset, rowCount, firstRow,
+                                            coefficientsByteOffset, thumbSumsByteOffset,
+                                            rgb8ByteOffsetOrNull) {
+    throwIfLost(gpu);
+    const d = gpu.developments.get(develop);
+    if (!d) throw gpuError(GPU_STOPPED, "develop " + develop + " is not open");
+    const device = gpu.device;
+    const width = d.width;
+    const blockRows = Math.ceil(rowCount / 8);
+    const bandBytes = blockRows * 8 * width * 3;
+    const words = Math.ceil(bandBytes / 4);
+    const wordGroups = Math.ceil(words / DEVELOP_GROUP);
+    const wordGroupsAcross = Math.min(wordGroups, DEVELOP_DISPATCH_GROUPS_MOST);
+    const blockCount = d.blocksAcross * blockRows;
+    const coefficientBytes = blockCount * 3 * 64 * 2;
+    const thumbBytes = rowCount * d.thumbWidth * 3 * 4;
+    const rgb8Bytes = rgb8ByteOffsetOrNull === null ? 0 : words * 4;
+    if (rgb8Bytes && !d.readbackWithRgb8) {
+      d.readbackWithRgb8 = device.createBuffer({ size: d.readback.size + d.rgb8.size,
+                                                 usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      d.made.push(d.readbackWithRgb8);
+    }
+    const readback = rgb8Bytes ? d.readbackWithRgb8 : d.readback;
+    const uniform = new DataView(d.frameUniform);
+    uniform.setUint32(DEVELOP_UNIFORM_ROW_COUNT_AT, rowCount, true);
+    uniform.setUint32(DEVELOP_UNIFORM_ROW_COUNT_AT + 4, firstRow, true);
+    uniform.setUint32(DEVELOP_UNIFORM_BAND_BYTES_AT, bandBytes, true);
+    uniform.setUint32(DEVELOP_UNIFORM_WORDS_ACROSS_AT, wordGroupsAcross * DEVELOP_GROUP, true);
+    device.queue.writeBuffer(d.uniform, 0, d.frameUniform);
+    device.queue.writeBuffer(d.jpegUniform, 0, new Uint32Array([width, d.blocksAcross, blockCount, 0]));
+    device.queue.writeBuffer(d.transmittance, 0, memory.buffer, rowsByteOffset, rowCount * width * 3 * 4);
+    pushScopesSinceARefusedStepThrowsNothing(device);
+    const encoder = device.createCommandEncoder();
+    const compute = encoder.beginComputePass();
+    const run = (step, group, x, y) => {
+      compute.setPipeline(step.pipeline);
+      compute.setBindGroup(0, group);
+      compute.dispatchWorkgroups(x, y);
+    };
+    const pixelGroups = Math.ceil(width / DEVELOP_GROUP);
+    run(gpu.printPixels, d.groups.print, pixelGroups, rowCount);
+    if (d.thumbWidth) run(gpu.sumThumbColumns, d.groups.sum, Math.ceil(d.thumbWidth / DEVELOP_GROUP), rowCount);
+    run(gpu.outputPixels, d.groups.output, pixelGroups, rowCount);
+    run(gpu.quantiseBytes, d.groups.bytes, wordGroupsAcross, Math.ceil(wordGroups / wordGroupsAcross));
+    run(gpu.quantiseJpegBlocks, d.groups.blocks, Math.ceil(blockCount * 3 / JPEG_GROUP), 1);
+    compute.end();
+    encoder.copyBufferToBuffer(d.coefficients, 0, readback, 0, coefficientBytes);
+    if (thumbBytes) encoder.copyBufferToBuffer(d.thumbSums, 0, readback, coefficientBytes, thumbBytes);
+    if (rgb8Bytes) encoder.copyBufferToBuffer(d.rgb8, 0, readback, coefficientBytes + thumbBytes, rgb8Bytes);
+    device.queue.submit([encoder.finish()]);
+    await popScopes(device, "develop");
+    const readBytes = coefficientBytes + thumbBytes + rgb8Bytes;
+    await readback.mapAsync(GPUMapMode.READ, 0, readBytes);
+    try {
+      const mapped = readback.getMappedRange(0, readBytes);
+      const intoHeapMadeAfterTheAwait = (byteOffset, from, length) =>
+        new Uint8Array(memory.buffer, byteOffset, length).set(new Uint8Array(mapped, from, length));
+      intoHeapMadeAfterTheAwait(coefficientsByteOffset, 0, coefficientBytes);
+      if (thumbBytes) intoHeapMadeAfterTheAwait(thumbSumsByteOffset, coefficientBytes, thumbBytes);
+      if (rgb8Bytes) intoHeapMadeAfterTheAwait(rgb8ByteOffsetOrNull, coefficientBytes + thumbBytes, bandBytes);
+    } finally {
+      readback.unmap();
+    }
+  }
+
+  const developBand = (gpu, memory, develop, rows, rowCount, firstRow, coefficients, thumbSums) =>
+    developBandInOnePassOneSubmitOneReadbackReadingRgb8OrNot(gpu, memory, develop, rows, rowCount, firstRow, coefficients, thumbSums, null);
+
+  const developBandAlsoReadingTheWholeBlockRgb8ItFedTheDct = (gpu, memory, develop, rows, rowCount, firstRow, coefficients, thumbSums, rgb8) =>
+    developBandInOnePassOneSubmitOneReadbackReadingRgb8OrNot(gpu, memory, develop, rows, rowCount, firstRow, coefficients, thumbSums, rgb8);
+
+  function closeDevelop(gpu, develop) {
+    const d = gpu.developments.get(develop);
+    if (!d) return;
+    gpu.developments.delete(develop);
+    d.made.forEach(buffer => buffer.destroy());
+  }
+
   const DUST_PIPELINE_NAMES = ["prep", "blur", "conv", "pool", "head", "accept", "spots", "dilate",
                                "lifted", "out"];
   const DUST_CPU_ADAPTER_NAMES = /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render/i;
@@ -847,5 +1437,6 @@ fn quantise_blocks(@builtin(global_invocation_id) id: vec3u) {
     };
   }
 
-  return { open, reduceNoise, quantiseJpegBlocks, openDust, dustImports, isSoftwareAdapter };
+  return { open, reduceNoise, quantiseJpegBlocks, openDevelop, developBand, developBandAlsoReadingTheWholeBlockRgb8ItFedTheDct, closeDevelop,
+           openDust, dustImports, isSoftwareAdapter };
 })();

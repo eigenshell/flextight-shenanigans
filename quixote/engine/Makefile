@@ -162,7 +162,9 @@ BACKENDS_ON_CPU = wasm/ft_nr_cpu.o wasm/ft_jpeg_blocks_cpu.o
 BACKENDS_ON_THE_PAGES_GPU = wasm/qx_gpu.o
 PAGE_OBJ = $(filter-out $(BACKENDS_ON_CPU),$(WEB_OBJ)) \
 	$(BACKENDS_ON_THE_PAGES_GPU)
-PAGE_QX_OBJ = $(filter-out wasm/$(NO_GPU_FOR_DUST),$(WASM_QX_OBJ))
+DEVELOP_ON_CPU = qx_develop_cpu.o
+PAGE_QX_OBJ = $(filter-out wasm/$(NO_GPU_FOR_DUST) wasm/$(DEVELOP_ON_CPU),\
+	$(WASM_QX_OBJ))
 
 ftweb.wasm: wasm/ftweb.o $(PAGE_QX_OBJ) $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \

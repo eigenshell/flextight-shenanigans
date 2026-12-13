@@ -405,6 +405,27 @@ static void test_8_bit_dither_is_deterministic_unbiased_tiled_exact_ends(void) {
   CHECK(q[0] == 0 && q[1] == 255 && q[2] == 0 && q[3] == 0);
 }
 
+static void test_output_tables_are_srgb_soft(void) {
+  ft_output_tables t;
+  ft_borrow_output_tables(out_s, &t);
+  CHECK(t.is_soft_gamut == 1 && t.is_clip_only == 0);
+  CHECK(t.linear_rec2020_to_linear_target ==
+        out_s->linear_rec2020_to_linear_target);
+  CHECK(t.target_linear_to_xyz == out_s->target_linear_to_xyz);
+  CHECK(t.xyz_to_target_linear == out_s->xyz_to_target_linear);
+  CHECK(t.target_max_chroma == &out_s->target_max_chroma[0][0]);
+  CHECK(t.rec2020_max_chroma == &out_s->rec2020_max_chroma[0][0]);
+  CHECK(t.curve_by_sqrt_value == out_s->curve_by_sqrt_value);
+  CHECK(t.curve_by_sqrt_value[0] == (float)ft_encode_space(FT_SPACE_SRGB, 0));
+  ft_borrow_output_tables(out_clip, &t);
+  CHECK(t.is_soft_gamut == 0 && t.is_clip_only == 1);
+  ft_output* rec = ft_new_output();
+  CHECK(ft_compile_output(FT_SPACE_REC2020, FT_GAMUT_SOFT, rec, &e) == 0);
+  ft_borrow_output_tables(rec, &t);
+  CHECK(t.is_soft_gamut == 1 && t.is_clip_only == 1);
+  ft_free_output(rec);
+}
+
 int main(void) {
   out_s = ft_new_output();
   CHECK(out_s != NULL);
@@ -432,6 +453,7 @@ int main(void) {
   test_huge_input_stays_in_range_and_nan_is_black();
   test_clip_is_a_plain_per_channel_clamp();
   test_8_bit_dither_is_deterministic_unbiased_tiled_exact_ends();
+  test_output_tables_are_srgb_soft();
   ft_free_output(out_s);
   ft_free_output(out_p3);
   ft_free_output(out_a);

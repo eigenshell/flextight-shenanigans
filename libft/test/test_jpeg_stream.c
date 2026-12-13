@@ -256,6 +256,111 @@ static void test_freeing_a_null_stream_is_safe(void) {
   CHECK(1);
 }
 
+static void test_coefficients_make_the_same_jpeg_as_rows(void) {
+  static const int widths[] = {41, 263};
+  static const int heights[] = {128, 300, 7};
+  for(int wi = 0; wi < 2; wi++) {
+    for(int hi = 0; hi < 3; hi++) {
+      int w = widths[wi], h = heights[hi];
+      size_t row_bytes = (size_t)w * 3;
+      unsigned char* rgb = malloc(row_bytes * (size_t)h);
+      unsigned char* band = malloc(row_bytes * 128);
+      CHECK(rgb != NULL && band != NULL);
+      fill(rgb, w, h, 1);
+      ft_jpeg_settings settings;
+      ft_init_jpeg_settings(&settings);
+      sink_buf from_rows, from_coefficients;
+      stream(rgb, w, h, &settings, PUSH_ALL_AT_ONCE, &from_rows);
+
+      memset(&from_coefficients, 0, sizeof from_coefficients);
+      ft_jpeg_stream* js;
+      ft_err e;
+      CHECK(ft_begin_jpeg_stream(w, h, &settings, collect, &from_coefficients,
+                                 &js, &e) == 0);
+      uint32_t blocks_across = ((uint32_t)w + 7) / 8;
+      int16_t* coefficients =
+        malloc(blocks_across * 16 * 3 * 64 * sizeof *coefficients);
+      CHECK(coefficients != NULL);
+      for(int y = 0; y < h; y += 128) {
+        int rows = h - y < 128 ? h - y : 128;
+        uint32_t block_rows = ((uint32_t)rows + 7) / 8;
+        memcpy(band, rgb + (size_t)y * row_bytes, row_bytes * (size_t)rows);
+        for(uint32_t r = (uint32_t)rows; r < block_rows * 8; r++) {
+          memcpy(band + r * row_bytes, band + (size_t)(rows - 1) * row_bytes,
+                 row_bytes);
+        }
+        ft_quantise_jpeg_blocks(
+          band, (uint32_t)w, block_rows,
+          ft_get_jpeg_block_tables_matching_the_headers(js), coefficients);
+        CHECK(ft_push_jpeg_coefficients(js, coefficients, block_rows, &e) == 0);
+      }
+      CHECK(ft_end_jpeg_stream(js, &e) == 0);
+      ft_free_jpeg_stream(js);
+      CHECK(from_rows.n == from_coefficients.n);
+      CHECK(memcmp(from_rows.bytes, from_coefficients.bytes, from_rows.n) == 0);
+      free(from_rows.bytes);
+      free(from_coefficients.bytes);
+      free(coefficients);
+      free(band);
+      free(rgb);
+    }
+  }
+}
+
+static void
+test_rows_may_follow_coefficients_as_the_first_rows_allocate_the_band(void) {
+  enum { W = 41, H = 300 };
+  size_t row_bytes = (size_t)W * 3;
+  unsigned char* rgb = malloc(row_bytes * H);
+  int16_t* coefficients =
+    malloc((size_t)(W + 7) / 8 * 16 * 3 * 64 * sizeof *coefficients);
+  CHECK(rgb != NULL && coefficients != NULL);
+  fill(rgb, W, H, 1);
+  ft_jpeg_settings settings;
+  ft_init_jpeg_settings(&settings);
+  sink_buf from_rows, mixed;
+  stream(rgb, W, H, &settings, PUSH_ALL_AT_ONCE, &from_rows);
+  memset(&mixed, 0, sizeof mixed);
+  ft_jpeg_stream* js;
+  ft_err e;
+  CHECK(ft_begin_jpeg_stream(W, H, &settings, collect, &mixed, &js, &e) == 0);
+  ft_quantise_jpeg_blocks(rgb, W, 16,
+                          ft_get_jpeg_block_tables_matching_the_headers(js),
+                          coefficients);
+  CHECK(ft_push_jpeg_coefficients(js, coefficients, 16, &e) == 0);
+  CHECK(ft_push_jpeg_rows(js, rgb + 128 * row_bytes, H - 128, &e) == 0);
+  CHECK(ft_end_jpeg_stream(js, &e) == 0);
+  ft_free_jpeg_stream(js);
+  CHECK(from_rows.n == mixed.n);
+  CHECK(memcmp(from_rows.bytes, mixed.bytes, from_rows.n) == 0);
+  free(from_rows.bytes);
+  free(mixed.bytes);
+  free(coefficients);
+  free(rgb);
+}
+
+static void test_coefficients_are_refused_mid_band_or_past_the_image(void) {
+  unsigned char row[16 * 3] = {0};
+  int16_t coefficients[2 * 16 * 3 * 64] = {0};
+  ft_jpeg_settings settings;
+  ft_init_jpeg_settings(&settings);
+  sink_buf out = {0};
+  ft_jpeg_stream* js;
+  ft_err e;
+  CHECK(ft_begin_jpeg_stream(16, 16, &settings, collect, &out, &js, &e) == 0);
+  CHECK(ft_push_jpeg_rows(js, row, 1, &e) == 0);
+  CHECK(ft_push_jpeg_coefficients(js, coefficients, 1, &e) != 0);
+  ft_free_jpeg_stream(js);
+  free(out.bytes);
+  memset(&out, 0, sizeof out);
+  CHECK(ft_begin_jpeg_stream(16, 16, &settings, collect, &out, &js, &e) == 0);
+  CHECK(ft_push_jpeg_coefficients(js, coefficients, 3, &e) != 0);
+  CHECK(ft_push_jpeg_coefficients(js, coefficients, 2, &e) == 0);
+  CHECK(ft_end_jpeg_stream(js, &e) == 0);
+  ft_free_jpeg_stream(js);
+  free(out.bytes);
+}
+
 int main(void) {
   unsigned char* rgb = malloc(257 * 131 * 3);
   CHECK(rgb != NULL);
@@ -266,6 +371,9 @@ int main(void) {
   test_failing_sink_fails_the_stream_for_good(rgb);
   test_comment_of_max_bytes_fits_one_marker_one_more_refused();
   test_freeing_a_null_stream_is_safe();
+  test_coefficients_make_the_same_jpeg_as_rows();
+  test_rows_may_follow_coefficients_as_the_first_rows_allocate_the_band();
+  test_coefficients_are_refused_mid_band_or_past_the_image();
   free(rgb);
   return TEST_DONE();
 }

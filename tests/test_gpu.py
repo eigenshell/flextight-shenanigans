@@ -104,19 +104,21 @@ def assert_adapter_never_silently_falls_back_to_the_cpu(adapter):
         assert adapter["architecture"] == "swiftshader", adapter
 
 
-def posted_by_page_in_chromium(tmp_path, page, path_by_served_name):
+def posted_by_page_in_chromium(tmp_path, page, path_by_served_name,
+                               page_path=None, environment=None,
+                               webgpu_flags=None, timeout_seconds=120):
     results = []
     server = serve_on_localhost_collecting_posts(
-        dict(path_by_served_name, **{page: FIX / page}), results)
+        dict(path_by_served_name, **{page: page_path or FIX / page}), results)
     profile = tempfile.mkdtemp(dir=tmp_path)
     chrome = subprocess.Popen(
-        [CHROME, "--headless=new", *WEBGPU_FLAGS,
+        [CHROME, "--headless=new", *(webgpu_flags or WEBGPU_FLAGS),
          *SANDBOX_OFF_AS_CHROMIUM_REFUSES_IT_TO_ROOT_IN_CI_CONTAINERS,
          "--no-first-run", "--user-data-dir=" + profile,
          "http://127.0.0.1:%d/%s" % (server.server_address[1], page)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        for _ in range(1200):
+        for _ in range(timeout_seconds * 10):
             if results or chrome.poll() is not None:
                 break
             threading.Event().wait(0.1)
@@ -132,6 +134,7 @@ def run_check_page_in_chromium(tmp_path, page, ref):
     lines = posted_by_page_in_chromium(tmp_path, page, {
         "ref.wasm": ref,
         "gpu.js": ROOT / "quixote" / "www" / "gpu.js"}).splitlines()
+    print("\n".join(lines))
     assert not any(line.startswith("error") for line in lines), lines
     assert lines[0].startswith("adapter "), lines
     assert_adapter_never_silently_falls_back_to_the_cpu(
@@ -189,6 +192,90 @@ def test_gpu_jpeg_blocks_are_libft_c(tmp_path):
         assert int(differing) <= int(blocks) * \
             SHARE_OF_BLOCKS_F32_TRELLIS_ON_GPU_MAY_TIE_BREAK_OTHERWISE, line
         assert int(largest) <= LARGEST_STEP_A_TIE_BREAK_MOVES_A_COEFFICIENT, line
+
+
+QX_DEVELOP_CPU_FUNCTIONS_THE_REFERENCE_RENAMES = (
+    "qx_develop_open", "qx_develop_band", "qx_develop_close",
+    "ft_quantise_jpeg_blocks")
+LIBFT_SOURCES_A_PRINT_AND_ITS_OUTPUT_NEED = (
+    "core/ft.c", "core/ft_stats.c", "core/ft_image.c", "core/ft_text.c",
+    "core/ft_format.c", "core/ft_decimal.c", "codec/ft_output.c",
+    "codec/ft_jpeg.c", "codec/ft_output_heap.c",
+    "science/ft_print_heap.c", "science/ft_render.c", "science/ft_render_auto.c",
+    "science/ft_print.c", "science/ft_pm_classic.c", "science/ft_pm_stock.c",
+    "science/ft_pm_frontier.c", "science/ft_pm_finish.c",
+    "science/ft_paper.c", "science/ft_emulsion.c")
+
+
+def build_reference_with_qx_develop_cpu_renamed_on_cpu(tmp_path):
+    clang = [str(WASI_SDK / "bin" / "clang"), "--target=wasm32-wasip1",
+             "-std=c99", "-O2"]
+    include = [flag for directory in ("core", "codec", "science")
+               for flag in ("-I", str(ROOT / "libft" / directory))]
+    include += ["-I", str(ROOT / "quixote" / "engine")]
+    renames = ["-D%s=%s_on_cpu" % (f, f)
+               for f in QX_DEVELOP_CPU_FUNCTIONS_THE_REFERENCE_RENAMES]
+    renamed = []
+    for source in (ROOT / "quixote" / "engine" / "qx_develop_cpu.c",
+                   ROOT / "libft" / "codec" / "ft_jpeg_blocks_cpu.c"):
+        renamed.append(tmp_path / (source.stem + ".o"))
+        subprocess.run([*clang, *include, *renames, "-c", "-o",
+                        str(renamed[-1]), str(source)], check=True)
+    ref = tmp_path / "ref.wasm"
+    exports = ["ref_alloc", "ref_print_or_null_unless_of_kind",
+               "ref_srgb_soft_output", "ref_frame",
+               "ref_rgb8_band_qx_develop_cpu_feeds_its_dct",
+               "ft_build_jpeg_block_tables",
+               *QX_DEVELOP_CPU_FUNCTIONS_THE_REFERENCE_RENAMES[:3],
+               *("%s_on_cpu" % f
+                 for f in QX_DEVELOP_CPU_FUNCTIONS_THE_REFERENCE_RENAMES[:3])]
+    subprocess.run([*clang, *include, "-mexec-model=reactor",
+                    *("-Wl,--export=" + name for name in exports),
+                    "-o", str(ref), str(FIX / "ref.c"),
+                    str(FIX / "ref_develop.c"),
+                    str(ROOT / "quixote" / "engine" / "qx_gpu.c"),
+                    *map(str, renamed),
+                    *(str(ROOT / "libft" / source)
+                      for source in LIBFT_SOURCES_A_PRINT_AND_ITS_OUTPUT_NEED),
+                    "-lm"], check=True)
+    return ref
+
+
+DEVELOP_CASES_WITH_A_THUMBNAIL = 4 * 6
+DEVELOP_CASES_WITHOUT_A_THUMBNAIL = 1
+DEVELOP_CASE_COUNT = (DEVELOP_CASES_WITH_A_THUMBNAIL
+                      + DEVELOP_CASES_WITHOUT_A_THUMBNAIL)
+FUSED_COEFFICIENTS_MATCH_THE_GPU_SHADER_NOT_THE_C = (
+    "the fused pass must quantise exactly as the page's standalone "
+    "quantise_blocks does on the same RGB8 band; that shader's f32 trellis, "
+    "already shipping, tie-breaks apart from the C's double on 1-6 % of these "
+    "blocks on SwiftShader and 2.5-11 % on a Radeon 610M (step 1), and "
+    "check_jpeg keeps parity with the C")
+SHARE_OF_SAMPLES_F32_ON_GPU_MAY_ROUND_APART_FROM_THE_C = 0.01
+LARGEST_STEP_F32_ON_GPU_MOVES_A_SAMPLE = 1
+RELATIVE_TOLERANCE_THUMB_SUMS_IN_F32 = 1e-4
+
+
+def test_develop_band_on_the_gpu_is_the_c_up_to_f32_rounding(tmp_path):
+    ref = build_reference_with_qx_develop_cpu_renamed_on_cpu(tmp_path)
+    lines = run_check_page_in_chromium(tmp_path, "check_develop.html", ref)
+    assert len(lines) == 3 * DEVELOP_CASE_COUNT, lines
+    for line in lines:
+        stage, name, *numbers = line.split()
+        if stage == "rgb8":
+            samples, differing, largest = map(int, numbers)
+            assert differing <= \
+                SHARE_OF_SAMPLES_F32_ON_GPU_MAY_ROUND_APART_FROM_THE_C * \
+                samples, line
+            assert largest <= LARGEST_STEP_F32_ON_GPU_MOVES_A_SAMPLE, line
+        elif stage == "coefficients":
+            blocks, differing, largest = map(int, numbers)
+            assert differing == 0 and largest == 0, (
+                line, FUSED_COEFFICIENTS_MATCH_THE_GPU_SHADER_NOT_THE_C)
+        else:
+            assert stage == "thumb", line
+            assert float(numbers[0]) <= \
+                RELATIVE_TOLERANCE_THUMB_SUMS_IN_F32, line
 
 
 WWW = ROOT / "quixote" / "www"

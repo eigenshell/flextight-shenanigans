@@ -61,4 +61,4 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 |---|---|---|
 | Scan record | `scans/<id>/scan.json` | reopening the scan restores every decision |
 | Raw DNG | `scans/<id>/raw/`, one linear 16-bit DNG per frame | opens in a raw editor, no gamma |
-| Print JPEG | `scans/<id>/out/`, one per confirmed frame | matches the review's print of that frame |
+| Print JPEG | `scans/<id>/out/`, one per confirmed frame | on a hardware GPU (docs/webgpu.md): matches the review's print of that frame |

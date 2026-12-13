@@ -47,6 +47,14 @@ function gpuImports(opened) {
       ? new WebAssembly.Suspending((pixels, width, height, settings) =>
           self.QxGpu.reduceNoise(opened.gpu, M, pixels, width, height, settings))
       : needed,
+    develop_open: opened.gpu
+      ? new WebAssembly.Suspending((frame) => self.QxGpu.openDevelop(opened.gpu, M, frame))
+      : needed,
+    develop_band: opened.gpu
+      ? new WebAssembly.Suspending((develop, rows, rowCount, firstRow, coefficients, thumbSums) =>
+          self.QxGpu.developBand(opened.gpu, M, develop, rows, rowCount, firstRow, coefficients, thumbSums))
+      : needed,
+    develop_close: opened.gpu ? (develop) => self.QxGpu.closeDevelop(opened.gpu, develop) : needed,
   };
 }
 const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_jpeg_end", "ftw_render_rows",

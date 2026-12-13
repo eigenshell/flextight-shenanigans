@@ -33,6 +33,12 @@ int32_t ft_begin_jpeg_stream(uint32_t width, uint32_t height,
 int32_t ft_push_jpeg_rows(ft_jpeg_stream* stream,
                           const uint8_t* rows_from_ft_quantise_output8,
                           uint32_t row_count, ft_err* error);
+int32_t ft_push_jpeg_coefficients(
+  ft_jpeg_stream* stream,
+  const int16_t* natural_order_coefficients_as_ft_quantise_jpeg_blocks_writes,
+  uint32_t block_rows_of_8_image_rows, ft_err* error);
+const ft_jpeg_block_tables* ft_get_jpeg_block_tables_matching_the_headers(
+  const ft_jpeg_stream* stream);
 int32_t ft_end_jpeg_stream(ft_jpeg_stream* stream, ft_err* error);
 void ft_free_jpeg_stream(ft_jpeg_stream* stream);
 

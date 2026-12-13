@@ -122,6 +122,10 @@ A quick low-resolution pass over the strip, used to find its frames and
 set them up before they are scanned.
 _Avoid_: prescan, overview
 
+**Preview frame**:
+One frame cut from a preview. A single-frame holder's preview holds one; a strip's holds one per frame.
+_Avoid_: thumbnail, frame proof
+
 **Microcode**:
 The firmware on the scanner's controller.
 _Avoid_: firmware (for the scanner controller only)
@@ -154,6 +158,10 @@ _Avoid_: print file, print state
 **Frame print**:
 Everything that decides how one frame prints: emulsion and paper finish, its measured balance, its clicks, rotation and noise reduction. Built in one place; the screen preview and every file written for the frame print from the same one.
 _Avoid_: print settings, print bundle
+
+**Develop**:
+Making a frame's full-resolution JPEG from its frame print, either while the frame scans or later from its DNG. What it makes is the developed JPEG.
+_Avoid_: full-resolution render, rendering, export, render (alone)
 
 ## Holder codes
 

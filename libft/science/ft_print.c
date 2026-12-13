@@ -232,6 +232,23 @@ int32_t ft_compile_print(const ft_emulsion* emulsion, const ft_recipe* recipe,
   return ft_compile_render(recipe, &render->compiled.render, error);
 }
 
+void ft_borrow_print_tables(const ft_print_render* render,
+                            ft_print_tables* tables) {
+  bool is_finish = render->kind == FT_PRINT_KIND_FINISH;
+  const ft_render* compiled =
+    is_finish ? &render->compiled.finish.render : &render->compiled.render;
+  tables->is_finish = is_finish;
+  tables->has_colour_stage =
+    is_finish && render->compiled.finish.has_colour_stage;
+  tables->is_black_and_white = compiled->mode == FT_RENDER_BW;
+  tables->bw_luminance_weights = compiled->bw_luminance_weights;
+  tables->film_to_linear = &compiled->film_to_linear[0][0];
+  tables->scanner_to_rec2020 = compiled->scanner_to_rec2020;
+  tables->output_curve = &compiled->output_curve[0][0];
+  tables->cube_nodes_or_null_without_colour_stage =
+    tables->has_colour_stage ? render->compiled.finish.nodes : NULL;
+}
+
 void ft_apply_print(const ft_print_render* render, const float* transmittance,
                     float* linear_rec2020, size_t pixel_count) {
   switch(render->kind) {

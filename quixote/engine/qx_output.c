@@ -20,6 +20,7 @@
 #include "ft_scan_plan.h"
 #include "ft_scan_request.h"
 #include "qx_box_average.h"
+#include "qx_develop.h"
 #include "qx_flat.h"
 #include "qx_meta.h"
 
@@ -36,7 +37,10 @@ struct qx_output_jpeg {
   long raw_lines_seen;
   long rows_printed;
   float *flat_line, *line_ring, *row;
-  unsigned char* row_bytes;
+  float* band;
+  uint32_t rows_in_band;
+  int16_t* band_coefficients;
+  qx_develop* develop;
   qx_frame_print print;
   ft_recipe recipe;
   ft_print_render* print_render;
@@ -44,7 +48,9 @@ struct qx_output_jpeg {
   char text[QX_OUTPUT_TEXT_BYTES];
   int thumb_width, thumb_height;
   double* thumb_row_sums;
+  double* thumb_column_sums_by_row;
   long thumb_frame_rows_summed;
+  uint32_t* thumb_column_of_column;
   int* frame_columns_per_thumb_column;
   float* thumb_row_average;
   unsigned char* thumb_row_bytes;
@@ -79,16 +85,27 @@ static int32_t fail_because(ft_err* error_or_null, const ft_err* cause) {
   return ft_fail(error_or_null, "%s", cause->message);
 }
 
+static void free_the_band(qx_output_jpeg* j) {
+  free(j->band);
+  free(j->band_coefficients);
+  free(j->thumb_column_sums_by_row);
+  j->band = NULL;
+  j->band_coefficients = NULL;
+  j->thumb_column_sums_by_row = NULL;
+}
+
 static void jpeg_free(qx_output_jpeg* j) {
   if(!j) return;
   qx_flat_free(&j->flat);
   free(j->flat_line);
   free(j->line_ring);
   free(j->row);
-  free(j->row_bytes);
+  free_the_band(j);
+  qx_develop_close(j->develop);
   ft_free_print_render(j->print_render);
   ft_free_jpeg_stream(j->jpeg_stream);
   free(j->thumb_row_sums);
+  free(j->thumb_column_of_column);
   free(j->frame_columns_per_thumb_column);
   free(j->thumb_row_average);
   free(j->thumb_row_bytes);
@@ -161,18 +178,23 @@ static int32_t thumb_begin(qx_output_jpeg* j, int long_edge,
   j->thumb_width = (int)width;
   j->thumb_height = (int)height;
   j->thumb_row_sums = calloc((size_t)width * 3, sizeof *j->thumb_row_sums);
+  j->thumb_column_of_column =
+    malloc((size_t)j->column_count * sizeof *j->thumb_column_of_column);
   j->frame_columns_per_thumb_column =
     calloc(width, sizeof *j->frame_columns_per_thumb_column);
   j->thumb_row_average =
     malloc((size_t)width * 3 * sizeof *j->thumb_row_average);
   j->thumb_row_bytes = malloc((size_t)width * 3);
   if(!j->thumb_row_sums ||
+     !j->thumb_column_of_column ||
      !j->frame_columns_per_thumb_column ||
      !j->thumb_row_average ||
      !j->thumb_row_bytes)
     return ft_fail(error_or_null, "out of memory");
-  for(c = 0; c < j->column_count; c++)
-    j->frame_columns_per_thumb_column[thumb_column_of(j, c)]++;
+  for(c = 0; c < j->column_count; c++) {
+    j->thumb_column_of_column[c] = (uint32_t)thumb_column_of(j, c);
+    j->frame_columns_per_thumb_column[j->thumb_column_of_column[c]]++;
+  }
   set.comment = NULL;
   set.ppi = frame_settings->ppi * j->thumb_width / j->column_count;
   if(ft_begin_jpeg_stream(width, height, &set, thumb_sink_to_file, j,
@@ -182,17 +204,13 @@ static int32_t thumb_begin(qx_output_jpeg* j, int long_edge,
 }
 
 static int32_t thumb_add(qx_output_jpeg* j, long frame_row,
-                         ft_err* error_or_null) {
+                         const double* column_sums, ft_err* error_or_null) {
   long thumb_row = (long)((int64_t)frame_row * j->thumb_height / j->row_count);
   long next_frame_row_thumb_row =
     (long)((int64_t)(frame_row + 1) * j->thumb_height / j->row_count);
-  size_t n = (size_t)j->thumb_width * 3, c, k;
+  size_t n = (size_t)j->thumb_width * 3, c;
   ft_err e;
-  for(c = 0; c < (size_t)j->column_count; c++) {
-    size_t column = (size_t)thumb_column_of(j, (int64_t)c);
-    for(k = 0; k < 3; k++)
-      j->thumb_row_sums[column * 3 + k] += j->row[c * 3 + k];
-  }
+  for(c = 0; c < n; c++) j->thumb_row_sums[c] += column_sums[c];
   j->thumb_frame_rows_summed++;
   if(frame_row + 1 < j->row_count && next_frame_row_thumb_row == thumb_row)
     return 0;
@@ -260,9 +278,8 @@ static int32_t open_frame_jpeg(qx_output_jpeg* j, const qx_frame_print* print,
   emulsion = qx_frame_print_emulsion(&j->print);
   j->noise_reduction = j->print.detail;
   j->row = malloc((size_t)j->column_count * 3 * sizeof *j->row);
-  j->row_bytes = malloc((size_t)j->column_count * 3);
   icc = malloc(FT_ICC_MAX_BYTES);
-  if(!j->row || !j->row_bytes || !icc) {
+  if(!j->row || !icc) {
     free(icc);
     return ft_fail(error_or_null, "out of memory");
   }
@@ -391,27 +408,91 @@ static qx_output_jpeg* jpeg_at(qx_output* output, int32_t handle,
   return output->jpegs[handle - 1];
 }
 
-static int32_t print_row_into_jpeg(qx_output_jpeg* j, ft_err* error_or_null) {
+static int32_t open_develop(qx_output_jpeg* j, ft_err* error_or_null) {
+  qx_develop_frame frame;
   ft_err e;
-  if(!j->print_render) {
-    j->print_render = ft_new_print_render();
-    if(!j->print_render) return ft_fail(error_or_null, "out of memory");
-    if(ft_compile_print(qx_frame_print_emulsion(&j->print), &j->recipe,
-                        j->print_render, &e))
-      return fail_because(error_or_null, &e);
-  }
-  ft_apply_print(j->print_render, j->row, j->row, (size_t)j->column_count);
-  if(j->thumb_jpeg_stream && thumb_add(j, j->rows_printed, error_or_null))
-    return -1;
-  ft_apply_output(j->srgb, j->row, j->row, (size_t)j->column_count);
-  ft_quantise_output8(j->row, j->row_bytes, (size_t)j->column_count,
-                      (size_t)j->rows_printed * (size_t)j->column_count);
-  if(ft_push_jpeg_rows(j->jpeg_stream, j->row_bytes, 1, &e))
+  ft_free_print_render(j->print_render);
+  j->print_render = ft_new_print_render();
+  if(!j->print_render) return ft_fail(error_or_null, "out of memory");
+  if(ft_compile_print(qx_frame_print_emulsion(&j->print), &j->recipe,
+                      j->print_render, &e))
     return fail_because(error_or_null, &e);
+  frame.print = j->print_render;
+  frame.output = j->srgb;
+  frame.jpeg_tables =
+    ft_get_jpeg_block_tables_matching_the_headers(j->jpeg_stream);
+  frame.width = (uint32_t)j->column_count;
+  frame.height = (uint32_t)j->row_count;
+  frame.thumb_width_or_0_without_thumbnail =
+    j->thumb_jpeg_stream ? (uint32_t)j->thumb_width : 0;
+  frame.thumb_column_of_each_frame_column = j->thumb_column_of_column;
+  j->develop = qx_develop_open(&frame, &e);
+  if(!j->develop) return fail_because(error_or_null, &e);
+  return 0;
+}
+
+static int32_t develop_band_emptying_it_even_when_it_fails(
+  qx_output_jpeg* j, ft_err* error_or_null) {
+  uint32_t rows = j->rows_in_band, row;
+  long first_row = j->rows_printed - (long)rows;
+  ft_err e;
+  j->rows_in_band = 0;
+  if(!j->develop && open_develop(j, error_or_null)) return -1;
+  if(qx_develop_band(j->develop, j->band, rows, (uint32_t)first_row,
+                     j->band_coefficients, j->thumb_column_sums_by_row, &e) ||
+     ft_push_jpeg_coefficients(
+       j->jpeg_stream, j->band_coefficients,
+       (rows + FT_JPEG_BLOCK_SIDE - 1) / FT_JPEG_BLOCK_SIDE, &e))
+    return fail_because(error_or_null, &e);
+  for(row = 0; j->thumb_jpeg_stream && row < rows; row++)
+    if(thumb_add(
+         j, first_row + (long)row,
+         j->thumb_column_sums_by_row + (size_t)row * (size_t)j->thumb_width * 3,
+         error_or_null))
+      return -1;
+  return 0;
+}
+
+static int32_t allocate_the_band_at_the_first_row_as_scans_open_frames_early(
+  qx_output_jpeg* j, ft_err* error_or_null) {
+  size_t row_values = (size_t)j->column_count * 3;
+  j->band = malloc(QX_DEVELOP_BAND_ROWS * row_values * sizeof *j->band);
+  j->band_coefficients =
+    malloc(qx_develop_band_int16_coefficient_count((uint32_t)j->column_count) *
+           sizeof *j->band_coefficients);
+  if(j->thumb_jpeg_stream)
+    j->thumb_column_sums_by_row = malloc(QX_DEVELOP_BAND_ROWS *
+                                         (size_t)j->thumb_width *
+                                         3 *
+                                         sizeof *j->thumb_column_sums_by_row);
+  if(!j->band ||
+     !j->band_coefficients ||
+     (j->thumb_jpeg_stream && !j->thumb_column_sums_by_row)) {
+    free_the_band(j);
+    return ft_fail(error_or_null, "out of memory");
+  }
+  return 0;
+}
+
+static int32_t print_row_into_jpeg(qx_output_jpeg* j, const float* row,
+                                   ft_err* error_or_null) {
+  size_t row_values = (size_t)j->column_count * 3;
+  if(!j->band && allocate_the_band_at_the_first_row_as_scans_open_frames_early(
+                   j, error_or_null))
+    return -1;
+  memcpy(j->band + j->rows_in_band * row_values, row,
+         row_values * sizeof *j->band);
+  j->rows_in_band++;
   j->rows_printed++;
+  if(j->rows_in_band < QX_DEVELOP_BAND_ROWS && j->rows_printed < j->row_count)
+    return 0;
+  if(develop_band_emptying_it_even_when_it_fails(j, error_or_null)) return -1;
   if(j->rows_printed == j->row_count) {
+    qx_develop_close(j->develop);
+    j->develop = NULL;
     ft_free_print_render(j->print_render);
     j->print_render = NULL;
+    free_the_band(j);
   }
   return 0;
 }
@@ -424,15 +505,15 @@ typedef struct noise_reduced_row_target {
 
 static int32_t print_reduced(void* context, const float* row) {
   noise_reduced_row_target* t = context;
-  memcpy(t->j->row, row, (size_t)t->j->column_count * 3 * sizeof *t->j->row);
-  if(print_row_into_jpeg(t->j, t->error_or_null) == 0) return 0;
+  if(print_row_into_jpeg(t->j, row, t->error_or_null) == 0) return 0;
   t->is_failed = 1;
   return -1;
 }
 
 static int32_t reduce_then_print_row(qx_output_jpeg* j, ft_err* error_or_null) {
   noise_reduced_row_target t = {j, error_or_null, 0};
-  if(!is_noise_reduction_on(j)) return print_row_into_jpeg(j, error_or_null);
+  if(!is_noise_reduction_on(j))
+    return print_row_into_jpeg(j, j->row, error_or_null);
   if(!j->noise_stream_memory) {
     j->noise_stream_memory =
       malloc(ft_get_nr_stream_bytes((uint32_t)j->column_count));
