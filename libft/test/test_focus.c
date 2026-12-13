@@ -357,6 +357,50 @@ static void test_ccd_focal_length_must_be_positive(void) {
   CHECK(lens.film_steps == ft_lens_default.film_steps);
 }
 
+static void test_focus_lines_take_any_spacing_and_refuse_odd_keys(void) {
+  ft_lens l;
+  ft_err e;
+  static const char spaced[] =
+    "film=1\nw  =\t2\nfl= 3 \np =4\r\ncorrect=2000 -1\n"
+    "correct =\t3000\t-0.5e1 \n";
+  CHECK(ft_parse_lens(&l, spaced, sizeof spaced - 1, &e) == 0);
+  CHECK(l.film_steps == 1 &&
+        l.image_distance_offset_steps == 2 &&
+        l.focal_length_steps == 3 &&
+        l.pixel_pitch_inches == 4);
+  CHECK(l.correction_count == 2 &&
+        l.correction_scale_ppi[1] == 3000 &&
+        l.correction_tandem_steps[1] == -5);
+  static const char* bad[] = {
+    "abcdefghijklmnop = 1\n",
+    "Film = 1\n",
+    "film 1\n",
+    "film =\n",
+    "= 1\n",
+    "film = 1 2\n",
+    "correct = 2000\n",
+    "correct = 2000 1 3\n",
+    "correct 2000 1\n",
+    "correcting = 2000 1\n",
+  };
+  static const char* msg[] = {
+    "focus file line 1: expected key = number",
+    "focus file line 1: expected key = number",
+    "focus file line 1: expected key = number",
+    "focus file line 1: expected key = number",
+    "focus file line 1: expected key = number",
+    "focus file line 1: expected key = number",
+    "focus file line 1: expected correct = scale offset",
+    "focus file line 1: expected correct = scale offset",
+    "focus file line 1: expected correct = scale offset",
+    "focus file line 1: expected key = number",
+  };
+  for(size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    CHECK(ft_parse_lens(&l, bad[i], strlen(bad[i]), &e) == -1);
+    CHECK(strcmp(e.message, msg[i]) == 0);
+  }
+}
+
 static void test_depth_of_field_matches_the_survey_within_10_percent(void) {
   CHECK(FT_DEPTH_OF_FIELD95_K == 980.0);
   CHECK_NEAR(ft_estimate_depth_of_field95_steps(&ft_lens_default, 6300, 1), 636,
@@ -431,6 +475,7 @@ int main(void) {
   test_focus_file_from_a_buffer_reads_only_its_length();
   test_long_comment_is_fine_but_a_key_line_of_159_is_too_long();
   test_correction_scales_must_ascend();
+  test_focus_lines_take_any_spacing_and_refuse_odd_keys();
   test_ccd_focal_length_moves_only_the_ccd();
   test_ccd_focal_length_must_be_positive();
   test_depth_of_field_matches_the_survey_within_10_percent();

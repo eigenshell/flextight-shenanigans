@@ -5,8 +5,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
+
+#include "ft_text.h"
 
 #define LARGEST_CORRECTION_STEPS 50000
 #define INT32_MAX_DIGITS 10
@@ -152,6 +153,23 @@ static int32_t read_kept_info(ft_kept_motor_positions* kept, const char* cursor,
   return 0;
 }
 
+static const char* after_equals_or_null(const char* text) {
+  text = ft_skip_spaces(text);
+  return *text == '=' ? text + 1 : NULL;
+}
+
+static const char* after_lowercase_key_or_null(const char* text, char* key,
+                                               size_t key_capacity) {
+  size_t length = 0;
+  while(text[length] >= 'a' && text[length] <= 'z') {
+    if(length == key_capacity - 1) return NULL;
+    key[length] = text[length];
+    length++;
+  }
+  key[length] = '\0';
+  return length == 0 ? NULL : text + length;
+}
+
 int32_t ft_parse_lens(ft_lens* lens, const char* focus_file_text,
                       size_t focus_file_length_bytes, ft_err* error) {
   ft_kept_motor_positions kept;
@@ -213,15 +231,15 @@ int32_t ft_parse_lens_and_kept_motor_positions(ft_lens* lens,
       continue;
     }
 
-    int parsed_characters = 0;
     bool is_correction = strncmp(cursor, "correct", 7) == 0 &&
                          (cursor[7] == ' ' || cursor[7] == '=');
     if(is_correction) {
-      double scale_ppi;
-      double offset_steps;
-      if(sscanf(cursor, "correct = %lf %lf %n", &scale_ppi, &offset_steps,
-                &parsed_characters) != 2 ||
-         cursor[parsed_characters] != '\0') {
+      double scale_ppi = 0;
+      double offset_steps = 0;
+      const char* at = after_equals_or_null(cursor + 7);
+      if(at != NULL) at = ft_after_number_or_null(at, &scale_ppi);
+      if(at != NULL) at = ft_after_number_or_null(at, &offset_steps);
+      if(!ft_is_the_end(at)) {
         return ft_fail(error,
                        "focus file line %u: expected correct = scale offset",
                        (unsigned)line_number);
@@ -250,10 +268,11 @@ int32_t ft_parse_lens_and_kept_motor_positions(ft_lens* lens,
     }
 
     char key[16];
-    double value;
-    if(sscanf(cursor, "%15[a-z] = %lf %n", key, &value, &parsed_characters) !=
-         2 ||
-       cursor[parsed_characters] != '\0') {
+    double value = 0;
+    const char* at = after_lowercase_key_or_null(cursor, key, sizeof key);
+    if(at != NULL) at = after_equals_or_null(at);
+    if(at != NULL) at = ft_after_number_or_null(at, &value);
+    if(!ft_is_the_end(at)) {
       return ft_fail(error, "focus file line %u: expected key = number",
                      (unsigned)line_number);
     }

@@ -75,6 +75,46 @@ bool ft_parse_number(const char* text, double* value) {
   return end != text && ft_is_blank(end) && isfinite(*value);
 }
 
+const char* ft_skip_spaces(const char* text) {
+  while(ft_is_space(*text)) text++;
+  return text;
+}
+
+const char* ft_after_number_or_null(const char* text, double* value) {
+  char* end;
+  *value = strtod(text, &end);
+  return end == text ? NULL : end;
+}
+
+const char* ft_after_unsigned_or_null(const char* text, unsigned* value) {
+  text = ft_skip_spaces(text);
+  if(*text < '0' || *text > '9') return NULL;
+  uint64_t sum = 0;
+  for(; *text >= '0' && *text <= '9'; text++) {
+    sum = sum * 10 + (uint64_t)(*text - '0');
+    if(sum > UINT32_MAX) return NULL;
+  }
+  *value = (unsigned)sum;
+  return text;
+}
+
+const char* ft_after_word_or_null(const char* text, char* word,
+                                  size_t word_capacity) {
+  text = ft_skip_spaces(text);
+  size_t length = 0;
+  while(text[length] != '\0' && !ft_is_space(text[length])) {
+    if(length == word_capacity - 1) return NULL;
+    word[length] = text[length];
+    length++;
+  }
+  word[length] = '\0';
+  return length == 0 ? NULL : text + length;
+}
+
+bool ft_is_the_end(const char* text_or_null) {
+  return text_or_null != NULL && ft_is_blank(text_or_null);
+}
+
 bool ft_parse_film(const char* text, ft_film* film) {
   if(strcmp(text, "negative") == 0) {
     *film = FT_FILM_NEGATIVE;
