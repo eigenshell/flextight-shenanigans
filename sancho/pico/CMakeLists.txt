@@ -54,9 +54,20 @@ add_custom_target(sancho_build_day
 
 set(PAGE_DIR "${SANCHO_DIR}/../quixote/www" CACHE PATH
   "the page's files, embedded gzipped into the server firmware")
-set(PAGE_BUDGET 819200 CACHE STRING "the gzipped page's bytes at most")
 math(EXPR STORE_PARTITION_OFFSET "0x3A0000" OUTPUT_FORMAT DECIMAL)
-set(IMAGE_MAX_BYTES ${STORE_PARTITION_OFFSET})
+math(EXPR OTA_PARTITION_TABLE_BYTES "0x2000" OUTPUT_FORMAT DECIMAL)
+math(EXPR OTA_SLOT_BYTES
+  "(${STORE_PARTITION_OFFSET} - ${OTA_PARTITION_TABLE_BYTES}) / 2")
+set(FIRMWARE_WITHOUT_THE_PAGE_BYTES_WHEN_BUDGETED 683288)
+math(EXPR FIRMWARE_GROWTH_ALLOWED_BYTES "120 * 1024")
+math(EXPR FIRMWARE_MAX_BYTES
+  "${FIRMWARE_WITHOUT_THE_PAGE_BYTES_WHEN_BUDGETED} + ${FIRMWARE_GROWTH_ALLOWED_BYTES}")
+math(EXPR PAGE_HARD_LIMIT_GZIPPED_BYTES
+  "${OTA_SLOT_BYTES} - ${FIRMWARE_MAX_BYTES}")
+math(EXPR PAGE_MARGIN_UNDER_THE_HARD_LIMIT_BYTES "100 * 1024")
+math(EXPR PAGE_SOFT_LIMIT_GZIPPED_BYTES
+  "${PAGE_HARD_LIMIT_GZIPPED_BYTES} - ${PAGE_MARGIN_UNDER_THE_HARD_LIMIT_BYTES}")
+set(FLASH_BUDGET_REPORT "${CMAKE_CURRENT_BINARY_DIR}/flash_budget.json")
 
 find_program(MAKE_PROGRAM NAMES make gmake REQUIRED)
 add_custom_target(sancho_page_wasm
@@ -68,7 +79,8 @@ set(PAGE_C "${CMAKE_CURRENT_BINARY_DIR}/sc_pico_page.c")
 add_custom_command(
   OUTPUT ${PAGE_C}
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/embed_page.py
-          ${PAGE_DIR} ${PAGE_C} --max ${PAGE_BUDGET}
+          ${PAGE_DIR} ${PAGE_C} --max ${PAGE_HARD_LIMIT_GZIPPED_BYTES}
+          --soft ${PAGE_SOFT_LIMIT_GZIPPED_BYTES}
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/embed_page.py ${PAGE_FILES}
           sancho_page_wasm
   COMMENT "Gzipping the page into the server firmware"
@@ -209,9 +221,13 @@ pico_enable_stdio_uart(sancho_pico 0)
 pico_enable_stdio_usb(sancho_pico 0)
 pico_add_extra_outputs(sancho_pico)
 add_custom_command(TARGET sancho_pico POST_BUILD
-  COMMAND ${Python3_EXECUTABLE} -c
-    "import os,sys; n=os.path.getsize(sys.argv[1]); print(f'sancho_pico.bin: {n} bytes of {sys.argv[2]}'); sys.exit(n > int(sys.argv[2]))"
-    $<TARGET_FILE_DIR:sancho_pico>/sancho_pico.bin ${IMAGE_MAX_BYTES}
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_image_budget.py
+    $<TARGET_FILE_DIR:sancho_pico>/sancho_pico.bin ${PAGE_C}
+    --slot ${OTA_SLOT_BYTES} --firmware-max ${FIRMWARE_MAX_BYTES}
+    --page-soft ${PAGE_SOFT_LIMIT_GZIPPED_BYTES}
+    --page-hard ${PAGE_HARD_LIMIT_GZIPPED_BYTES}
+    --report ${FLASH_BUDGET_REPORT}
   VERBATIM
 )
 

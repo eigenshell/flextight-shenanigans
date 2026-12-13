@@ -1103,8 +1103,6 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
                  "ftw_scan_state", "ftw_scan_check", "memory"):
         assert name in exports
-    page_wasm_max_bytes = 450_000
-    assert wasm.page.stat().st_size < page_wasm_max_bytes
 
 
 @needs_cc

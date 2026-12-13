@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -62,3 +64,43 @@ def test_a_page_file_named_like_the_bundle_is_refused(tmp_path):
     (tmp_path / "page.js").write_text("")
     with pytest.raises(SystemExit, match="has its own page.js"):
         embed_page.page_bytes_by_name(tmp_path, sorted(tmp_path.iterdir()))
+
+
+def embed(www: Path, out: Path, *limits):
+    return subprocess.run(
+        [sys.executable, str(EMBED_PAGE), str(www), str(out), *limits],
+        capture_output=True, text=True)
+
+
+def an_embeddable_page(tmp_path: Path):
+    www = tmp_path / "www"
+    www.mkdir()
+    write_page(www)
+    for name in ("ftweb.js", "ftweb.wasm"):
+        (www / name).write_bytes(b"")
+    done = embed(www, tmp_path / "page.c")
+    return www, int(done.stdout.split()[-3])
+
+
+def test_a_page_over_its_soft_limit_warns_and_still_builds(tmp_path):
+    www, total = an_embeddable_page(tmp_path)
+    done = embed(www, tmp_path / "page.c", "--max", str(total),
+                 "--soft", str(total - 1))
+    assert done.returncode == 0
+    assert "::warning::" in done.stdout and "soft limit" in done.stdout
+
+
+def test_a_page_over_its_hard_limit_fails_the_build(tmp_path):
+    www, total = an_embeddable_page(tmp_path)
+    done = embed(www, tmp_path / "page.c", "--max", str(total - 1),
+                 "--soft", str(total - 2))
+    assert done.returncode != 0
+    assert "hard limit" in done.stderr
+
+
+def test_a_page_within_both_limits_builds_quietly(tmp_path):
+    www, total = an_embeddable_page(tmp_path)
+    done = embed(www, tmp_path / "page.c", "--max", str(total),
+                 "--soft", str(total))
+    assert done.returncode == 0
+    assert "::warning::" not in done.stdout

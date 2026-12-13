@@ -204,6 +204,13 @@ jobs:
             fi
           done
           ls -l "$build"/*.uf2
+      - name: The flash budget, as the issue CI would open over the page's soft limit
+        run: python3 .forgejo/flash_budget_issue.py /tmp/sancho-pico-build/flash_budget.json --dry-run
+      - name: Open, note or close the flash budget issue from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          FORGEJO_TOKEN: ${{ secrets.ISSUETOKEN }}
+        run: python3 .forgejo/flash_budget_issue.py /tmp/sancho-pico-build/flash_budget.json
 
   sanitize:
     if: github.event_name != 'push'
