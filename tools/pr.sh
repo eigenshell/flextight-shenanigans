@@ -18,6 +18,7 @@ TRUNK=main
 usage() {
   echo "usage: tools/pr.sh draft|watch|ready|test|untest" >&2
   echo "  draft  push the branch's one commit as a draft PR (opens or updates)" >&2
+  echo "         a new PR only when it merges cleanly with every open PR" >&2
   echo "  watch  wait for CI on that commit (once ready, the GPU tier too); exit 0 green, 1 red" >&2
   echo "  ready  drop the draft mark, only when CI is green on that commit" >&2
   echo "  test   push HEAD as $TEST_BRANCH_PREFIX<branch> and deploy it to the scanner box (idle only)" >&2
@@ -123,36 +124,43 @@ workflows_for() {
   esac
 }
 
-pr_files() {
-  local page=1 batch
-  while :; do
-    batch=$(curl -sf -m 20 "$API/pulls/$1/files?limit=50&page=$page" | jq -r '.[].filename') ||
-      die "PR #$1: cannot list its files"
-    [ -n "$batch" ] || return 0
-    echo "$batch"
-    page=$((page + 1))
-  done
-}
-
 local_branch_of() {
   git config --get-regexp '^branch\..*\.forgejo-pr$' |
     awk -v n="$1" '$2 == n { sub(/^branch\./, "", $1); sub(/\.forgejo-pr$/, "", $1); print $1 }'
 }
 
-refuse_a_new_pr_overlapping_an_open_one() {
+head_of_pr() {
+  git fetch -q origin "refs/pull/$1/head" 2>/dev/null || return 1
+  git rev-parse FETCH_HEAD
+}
+
+files_conflicting_with() {
+  local merge status=0
+  merge=$(git merge-tree --write-tree --name-only --no-messages HEAD "$1") || status=$?
+  [ "$status" -le 1 ] || return 2
+  echo "$merge" | tail -n +2
+  return "$status"
+}
+
+refuse_a_new_pr_conflicting_with_an_open_one() {
   git config "branch.$branch.forgejo-pr" >/dev/null && return 0
-  local mine open_prs number title shared home
-  mine=$(git diff --name-only origin/main...HEAD | sort)
+  local open_prs number title head conflicts status home
   open_prs=$(curl -sf -m 20 "$API/pulls?state=open&limit=50" |
     jq -r '.[] | "\(.number)\t\(.title)"') || die "cannot list the open PRs"
   while IFS=$'\t' read -r number title; do
     [ -n "$number" ] || continue
-    shared=$(comm -12 <(echo "$mine") <(pr_files "$number" | sort))
-    [ -z "$shared" ] && continue
+    head=$(head_of_pr "$number") ||
+      die "cannot fetch PR #$number ($title) from origin (refs/pull/$number/head), \
+so cannot tell whether this work conflicts with it: check origin, then tools/pr.sh draft"
+    status=0
+    conflicts=$(files_conflicting_with "$head") || status=$?
+    [ "$status" -ne 2 ] || die "PR #$number ($title): git merge-tree failed on its head ${head:0:9}"
+    [ "$status" -eq 1 ] || continue
     home=$(local_branch_of "$number")
-    die "this work belongs to PR #$number ($title): it changes the same files:
-$shared
-one topic, one branch, one PR: git checkout ${home:-the branch of PR $number}, amend this change in, tools/pr.sh draft"
+    die "this work conflicts with PR #$number ($title) in:
+$conflicts
+wait until that PR merges, then git rebase origin/main and tools/pr.sh draft; \
+or, if it is the same topic, git checkout ${home:-the branch of PR $number}, amend this change in, tools/pr.sh draft"
   done <<<"$open_prs"
 }
 
@@ -166,7 +174,7 @@ refuse_a_tree_ci_local_has_not_passed() {
 
 cmd_draft() {
   the_one_commit_over_main
-  refuse_a_new_pr_overlapping_an_open_one
+  refuse_a_new_pr_conflicting_with_an_open_one
   refuse_a_tree_ci_local_has_not_passed
   tools/ci-image.sh runner
   push_with_title "$DRAFT_PREFIX$(git log -1 --format=%s)"

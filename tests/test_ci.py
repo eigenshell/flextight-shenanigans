@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import http.server
+import json
+import os
 import re
+import shutil
 import subprocess
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -176,3 +182,112 @@ def test_no_codename_reaches_what_users_see(tmp_path, path, text, refused):
         ["python3", str(ROOT / ".forgejo" / "codenames.py")],
         cwd=tmp_path, capture_output=True, text=True)
     assert (check.returncode != 0) == refused, check.stdout
+
+
+needs_jq = pytest.mark.skipif(shutil.which("jq") is None,
+                              reason="tools/pr.sh needs jq")
+SHARED_FILE_LINES = [f"line {n}\n" for n in range(1, 11)]
+OTHER_PR_NUMBER = 7
+UNFETCHABLE_PR_NUMBER = 8
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def commit_shared_file(cwd, changed_line, text, message):
+    lines = list(SHARED_FILE_LINES)
+    lines[changed_line] = text
+    (cwd / "shared.txt").write_text("".join(lines))
+    git(cwd, "commit", "-qam", message)
+    return git(cwd, "rev-parse", "HEAD")
+
+
+def forge_answering(open_pull_requests):
+    class Forge(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            answer = []
+            if "/pulls?state=open" in self.path:
+                answer = open_pull_requests
+            if "/files?" in self.path and "page=1" in self.path:
+                answer = [{"filename": "shared.txt"}]
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    return Forge
+
+
+@contextmanager
+def forge_serving(open_pull_requests):
+    with http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), forge_answering(open_pull_requests)) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield "http://127.0.0.1:%d" % server.server_port
+        server.shutdown()
+
+
+def draft_beside_another_pr(tmp_path, other_line, my_line, open_numbers):
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    (work / "shared.txt").write_text("".join(SHARED_FILE_LINES))
+    git(work, "add", "shared.txt")
+    git(work, "commit", "-qm", "main")
+    git(work, "push", "-q", "origin", "HEAD:main")
+    git(work, "checkout", "-qb", "other")
+    other_head = commit_shared_file(work, other_line, "theirs\n", "other")
+    git(work, "push", "-q", "origin",
+        f"{other_head}:refs/pull/{OTHER_PR_NUMBER}/head")
+    git(work, "checkout", "-qb", "mine", "main")
+    commit_shared_file(work, my_line, "mine\n", "mine")
+    config = tmp_path / "home" / ".config" / "forgejo"
+    config.mkdir(parents=True)
+    (config / "token").write_text("token\n")
+    pulls = [{"number": n, "title": f"PR {n}"} for n in open_numbers]
+    with forge_serving(pulls) as url:
+        (config / "url").write_text(url + "\n")
+        return subprocess.run(
+            ["bash", str(ROOT / "tools" / "pr.sh"), "draft"], cwd=work,
+            capture_output=True, text=True, timeout=60,
+            env={**os.environ, "HOME": str(tmp_path / "home")})
+
+
+@pytest.fixture
+def git_identity(monkeypatch):
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+
+
+@needs_jq
+def test_draft_goes_ahead_beside_a_pr_changing_the_same_file_cleanly(
+        tmp_path, git_identity):
+    r = draft_beside_another_pr(tmp_path, 0, 9, [OTHER_PR_NUMBER])
+    assert "CI has not passed locally" in r.stderr, r.stderr
+
+
+@needs_jq
+def test_draft_refuses_a_pr_that_conflicts_with_an_open_one(
+        tmp_path, git_identity):
+    r = draft_beside_another_pr(tmp_path, 0, 0, [OTHER_PR_NUMBER])
+    assert r.returncode == 1
+    assert f"conflicts with PR #{OTHER_PR_NUMBER}" in r.stderr, r.stderr
+    assert "shared.txt" in r.stderr
+    assert "CI has not passed locally" not in r.stderr
+
+
+@needs_jq
+def test_draft_refuses_when_an_open_pr_s_head_cannot_be_fetched(
+        tmp_path, git_identity):
+    r = draft_beside_another_pr(tmp_path, 0, 9,
+                                [OTHER_PR_NUMBER, UNFETCHABLE_PR_NUMBER])
+    assert r.returncode == 1
+    assert f"cannot fetch PR #{UNFETCHABLE_PR_NUMBER}" in r.stderr, r.stderr
+    assert "CI has not passed locally" not in r.stderr
