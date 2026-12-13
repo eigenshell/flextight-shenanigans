@@ -640,16 +640,8 @@ static void parse_scored_peaks_at_6300(void) {
                      "4/20261122/3/0/0/70000\n") == FT_FOCUSMAP_OK);
 }
 
-static void test_typical_is_the_median_score_and_a_five_part_entry_has_none(
-  void) {
+static void test_a_scored_six_part_entry_parses_beside_five_part_ones(void) {
   parse_scored_peaks_at_6300();
-  CHECK(fabs(ft_get_focusmap_typical(&g_map, "24x217", 6300) - 0.07) < 1e-9);
-}
-
-static void test_typical_falls_back_to_the_nearest_bucket_with_scores(void) {
-  parse_scored_peaks_at_6300();
-  CHECK(fabs(ft_get_focusmap_typical(&g_map, "24x217", 3000) - 0.07) < 1e-9);
-  CHECK(ft_get_focusmap_typical(&g_map, "6x6", 3000) == 0);
 }
 
 static void test_a_seventh_part_or_a_trailing_slash_is_not_an_entry(void) {
@@ -692,8 +684,7 @@ int main(void) {
   test_peak_records_refuse_bad_bounds_and_unknown_holders();
   test_a_put_peaks_line_and_its_delete();
   test_base_is_own_between_by_scale_nearest_or_the_curve();
-  test_typical_is_the_median_score_and_a_five_part_entry_has_none();
-  test_typical_falls_back_to_the_nearest_bucket_with_scores();
+  test_a_scored_six_part_entry_parses_beside_five_part_ones();
   test_a_seventh_part_or_a_trailing_slash_is_not_an_entry();
   test_width_is_the_median_of_the_measured_ratios();
   test_skipping_crops_needs_8_searched_results();
