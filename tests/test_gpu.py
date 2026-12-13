@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import base64
 import http.server
 import json
 import os
@@ -11,7 +12,10 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
-from tests.test_ftweb import WASI_SDK
+from tests.test_ftweb import WASI_SDK, write_synthetic_preview
+from tests.test_orient import (reference_probabilities,
+                               write_eight_bit_stand_in_and_its_float_twin,
+                               write_stand_in)
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "tests" / "fixtures" / "gpu"
@@ -51,8 +55,8 @@ def serve_on_localhost_collecting_posts(path_by_served_name, results):
             self.send_response(200)
             self.send_header("content-type", {
                 ".html": "text/html", ".js": "text/javascript",
-                ".wasm": "application/wasm",
-                ".bin": "application/octet-stream"}[path.suffix])
+                ".wasm": "application/wasm"}.get(
+                    path.suffix, "application/octet-stream"))
             self.end_headers()
             self.wfile.write(body)
 
@@ -291,24 +295,30 @@ PAGE_FILES_THE_DUST_CHECK_LOADS = ("log.js", "dust.js", "dust.bin",
                                    "dust_wgsl.js")
 
 
-def build_qx_dust_frames_on_wgpu_native(tmp_path):
+def build_harness_on_wgpu_native(tmp_path, name, cli_units):
     build = tmp_path / "qx-build"
     on_wgpu_native = ["-C", CLI, "BUILD=%s" % build,
                       "WGPU_NATIVE_DIR=%s" % WGPU_NATIVE_DIR]
+    units = " ".join("$(BUILD)/%s.o" % unit for unit in cli_units)
     r = run_make("-s", *on_wgpu_native, "--eval",
-                 "qx-dust-link: ; @echo '$(INC)|$(BUILD)/qx_cli_dust.o "
-                 "$(GPU_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a|$(WGPU_LIBS)'",
-                 "qx-dust-link")
+                 "qx-harness-link: ; @echo '$(INC)|%s "
+                 "$(GPU_OBJ) $(ENGINE_OBJ) $(LIBFT)/libft.a|$(WGPU_LIBS)'"
+                 % units, "qx-harness-link")
     assert r.returncode == 0, r.stdout + r.stderr
     include, inputs, libraries = r.stdout.strip().split("|")
     r = run_make("-j2", *on_wgpu_native, *inputs.split())
     assert r.returncode == 0, r.stdout + r.stderr
-    harness = tmp_path / "qx_dust_frames"
+    harness = tmp_path / name
     subprocess.run(["cc", "-std=c99", "-O2", "-pthread", *include.split(),
-                    "-o", str(harness), str(FIX / "qx_dust_frames.c"),
+                    "-o", str(harness), str(FIX / (name + ".c")),
                     *inputs.split(), *libraries.split(), "-lm"],
                    cwd=CLI, check=True)
     return harness
+
+
+def build_qx_dust_frames_on_wgpu_native(tmp_path):
+    return build_harness_on_wgpu_native(tmp_path, "qx_dust_frames",
+                                        ["qx_cli_dust"])
 
 
 @pytest.mark.dust
@@ -343,3 +353,105 @@ def test_qx_removes_dust_as_the_page_does_on_the_same_gpu(tmp_path):
         assert case["largest"] <= LARGEST_STEP_TINT_AND_NAGA_ROUND_APART, case
         assert case["differing"] <= case["samples"] * \
             SHARE_OF_SAMPLES_TINT_AND_NAGA_MAY_ROUND_APART, case
+
+
+PAGE_FILES_THE_ORIENT_CHECK_LOADS = ("ftweb.js", "ftweb.wasm", "gpu.js",
+                                     "orient_wgsl.js")
+GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY = 1e-3
+STAND_IN_CUTOFF_THAT_TURNS_EVERY_SURE_FRAME = 0.0
+STAND_IN_LOGITS_SPREAD_OVER_CLASSES = 4.0
+
+
+def stand_in_and_preview(tmp_path):
+    preview = write_synthetic_preview(tmp_path / "pv")
+    stand_in = write_stand_in(tmp_path / "stand_in.bin",
+                              STAND_IN_CUTOFF_THAT_TURNS_EVERY_SURE_FRAME,
+                              logit_scale=STAND_IN_LOGITS_SPREAD_OVER_CLASSES)
+    return stand_in, preview
+
+
+def page_orients_on_the_gpu(tmp_path, stand_in, preview):
+    r = run_make("-C", ROOT / "quixote" / "engine", "www",
+                 "WASI_SDK=%s" % WASI_SDK)
+    assert r.returncode == 0, r.stdout + r.stderr
+    served = {name: WWW / name for name in PAGE_FILES_THE_ORIENT_CHECK_LOADS}
+    served.update({"stand_in.bin": stand_in,
+                   "pv.raw": Path(str(preview) + ".raw"),
+                   "pv.raw.cal": Path(str(preview) + ".raw.cal"),
+                   "pv.raw.txt": Path(str(preview) + ".raw.txt")})
+    page = json.loads(posted_by_page_in_chromium(
+        tmp_path, "check_orient.html", served))
+    assert "error" not in page, page["error"]
+    return page
+
+
+@pytest.mark.skipif(not ON_GPU,
+                    reason="the GPU tier's: FT_TEST_GPU=1")
+@pytest.mark.timeout(300)
+def test_the_page_orients_preview_frames_as_the_numpy_reference(tmp_path):
+    stand_in, preview = stand_in_and_preview(tmp_path)
+    page = page_orients_on_the_gpu(tmp_path, stand_in, preview)
+    print("the page on", page["adapter"])
+    assert page["adapter"] and len(page["frames"]) == len(page["shown"])
+    network = stand_in.read_bytes()
+    for frame in page["frames"]:
+        shown = page["shown"][str(frame["n"])]
+        want = reference_probabilities(network, base64.b64decode(shown["rgba"]),
+                                       shown["width"], shown["height"])
+        print(frame["n"], frame["p"], want)
+        for got, wanted in zip(frame["p"], want):
+            assert abs(got - wanted) <= \
+                GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY, (frame, want)
+        top = max(range(4), key=lambda k: want[k])
+        assert frame["rotate"] == 90 * top
+    assert page["rotations"] == [f["rotate"] for f in page["frames"]]
+
+
+@pytest.mark.dust
+@pytest.mark.skipif(not ON_GPU or not WGPU_NATIVE_DIR,
+                    reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
+                           "(wgpu-native v29.0.1.1, quixote/cli/README.md)")
+@pytest.mark.timeout(300)
+def test_qx_turns_preview_frames_as_the_page_does_on_the_same_gpu(tmp_path):
+    stand_in, preview = stand_in_and_preview(tmp_path)
+    harness = build_harness_on_wgpu_native(tmp_path, "qx_orient_frames",
+                                           ["qx_cli_orient", "qx_cli_engine"])
+    r = subprocess.run([str(harness), str(preview), str(stand_in)],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode == THE_GPU_DID_NOT_OPEN and \
+            r.stderr.startswith(QX_FOUND_NO_HARDWARE_ADAPTER):
+        pytest.skip("qx has no hardware adapter: " + r.stderr.strip())
+    assert r.returncode == 0, r.stderr
+    qx_adapter, said = r.stdout.strip().split("\n", 1)
+    qx = json.loads(said)["frames"]
+    page = page_orients_on_the_gpu(tmp_path, stand_in, preview)
+    print("qx on", qx_adapter, "| the page on", page["adapter"])
+    assert [(f["n"], f["rotate"]) for f in qx] == \
+        [(f["n"], f["rotate"]) for f in page["frames"]]
+    assert len(qx) == len(page["shown"])
+    for ours, theirs in zip(qx, page["frames"]):
+        print(json.dumps(ours), json.dumps(theirs))
+        for a, b in zip(ours["p"], theirs["p"]):
+            assert abs(a - b) <= GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY
+
+
+@pytest.mark.skipif(not ON_GPU,
+                    reason="the GPU tier's: FT_TEST_GPU=1")
+@pytest.mark.timeout(300)
+def test_an_eight_bit_network_orients_as_its_float_twin(tmp_path):
+    eight, twin = write_eight_bit_stand_in_and_its_float_twin(
+        tmp_path, STAND_IN_CUTOFF_THAT_TURNS_EVERY_SURE_FRAME)
+    preview = write_synthetic_preview(tmp_path / "pv")
+    (tmp_path / "eight").mkdir()
+    (tmp_path / "twin").mkdir()
+    pages = [page_orients_on_the_gpu(tmp_path / name, network, preview)
+             for name, network in (("eight", eight), ("twin", twin))]
+    assert pages[0]["frames"] == pages[1]["frames"]
+    network = eight.read_bytes()
+    for frame in pages[0]["frames"]:
+        shown = pages[0]["shown"][str(frame["n"])]
+        want = reference_probabilities(network, base64.b64decode(shown["rgba"]),
+                                       shown["width"], shown["height"])
+        for got, wanted in zip(frame["p"], want):
+            assert abs(got - wanted) <= \
+                GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY, (frame, want)

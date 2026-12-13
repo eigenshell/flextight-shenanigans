@@ -97,6 +97,13 @@ static int32_t open_the_network(ftw* engine, ft_err* error) {
   return engine_step(engine, status, error);
 }
 
+int32_t qx_cli_dust_open_the_gpu(
+  char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES], ft_err* error) {
+  ft_err why = {""};
+  if(qx_cli_gpu_open(adapter_name, &why) == 0) return 0;
+  return ft_fail(error, "dust removal needs the GPU and %s", why.message);
+}
+
 int32_t qx_cli_dust_begin(qx_cli_dust* dust, ftw* engine, int32_t columns,
                           int32_t rows, double ppi, ft_err* error) {
   memset(dust, 0, sizeof *dust);
@@ -105,7 +112,7 @@ int32_t qx_cli_dust_begin(qx_cli_dust* dust, ftw* engine, int32_t columns,
        engine,
        ftw_dust_begin(engine, columns, rows, ppi, CHECK_BEFORE_THE_GPU_OPENS),
        error) != 0 ||
-     qx_cli_gpu_open_for_dust(dust->adapter_name, error) != 0 ||
+     qx_cli_dust_open_the_gpu(dust->adapter_name, error) != 0 ||
      open_the_network(engine, error) != 0) {
     return -1;
   }

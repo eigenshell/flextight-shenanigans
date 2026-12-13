@@ -8,18 +8,19 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 
-#include "qx_cli_dust_wgsl.h"
 #include "qx_cli_gpu.h"
-#include "qx_dust_gpu.h"
+#include "qx_cli_wgsl.h"
+#include "qx_net_gpu.h"
 
 #define NO_GPU_OBJECT 0u
 #define READ 0
 #define READ_REFUSED (-1)
-#define PIPELINES_MOST 16
+#define PIPELINES_MOST 32
 #define SAID_BYTES 512
 #define FIRST_OBJECT_ID 1u
 #define OBJECTS_AT_FIRST 256u
 #define SHARED_WGSL_NAME "common"
+#define NETWORK_NAME_BYTES 64
 #define VULKAN_HINT_ON_LINUX                                              \
   " (Linux: a Vulkan driver for the graphics card; vulkaninfo --summary " \
   "says what Vulkan sees)"
@@ -240,14 +241,13 @@ static int32_t take_the_adapter(ft_err* error) {
   wgpuInstanceRequestAdapter(gpu.instance, &options, info);
   wait_for(&answer.is_answered);
   if(answer.adapter == NULL) {
-    return ft_fail(error, "wgpu-native found no GPU to run dust removal on%s",
+    return ft_fail(error, "wgpu-native found no GPU to run on%s",
                    VULKAN_HINT_ON_LINUX);
   }
   gpu.adapter = answer.adapter;
   WGPUAdapterInfo adapter_info = WGPU_ADAPTER_INFO_INIT;
   if(wgpuAdapterGetInfo(gpu.adapter, &adapter_info) != WGPUStatus_Success) {
-    return ft_fail(error,
-                   "dust removal: the GPU adapter says nothing of itself");
+    return ft_fail(error, "the GPU adapter says nothing of itself");
   }
   char* name = gpu.adapter_name;
   name[0] = '\0';
@@ -263,7 +263,7 @@ static int32_t take_the_adapter(ft_err* error) {
   if(is_cpu || has_cpu_adapter_name(name)) {
     return ft_fail(error,
                    "wgpu-native runs on the CPU here (%s), not on the "
-                   "graphics card: dust removal needs the GPU%s",
+                   "graphics card%s",
                    name, VULKAN_HINT_ON_LINUX);
   }
   return 0;
@@ -272,7 +272,7 @@ static int32_t take_the_adapter(ft_err* error) {
 static int32_t take_the_device(ft_err* error) {
   WGPULimits adapter_limits = WGPU_LIMITS_INIT;
   if(wgpuAdapterGetLimits(gpu.adapter, &adapter_limits) != WGPUStatus_Success) {
-    return ft_fail(error, "dust removal: the GPU adapter gives no limits");
+    return ft_fail(error, "the GPU adapter gives no limits");
   }
   WGPULimits wanted = WGPU_LIMITS_INIT;
   wanted.maxStorageBufferBindingSize =
@@ -292,8 +292,8 @@ static int32_t take_the_device(ft_err* error) {
   wait_for(&answer.is_answered);
   if(answer.device == NULL) {
     answer.said[strcspn(answer.said, "\n")] = '\0';
-    return ft_fail(error, "dust removal: %s gives no device: %s",
-                   gpu.adapter_name, answer.said);
+    return ft_fail(error, "%s gives no device: %s", gpu.adapter_name,
+                   answer.said);
   }
   gpu.device = answer.device;
   gpu.queue = wgpuDeviceGetQueue(gpu.device);
@@ -302,9 +302,9 @@ static int32_t take_the_device(ft_err* error) {
 }
 
 static const char* wgsl_or_null(const char* name) {
-  for(uint32_t index = 0; index < qx_cli_dust_wgsl_file_count; index++) {
-    if(strcmp(qx_cli_dust_wgsl_files[index].pipeline_name, name) == 0) {
-      return qx_cli_dust_wgsl_files[index].source_without_its_license_line;
+  for(uint32_t index = 0; index < qx_cli_wgsl_file_count; index++) {
+    if(strcmp(qx_cli_wgsl_files[index].pipeline_name, name) == 0) {
+      return qx_cli_wgsl_files[index].source_without_its_license_line;
     }
   }
   return NULL;
@@ -337,8 +337,7 @@ static int32_t compile_one(const char* name, const char* shared,
   free(code);
   if(is_refused) {
     if(pipeline != NULL) wgpuComputePipelineRelease(pipeline);
-    return ft_fail(error, "dust removal: the GPU step %s does not compile: %s",
-                   name, said);
+    return ft_fail(error, "the GPU step %s does not compile: %s", name, said);
   }
   gpu.pipelines[gpu.pipeline_count].name = name;
   gpu.pipelines[gpu.pipeline_count].pipeline = pipeline;
@@ -346,22 +345,36 @@ static int32_t compile_one(const char* name, const char* shared,
   return 0;
 }
 
+static const char* shared_wgsl_of(const char* pipeline_name) {
+  char shared_name[NETWORK_NAME_BYTES + sizeof SHARED_WGSL_NAME];
+  const char* slash = strchr(pipeline_name, '/');
+  if(slash == NULL || slash - pipeline_name >= NETWORK_NAME_BYTES) return NULL;
+  snprintf(shared_name, sizeof shared_name, "%.*s/%s",
+           (int)(slash - pipeline_name), pipeline_name, SHARED_WGSL_NAME);
+  return wgsl_or_null(shared_name);
+}
+
+static bool is_shared_wgsl(const char* pipeline_name) {
+  const char* slash = strchr(pipeline_name, '/');
+  return slash != NULL && strcmp(slash + 1, SHARED_WGSL_NAME) == 0;
+}
+
 static int32_t compile_the_steps(ft_err* error) {
-  const char* shared = wgsl_or_null(SHARED_WGSL_NAME);
-  if(shared == NULL) return ft_fail(error, "dust removal: no shared WGSL");
-  for(uint32_t index = 0; index < qx_cli_dust_wgsl_file_count; index++) {
-    const char* name = qx_cli_dust_wgsl_files[index].pipeline_name;
-    if(strcmp(name, SHARED_WGSL_NAME) == 0) continue;
+  for(uint32_t index = 0; index < qx_cli_wgsl_file_count; index++) {
+    const char* name = qx_cli_wgsl_files[index].pipeline_name;
+    if(is_shared_wgsl(name)) continue;
+    const char* shared = shared_wgsl_of(name);
+    if(shared == NULL) return ft_fail(error, "no shared WGSL for %s", name);
     if(gpu.pipeline_count == PIPELINES_MOST) {
-      return ft_fail(error, "dust removal: more GPU steps than qx holds");
+      return ft_fail(error, "more GPU steps than qx holds");
     }
     if(compile_one(name, shared, error) != 0) return -1;
   }
   return 0;
 }
 
-int32_t qx_cli_gpu_open_for_dust(
-  char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES], ft_err* error) {
+int32_t qx_cli_gpu_open(char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES],
+                        ft_err* error) {
   adapter_name[0] = '\0';
   if(gpu.is_open && gpu.is_lost) {
     return ft_fail(error, "the GPU was lost: %s", gpu.said);
@@ -459,7 +472,7 @@ static uint32_t keep_object(const gpu_object* object) {
   return id;
 }
 
-uint32_t qx_dust_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
+uint32_t qx_net_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
   if(gpu.is_open == false || gpu.is_lost || size_bytes > gpu.max_buffer_bytes) {
     return NO_GPU_OBJECT;
   }
@@ -476,8 +489,8 @@ uint32_t qx_dust_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
   return id;
 }
 
-void qx_dust_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
-                       size_t length_bytes) {
+void qx_net_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
+                      size_t length_bytes) {
   gpu_object* object = object_or_null(buffer, OBJECT_BUFFER);
   if(object == NULL) return;
   wgpuQueueWriteBuffer(gpu.queue, object->buffer, offset_bytes, bytes,
@@ -493,11 +506,11 @@ static const named_pipeline* pipeline_or_null(const char* name) {
   return NULL;
 }
 
-uint32_t qx_dust_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
-                          size_t uniform_offset_bytes,
-                          size_t uniform_length_bytes,
-                          const uint32_t* storage_buffers,
-                          uint32_t storage_buffer_count) {
+uint32_t qx_net_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
+                         size_t uniform_offset_bytes,
+                         size_t uniform_length_bytes,
+                         const uint32_t* storage_buffers,
+                         uint32_t storage_buffer_count) {
   const named_pipeline* named = pipeline_or_null(pipeline_name);
   gpu_object* uniform = object_or_null(uniform_buffer, OBJECT_BUFFER);
   if(named == NULL || uniform == NULL) return NO_GPU_OBJECT;
@@ -544,11 +557,11 @@ static WGPUCommandEncoder encoder(void) {
   return gpu.encoder;
 }
 
-void qx_dust_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
-                          uint32_t workgroups_y, uint32_t workgroups_z) {
+void qx_net_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
+                         uint32_t workgroups_y, uint32_t workgroups_z) {
   gpu_object* bound = object_or_null(bind_group, OBJECT_BIND_GROUP);
   if(bound == NULL) {
-    keep_first_failure(text_view("dust removal: a dispatch of no bind group"));
+    keep_first_failure(text_view("a dispatch of no bind group"));
     return;
   }
   if(gpu.pass == NULL) {
@@ -560,13 +573,13 @@ void qx_dust_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
                                            workgroups_z);
 }
 
-void qx_dust_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
-                      uint32_t to_buffer, size_t to_offset_bytes,
-                      size_t length_bytes) {
+void qx_net_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
+                     uint32_t to_buffer, size_t to_offset_bytes,
+                     size_t length_bytes) {
   gpu_object* from = object_or_null(from_buffer, OBJECT_BUFFER);
   gpu_object* to = object_or_null(to_buffer, OBJECT_BUFFER);
   if(from == NULL || to == NULL) {
-    keep_first_failure(text_view("dust removal: a copy of no buffer"));
+    keep_first_failure(text_view("a copy of no buffer"));
     return;
   }
   end_the_pass();
@@ -575,7 +588,7 @@ void qx_dust_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
                                        to_offset_bytes, length_bytes);
 }
 
-void qx_dust_gpu_submit(void) {
+void qx_net_gpu_submit(void) {
   if(gpu.is_open == false) return;
   end_the_pass();
   if(gpu.encoder == NULL) return;
@@ -586,8 +599,8 @@ void qx_dust_gpu_submit(void) {
   wgpuCommandBufferRelease(commands);
 }
 
-int32_t qx_dust_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
-                         void* into) {
+int32_t qx_net_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
+                        void* into) {
   gpu_object* read = object_or_null(map_read_buffer, OBJECT_BUFFER);
   if(read == NULL || gpu.is_lost || gpu.has_failed) return READ_REFUSED;
   map_answer answer = {false, false};
@@ -609,7 +622,7 @@ int32_t qx_dust_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
   return READ;
 }
 
-void qx_dust_gpu_release(uint32_t buffer_or_bind_group) {
+void qx_net_gpu_release(uint32_t buffer_or_bind_group) {
   if(gpu.is_open == false ||
      buffer_or_bind_group < FIRST_OBJECT_ID ||
      buffer_or_bind_group >= gpu.next_object) {

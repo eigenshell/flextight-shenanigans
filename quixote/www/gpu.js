@@ -873,7 +873,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
       adapterName: [info.vendor, info.architecture, info.device, info.description]
         .filter(Boolean).join(" ") || "an adapter without a name",
       isFallbackAdapter: Boolean(info.isFallbackAdapter || adapter.isFallbackAdapter),
-      dust: null,
+      networks: null,
       lostReason: null,
     };
     device.lost.then(info => { gpu.lostReason = info.message || info.reason; });
@@ -1311,56 +1311,46 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     d.made.forEach(buffer => buffer.destroy());
   }
 
-  const DUST_PIPELINE_NAMES = ["prep", "blur", "conv", "pool", "head", "accept", "spots", "dilate",
-                               "lifted", "out"];
-  const DUST_CPU_ADAPTER_NAMES = /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render/i;
-  const DUST_CHROMIUM_LINUX_GPU_FLAGS = "Chromium on Linux: --enable-unsafe-webgpu " +
-    "--enable-features=Vulkan --use-angle=gl-egl; chrome://gpu says what WebGPU runs on";
-  const DUST_CHROMIUM_LINUX_HINT = ": on Linux, turn on WebGPU in chrome://flags";
-  const DUST_NO_GPU_OBJECT = 0;
-  const DUST_READ = 0;
-  const DUST_READ_REFUSED = -1;
+  const CPU_ADAPTER_NAMES = /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render/i;
+  const NO_GPU_OBJECT = 0;
+  const READ = 0;
+  const READ_REFUSED = -1;
+  const SHARED_WGSL = "common";
 
-  function refuseDustWithout(opened) {
-    if (opened.hasNoWebGpu) {
-      return "this browser has no WebGPU, which dust removal needs: use Chrome or Edge";
-    }
-    if (opened.hasNoAdapter) return "dust removal found no graphics card to run on" + DUST_CHROMIUM_LINUX_HINT;
-    return opened.error;
+  const isSoftwareAdapter = gpu => gpu.isFallbackAdapter || CPU_ADAPTER_NAMES.test(gpu.adapterName);
+
+  function refusalOf(opened) {
+    const gpu = opened.gpu;
+    if (!gpu) return { hasNoWebGpu: Boolean(opened.hasNoWebGpu), hasNoAdapter: Boolean(opened.hasNoAdapter),
+                       error: opened.error, detail: opened.detail || opened.error };
+    if (isSoftwareAdapter(gpu)) return { isSoftware: true, detail: "software adapter: " + gpu.adapterName };
+    if (gpu.lostReason !== null) return { isLost: true, error: GPU_STOPPED, detail: "device lost: " + gpu.lostReason };
+    return null;
   }
 
-  async function compileDust(device, wgslByPipelineName) {
-    const pipelines = {};
-    await Promise.all(DUST_PIPELINE_NAMES.map(async name => {
-      const module = device.createShaderModule({ code: wgslByPipelineName.common + wgslByPipelineName[name] });
-      pipelines[name] = await device.createComputePipelineAsync({
+  async function openNetwork(opened, network, wgslByPipelineName) {
+    const gpu = opened.gpu;
+    if (!gpu.networks) {
+      gpu.networks = { device: gpu.device, pipelines: {}, opened: new Set(), objects: new Map(), nextObject: 1,
+                       encoder: null, pass: null };
+    }
+    const n = gpu.networks;
+    if (n.opened.has(network)) return gpu.adapterName;
+    const names = Object.keys(wgslByPipelineName).filter(name => name !== SHARED_WGSL);
+    await Promise.all(names.map(async name => {
+      const module = gpu.device.createShaderModule({
+        code: (wgslByPipelineName[SHARED_WGSL] || "") + wgslByPipelineName[name] });
+      n.pipelines[network + "/" + name] = await gpu.device.createComputePipelineAsync({
         layout: "auto", compute: { module, entryPoint: "main" } });
     }));
-    return { device, pipelines, objects: new Map(), nextObject: 1, encoder: null, pass: null };
-  }
-
-  const isSoftwareAdapter = gpu => gpu.isFallbackAdapter || DUST_CPU_ADAPTER_NAMES.test(gpu.adapterName);
-
-  async function openDust(opened, wgslByPipelineName) {
-    const gpu = opened.gpu;
-    if (!gpu) {
-      throw gpuError(refuseDustWithout(opened),
-                     (opened.detail || opened.error) + (opened.hasNoAdapter ? "; " + DUST_CHROMIUM_LINUX_GPU_FLAGS : ""));
-    }
-    if (isSoftwareAdapter(gpu)) {
-      throw gpuError("dust removal needs a graphics card, and this browser runs WebGPU without one" +
-                     DUST_CHROMIUM_LINUX_HINT,
-                     "software adapter: " + gpu.adapterName + "; " + DUST_CHROMIUM_LINUX_GPU_FLAGS);
-    }
-    if (gpu.lostReason !== null) throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
-    if (!gpu.dust) gpu.dust = await compileDust(gpu.device, wgslByPipelineName);
+    n.opened.add(network);
     return gpu.adapterName;
   }
 
-  function dustImports(gpuOrUndefined, memory) {
+  function networkImports(gpuOrUndefined, memory) {
     const opened = () => {
-      if (!gpuOrUndefined || !gpuOrUndefined.dust) throw gpuError("dust removal stopped", "dust pipelines not open");
-      return gpuOrUndefined.dust;
+      if (!gpuOrUndefined || !gpuOrUndefined.networks) throw gpuError("the graphics card stopped", "no network open");
+      return gpuOrUndefined.networks;
     };
     const keep = (d, object) => {
       const id = d.nextObject++;
@@ -1374,20 +1364,20 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     const encoderOf = d => d.encoder || (d.encoder = d.device.createCommandEncoder());
     const suspending = f => (typeof WebAssembly.Suspending === "function" ? new WebAssembly.Suspending(f) : f);
     return {
-      dust_buffer(sizeBytes, usage) {
+      net_buffer(sizeBytes, usage) {
         const d = opened();
-        if (gpuOrUndefined.lostReason !== null) return DUST_NO_GPU_OBJECT;
+        if (gpuOrUndefined.lostReason !== null) return NO_GPU_OBJECT;
         try {
           return keep(d, d.device.createBuffer({ size: sizeBytes, usage }));
         } catch {
-          return DUST_NO_GPU_OBJECT;
+          return NO_GPU_OBJECT;
         }
       },
-      dust_write(buffer, offsetBytes, bytes, lengthBytes) {
+      net_write(buffer, offsetBytes, bytes, lengthBytes) {
         const d = opened();
         d.device.queue.writeBuffer(d.objects.get(buffer), offsetBytes, memory().buffer, bytes, lengthBytes);
       },
-      dust_bind(pipelineName, uniformBuffer, uniformOffsetBytes, uniformLengthBytes, storageBuffers, count) {
+      net_bind(pipelineName, uniformBuffer, uniformOffsetBytes, uniformLengthBytes, storageBuffers, count) {
         const d = opened(), heap = new Uint8Array(memory().buffer);
         let end = pipelineName;
         while (heap[end]) end++;
@@ -1399,37 +1389,37 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
         return keep(d, { pipeline,
                          group: d.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }) });
       },
-      dust_dispatch(bindGroup, x, y, z) {
+      net_dispatch(bindGroup, x, y, z) {
         const d = opened(), bound = d.objects.get(bindGroup);
         if (!d.pass) d.pass = encoderOf(d).beginComputePass();
         d.pass.setPipeline(bound.pipeline);
         d.pass.setBindGroup(0, bound.group);
         d.pass.dispatchWorkgroups(x, y, z);
       },
-      dust_copy(from, fromOffsetBytes, to, toOffsetBytes, lengthBytes) {
+      net_copy(from, fromOffsetBytes, to, toOffsetBytes, lengthBytes) {
         const d = opened();
         endPass(d);
         encoderOf(d).copyBufferToBuffer(d.objects.get(from), fromOffsetBytes, d.objects.get(to), toOffsetBytes,
                                         lengthBytes);
       },
-      dust_submit() {
+      net_submit() {
         const d = opened();
         endPass(d);
         if (d.encoder) d.device.queue.submit([d.encoder.finish()]);
         d.encoder = null;
       },
-      dust_read: suspending(async (buffer, lengthBytes, into) => {
+      net_read: suspending(async (buffer, lengthBytes, into) => {
         const d = opened(), read = d.objects.get(buffer);
         try {
           await read.mapAsync(GPUMapMode.READ, 0, lengthBytes);
         } catch {
-          return DUST_READ_REFUSED;
+          return READ_REFUSED;
         }
         new Uint8Array(memory().buffer, into, lengthBytes).set(new Uint8Array(read.getMappedRange(0, lengthBytes)));
         read.unmap();
-        return DUST_READ;
+        return READ;
       }),
-      dust_release(object) {
+      net_release(object) {
         const d = opened(), released = d.objects.get(object);
         d.objects.delete(object);
         if (released instanceof GPUBuffer) released.destroy();
@@ -1438,5 +1428,5 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
   }
 
   return { open, reduceNoise, quantiseJpegBlocks, openDevelop, developBand, developBandAlsoReadingTheWholeBlockRgb8ItFedTheDct, closeDevelop,
-           openDust, dustImports, isSoftwareAdapter };
+           refusalOf, openNetwork, networkImports, isSoftwareAdapter };
 })();

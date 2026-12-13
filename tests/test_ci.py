@@ -291,3 +291,41 @@ def test_draft_refuses_when_an_open_pr_s_head_cannot_be_fetched(
     assert r.returncode == 1
     assert f"cannot fetch PR #{UNFETCHABLE_PR_NUMBER}" in r.stderr, r.stderr
     assert "CI has not passed locally" not in r.stderr
+
+
+def hygiene_of_a_repo_holding(tmp_path, files):
+    repo = tmp_path / "repo"
+    for name, size in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes(range(256)) * (size // 256))
+    git = ["git", "-C", str(repo), "-c", "user.name=hygiene",
+           "-c", "user.email=hygiene@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "files"], check=True)
+    return subprocess.run(["bash", str(ROOT / ".forgejo" / "hygiene.sh")],
+                          cwd=repo, capture_output=True, text=True)
+
+
+def test_hygiene_lets_the_orientation_network_reach_140000_bytes(tmp_path):
+    r = hygiene_of_a_repo_holding(tmp_path, {
+        "quixote/www/orient.bin": 139_776, "quixote/www/dust.bin": 300 << 10})
+    assert r.returncode == 0, r.stdout
+
+
+def test_hygiene_still_caps_every_other_file_at_512_kb(tmp_path):
+    r = hygiene_of_a_repo_holding(tmp_path, {
+        "quixote/www/orient.bin": 100 << 10, "quixote/www/big.js": 600 << 10,
+        "quixote/www/dust.bin": 600 << 10})
+    assert r.returncode == 1
+    assert "quixote/www/big.js: 614400 bytes, over 524288" in r.stdout
+    assert "quixote/www/dust.bin: 614400 bytes, over 524288" in r.stdout
+    assert "orient.bin" not in r.stdout
+
+
+def test_hygiene_caps_the_orientation_network_at_140000_bytes(tmp_path):
+    r = hygiene_of_a_repo_holding(tmp_path, {
+        "quixote/www/orient.bin": 140_032})
+    assert r.returncode == 1
+    assert "quixote/www/orient.bin: 140032 bytes, over 140000" in r.stdout

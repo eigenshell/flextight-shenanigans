@@ -8,7 +8,7 @@
 
 #include "ft_sha256.h"
 #include "ftweb.h"
-#include "qx_dust_gpu.h"
+#include "qx_net_gpu.h"
 
 #define MOST_OBJECTS 4096
 #define MOST_PIPELINES 16
@@ -125,7 +125,7 @@ static void append_hex_sha256(growing_text* out, const uint8_t* bytes,
   }
 }
 
-uint32_t qx_dust_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
+uint32_t qx_net_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
   uint32_t id = fake.next_object++;
   fake.objects[id] = (fake_object){FAKE_BUFFER, NOT_YET_USED, 0, 0};
   fake.created[fake.created_count++] =
@@ -133,8 +133,8 @@ uint32_t qx_dust_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
   return id;
 }
 
-void qx_dust_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
-                       size_t length_bytes) {
+void qx_net_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
+                      size_t length_bytes) {
   int32_t used = first_use_of(buffer);
   begin_trace_entry();
   append_format(&fake.trace, "\"write\",%d,%lu,%lu,\"", (int)used,
@@ -153,11 +153,11 @@ static int32_t shader_of(const char* pipeline_name) {
   return (int32_t)fake.shader_count++;
 }
 
-uint32_t qx_dust_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
-                          size_t uniform_offset_bytes,
-                          size_t uniform_length_bytes,
-                          const uint32_t* storage_buffers,
-                          uint32_t storage_buffer_count) {
+uint32_t qx_net_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
+                         size_t uniform_offset_bytes,
+                         size_t uniform_length_bytes,
+                         const uint32_t* storage_buffers,
+                         uint32_t storage_buffer_count) {
   int32_t shader = shader_of(pipeline_name);
   begin_trace_entry();
   append_format(&fake.trace, "\"bind\",%d,[[0,%d,%lu,%lu]", (int)shader,
@@ -176,8 +176,8 @@ uint32_t qx_dust_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
   return id;
 }
 
-void qx_dust_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
-                          uint32_t workgroups_y, uint32_t workgroups_z) {
+void qx_net_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
+                         uint32_t workgroups_y, uint32_t workgroups_z) {
   const fake_object* bound = &fake.objects[bind_group];
   fake.has_encoder = true;
   fake.is_pass_open = true;
@@ -198,9 +198,9 @@ static void end_the_pass(void) {
   append_text(&fake.commands, "\"end\"]");
 }
 
-void qx_dust_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
-                      uint32_t to_buffer, size_t to_offset_bytes,
-                      size_t length_bytes) {
+void qx_net_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
+                     uint32_t to_buffer, size_t to_offset_bytes,
+                     size_t length_bytes) {
   end_the_pass();
   fake.has_encoder = true;
   int32_t from = first_use_of(from_buffer);
@@ -211,7 +211,7 @@ void qx_dust_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
                 (unsigned long)to_offset_bytes, (unsigned long)length_bytes);
 }
 
-void qx_dust_gpu_submit(void) {
+void qx_net_gpu_submit(void) {
   end_the_pass();
   if(fake.has_encoder == false) return;
   begin_trace_entry();
@@ -224,8 +224,8 @@ void qx_dust_gpu_submit(void) {
   fake.submits++;
 }
 
-int32_t qx_dust_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
-                         void* into) {
+int32_t qx_net_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
+                        void* into) {
   begin_trace_entry();
   append_format(&fake.trace, "\"map\",%d,0,%lu]",
                 (int)first_use_of(map_read_buffer),
@@ -238,7 +238,7 @@ int32_t qx_dust_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
   return 0;
 }
 
-void qx_dust_gpu_release(uint32_t buffer_or_bind_group) {
+void qx_net_gpu_release(uint32_t buffer_or_bind_group) {
   fake_object* object = &fake.objects[buffer_or_bind_group];
   if(object->kind == FAKE_BUFFER) {
     begin_trace_entry();

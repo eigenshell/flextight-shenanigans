@@ -11,12 +11,19 @@ fail() {
   bad=1
 }
 
-OWN_TRAINED_MODELS_PUBLISHED_ON_PURPOSE="quixote/www/dust.bin"
+OWN_TRAINED_MODELS_PUBLISHED_ON_PURPOSE="quixote/www/dust.bin quixote/www/orient.bin"
 is_own_trained_model() {
   case " $OWN_TRAINED_MODELS_PUBLISHED_ON_PURPOSE " in
     *" $1 "*) return 0 ;;
   esac
   return 1
+}
+
+most_bytes_of() {
+  case "$1" in
+    quixote/www/orient.bin) echo 140000 ;;
+    *) echo $((MAX_FILE_KB * 1024)) ;;
+  esac
 }
 
 reason_path_may_not_be_public() {
@@ -59,8 +66,9 @@ done < <(git ls-files --eol | sed -E 's/^([^ ]+) .*\t/\1\t/')
 
 while IFS=$'\t' read -r meta path; do
   bytes=${meta##* }
-  if [ "$bytes" -gt $((MAX_FILE_KB * 1024)) ]; then
-    fail "$path" "$((bytes / 1024)) KB, over $MAX_FILE_KB KB"
+  most_bytes=$(most_bytes_of "$path")
+  if [ "$bytes" -gt "$most_bytes" ]; then
+    fail "$path" "$bytes bytes, over $most_bytes"
   fi
 done < <(git ls-tree -r -l HEAD)
 

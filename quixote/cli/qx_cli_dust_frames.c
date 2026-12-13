@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "ftweb.h"
+#include "qx_cli_dust.h"
 #include "qx_cli_dust_choice.h"
 #include "qx_cli_gpu.h"
 #include "qx_cli_library.h"
@@ -70,7 +71,7 @@ qx_cli_exit qx_cli_dust_frames(const qx_cli_render_options* options) {
   ft_err error = {""};
   qx_cli_dust_choice chosen = {{0}, 0, {0}, 0};
   char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES];
-  int32_t result = qx_cli_gpu_open_for_dust(adapter_name, &error);
+  int32_t result = qx_cli_dust_open_the_gpu(adapter_name, &error);
   if(result == 0) result = choose_the_frames(engine, options, &chosen, &error);
   if(result == 0)
     result = keep_dust_removal_on(engine, options, &chosen, &error);

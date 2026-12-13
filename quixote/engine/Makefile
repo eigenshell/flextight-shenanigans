@@ -33,10 +33,11 @@ test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
 	    $(LIBFT)/libft.a -lm
 
-NO_GPU_FOR_DUST = qx_dust_gpu_none.o
-test/test_qx_dust: test/test_qx_dust.c $(QX_OBJ) $(LIBFT)/libft.a
+NO_GPU_FOR_NETWORKS = qx_net_gpu_none.o
+ON_A_FAKE_GPU = test/test_qx_dust test/test_qx_orient
+$(ON_A_FAKE_GPU): test/%: test/%.c $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< \
-	    $(filter-out $(NO_GPU_FOR_DUST),$(QX_OBJ)) $(LIBFT)/libft.a -lm
+	    $(filter-out $(NO_GPU_FOR_NETWORKS),$(QX_OBJ)) $(LIBFT)/libft.a -lm
 
 QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
@@ -115,7 +116,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_microcode_check \
 	ftw_scan_state ftw_scan_check \
 	ftw_job_is_structural ftw_job_changed ftw_job_with_probes \
-	ftw_dust_open ftw_dust_begin ftw_dust_rows ftw_dust_end ftw_keymaps ftw_library_state ftw_library_new \
+	ftw_dust_open ftw_dust_begin ftw_dust_rows ftw_dust_end \
+	ftw_orient_open ftw_orient_open_stand_in ftw_orient_preview ftw_keymaps ftw_library_state ftw_library_new \
 	ftw_view \
 	ftw_dng_text ftw_day ftw_edge_said ftw_calibration_said ftw_redetect_said \
 	ftw_focusmap_boot ftw_holder_decide_end ftw_resolution_buttons \
@@ -135,14 +137,19 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 
 wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 
-www: ../www/ftweb.wasm ../www/dust_wgsl.js
+NETWORK_WGSL_JS = ../www/dust_wgsl.js ../www/orient_wgsl.js
+www: ../www/ftweb.wasm $(NETWORK_WGSL_JS)
 
 ../www/ftweb.wasm: ftweb.wasm
 	cp ftweb.wasm $@
 
 DUST_WGSL = $(sort $(wildcard dust/*.wgsl))
-../www/dust_wgsl.js: dust/wgsl_js.sh $(DUST_WGSL)
-	sh dust/wgsl_js.sh $(DUST_WGSL) > $@
+../www/dust_wgsl.js: wgsl_js.sh $(DUST_WGSL)
+	sh wgsl_js.sh dust $(DUST_WGSL) > $@
+
+ORIENT_WGSL = $(sort $(wildcard orient/*.wgsl))
+../www/orient_wgsl.js: wgsl_js.sh $(ORIENT_WGSL)
+	sh wgsl_js.sh orient $(ORIENT_WGSL) > $@
 
 vpath %.c $(addprefix $(LIBFT)/,$(LIBFT_DIRS))
 wasm/%.o: %.c
@@ -163,7 +170,7 @@ BACKENDS_ON_THE_PAGES_GPU = wasm/qx_gpu.o
 PAGE_OBJ = $(filter-out $(BACKENDS_ON_CPU),$(WEB_OBJ)) \
 	$(BACKENDS_ON_THE_PAGES_GPU)
 DEVELOP_ON_CPU = qx_develop_cpu.o
-PAGE_QX_OBJ = $(filter-out wasm/$(NO_GPU_FOR_DUST) wasm/$(DEVELOP_ON_CPU),\
+PAGE_QX_OBJ = $(filter-out wasm/$(NO_GPU_FOR_NETWORKS) wasm/$(DEVELOP_ON_CPU),\
 	$(WASM_QX_OBJ))
 
 ftweb.wasm: wasm/ftweb.o $(PAGE_QX_OBJ) $(PAGE_OBJ)
@@ -182,7 +189,7 @@ comma = ,
 clean:
 	rm -rf ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
 	    ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm \
-	    ../www/ftweb.wasm ../www/dust_wgsl.js
+	    ../www/ftweb.wasm $(NETWORK_WGSL_JS)
 
 FORCE:
 .PHONY: prefix all clean purity-web test wasm www FORCE

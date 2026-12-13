@@ -6,7 +6,7 @@
 
 #include "ft_sha256.h"
 #include "qx_dust.h"
-#include "qx_dust_gpu.h"
+#include "qx_net_gpu.h"
 #include "test/ftest.h"
 
 #define DUST_BIN_FROM_ENGINE_DIRECTORY "../www/dust.bin"
@@ -79,7 +79,7 @@ static fake_object* object_of(uint32_t id) {
   return &gpu.objects[id - 1];
 }
 
-uint32_t qx_dust_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
+uint32_t qx_net_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
   if(gpu.refuses_buffers) return 0;
   CHECK(gpu.object_count < MOST_FAKE_OBJECTS);
   fake_object* buffer = &gpu.objects[gpu.object_count++];
@@ -88,12 +88,12 @@ uint32_t qx_dust_gpu_buffer(size_t size_bytes, uint32_t usage_bits) {
   return gpu.object_count;
 }
 
-void qx_dust_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
-                       size_t length_bytes) {
+void qx_net_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
+                      size_t length_bytes) {
   fake_object* written = object_of(buffer);
   CHECK(!written->is_bind_group &&
         offset_bytes + length_bytes <= written->size_bytes);
-  if(written->usage_bits & QX_DUST_GPU_UNIFORM)
+  if(written->usage_bits & QX_NET_GPU_UNIFORM)
     memcpy(gpu.uniforms + offset_bytes, bytes, length_bytes);
   else
     ft_sha256(bytes, length_bytes, written->sha256_of_first_write);
@@ -103,11 +103,11 @@ void qx_dust_gpu_write(uint32_t buffer, size_t offset_bytes, const void* bytes,
   event->length_bytes = length_bytes;
 }
 
-uint32_t qx_dust_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
-                          size_t uniform_offset_bytes,
-                          size_t uniform_length_bytes,
-                          const uint32_t* storage_buffers,
-                          uint32_t storage_buffer_count) {
+uint32_t qx_net_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
+                         size_t uniform_offset_bytes,
+                         size_t uniform_length_bytes,
+                         const uint32_t* storage_buffers,
+                         uint32_t storage_buffer_count) {
   CHECK(uniform_length_bytes == MOST_UNIFORM_WORDS * 4);
   CHECK(storage_buffer_count <= 8);
   CHECK(gpu.object_count < MOST_FAKE_OBJECTS);
@@ -122,8 +122,8 @@ uint32_t qx_dust_gpu_bind(const char* pipeline_name, uint32_t uniform_buffer,
   return gpu.object_count;
 }
 
-void qx_dust_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
-                          uint32_t workgroups_y, uint32_t workgroups_z) {
+void qx_net_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
+                         uint32_t workgroups_y, uint32_t workgroups_z) {
   CHECK(object_of(bind_group)->is_bind_group);
   fake_event* event = add_event(EVENT_DISPATCH);
   event->object = bind_group;
@@ -133,9 +133,9 @@ void qx_dust_gpu_dispatch(uint32_t bind_group, uint32_t workgroups_x,
   gpu.pending_dispatches[gpu.pending_count++] = gpu.event_count - 1;
 }
 
-void qx_dust_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
-                      uint32_t to_buffer, size_t to_offset_bytes,
-                      size_t length_bytes) {
+void qx_net_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
+                     uint32_t to_buffer, size_t to_offset_bytes,
+                     size_t length_bytes) {
   CHECK(from_offset_bytes + length_bytes <= object_of(from_buffer)->size_bytes);
   CHECK(to_offset_bytes + length_bytes <= object_of(to_buffer)->size_bytes);
   fake_event* event = add_event(EVENT_COPY);
@@ -146,7 +146,7 @@ void qx_dust_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
   event->length_bytes = length_bytes;
 }
 
-void qx_dust_gpu_submit(void) {
+void qx_net_gpu_submit(void) {
   for(uint32_t n = 0; n < gpu.pending_count; n++) {
     fake_event* dispatched = &gpu.events[gpu.pending_dispatches[n]];
     const fake_object* group = object_of(dispatched->object);
@@ -157,9 +157,9 @@ void qx_dust_gpu_submit(void) {
   add_event(EVENT_SUBMIT);
 }
 
-int32_t qx_dust_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
-                         void* into) {
-  CHECK(object_of(map_read_buffer)->usage_bits & QX_DUST_GPU_MAP_READ);
+int32_t qx_net_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
+                        void* into) {
+  CHECK(object_of(map_read_buffer)->usage_bits & QX_NET_GPU_MAP_READ);
   CHECK(gpu.pending_count == 0);
   if(gpu.fails_reads) return -1;
   gpu.reads++;
@@ -170,7 +170,7 @@ int32_t qx_dust_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
   return 0;
 }
 
-void qx_dust_gpu_release(uint32_t buffer_or_bind_group) {
+void qx_net_gpu_release(uint32_t buffer_or_bind_group) {
   fake_object* released = object_of(buffer_or_bind_group);
   CHECK(!released->is_released);
   released->is_released = true;
@@ -184,8 +184,8 @@ static qx_dust_network measured_network_without_weights(void) {
   qx_dust_blur_kernels(network.blur_kernels, taps, QX_DUST_BLUR_TAPS_MOST);
   for(int32_t r = 0; r < 3; r++)
     network.ellipse_bits_by_radius[r] = qx_dust_ellipse_bits_row_major(r);
-  network.weights_buffer = qx_dust_gpu_buffer(16, QX_DUST_GPU_STORAGE);
-  network.kernels_buffer = qx_dust_gpu_buffer(16, QX_DUST_GPU_STORAGE);
+  network.weights_buffer = qx_net_gpu_buffer(16, QX_NET_GPU_STORAGE);
+  network.kernels_buffer = qx_net_gpu_buffer(16, QX_NET_GPU_STORAGE);
   return network;
 }
 
@@ -350,12 +350,12 @@ static void test_one_tile_buffers_hold_the_largest_tile_band_and_lift(void) {
   at += 3 * QX_DUST_LEVELS - 1;
   const fake_object* band = frame_buffer(&r, at++);
   CHECK(band->size_bytes == 624 * columns * colours * sample_bytes);
-  CHECK(band->usage_bits == (QX_DUST_GPU_STORAGE | QX_DUST_GPU_COPY_DST));
+  CHECK(band->usage_bits == (QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_DST));
   for(int lift = 0; lift < 2; lift++) {
     const fake_object* buffer = frame_buffer(&r, at++);
     CHECK(buffer->size_bytes == 576 * columns * lift_pixel_bytes);
     CHECK(buffer->usage_bits ==
-          (QX_DUST_GPU_STORAGE | QX_DUST_GPU_COPY_SRC | QX_DUST_GPU_COPY_DST));
+          (QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_SRC | QX_NET_GPU_COPY_DST));
   }
   for(int plane = 0; plane < 5; plane++)
     CHECK(frame_buffer(&r, at++)->size_bytes == 49152);
@@ -364,10 +364,10 @@ static void test_one_tile_buffers_hold_the_largest_tile_band_and_lift(void) {
   CHECK(frame_buffer(&r, at++)->size_bytes == 49152);
   const fake_object* read = frame_buffer(&r, at++);
   CHECK(read->size_bytes == 49152 &&
-        read->usage_bits == (QX_DUST_GPU_MAP_READ | QX_DUST_GPU_COPY_DST));
+        read->usage_bits == (QX_NET_GPU_MAP_READ | QX_NET_GPU_COPY_DST));
   const fake_object* uniforms = frame_buffer(&r, at++);
   CHECK(uniforms->size_bytes == UNIFORM_BYTES &&
-        uniforms->usage_bits == (QX_DUST_GPU_UNIFORM | QX_DUST_GPU_COPY_DST));
+        uniforms->usage_bits == (QX_NET_GPU_UNIFORM | QX_NET_GPU_COPY_DST));
   CHECK(frame_buffer(&r, at)->is_bind_group);
   end_run(&r);
 }
@@ -460,10 +460,10 @@ static void test_tile_dispatches_prep_2_blurs_4_pools_18_convs_a_head(void) {
   push_whole_frame(&r, 64, 64);
   CHECK(count_events(EVENT_DISPATCH) == 1 + 2 + 4 + 18 + 1 + 13);
   const uint32_t blur_y[] = {64, 64, 3, 1, 0, 64, 16, 0, 0, 12288};
-  CHECK(strcmp(pipeline_of(nth_event(EVENT_DISPATCH, 2)), "blur") == 0);
+  CHECK(strcmp(pipeline_of(nth_event(EVENT_DISPATCH, 2)), "dust/blur") == 0);
   CHECK(words_are(nth_event(EVENT_DISPATCH, 2), blur_y, 10));
   const fake_event* head = nth_event(EVENT_DISPATCH, 25);
-  CHECK(strcmp(pipeline_of(head), "head") == 0);
+  CHECK(strcmp(pipeline_of(head), "dust/head") == 0);
   CHECK(object_of(head->object)->storage[2] == r.first_frame_object + 17);
   const uint32_t head_words[] = {64, 64, 0, 0,      64,    64,
                                  64, 0,  0, 301200, 301248};
@@ -481,7 +481,7 @@ static void test_prep_takes_each_colours_median_density(void) {
   begin_run(&r, 64, 64, 6300);
   push_whole_frame(&r, 64, 64);
   const fake_event* prep = nth_event(EVENT_DISPATCH, 0);
-  CHECK(strcmp(pipeline_of(prep), "prep") == 0);
+  CHECK(strcmp(pipeline_of(prep), "dust/prep") == 0);
   const uint32_t prep_words[] = {64,
                                  0,
                                  0,
@@ -517,7 +517,7 @@ static void test_first_up_conv_at_level_3_8x8_reads_level_4_4x4(void) {
   begin_run(&r, 64, 64, 6300);
   push_whole_frame(&r, 64, 64);
   const fake_event* up = nth_event(EVENT_DISPATCH, 17);
-  CHECK(strcmp(pipeline_of(up), "conv") == 0);
+  CHECK(strcmp(pipeline_of(up), "dust/conv") == 0);
   CHECK(groups_are(up, 1, 1, 3));
   const qx_dust_model* network = &r.network.shapes_without_weights;
   const uint32_t up_words[] = {8,
@@ -544,12 +544,12 @@ static void test_one_tile_repair_is_one_sub_band_of_13_dispatches(void) {
   const fake_event* copy = nth_event(EVENT_COPY, 0);
   CHECK(copy->length_bytes == 24576 && copy->to_object == copy->object + 1);
   const uint32_t grow[] = {64, 64, 0, 64, 0, 0, 0, 64, 2, 5242852};
-  CHECK(strcmp(pipeline_of(nth_event(EVENT_DISPATCH, 28)), "dilate") == 0);
+  CHECK(strcmp(pipeline_of(nth_event(EVENT_DISPATCH, 28)), "dust/dilate") == 0);
   CHECK(words_are(nth_event(EVENT_DISPATCH, 28), grow, 10));
   const uint32_t colour_y[] = {64, 64, 3, 1, 0, 64, 16, 55, 0, 0};
   CHECK(words_are(nth_event(EVENT_DISPATCH, 37), colour_y, 10));
   const fake_event* out = nth_event(EVENT_DISPATCH, 38);
-  CHECK(strcmp(pipeline_of(out), "out") == 0);
+  CHECK(strcmp(pipeline_of(out), "dust/out") == 0);
   CHECK(groups_are(out, 24, 1, 1));
   CHECK(r.finished.length == 24576);
   end_run(&r);
@@ -573,7 +573,8 @@ static uint32_t tiles_before(uint32_t nth_prep) {
   uint32_t preps = 0;
   for(uint32_t n = 0; n < gpu.event_count; n++) {
     const fake_event* event = &gpu.events[n];
-    if(event->kind == EVENT_DISPATCH && strcmp(pipeline_of(event), "prep") == 0)
+    if(event->kind == EVENT_DISPATCH &&
+       strcmp(pipeline_of(event), "dust/prep") == 0)
       if(preps++ == nth_prep) return n;
   }
   return gpu.event_count;
@@ -609,7 +610,7 @@ static void test_a_1100_by_1300_frame_at_3000_ppi(void) {
   CHECK(groups_are(last_prep, 8, 38, 1));
   const fake_event* accept =
     nth_event(EVENT_DISPATCH, 3 * 26 + 4 * 13 + 3 * 26);
-  CHECK(strcmp(pipeline_of(accept), "accept") == 0);
+  CHECK(strcmp(pipeline_of(accept), "dust/accept") == 0);
   CHECK(object_of(accept->object)->storage[0] == r.first_frame_object + 18);
   const uint32_t accept_words[] = {1100, 192, 448, 1300, 448, 448, 480, 128};
   CHECK(words_are(accept, accept_words, 8));

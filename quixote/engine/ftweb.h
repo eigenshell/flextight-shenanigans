@@ -207,6 +207,9 @@ int ftw_dust_begin(ftw* w, int columns, int rows, double ppi,
 int ftw_dust_rows(ftw* w, int handle, const unsigned char* rgb16_rows,
                   size_t n);
 int ftw_dust_end(ftw* w, int handle);
+int ftw_orient_open(ftw* w, const unsigned char* orient_bin, size_t n);
+int ftw_orient_open_stand_in(ftw* w, const unsigned char* orient_bin, size_t n);
+int ftw_orient_preview(ftw* w, const int* frames, int count);
 
 int ftw_keymaps(ftw* w);
 

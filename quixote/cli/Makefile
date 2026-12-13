@@ -21,16 +21,16 @@ SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
 	qx_cli_frames qx_cli_tasks qx_cli_develop qx_cli_scan \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
 	qx_cli_focusmap qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window \
-	qx_cli_dust qx_cli_dust_choice qx_cli_dust_frames
+	qx_cli_dust qx_cli_dust_choice qx_cli_dust_frames qx_cli_orient
 SETUP_UNITS = qx_cli_microcode qx_cli_setup qx_cli_untested
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
 	$(SCAN_UNITS) $(SETUP_UNITS)
 include $(ENGINE)/qx_units.mk
 BUILD = build
 ifdef HAS_WGPU
-ENGINE_UNITS = ftweb $(filter-out qx_dust_gpu_none,$(QX_UNITS))
-GPU_OBJ = $(BUILD)/qx_cli_gpu_wgpu.o $(BUILD)/qx_cli_dust_wgsl.o
-GPU_PREFIXES = |qx_dust_gpu_
+ENGINE_UNITS = ftweb $(filter-out qx_net_gpu_none,$(QX_UNITS))
+GPU_OBJ = $(BUILD)/qx_cli_gpu_wgpu.o $(BUILD)/qx_cli_wgsl.o
+GPU_PREFIXES = |qx_net_gpu_
 else
 ENGINE_UNITS = ftweb $(QX_UNITS)
 GPU_OBJ = $(BUILD)/qx_cli_gpu_none.o
@@ -49,12 +49,14 @@ $(BUILD)/%.o: %.c | mbedtls-3.6
 	    $(INC) \
 	    -c -o $@ $<
 
-DUST_WGSL = $(sort $(wildcard $(ENGINE)/dust/*.wgsl))
-$(BUILD)/qx_cli_dust_wgsl.c: wgsl_c.sh $(DUST_WGSL)
+NETWORKS_ON_THE_GPU = dust orient
+NETWORK_WGSL = $(sort $(foreach network,$(NETWORKS_ON_THE_GPU),\
+	$(wildcard $(ENGINE)/$(network)/*.wgsl)))
+$(BUILD)/qx_cli_wgsl.c: wgsl_c.sh $(NETWORK_WGSL)
 	@mkdir -p $(@D)
-	sh wgsl_c.sh $(DUST_WGSL) > $@
+	sh wgsl_c.sh $(NETWORK_WGSL) > $@
 
-$(BUILD)/qx_cli_dust_wgsl.o: $(BUILD)/qx_cli_dust_wgsl.c
+$(BUILD)/qx_cli_wgsl.o: $(BUILD)/qx_cli_wgsl.c
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 
 $(BUILD)/qx_cli_gpu_wgpu.o: qx_cli_gpu_wgpu.c
@@ -120,7 +122,7 @@ $(POSTING_TESTS): test/%: test/%.c qx_cli_tasks.c qx_cli_tasks.h \
 	    $(POSTING_ENGINE_SOURCES) $(LIBFT)/libft.a -lm
 
 ENGINE_OBJ_ON_A_FAKE_GPU = $(addprefix $(BUILD)/engine/,$(addsuffix .o,ftweb \
-	$(filter-out qx_dust_gpu_none,$(QX_UNITS))))
+	$(filter-out qx_net_gpu_none,$(QX_UNITS))))
 test/qx_cli_dust_trace: test/qx_cli_dust_trace.c $(ENGINE_OBJ_ON_A_FAKE_GPU) \
 		$(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -o $@ $< $(ENGINE_OBJ_ON_A_FAKE_GPU) \

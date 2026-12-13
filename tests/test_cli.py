@@ -416,6 +416,21 @@ def test_scan_preview_writes_what_the_engine_finds(tools, ftdev, film,
         [(task["id"], "done")]
 
 
+def test_a_preview_without_wgpu_native_turns_nothing_and_says_nothing(
+        tools, film, tmp_path):
+    from tests.test_orient import write_stand_in
+    stand_in = write_stand_in(tmp_path / "orient.bin", 0.0)
+    r, folder = scan_previewed(tools, film, tmp_path,
+                               env={"QX_ORIENT_BIN": str(stand_in)})
+    assert r.returncode == 0, r.stderr
+    [made] = [e for e in json_lines(r.stdout) if e["event"] == "scan"]
+    scan = json.loads((folder / "scans" / made["id"] / "scan.json")
+                      .read_text())
+    assert scan["frames"] == [] and scan["detected"].count("[frame ") > 0
+    for said in ("orient.bin", "wgpu-native", "graphics card", "rotat"):
+        assert said not in r.stderr
+
+
 def test_an_engine_that_sleeps_never_fails_the_scan(tools, film, tmp_path):
     r, _ = scan_previewed(tools, film, tmp_path, env={
         "QX_TEST_ENGINE_STALL_MS":

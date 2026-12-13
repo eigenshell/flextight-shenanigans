@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<script>
+"use strict";
+const worker = new Worker("ftweb.js"), waits = new Map();
+let nextId = 1;
+worker.onmessage = (e) => {
+  const [done, refused] = waits.get(e.data.id);
+  waits.delete(e.data.id);
+  if (e.data.err) refused(new Error(e.data.err));
+  else done(e.data.r);
+};
+const ft = (op, ...a) => new Promise((done, refused) => {
+  const id = nextId++;
+  waits.set(id, [done, refused]);
+  worker.postMessage({ id, op, a });
+});
+const bytesOf = async (name) => new Uint8Array(await (await fetch(name)).arrayBuffer());
+const base64Of = (bytes) => {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
+(async () => {
+  const said = {};
+  try {
+    await ft("printLoad", "emulsion = generic-neg\n");
+    await ft("streamBegin", await bytesOf("pv.raw.cal"), await (await fetch("pv.raw.txt")).text(), null, 0);
+    const fed = await ft("streamFeed", await bytesOf("pv.raw"));
+    const numbers = [...fed.frames, ...(await ft("streamEnd")).frames].map((f) => f.n);
+    said.shown = {};
+    for (const n of numbers) {
+      const p = await ft("previewPrint", n, 256);
+      said.shown[n] = { width: p.w, height: p.h, rgba: base64Of(new Uint8Array(p.rgba)) };
+    }
+    said.adapter = await ft("orientGpu");
+    await ft("orientOpenStandIn", await bytesOf("stand_in.bin"));
+    said.frames = (await ft("orientPreview", numbers)).frames;
+    said.rotations = [];
+    for (const n of numbers) said.rotations.push(await ft("rotation", n));
+  } catch (e) {
+    said.error = String(e && e.stack || e);
+  }
+  fetch("/result", { method: "POST", body: JSON.stringify(said) });
+})();
+</script>
