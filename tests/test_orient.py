@@ -425,6 +425,51 @@ def test_the_page_shows_frames_unturned_and_says_nothing_without_the_network(
     assert said["frames"] == [1, 2, 1, 3, 4, 5, 3]
 
 
+ORIENT_READY_AFTER_THE_GPU_STOPPED_IN_NODE_JS = r"""
+const fs = require("fs"), vm = require("vm"), path = require("path");
+const [www, orientGpuAnswers] = process.argv.slice(1);
+const answers = JSON.parse(orientGpuAnswers);
+let gpuAsked = 0;
+globalThis.fetch = async () => new Response(new Uint8Array(8));
+globalThis.ft = async op => {
+  if (op === "orientGpu") {
+    const answer = answers[gpuAsked++];
+    if (answer === null) throw new Error("the graphics card stopped responding: try again");
+    return answer;
+  }
+  if (op === "orientOpen") return null;
+  throw new Error("unexpected " + op);
+};
+vm.runInThisContext(fs.readFileSync(path.join(www, "orient.js"), "utf8"));
+const orientReadyOfThePage = vm.runInThisContext("orientReady");
+(async () => {
+  const ready = [];
+  for (let call = 0; call < 3; call++) ready.push(await orientReadyOfThePage());
+  console.log(JSON.stringify({ ready, gpuAsked }));
+})().catch(e => { console.error(e.stack || e.message); process.exit(1); });
+"""
+
+
+def orient_ready_three_times(orient_gpu_answers):
+    r = subprocess.run([NODE, "-e", ORIENT_READY_AFTER_THE_GPU_STOPPED_IN_NODE_JS, str(WWW),
+                        json.dumps(orient_gpu_answers)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node >= 22 (NODE)")
+def test_a_gpu_that_stopped_leaves_orientation_to_try_again_later():
+    assert orient_ready_three_times([None, "a GPU"]) == \
+        {"ready": [False, True, True], "gpuAsked": 2}
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node >= 22 (NODE)")
+def test_a_browser_without_a_hardware_gpu_is_asked_about_orientation_once():
+    assert orient_ready_three_times([""]) == \
+        {"ready": [False, False, False], "gpuAsked": 1}
+
+
 def test_the_reference_reads_eight_bit_weights_as_their_float_twin(tmp_path):
     eight, twin = write_eight_bit_stand_in_and_its_float_twin(tmp_path, 0.5)
     def as_lists(network):

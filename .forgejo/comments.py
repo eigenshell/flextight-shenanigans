@@ -24,6 +24,7 @@ TOOL_DIRECTIVES = [
 ]
 
 C_FAMILY = {".c", ".h"}
+WGSL_FAMILY = {".wgsl"}
 JS_FAMILY = {".js", ".mjs"}
 HASH_FAMILY = {".sh", ".mk", ".yml", ".yaml", ".toml", ".service"}
 HASH_NAMES = {"Makefile", "CMakeLists.txt", ".gitignore", ".clang-format"}
@@ -33,6 +34,12 @@ BATCH_FAMILY = {".bat"}
 JS_REGEX_FOLLOWS = set("(,=:[!&|?{};+-*%<>~^")
 JS_REGEX_KEYWORDS = {"return", "typeof", "case", "do", "else", "in", "of",
                      "new", "delete", "void", "throw", "yield", "await"}
+SHADER_NAME_LAST_WORDS = {"shader", "wgsl"}
+JS_NAME_LAST_WORDS = {"js"}
+NAME_BEFORE_ASSIGNMENT = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*$")
+JS_ASSIGNMENT_LOOKBEHIND = 200
+C_QUOTES = "\"'"
+WGSL_HAS_NO_STRING_OR_CHARACTER_LITERALS = ""
 
 
 def language_of(path):
@@ -40,6 +47,8 @@ def language_of(path):
     extension = os.path.splitext(name)[1]
     if extension in C_FAMILY:
         return "c"
+    if extension in WGSL_FAMILY:
+        return "wgsl"
     if extension in JS_FAMILY:
         return "js"
     if extension == ".py":
@@ -101,13 +110,56 @@ def slash_starts_js_regex(text, position):
     return word is not None and word.group(0) in JS_REGEX_KEYWORDS
 
 
-def find_c_like_comments(text, is_js):
+def last_word_of_name(name):
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", name)
+    return words[-1].lower() if words else ""
+
+
+def code_language_a_name_says(name):
+    last_word = last_word_of_name(name)
+    if last_word in SHADER_NAME_LAST_WORDS:
+        return "shader"
+    if last_word in JS_NAME_LAST_WORDS:
+        return "js"
+    return None
+
+
+def find_wgsl_comments(text):
+    return find_c_like_comments(text, False,
+                                WGSL_HAS_NO_STRING_OR_CHARACTER_LITERALS)
+
+
+def comments_in_code_string(code, language, first_line):
+    if language == "js":
+        lines = find_c_like_comments(code, True)
+    else:
+        lines = find_wgsl_comments(code)
+    return [(first_line + number - 1, line) for number, line in lines]
+
+
+def comments_in_js_template(text, position, end):
+    window = text[max(0, position - JS_ASSIGNMENT_LOOKBEHIND):position]
+    assigned = NAME_BEFORE_ASSIGNMENT.search(window)
+    if assigned is None:
+        return []
+    language = code_language_a_name_says(assigned.group(1))
+    if language is None:
+        return []
+    return comments_in_code_string(text[position + 1:end - 1], language,
+                                   line_number_at(text, position))
+
+
+def find_c_like_comments(text, is_js, quotes=C_QUOTES):
     found = []
     position = 0
     while position < len(text):
         character = text[position]
         pair = text[position:position + 2]
-        if pair == "//":
+        if is_js and character == "`":
+            end = skip_quoted(text, position, character)
+            found += comments_in_js_template(text, position, end)
+            position = end
+        elif pair == "//":
             end = text.find("\n", position)
             end = len(text) if end < 0 else end
             found += comment_lines(text, position, end)
@@ -117,7 +169,7 @@ def find_c_like_comments(text, is_js):
             end = len(text) if end < 0 else end + 2
             found += comment_lines(text, position, end)
             position = end
-        elif character in "\"'" or (is_js and character == "`"):
+        elif character in quotes or (is_js and character == "`"):
             position = skip_quoted(text, position, character)
         elif is_js and character == "/" and slash_starts_js_regex(text, position):
             position = skip_js_regex(text, position)
@@ -150,13 +202,127 @@ def find_python_comments(text):
             is_shebang = token.start[0] == 1 and token.string.startswith("#!")
             if not is_shebang:
                 found.append((token.start[0], token.string))
-    for node in ast.walk(ast.parse(text)):
+    tree = ast.parse(text)
+    found += find_python_embedded_code_comments(tree)
+    for node in ast.walk(tree):
         is_bare_string = (isinstance(node, ast.Expr)
                           and isinstance(node.value, ast.Constant)
                           and isinstance(node.value.value, str))
         if is_bare_string:
             for line_number in range(node.lineno, node.end_lineno + 1):
                 found.append((line_number, text.split("\n")[line_number - 1]))
+    return found
+
+
+def string_constants_in(node):
+    return [inner for inner in ast.walk(node)
+            if isinstance(inner, ast.Constant)
+            and isinstance(inner.value, str)]
+
+
+def node_has_a_value(node):
+    return getattr(node, "value", None) is not None
+
+
+def names_assigned_by(node):
+    if isinstance(node, ast.Assign):
+        targets = node.targets
+    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        targets = [node.target]
+    else:
+        return []
+    return [target.id if isinstance(target, ast.Name) else target.attr
+            for target in targets
+            if isinstance(target, (ast.Name, ast.Attribute))]
+
+
+def mentions_node(node):
+    if isinstance(node, ast.Name):
+        return "node" in node.id.lower()
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return os.path.basename(node.value) == "node"
+    return False
+
+
+def strings_after_node_eval_flag(node):
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return []
+    elements = node.elts
+    if not any(mentions_node(element) for element in elements):
+        return []
+    found = []
+    for flag, script in zip(elements, elements[1:]):
+        is_eval_flag = isinstance(flag, ast.Constant) and flag.value == "-e"
+        if is_eval_flag:
+            found += string_constants_in(script)
+    return found
+
+
+def strings_a_name_says_are_code(node):
+    if not node_has_a_value(node):
+        return []
+    found = []
+    for name in names_assigned_by(node):
+        language = code_language_a_name_says(name)
+        if language is not None:
+            found += [(constant, language)
+                      for constant in string_constants_in(node.value)]
+    return found
+
+
+def parameter_names_by_function(tree):
+    parameters = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            positional = [argument.arg for argument in
+                          node.args.posonlyargs + node.args.args]
+            parameters.setdefault(node.name, []).append(positional)
+    return parameters
+
+
+def keyword_names_of(positional_lists):
+    return {name for positional in positional_lists for name in positional}
+
+
+def strings_bound_to_code_parameters(node, parameters):
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        return []
+    positional_lists = parameters.get(node.func.id)
+    if positional_lists is None:
+        return []
+    bound = []
+    for positional in positional_lists:
+        bound += zip(positional, node.args)
+    bound += [(keyword.arg, keyword.value) for keyword in node.keywords
+              if keyword.arg in keyword_names_of(positional_lists)]
+    found = []
+    for name, argument in bound:
+        language = code_language_a_name_says(name)
+        if language is not None:
+            found += [(constant, language)
+                      for constant in string_constants_in(argument)]
+    return found
+
+
+def code_strings_in_python(tree):
+    found = []
+    parameters = parameter_names_by_function(tree)
+    for node in ast.walk(tree):
+        found += strings_a_name_says_are_code(node)
+        found += strings_bound_to_code_parameters(node, parameters)
+        found += [(constant, "js")
+                  for constant in strings_after_node_eval_flag(node)]
+    return found
+
+
+def find_python_embedded_code_comments(tree):
+    found = []
+    seen = set()
+    for constant, language in code_strings_in_python(tree):
+        if id(constant) not in seen:
+            seen.add(id(constant))
+            found += comments_in_code_string(constant.value, language,
+                                             constant.lineno)
     return found
 
 
@@ -210,6 +376,8 @@ def find_comments(path, text):
     language = language_of(path)
     if language == "c":
         return find_c_like_comments(text, False) + find_c_disabled_blocks(text)
+    if language == "wgsl":
+        return find_wgsl_comments(text)
     if language == "js":
         return find_c_like_comments(text, True)
     if language == "python":

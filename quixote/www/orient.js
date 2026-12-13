@@ -8,8 +8,14 @@ function orientReady() {
   if (!orientNetPromiseOrNull) orientNetPromiseOrNull = orientOpen().catch(() => false);
   return orientNetPromiseOrNull;
 }
+const ORIENT_GPU_STOPPED = null;
 async function orientOpen() {
-  if (!(await ft("orientGpu"))) return false;
+  const adapter = await ft("orientGpu").catch(() => ORIENT_GPU_STOPPED);
+  if (adapter === ORIENT_GPU_STOPPED) {
+    orientNetPromiseOrNull = null;
+    return false;
+  }
+  if (!adapter) return false;
   const r = await fetch(ORIENT_MODEL);
   if (!r.ok) return false;
   await ft("orientOpen", new Uint8Array(await r.arrayBuffer()));

@@ -173,17 +173,18 @@ static void test_tiles_note_names_when_film_paper_and_missing_balance(void) {
     "\"note\":\"2026-11-26 10:00:00 \xc2\xb7 Generic colour "
     "negative \xc2\xb7 no paper "
     "\xc2\xb7 this strip's colour balance is missing: its frames "
-    "cannot be rendered\""));
+    "cannot be developed\""));
 }
 
 static void test_tiles_without_strip_balance_offer_no_edit(void) {
   char input[4096];
   tiles_input(input, sizeof input, "missing", false);
-  CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "{\"n\":1,\"label\":\"01\",\"state\":\"rendered\","
-                             "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
-                             "3000 px (12.0 MP)\",\"edit\":false,"
-                             "\"thumb\":\"out/thumbs/01.jpg\"}"));
+  CHECK(
+    view_output_contains(qx_library_view_tiles, input,
+                         "{\"n\":1,\"label\":\"01\",\"state\":\"developed\","
+                         "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
+                         "3000 px (12.0 MP)\",\"edit\":false,"
+                         "\"thumb\":\"out/thumbs/01.jpg\"}"));
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
     "{\"n\":2,\"label\":\"02 b\",\"state\":\"raw changed\""));
@@ -197,7 +198,7 @@ static void test_tiles_with_strip_balance_offer_edit_on_a_whole_raw(void) {
   char input[4096];
   tiles_input(input, sizeof input, "ok", false);
   CHECK(view_output_contains(qx_library_view_tiles, input,
-                             "\"state\":\"rendered\",\"size\":\"1730.5 ppi "
+                             "\"state\":\"developed\",\"size\":\"1730.5 ppi "
                              "\xc2\xb7 4000 \xc3\x97 3000 px (12.0 MP)\","
                              "\"edit\":true"));
   CHECK(
@@ -272,13 +273,13 @@ static void test_editor(void) {
     qx_library_view_editor,
     "{\"emulsion\":\"generic-neg\",\"paper\":\"\",\"frame\":{"
     "\"out\":null}}",
-    "{\"state\":\"not rendered\",\"films\":[{\"id\":"
+    "{\"state\":\"not developed\",\"films\":[{\"id\":"
     "\"generic-neg\",\"name\":\"Generic colour negative\","
     "\"selected\":true}"));
   CHECK(view_gives_exactly(
     qx_library_view_editor,
     "{\"emulsion\":\"nothing\",\"paper\":\"x\",\"frame\":{}}",
-    "{\"state\":\"not rendered\",\"films\":[],\"own\":\"No "
+    "{\"state\":\"not developed\",\"films\":[],\"own\":\"No "
     "papers for this film\",\"own_selected\":false,"
     "\"papers\":[]}"));
 }
@@ -392,7 +393,7 @@ static void test_editor_frame_with_a_jpeg_is_rendered_whatever_its_recipe(
     "[0,0,0,0],\"rotate\":90,\"dust\":false,\"out\":{\"emulsion\":"
     "\"generic-neg\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
     "\"dust\":false}}}",
-    "{\"state\":\"rendered\""));
+    "{\"state\":\"developed\""));
 }
 
 static void test_merge_drops_a_choice_the_editor_left_undefined(void) {

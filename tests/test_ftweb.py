@@ -1354,8 +1354,7 @@ def test_wasm_dmax_refuses_a_px_past_the_ccd_before_reading(
 
 
 PAGE_WORKER_OPS_IN_NODE_JS = r'''
-// in a function: the worker's own top-level names stay its own
-(async () => {
+(async function inAFunctionSoTheWorkersTopLevelNamesStayItsOwn() {
   const fs = require("fs"), vm = require("vm");
   const [jsPath, wasmPath, pv, win, print, dir] = process.argv.slice(1);
   const bytes = f => new Uint8Array(fs.readFileSync(f));
@@ -1385,22 +1384,24 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
            null, 0);
   await ft("streamFeed", bytes(pv + ".raw"));
   await ft("streamEnd");
-  // dust on a preview frame (review.js pvDust): its rows back unchanged
-  // print the same; a band of them darkened prints otherwise; null: as
-  // scanned again
   const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-  const p0 = (await ft("previewPrint", 1, 200)).rgba;
+  const printBeforeDust = (await ft("previewPrint", 1, 200)).rgba;
   const fr = await ft("previewFrame", 1);
   await ft("previewDust", 1, fr.rows);
-  const same = (await ft("previewPrint", 1, 200)).rgba, dusted = await ft("previewDusted", 1);
-  const dark = fr.rows.slice();
-  for (let i = 0; i < dark.length; i++) if (Math.floor(i / 6) % fr.columns < 20) dark[i] = 0;
-  await ft("previewDust", 1, dark);
-  const other = (await ft("previewPrint", 1, 200)).rgba;
+  const printWithItsOwnRowsBack = (await ft("previewPrint", 1, 200)).rgba;
+  const dusted = await ft("previewDusted", 1);
+  const rowsWithADarkBand = fr.rows.slice();
+  for (let i = 0; i < rowsWithADarkBand.length; i++)
+    if (Math.floor(i / 6) % fr.columns < 20) rowsWithADarkBand[i] = 0;
+  await ft("previewDust", 1, rowsWithADarkBand);
+  const printWithADarkBand = (await ft("previewPrint", 1, 200)).rgba;
   await ft("previewDust", 1, null);
-  const back = (await ft("previewPrint", 1, 200)).rgba, undusted = await ft("previewDusted", 1);
+  const printAsScannedAgain = (await ft("previewPrint", 1, 200)).rgba;
+  const undusted = await ft("previewDusted", 1);
   const dust = { whole: fr.rows.length === fr.columns * fr.count * 6, dusted, undusted,
-                 same: eq(p0, same), other: !eq(p0, other), back: eq(p0, back) };
+                 same: eq(printBeforeDust, printWithItsOwnRowsBack),
+                 other: !eq(printBeforeDust, printWithADarkBand),
+                 back: eq(printBeforeDust, printAsScannedAgain) };
   const proxy = await ft("stripProxy", "", "");
   fs.writeFileSync(dir + "/strip.dng", proxy);
   await ft("proxyLoad", proxy);
@@ -1487,8 +1488,8 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     self.onmessage({ data: { id, op, a } });
   });
   const said = p => p.then(() => "ok", e => e.message);
-  // the review's print on the main engine
-  await ft("printNew", "generic-neg");
+  const newTheReviewsPrintOnTheMainEngine = () => ft("printNew", "generic-neg");
+  await newTheReviewsPrintOnTheMainEngine();
   const b = bytes(raw);
   await ft("sha256Begin");
   for (let at = 0; at < b.length; at += 1 << 20)
@@ -1500,13 +1501,11 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
     thumb: 96 }, bytes(proxy), head, b.length);
   const parts = [r.jpg];
-  // the frame's own balance first: every row once (the last begins the
-  // JPEG)
-  let measured = 0;
+  let balanceBandsMeasuredBeforeTheJpeg = 0;
   for (let at = r.data; ; at += 64 * r.rowBytes) {
     const x = await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes));
     parts.push(x.jpg);
-    measured++;
+    balanceBandsMeasuredBeforeTheJpeg++;
     if (!x.left) break;
   }
   let bands = 0;
@@ -1520,7 +1519,8 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
   parts.push(e.jpg);
   fs.writeFileSync(dir + "/frame02.jpg", Buffer.concat(parts));
   fs.writeFileSync(dir + "/frame02.thumb.jpg", e.thumb);
-  console.log(JSON.stringify({ digest, noneBegun, text: e.text, bands, measured,
+  console.log(JSON.stringify({ digest, noneBegun, text: e.text, bands,
+    measured: balanceBandsMeasuredBeforeTheJpeg,
     layout: [r.rows, r.columns, r.data, r.rowBytes],
     after: await said(ft("renderRows", b.subarray(0, 6))),
     review: await ft("printGet", 2),
@@ -1599,12 +1599,17 @@ LOST_GPU_IN_NODE_JS = r"""
   const stillOpen = new Set();
   globalThis.importScripts = () => {};
   const noop = () => 0;
-  // a GPU that dies on the second band of the frame it is developing, as a
-  // driver reset does; every other band answers zeros, so the frames
-  // developed afterwards are well defined
+  const BAND_THE_GPU_DIES_ON_AS_A_DRIVER_RESET_DOES = 2;
   const widths = new Map();
   const bandsAtLoss = [];
-  const QxGpu = {
+  const answerZerosSoFramesDevelopedAfterwardsAreWellDefined =
+    (memory, develop, rowCount, coefficients, thumbSums) => {
+      const [width, thumbWidth] = widths.get(develop);
+      const blocks = Math.ceil(width / 8) * Math.ceil(rowCount / 8);
+      new Uint8Array(memory.buffer, coefficients, blocks * 3 * 64 * 2).fill(0);
+      if (thumbWidth) new Uint8Array(memory.buffer, thumbSums, rowCount * thumbWidth * 3 * 4).fill(0);
+    };
+  const gpuThatDiesOnABandOfTheFrameItIsDeveloping = {
     open: async () => ({ gpu: {} }),
     networkImports: () => ({ net_buffer: noop, net_write: noop, net_bind: noop,
       net_dispatch: noop, net_copy: noop, net_submit: noop, net_read: noop,
@@ -1618,21 +1623,19 @@ LOST_GPU_IN_NODE_JS = r"""
       return opened;
     },
     developBand: async (gpu, memory, develop, rows, rowCount, firstRow, coefficients, thumbSums) => {
-      if (lossArmed && ++bandsSinceArmed === 2) {
+      if (lossArmed && ++bandsSinceArmed === BAND_THE_GPU_DIES_ON_AS_A_DRIVER_RESET_DOES) {
         lossArmed = false;
         bandsAtLoss.push(bandsSinceArmed);
-        throw Object.assign(new Error("the graphics card stopped responding: reload the page"),
+        throw Object.assign(new Error("the graphics card stopped responding: try again"),
                             { detail: "device lost: reset" });
       }
-      const [width, thumbWidth] = widths.get(develop);
-      const blocks = Math.ceil(width / 8) * Math.ceil(rowCount / 8);
-      new Uint8Array(memory.buffer, coefficients, blocks * 3 * 64 * 2).fill(0);
-      if (thumbWidth) new Uint8Array(memory.buffer, thumbSums, rowCount * thumbWidth * 3 * 4).fill(0);
+      answerZerosSoFramesDevelopedAfterwardsAreWellDefined(
+        memory, develop, rowCount, coefficients, thumbSums);
     },
     closeDevelop: (gpu, develop) => stillOpen.delete(develop),
   };
   globalThis.self = {
-    QxGpu,
+    QxGpu: gpuThatDiesOnABandOfTheFrameItIsDeveloping,
     postMessage(m) {
       const [ok, no] = waits.get(m.id);
       waits.delete(m.id);
@@ -1663,8 +1666,6 @@ LOST_GPU_IN_NODE_JS = r"""
   await ft("renderAbort");
   const end = await develop();
   const renderEnds = Array.from(end.jpg.subarray(end.jpg.length - 2));
-  // the scan's frame JPEG: one frame's develop fails, its DNG finishes, the
-  // next frame develops
   await ft("printLoad", read(print));
   await ft("streamBegin", bytes(pv + ".raw.cal"), read(pv + ".raw.txt"), null, 0);
   await ft("streamFeed", bytes(pv + ".raw"));
@@ -1681,14 +1682,17 @@ LOST_GPU_IN_NODE_JS = r"""
   };
   lossArmed = true;
   bandsSinceArmed = 0;
-  const bad = await scanFrame();
+  const frameWhoseDevelopFailsAndDngFinishes = await scanFrame();
   const badBands = bandsSinceArmed;
-  await ft("jpegAbort", bad.j.handle);
-  const good = await scanFrame();
-  const goodEnd = await ft("jpegEnd", good.j.handle);
+  await ft("jpegAbort", frameWhoseDevelopFailsAndDngFinishes.j.handle);
+  const nextFrameThatDevelops = await scanFrame();
+  const goodEnd = await ft("jpegEnd", nextFrameThatDevelops.j.handle);
   console.log(JSON.stringify({ lost, renderEnds, opened, bandsAtLoss, badBands,
-    stillOpen: stillOpen.size, jpegError: bad.jpegError, dng: bad.dngSha256,
-    dngBytes: bad.dngBytes, nextError: good.jpegError, nextDng: good.dngSha256,
+    stillOpen: stillOpen.size,
+    jpegError: frameWhoseDevelopFailsAndDngFinishes.jpegError,
+    dng: frameWhoseDevelopFailsAndDngFinishes.dngSha256,
+    dngBytes: frameWhoseDevelopFailsAndDngFinishes.dngBytes,
+    nextError: nextFrameThatDevelops.jpegError, nextDng: nextFrameThatDevelops.dngSha256,
     scanEnds: Array.from(goodEnd.jpg.subarray(goodEnd.jpg.length - 2)) }));
 })().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
@@ -1727,6 +1731,394 @@ def test_a_lost_gpu_fails_the_develop_and_the_next_frame_still_develops(
     assert said["dng"] == said["nextDng"] == hashlib.sha256(want).hexdigest()
     assert said["nextError"] is None and said["scanEnds"] == [0xFF, 0xD9]
     assert said["opened"] == 4 and said["stillOpen"] == 0
+
+
+A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS = r"""
+const fs = require("fs"), vm = require("vm"), path = require("path");
+const [www, wasmPath] = process.argv.slice(1, 3);
+const pageWorkerOnAGpuThatCanBeLost = () => {
+  const limits = { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30 };
+  const devices = [];
+  let adapterRequests = 0, adaptersToRefuse = 0, softwareAdaptersToOffer = 0, readbacksUntilTheLoss = 0;
+  let readbacksUntilOneFailsBeforeTheLostEvent = 0, devicesWhosePipelinesThrow = 0;
+  const requiredLimitsAsked = [];
+  const lossHandlersOf = new Map();
+  const lose = device => {
+    device.isLost = true;
+    lossHandlersOf.get(device).forEach(f => f({ reason: "unknown", message: "the driver reset" }));
+  };
+  class FakeBuffer {
+    constructor(device, d) {
+      this.device = device;
+      this.data = new Uint8Array(d.size);
+      device.buffersMade++;
+    }
+    async mapAsync() {
+      if (readbacksUntilTheLoss > 0 && --readbacksUntilTheLoss === 0) lose(this.device);
+      if (readbacksUntilOneFailsBeforeTheLostEvent > 0 && --readbacksUntilOneFailsBeforeTheLostEvent === 0)
+        this.device.isLost = true;
+      if (this.device.isLost) throw new Error("the device is lost");
+    }
+    getMappedRange(at, n) { return this.data.buffer.slice(at, at + n); }
+    unmap() {}
+    destroy() {}
+  }
+  const pipeline = { getBindGroupLayout: () => ({}) };
+  const makeDevice = asked => {
+    requiredLimitsAsked.push(asked.requiredLimits);
+    const handlers = [];
+    const pipelinesThrow = devicesWhosePipelinesThrow > 0 && devicesWhosePipelinesThrow-- > 0;
+    const device = {
+      isLost: false, isDestroyed: false, buffersMade: 0, bytesWritten: 0, limits,
+      lost: { then: f => handlers.push(f) },
+      createBuffer: d => new FakeBuffer(device, d),
+      createShaderModule: d => ({ code: d.code, getCompilationInfo: async () => ({ messages: [] }) }),
+      createComputePipelineAsync: async () => pipeline,
+      createComputePipeline: () => {
+        if (pipelinesThrow) throw new Error("the driver refused a pipeline");
+        return pipeline;
+      },
+      createBindGroup: d => {
+        if (!d.entries.every(e => e.resource.buffer instanceof FakeBuffer && e.resource.buffer.device === device))
+          throw new Error("a bind group of buffers that are not this device's");
+        return {};
+      },
+      createCommandEncoder: () => ({
+        beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+        copyBufferToBuffer() {},
+        finish: () => ({}),
+      }),
+      queue: { writeBuffer(buffer) { buffer.device.bytesWritten++; }, submit() {} },
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      destroy() { device.isDestroyed = true; },
+    };
+    lossHandlersOf.set(device, handlers);
+    devices.push(device);
+    return device;
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { gpu: {
+    requestAdapter: async () => {
+      adapterRequests++;
+      if (adaptersToRefuse > 0) {
+        adaptersToRefuse--;
+        return null;
+      }
+      if (softwareAdaptersToOffer > 0) {
+        softwareAdaptersToOffer--;
+        return { info: { vendor: "google", architecture: "swiftshader", isFallbackAdapter: true },
+                 limits, requestDevice: async asked => makeDevice(asked) };
+      }
+      return { info: { vendor: "nvidia", architecture: "ampere", description: "a fake GPU" },
+               limits, requestDevice: async asked => makeDevice(asked) };
+    } } } });
+  Object.assign(globalThis, { GPUBuffer: FakeBuffer, GPUMapMode: { READ: 1, WRITE: 2 },
+    GPUBufferUsage: { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 } });
+  const waits = new Map();
+  let next = 1;
+  globalThis.importScripts = name => vm.runInThisContext(fs.readFileSync(path.join(www, name), "utf8"));
+  globalThis.fetch = async url => new Response(fs.readFileSync(url === "ftweb.wasm" ? wasmPath : path.join(www, url)),
+    { headers: { "content-type": url === "ftweb.wasm" ? "application/wasm" : "application/octet-stream" } });
+  globalThis.self = globalThis;
+  globalThis.postMessage = m => {
+    const [done, refused] = waits.get(m.id);
+    waits.delete(m.id);
+    if (m.err) refused(new Error(m.err));
+    else done(m.r);
+  };
+  vm.runInThisContext(fs.readFileSync(path.join(www, "ftweb.js"), "utf8"));
+  globalThis.ft = (op, ...a) => new Promise((done, refused) => {
+    const id = next++;
+    waits.set(id, [done, refused]);
+    self.onmessage({ data: { id, op, a } });
+  });
+  return { devices, lose, lossHandlersOf,
+           adapterRequests: () => adapterRequests,
+           refuseAdapters: n => { adaptersToRefuse = n; },
+           offerSoftwareAdapters: n => { softwareAdaptersToOffer = n; },
+           failReadbackBeforeTheLostEvent: n => { readbacksUntilOneFailsBeforeTheLostEvent = n; },
+           throwFromThePipelinesOfDevices: n => { devicesWhosePipelinesThrow = n; },
+           requiredLimitsAsked, limits,
+           loseOnReadback: n => { readbacksUntilTheLoss = n; } };
+};
+"""
+
+REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS + r"""
+(async () => {
+  const [raw, proxy, job, failedFramesInARow] = process.argv.slice(3);
+  const gpu = pageWorkerOnAGpuThatCanBeLost(), { devices, lossHandlersOf, loseOnReadback } = gpu;
+  const b = new Uint8Array(fs.readFileSync(raw));
+  const head = b.subarray(0, Math.min(b.length, 262144));
+  const developOnce = async () => {
+    const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
+      cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
+      thumb: 96 }, new Uint8Array(fs.readFileSync(proxy)), head, b.length);
+    for (let at = r.data; ; at += 64 * r.rowBytes)
+      if (!(await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes))).left) break;
+    for (let at = r.data; ; at += 64 * r.rowBytes)
+      if (!(await ft("renderRows", b.subarray(at, at + 64 * r.rowBytes))).left) break;
+    return ft("renderEnd");
+  };
+  const sha = bytes => require("crypto").createHash("sha256").update(bytes).digest("hex");
+  const develop = () => developOnce().then(end => ({ jpg: sha(end.jpg) }),
+    async e => {
+      await ft("renderAbort");
+      return { error: e.message };
+    });
+  const stackPointer = () => vm.runInThisContext("X").__stack_pointer.value;
+  const said = {};
+  said.first = await develop();
+  said.devicesAfterTheFirst = devices.length;
+  loseOnReadback(2);
+  said.lost = await develop();
+  const buffersOnTheLostDevice = devices[0].buffersMade;
+  said.afterTheLoss = await develop();
+  said.devicesAfterTheLoss = devices.length;
+  said.buffersMadeOnTheLostDeviceAfterItWasLost = devices[0].buffersMade - buffersOnTheLostDevice;
+  said.buffersMadeOnTheReopenedDevice = devices[1].buffersMade;
+  lossHandlersOf.get(devices[0]).forEach(f => f({ reason: "unknown", message: "late" }));
+  said.afterALateLossOfTheOldDevice = await develop();
+  said.devicesAfterALateLoss = devices.length;
+  loseOnReadback(2);
+  said.lostAgain = await develop();
+  gpu.refuseAdapters(1);
+  const adapterRequestsBeforeTheRefusal = gpu.adapterRequests();
+  said.reopeningRefused = await develop();
+  said.adapterRequestsOnTheRefusal = gpu.adapterRequests() - adapterRequestsBeforeTheRefusal;
+  said.afterTheRefusal = await develop();
+  said.adapterRequestsAfterTheRefusal = gpu.adapterRequests() - adapterRequestsBeforeTheRefusal;
+  said.devicesAfterTheRefusal = devices.length;
+  loseOnReadback(2);
+  said.lostOnceMore = await develop();
+  gpu.offerSoftwareAdapters(1);
+  said.reopenedOnSoftware = await develop();
+  said.afterTheSoftwareAdapter = await develop();
+  said.devicesAfterTheSoftwareAdapter = devices.length;
+  said.buffersMadeOnTheSoftwareAdapter = devices[3].buffersMade;
+  gpu.failReadbackBeforeTheLostEvent(2);
+  said.readbackFailedBeforeTheLostEvent = await develop();
+  said.afterTheReadbackFailure = await develop();
+  said.theDeviceWhoseReadbackFailedIsDestroyed = devices[4].isDestroyed;
+  said.devicesAfterTheReadbackFailure = devices.length;
+  const stackPointerBeforeTheFailures = stackPointer();
+  const failures = new Map();
+  for (let frame = 0; frame < Number(failedFramesInARow); frame++) {
+    loseOnReadback(1);
+    const failed = await develop();
+    failures.set(failed.error, (failures.get(failed.error) || 0) + 1);
+  }
+  said.failures = Object.fromEntries(failures);
+  said.stackPointerMovedBy = stackPointerBeforeTheFailures - stackPointer();
+  said.afterTheFailures = await develop();
+  said.devicesAfterTheFailures = devices.length;
+  said.requiredLimitsAsked = [...new Set(gpu.requiredLimitsAsked.map(l => JSON.stringify(l)))];
+  said.adapterLimits = gpu.limits;
+  console.log(JSON.stringify(said));
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+GPU_STOPPED_TEXT = "the graphics card stopped responding: try again"
+LOST_FRAMES_IN_A_ROW = 8
+
+
+def develop_through_a_gpu_that_is_lost_and_reopened(
+        wasm, tools, scan, tmp_path):
+    job, proxy, _, dngs, _ = made_scan(tools, tmp_path, scan)
+    r = subprocess.run([NODE, "--no-warnings", "-e", REOPENED_GPU_IN_NODE_JS,
+                        str(ROOT / "quixote" / "www"), str(wasm.page),
+                        str(dngs / "dng_frame02.dng"), str(proxy), str(job),
+                        str(LOST_FRAMES_IN_A_ROW)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.fixture(scope="module")
+def reopened(wasm, tools, synthetic_share_window_scan, tmp_path_factory):
+    return develop_through_a_gpu_that_is_lost_and_reopened(
+        wasm, tools, synthetic_share_window_scan, tmp_path_factory.mktemp("reopened"))
+
+
+@needs_cc
+@needs_wasm
+def test_after_a_lost_gpu_the_next_frame_develops_on_a_new_device(reopened):
+    said = reopened
+    assert "jpg" in said["first"] and said["devicesAfterTheFirst"] == 1
+    assert said["lost"] == {"error": GPU_STOPPED_TEXT}
+    assert said["afterTheLoss"] == said["first"]
+    assert said["devicesAfterTheLoss"] == 2
+    assert said["buffersMadeOnTheLostDeviceAfterItWasLost"] == 0
+    assert said["buffersMadeOnTheReopenedDevice"] > 0
+
+
+@needs_cc
+@needs_wasm
+def test_a_late_loss_of_the_old_device_leaves_the_reopened_one_in_use(reopened):
+    assert reopened["afterALateLossOfTheOldDevice"] == reopened["first"]
+    assert reopened["devicesAfterALateLoss"] == 2
+
+
+@needs_cc
+@needs_wasm
+def test_a_refused_reopening_fails_that_frame_and_the_next_tries_again(reopened):
+    said = reopened
+    assert said["lostAgain"] == {"error": GPU_STOPPED_TEXT}
+    assert said["reopeningRefused"] == {"error": GPU_STOPPED_TEXT}
+    assert said["adapterRequestsOnTheRefusal"] == 1
+    assert said["afterTheRefusal"] == said["first"]
+    assert said["adapterRequestsAfterTheRefusal"] == 2
+    assert said["devicesAfterTheRefusal"] == 3
+
+
+@needs_cc
+@needs_wasm
+def test_a_gpu_reopened_on_a_software_adapter_fails_that_frame(reopened):
+    said = reopened
+    assert said["lostOnceMore"] == {"error": GPU_STOPPED_TEXT}
+    assert said["reopenedOnSoftware"] == {"error": GPU_STOPPED_TEXT}
+    assert said["buffersMadeOnTheSoftwareAdapter"] == 0
+    assert said["afterTheSoftwareAdapter"] == said["first"]
+    assert said["devicesAfterTheSoftwareAdapter"] == 5
+
+
+@needs_cc
+@needs_wasm
+def test_a_readback_that_fails_before_the_lost_event_fails_only_that_frame(reopened):
+    said = reopened
+    assert said["readbackFailedBeforeTheLostEvent"] == {"error": GPU_STOPPED_TEXT}
+    assert said["afterTheReadbackFailure"] == said["first"]
+    assert said["theDeviceWhoseReadbackFailedIsDestroyed"] is True
+    assert said["devicesAfterTheReadbackFailure"] == 6
+
+
+@needs_cc
+@needs_wasm
+def test_every_reopening_asks_for_the_limits_the_first_open_asked_for(reopened):
+    assert [json.loads(limits) for limits in reopened["requiredLimitsAsked"]] == \
+        [reopened["adapterLimits"]]
+
+
+@needs_cc
+@needs_wasm
+def test_lost_frames_in_a_row_leave_the_stack_where_it_was(reopened):
+    said = reopened
+    frames = LOST_FRAMES_IN_A_ROW
+    assert said["failures"] == {GPU_STOPPED_TEXT: frames}
+    assert said["stackPointerMovedBy"] == 0
+    assert said["afterTheFailures"] == said["first"]
+    assert said["devicesAfterTheFailures"] == 6 + frames
+
+
+DUST_ON_A_REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS + r"""
+(async () => {
+  const { devices, lose } = pageWorkerOnAGpuThatCanBeLost();
+  globalThis.logSay = () => {};
+  vm.runInThisContext(fs.readFileSync(path.join(www, "dust.js"), "utf8"));
+  const dustCleaner = vm.runInThisContext("dustCleaner");
+  const sha = bytes => require("crypto").createHash("sha256").update(bytes).digest("hex");
+  const [columns, rows, ppi] = [65, 65, 525];
+  const clean = async () => {
+    const cleaner = await dustCleaner(columns, rows, ppi);
+    try {
+      const cleaned = await cleaner.pushCopyOf(new Uint8Array(columns * rows * 6).fill(7));
+      await cleaner.end();
+      return sha(cleaned);
+    } finally {
+      await cleaner.free();
+    }
+  };
+  const said = {};
+  said.first = await clean();
+  said.bytesWrittenToTheFirstDevice = devices[0].bytesWritten;
+  const cleanerInFlightAtTheLoss = await dustCleaner(columns, rows, ppi);
+  lose(devices[0]);
+  said.afterTheLoss = await clean().catch(e => e.message);
+  said.inFlightAtTheLoss = await cleanerInFlightAtTheLoss.pushCopyOf(new Uint8Array(columns * rows * 6))
+    .then(() => "cleaned", e => e.message);
+  await cleanerInFlightAtTheLoss.free();
+  said.afterTheInFlightFailure = await clean().catch(e => e.message);
+  said.devices = devices.length;
+  said.bytesWrittenToTheReopenedDevice = devices.length > 1 ? devices[1].bytesWritten : 0;
+  console.log(JSON.stringify(said));
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+NOISE_AND_JPEG_ON_A_REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS + r"""
+(async () => {
+  const { devices, lose, throwFromThePipelinesOfDevices } = pageWorkerOnAGpuThatCanBeLost();
+  await ft("gpuState");
+  const gpu = vm.runInThisContext("gpuOpened").gpu;
+  const memory = { buffer: new ArrayBuffer(1 << 20) };
+  const [width, height, noiseAt, rgbAt, tablesAt, coefficientsAt] = [64, 64, 0, 4096, 65536, 131072];
+  const reduceNoise = () => QxGpu.reduceNoise(gpu, memory, rgbAt, width, height, noiseAt, 0)
+    .then(() => "reduced", e => e.message);
+  const quantise = () => QxGpu.quantiseJpegBlocks(gpu, memory, rgbAt, width, height / 8, tablesAt, coefficientsAt)
+    .then(() => "quantised", e => e.message);
+  const said = {};
+  lose(devices[0]);
+  said.noiseAfterTheLoss = await reduceNoise();
+  said.devicesAfterTheNoise = devices.length;
+  said.buffersMadeForTheNoiseOnTheReopenedDevice = devices[1].buffersMade;
+  lose(devices[1]);
+  said.jpegAfterTheLoss = await quantise();
+  said.devicesAfterTheJpeg = devices.length;
+  said.buffersMadeForTheJpegOnTheReopenedDevice = devices[2].buffersMade;
+  lose(devices[2]);
+  throwFromThePipelinesOfDevices(1);
+  said.jpegWhenTheReopenedPipelinesThrow = await quantise();
+  said.theDeviceWhosePipelinesThrewIsDestroyed = devices[3].isDestroyed;
+  said.jpegAfterThat = await quantise();
+  said.devices = devices.length;
+  console.log(JSON.stringify(said));
+})().then(() => process.stdout.write("", () => process.exit(0)), e => {
+  console.error(e.stack || e.message);
+  process.exit(1);
+});
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_noise_reduction_and_the_jpeg_blocks_reopen_a_lost_gpu(wasm):
+    r = subprocess.run([NODE, "--no-warnings", "-e", NOISE_AND_JPEG_ON_A_REOPENED_GPU_IN_NODE_JS,
+                        str(ROOT / "quixote" / "www"), str(wasm.page)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    said = json.loads(r.stdout)
+    assert said["noiseAfterTheLoss"] == "reduced"
+    assert said["devicesAfterTheNoise"] == 2
+    assert said["buffersMadeForTheNoiseOnTheReopenedDevice"] > 0
+    assert said["jpegAfterTheLoss"] == "quantised"
+    assert said["devicesAfterTheJpeg"] == 3
+    assert said["buffersMadeForTheJpegOnTheReopenedDevice"] > 0
+    assert said["jpegWhenTheReopenedPipelinesThrow"] == GPU_STOPPED_TEXT
+    assert said["theDeviceWhosePipelinesThrewIsDestroyed"] is True
+    assert said["jpegAfterThat"] == "quantised"
+    assert said["devices"] == 5
+
+
+@needs_cc
+@needs_wasm
+def test_dust_removal_loads_its_network_again_on_a_reopened_gpu(wasm):
+    make("-C", FTWEB, "../www/dust_wgsl.js")
+    r = subprocess.run([NODE, "--no-warnings", "-e", DUST_ON_A_REOPENED_GPU_IN_NODE_JS,
+                        str(ROOT / "quixote" / "www"), str(wasm.page)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    said = json.loads(r.stdout)
+    assert said["afterTheLoss"] == said["first"]
+    assert said["inFlightAtTheLoss"] == GPU_STOPPED_TEXT
+    assert said["afterTheInFlightFailure"] == said["first"]
+    assert said["devices"] == 2
+    assert said["bytesWrittenToTheReopenedDevice"] >= \
+        said["bytesWrittenToTheFirstDevice"] > 0
 
 
 HOLDER_DECIDE_OP_IN_NODE_JS = r"""
@@ -2527,10 +2919,10 @@ const wasi = {
   clock_time_get: () => 0,
 };
 (async () => {
-  // the GPU step (qx_gpu) is not reached by these calls: it throws
-  const gpu = new Proxy({}, { get: () => () => { throw new Error("no GPU here"); } });
-  const r = await WebAssembly.instantiate(fs.readFileSync(wasmPath),
-                                          { wasi_snapshot_preview1: wasi, qx_gpu: gpu });
+  const gpuStepThatTheseCallsNeverReachSoItThrows =
+    new Proxy({}, { get: () => () => { throw new Error("no GPU here"); } });
+  const r = await WebAssembly.instantiate(fs.readFileSync(wasmPath), {
+    wasi_snapshot_preview1: wasi, qx_gpu: gpuStepThatTheseCallsNeverReachSoItThrows });
   const X = r.instance.exports;
   if (X._initialize) X._initialize();
   const mem = () => new Uint8Array(X.memory.buffer);
@@ -3882,10 +4274,10 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
 """
 
 
-def engine_exports(wasm, body, data=None):
+def engine_exports(wasm, body_js, data=None):
     r = subprocess.run([NODE, "-e", ENGINE_EXPORTS_IN_NODE_JS,
                         str(wasm.page_with_cpu_noise_reduction_for_node),
-                        body, json.dumps(data)],
+                        body_js, json.dumps(data)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)

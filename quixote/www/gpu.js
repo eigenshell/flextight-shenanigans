@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 self.QxGpu = (() => {
-  const GPU_STOPPED = "the graphics card stopped responding: reload the page";
+  const GPU_STOPPED = "the graphics card stopped responding: try again";
   const gpuError = (plainText, detail) => Object.assign(new Error(plainText), { detail });
   const SCALES = 5;
   const HALO_ROWS = 64;
@@ -37,14 +37,12 @@ fn is_outside(id: vec3u) -> bool {
   return id.x >= pass_.width || id.y >= pass_.rows;
 }
 
-// NaN and inf count as 0 (by their bits: no NaN compare to optimise away)
-fn clean(value: f32) -> f32 {
+fn zero_when_nan_or_inf_by_bits(value: f32) -> f32 {
   if ((bitcast<u32>(value) & 0x7f800000u) == 0x7f800000u) { return 0.0; }
   return value;
 }
 
-// the generalised Anscombe transform (ft_stabilise_variance)
-fn stabilise(value: f32, channel: u32) -> f32 {
+fn stabilise_variance_by_generalised_anscombe(value: f32, channel: u32) -> f32 {
   let slope = pass_.slope[channel];
   let offset = pass_.offset[channel];
   if (slope > 0.0) {
@@ -54,8 +52,7 @@ fn stabilise(value: f32, channel: u32) -> f32 {
   return value / sqrt(offset);
 }
 
-// its closed-form unbiased inverse (ft_unstabilise_variance)
-fn unstabilise(z: f32, channel: u32) -> f32 {
+fn unstabilise_variance_closed_form_unbiased(z: f32, channel: u32) -> f32 {
   let slope = pass_.slope[channel];
   let offset = pass_.offset[channel];
   if (!(slope > 0.0)) { return z * sqrt(offset); }
@@ -70,23 +67,22 @@ fn unstabilise(z: f32, channel: u32) -> f32 {
   return expected * slope;
 }
 
-// RGB -> the opponent planes, through the transform
 @compute @workgroup_size(${GROUP_SIDE}, ${GROUP_SIDE})
-fn split(@builtin(global_invocation_id) id: vec3u) {
+fn split_rgb_into_stabilised_opponent_planes(@builtin(global_invocation_id) id: vec3u) {
   if (is_outside(id)) { return; }
   let index = id.y * pass_.width + id.x;
   var values: vec3f;
   for (var channel = 0u; channel < 3u; channel++) {
-    values[channel] = stabilise(clean(rgb[3u * index + channel]), channel);
+    let finite = zero_when_nan_or_inf_by_bits(rgb[3u * index + channel]);
+    values[channel] = stabilise_variance_by_generalised_anscombe(finite, channel);
   }
   luminance[index] = (values.r + values.g + values.b) * INVERSE_SQRT3;
   chroma1[index] = (values.r - values.b) * INVERSE_SQRT2;
   chroma2[index] = (values.r - 2.0 * values.g + values.b) * INVERSE_SQRT6;
 }
 
-// the opponent planes -> RGB, through the inverse
 @compute @workgroup_size(${GROUP_SIDE}, ${GROUP_SIDE})
-fn join(@builtin(global_invocation_id) id: vec3u) {
+fn join_opponent_planes_into_unstabilised_rgb(@builtin(global_invocation_id) id: vec3u) {
   if (is_outside(id)) { return; }
   let index = id.y * pass_.width + id.x;
   let y = luminance[index] * INVERSE_SQRT3;
@@ -94,12 +90,11 @@ fn join(@builtin(global_invocation_id) id: vec3u) {
   let c2 = chroma2[index] * INVERSE_SQRT6;
   let values = vec3f(y + c1 + c2, y - 2.0 * c2, y - c1 + c2);
   for (var channel = 0u; channel < 3u; channel++) {
-    rgb[3u * index + channel] = unstabilise(values[channel], channel);
+    rgb[3u * index + channel] = unstabilise_variance_closed_form_unbiased(values[channel], channel);
   }
 }
 
-// mirror without repeating the edge sample (ft_atrous.c reflect)
-fn reflect(index: i32, count: i32) -> i32 {
+fn reflect_not_repeating_the_edge(index: i32, count: i32) -> i32 {
   if (index < 0) { return -index; }
   if (index >= count) { return 2 * count - 2 - index; }
   return index;
@@ -111,12 +106,11 @@ fn shrink(detail: f32, threshold: f32) -> f32 {
   return 0.0;
 }
 
-// c_0 = the plane; the total starts at 0
 @compute @workgroup_size(${GROUP_SIDE}, ${GROUP_SIDE})
-fn begin_shrink(@builtin(global_invocation_id) id: vec3u) {
+fn begin_shrink_with_the_plane_as_c0_and_a_zero_total(@builtin(global_invocation_id) id: vec3u) {
   if (is_outside(id)) { return; }
   let index = id.y * pass_.width + id.x;
-  coarse[index] = clean(plane[index]);
+  coarse[index] = zero_when_nan_or_inf_by_bits(plane[index]);
   total[index] = 0.0;
 }
 
@@ -128,16 +122,15 @@ fn smooth_vertical(@builtin(global_invocation_id) id: vec3u) {
   let y = i32(id.y);
   let s = pass_.spacing;
   vertical_sum[id.y * width + id.x] =
-    B3_EDGE * coarse[u32(reflect(y - 2 * s, rows)) * width + id.x] +
-    B3_NEAR * coarse[u32(reflect(y - s, rows)) * width + id.x] +
+    B3_EDGE * coarse[u32(reflect_not_repeating_the_edge(y - 2 * s, rows)) * width + id.x] +
+    B3_NEAR * coarse[u32(reflect_not_repeating_the_edge(y - s, rows)) * width + id.x] +
     B3_MIDDLE * coarse[id.y * width + id.x] +
-    B3_NEAR * coarse[u32(reflect(y + s, rows)) * width + id.x] +
-    B3_EDGE * coarse[u32(reflect(y + 2 * s, rows)) * width + id.x];
+    B3_NEAR * coarse[u32(reflect_not_repeating_the_edge(y + s, rows)) * width + id.x] +
+    B3_EDGE * coarse[u32(reflect_not_repeating_the_edge(y + 2 * s, rows)) * width + id.x];
 }
 
-// the horizontal smoothing (c_{j+1}), then the shrunk detail added up
 @compute @workgroup_size(${GROUP_SIDE}, ${GROUP_SIDE})
-fn smooth_horizontal(@builtin(global_invocation_id) id: vec3u) {
+fn smooth_horizontal_then_add_the_shrunk_detail(@builtin(global_invocation_id) id: vec3u) {
   if (is_outside(id)) { return; }
   let width = i32(pass_.width);
   let row = id.y * pass_.width;
@@ -145,18 +138,17 @@ fn smooth_horizontal(@builtin(global_invocation_id) id: vec3u) {
   let s = pass_.spacing;
   let index = row + id.x;
   let value =
-    B3_EDGE * vertical_sum[row + u32(reflect(x - 2 * s, width))] +
-    B3_NEAR * vertical_sum[row + u32(reflect(x - s, width))] +
+    B3_EDGE * vertical_sum[row + u32(reflect_not_repeating_the_edge(x - 2 * s, width))] +
+    B3_NEAR * vertical_sum[row + u32(reflect_not_repeating_the_edge(x - s, width))] +
     B3_MIDDLE * vertical_sum[index] +
-    B3_NEAR * vertical_sum[row + u32(reflect(x + s, width))] +
-    B3_EDGE * vertical_sum[row + u32(reflect(x + 2 * s, width))];
+    B3_NEAR * vertical_sum[row + u32(reflect_not_repeating_the_edge(x + s, width))] +
+    B3_EDGE * vertical_sum[row + u32(reflect_not_repeating_the_edge(x + 2 * s, width))];
   smoothed[index] = value;
   total[index] += shrink(coarse[index] - value, pass_.threshold);
 }
 
-// the plane = the total plus the last smooth plane, c_5
 @compute @workgroup_size(${GROUP_SIDE}, ${GROUP_SIDE})
-fn finish_shrink(@builtin(global_invocation_id) id: vec3u) {
+fn finish_shrink_adding_the_last_smooth_plane(@builtin(global_invocation_id) id: vec3u) {
   if (is_outside(id)) { return; }
   let index = id.y * pass_.width + id.x;
   plane[index] = total[index] + coarse[index];
@@ -508,17 +500,15 @@ const LMS_TO_XYZ = array<vec3f, 3>(
   vec3f(-0.040575747350531759, 1.1122868053781236, -0.071711058134508787),
   vec3f(-0.076372944091338227, -0.42149332243093923, 1.5869240173438854));
 
-// NaN and inf by their bits: no NaN compare for a compiler to optimise away
-fn is_finite(value: f32) -> bool {
+fn is_finite_by_bits(value: f32) -> bool {
   return (bitcast<u32>(value) & INFINITY_BITS) != INFINITY_BITS;
 }
 
 fn is_all_finite(value: vec3f) -> bool {
-  return is_finite(value.x) && is_finite(value.y) && is_finite(value.z);
+  return is_finite_by_bits(value.x) && is_finite_by_bits(value.y) && is_finite_by_bits(value.z);
 }
 
-// value > 0, false for NaN
-fn is_above_zero(value: f32) -> bool {
+fn is_above_zero_and_not_nan(value: f32) -> bool {
   let bits = bitcast<u32>(value);
   return bits != 0u && bits <= INFINITY_BITS;
 }
@@ -533,8 +523,7 @@ fn times_frame_rows(rows: array<vec4f, 3>, v: vec3f) -> vec3f {
   return times_rows(array<vec3f, 3>(rows[0].xyz, rows[1].xyz, rows[2].xyz), v);
 }
 
-// ft_render.c look_up_input_linear_between_nodes, clamping by the bits
-fn look_up_film(channel: u32, value: f32) -> f32 {
+fn look_up_film_between_nodes_clamped_by_bits(channel: u32, value: f32) -> f32 {
   var bits = bitcast<u32>(value);
   if (bits > INFINITY_BITS || bits < TRANSMITTANCE_FLOOR_BITS) { bits = TRANSMITTANCE_FLOOR_BITS; }
   if (bits > MAX_TRANSMITTANCE_BITS) { bits = MAX_TRANSMITTANCE_BITS; }
@@ -544,19 +533,18 @@ fn look_up_film(channel: u32, value: f32) -> f32 {
   return tables[at] + (tables[at + 1u] - tables[at]) * fraction;
 }
 
-// the print's output curve: clip((i/16383)^2) in every row the print uses
-fn print_curve_entry(index: u32) -> f32 {
+fn print_curve_entry_clip_of_square(index: u32) -> f32 {
   let square_root = f32(index) / f32(PRINT_CURVE_LAST);
   return min(square_root * square_root, 1.0);
 }
 
 fn look_up_print_curve(value: f32) -> f32 {
-  if (!is_above_zero(value)) { return print_curve_entry(0u); }
-  if (value >= 1.0) { return print_curve_entry(PRINT_CURVE_LAST); }
+  if (!is_above_zero_and_not_nan(value)) { return print_curve_entry_clip_of_square(0u); }
+  if (value >= 1.0) { return print_curve_entry_clip_of_square(PRINT_CURVE_LAST); }
   let position = sqrt(value) * f32(PRINT_CURVE_LAST);
   let index = min(u32(position), PRINT_CURVE_LAST - 1u);
-  let below = print_curve_entry(index);
-  return below + (print_curve_entry(index + 1u) - below) * (position - f32(index));
+  let below = print_curve_entry_clip_of_square(index);
+  return below + (print_curve_entry_clip_of_square(index + 1u) - below) * (position - f32(index));
 }
 
 fn cube_node(corner: vec3u) -> vec3f {
@@ -565,17 +553,16 @@ fn cube_node(corner: vec3u) -> vec3f {
 }
 
 fn clamp_unit_keeping_nan_out(value: f32) -> f32 {
-  if (!is_above_zero(value)) { return 0.0; }
+  if (!is_above_zero_and_not_nan(value)) { return 0.0; }
   if (bitcast<u32>(value) >= ONE_BITS) { return 1.0; }
   return value;
 }
 
-// ft_apply_finish's colour stage (ft_interpolate_cube_tetrahedral)
-fn colour_through_cube(colour: vec3f) -> vec3f {
+fn finish_colour_stage_through_cube_tetrahedral(colour: vec3f) -> vec3f {
   var position: vec3f;
   for (var k = 0u; k < 3u; k++) {
     var value = colour[k];
-    if (!is_above_zero(value)) { value = 0.0; }
+    if (!is_above_zero_and_not_nan(value)) { value = 0.0; }
     if (value > 1.0) { value = 1.0; }
     position[k] = sqrt(value) * f32(CUBE_SIDE - 1u);
   }
@@ -618,28 +605,28 @@ fn colour_through_cube(colour: vec3f) -> vec3f {
   }
   for (var k = 0u; k < 3u; k++) {
     var value = out[k];
-    if (!is_above_zero(value)) { value = 0.0; }
+    if (!is_above_zero_and_not_nan(value)) { value = 0.0; }
     if (value > 1.0) { value = 1.0; }
     out[k] = value;
   }
   return out;
 }
 
-// ft_apply_print: ft_apply_render, then a finish's colour stage
-fn print_pixel(source: vec3f) -> vec3f {
+fn print_pixel_then_its_finish_colour_stage(source: vec3f) -> vec3f {
   var out: vec3f;
   if (frame.is_black_and_white != 0u) {
     let w = frame.bw_weights;
     let luminance = w.x * source.x + w.y * source.y + w.z * source.z;
-    out = vec3f(look_up_print_curve(look_up_film(1u, luminance)));
+    out = vec3f(look_up_print_curve(look_up_film_between_nodes_clamped_by_bits(1u, luminance)));
   } else {
-    let linear = vec3f(look_up_film(0u, source.x), look_up_film(1u, source.y),
-                       look_up_film(2u, source.z));
+    let linear = vec3f(look_up_film_between_nodes_clamped_by_bits(0u, source.x),
+                       look_up_film_between_nodes_clamped_by_bits(1u, source.y),
+                       look_up_film_between_nodes_clamped_by_bits(2u, source.z));
     let mixed = times_frame_rows(frame.scanner_to_rec2020, linear);
     out = vec3f(look_up_print_curve(mixed.x), look_up_print_curve(mixed.y),
                 look_up_print_curve(mixed.z));
   }
-  if (frame.has_colour_stage != 0u) { out = colour_through_cube(out); }
+  if (frame.has_colour_stage != 0u) { out = finish_colour_stage_through_cube_tetrahedral(out); }
   return out;
 }
 
@@ -656,11 +643,10 @@ fn max_chroma_at(at: u32, row: u32, column: u32) -> f32 {
   return tables[at + row * HUE_COLUMNS + column];
 }
 
-// ft_output.c look_up_max_chroma_bilinear
-fn look_up_max_chroma(at: u32, lightness: f32, hue: f32) -> f32 {
+fn look_up_max_chroma_bilinear(at: u32, lightness: f32, hue: f32) -> f32 {
   var x = lightness * LIGHTNESS_STEPS;
   var y = hue / TWO_PI * HUE_STEPS;
-  if (!is_finite(x) || !is_finite(y)) { return 0.0; }
+  if (!is_finite_by_bits(x) || !is_finite_by_bits(y)) { return 0.0; }
   y = y - floor(y / HUE_STEPS) * HUE_STEPS;
   x = clamp(x, 0.0, LIGHTNESS_STEPS);
   let row = min(u32(x), u32(LIGHTNESS_STEPS) - 1u);
@@ -684,9 +670,7 @@ fn compress_chroma_aces(chroma: f32, knee: f32, source_max: f32, target_max: f32
   return knee + above_knee / pow(1.0 + pow(above_knee / scale, ACES_POWER), 1.0 / ACES_POWER);
 }
 
-// ft_map_output_gamut, in f32 where the C is in double. The hue's cosine
-// and sine are a/chroma and b/chroma: no trigonometry to lose bits in.
-fn map_gamut(rgb: vec3f) -> vec3f {
+fn map_output_gamut_in_f32_where_the_c_is_in_double(rgb: vec3f) -> vec3f {
   if (!is_all_finite(rgb)) { return vec3f(0.0); }
   if (frame.is_clip_only != 0u) { return clamp_rgb(rgb); }
   let xyz = times_frame_rows(frame.target_to_xyz, rgb);
@@ -694,21 +678,27 @@ fn map_gamut(rgb: vec3f) -> vec3f {
   let lab = times_rows(OKLAB_M2, vec3f(cube_root(lms.x), cube_root(lms.y), cube_root(lms.z)));
   let chroma = sqrt(lab.y * lab.y + lab.z * lab.z);
   let hue = atan2(lab.z, lab.y);
-  if (!is_finite(chroma) || !is_finite(hue) || !is_finite(lab.x)) { return vec3f(0.0); }
+  if (!is_finite_by_bits(chroma) || !is_finite_by_bits(hue) || !is_finite_by_bits(lab.x)) {
+    return vec3f(0.0);
+  }
   let lightness = clamp(lab.x, 0.0, 1.0);
-  let target_chroma = look_up_max_chroma(frame.target_chroma_at, lightness, hue);
+  let target_chroma = look_up_max_chroma_bilinear(frame.target_chroma_at, lightness, hue);
   let knee = KNEE_SHARE_OF_BOUNDARY * target_chroma;
   if (chroma <= knee || chroma <= GREY_MAX_CHROMA) { return clamp_rgb(rgb); }
-  let source_chroma = max(look_up_max_chroma(frame.rec2020_chroma_at, lightness, hue), chroma);
-  let scale = compress_chroma_aces(chroma, knee, source_chroma, target_chroma) / chroma;
-  let back_lms = times_rows(LAB_TO_LMS, vec3f(lightness, lab.y * scale, lab.z * scale));
+  let source_chroma =
+    max(look_up_max_chroma_bilinear(frame.rec2020_chroma_at, lightness, hue), chroma);
+  let chroma_scale_keeping_hue_without_trigonometry =
+    compress_chroma_aces(chroma, knee, source_chroma, target_chroma) / chroma;
+  let scaled_a = lab.y * chroma_scale_keeping_hue_without_trigonometry;
+  let scaled_b = lab.z * chroma_scale_keeping_hue_without_trigonometry;
+  let back_lms = times_rows(LAB_TO_LMS, vec3f(lightness, scaled_a, scaled_b));
   let back_xyz = times_rows(LMS_TO_XYZ, back_lms * back_lms * back_lms);
   return clamp_rgb(times_frame_rows(frame.xyz_to_target, back_xyz));
 }
 
 fn encode(value: f32) -> f32 {
   let at = frame.curve_at;
-  if (!is_above_zero(value)) { return tables[at]; }
+  if (!is_above_zero_and_not_nan(value)) { return tables[at]; }
   if (value >= 1.0) { return tables[at + OUTPUT_CURVE_LAST]; }
   let position = sqrt(value) * f32(OUTPUT_CURVE_LAST);
   let index = u32(position);
@@ -717,11 +707,11 @@ fn encode(value: f32) -> f32 {
   return tables[at + index] + fraction * (tables[at + index + 1u] - tables[at + index]);
 }
 
-// ft_apply_output
-fn output_pixel(linear_rec2020: vec3f) -> vec3f {
+fn apply_output_to_pixel(linear_rec2020: vec3f) -> vec3f {
   var rgb = linear_rec2020;
   if (!is_all_finite(rgb)) { rgb = vec3f(0.0); }
-  let in_target = map_gamut(times_frame_rows(frame.rec2020_to_target, rgb));
+  let in_target = map_output_gamut_in_f32_where_the_c_is_in_double(
+    times_frame_rows(frame.rec2020_to_target, rgb));
   return vec3f(encode(in_target.x), encode(in_target.y), encode(in_target.z));
 }
 
@@ -735,9 +725,8 @@ fn hash_lowbias32(value: u32) -> u32 {
   return x;
 }
 
-// ft_quantise_output8 with its TPDF dither by sample number
-fn quantise_sample(value: f32, sample: u32) -> u32 {
-  if (!is_above_zero(value)) { return 0u; }
+fn quantise_sample_with_tpdf_dither_by_sample_number(value: f32, sample: u32) -> u32 {
+  if (!is_above_zero_and_not_nan(value)) { return 0u; }
   if (value >= 1.0) { return 255u; }
   let dither = (f32(hash_lowbias32(2u * sample) >> 8u) -
                 f32(hash_lowbias32(2u * sample + 1u) >> 8u)) * DITHER_UNIFORM_BITS_SCALE;
@@ -752,7 +741,8 @@ fn pixel_value_at(id: vec3u) -> u32 {
 fn print_pixels(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= frame.width || id.y >= frame.row_count) { return; }
   let at = pixel_value_at(id);
-  let colour = print_pixel(vec3f(transmittance[at], transmittance[at + 1u], transmittance[at + 2u]));
+  let colour = print_pixel_then_its_finish_colour_stage(
+    vec3f(transmittance[at], transmittance[at + 1u], transmittance[at + 2u]));
   printed[at] = colour.x;
   printed[at + 1u] = colour.y;
   printed[at + 2u] = colour.z;
@@ -778,15 +768,15 @@ fn sum_thumb_columns(@builtin(global_invocation_id) id: vec3u) {
 fn output_pixels(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= frame.width || id.y >= frame.row_count) { return; }
   let at = pixel_value_at(id);
-  let encoded = output_pixel(vec3f(printed[at], printed[at + 1u], printed[at + 2u]));
+  let encoded = apply_output_to_pixel(vec3f(printed[at], printed[at + 1u], printed[at + 2u]));
   printed[at] = encoded.x;
   printed[at + 1u] = encoded.y;
   printed[at + 2u] = encoded.z;
 }
 
-// four 8-bit samples a word; rows past the band repeat its bottom row
 @compute @workgroup_size(${DEVELOP_GROUP})
-fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
+fn quantise_four_bytes_a_word_repeating_the_band_bottom_row(
+    @builtin(global_invocation_id) id: vec3u) {
   let word = id.y * frame.words_across + id.x;
   if (word * 4u >= frame.band_bytes) { return; }
   let row_values = frame.width * 3u;
@@ -797,7 +787,9 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     let row = min(byte / row_values, frame.row_count - 1u);
     let in_row = byte % row_values;
     let sample = (frame.first_row + row) * row_values + in_row;
-    packed |= quantise_sample(printed[row * row_values + in_row], sample) << (8u * k);
+    let quantised = quantise_sample_with_tpdf_dither_by_sample_number(
+      printed[row * row_values + in_row], sample);
+    packed |= quantised << (8u * k);
   }
   rgb8[word] = packed;
 }
@@ -808,7 +800,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     device.pushErrorScope("validation");
   }
 
-  async function open() {
+  async function openDevice() {
     if (!self.navigator || !navigator.gpu) {
       return { error: "this browser has no WebGPU", hasNoWebGpu: true };
     }
@@ -824,6 +816,15 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
       maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize,
       maxBufferSize: limits.maxBufferSize,
     } });
+    try {
+      return await compilePipelinesOn(device, adapter, info);
+    } catch (e) {
+      device.destroy();
+      throw e;
+    }
+  }
+
+  async function compilePipelinesOn(device, adapter, info) {
     const module = device.createShaderModule({ code: SHADER });
     const errors = (await module.getCompilationInfo()).messages
       .filter(message => message.type === "error");
@@ -857,27 +858,81 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     });
     const gpu = {
       device,
-      split: step("split", [0, 1, 2, 3, 4]),
-      join: step("join", [0, 1, 2, 3, 4]),
-      beginShrink: step("begin_shrink", [0, 5, 6, 9]),
+      split: step("split_rgb_into_stabilised_opponent_planes", [0, 1, 2, 3, 4]),
+      join: step("join_opponent_planes_into_unstabilised_rgb", [0, 1, 2, 3, 4]),
+      beginShrink: step("begin_shrink_with_the_plane_as_c0_and_a_zero_total", [0, 5, 6, 9]),
       smoothVertical: step("smooth_vertical", [0, 6, 7]),
-      smoothHorizontal: step("smooth_horizontal", [0, 6, 7, 8, 9]),
-      finishShrink: step("finish_shrink", [0, 5, 6, 9]),
+      smoothHorizontal: step("smooth_horizontal_then_add_the_shrunk_detail", [0, 6, 7, 8, 9]),
+      finishShrink: step("finish_shrink_adding_the_last_smooth_plane", [0, 5, 6, 9]),
       quantiseJpegBlocks: step("quantise_blocks", [0, 1, 2, 3], jpegModule),
       printPixels: step("print_pixels", [0, 1, 2, 3], developModule),
       sumThumbColumns: step("sum_thumb_columns", [0, 1, 3, 4], developModule),
       outputPixels: step("output_pixels", [0, 1, 3], developModule),
-      quantiseBytes: step("quantise_bytes", [0, 3, 5], developModule),
+      quantiseBytes: step("quantise_four_bytes_a_word_repeating_the_band_bottom_row",
+                          [0, 3, 5], developModule),
       developments: new Map(),
       nextDevelopment: 1,
       adapterName: [info.vendor, info.architecture, info.device, info.description]
         .filter(Boolean).join(" ") || "an adapter without a name",
       isFallbackAdapter: Boolean(info.isFallbackAdapter || adapter.isFallbackAdapter),
       networks: null,
+      nextNetworkObject: 1,
       lostReason: null,
+      reopenings: 0,
     };
-    device.lost.then(info => { gpu.lostReason = info.message || info.reason; });
     return { gpu };
+  }
+
+  function markLostIfStillTheDeviceInUse(gpu, device) {
+    device.lost.then(info => {
+      if (gpu.device === device) gpu.lostReason = info.message || info.reason;
+    });
+  }
+
+  async function open() {
+    const opened = await openDevice();
+    if (opened.gpu) markLostIfStillTheDeviceInUse(opened.gpu, opened.gpu.device);
+    return opened;
+  }
+
+  async function reopenIfLost(gpu) {
+    if (gpu.lostReason === null) return;
+    let reopened;
+    try {
+      reopened = await openDevice();
+    } catch (e) {
+      reopened = { error: "WebGPU: " + (e && e.message || e) };
+    }
+    if (!reopened.gpu) {
+      throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason + "; reopening: " +
+                     (reopened.detail || reopened.error));
+    }
+    if (isSoftwareAdapter(reopened.gpu)) {
+      reopened.gpu.device.destroy();
+      throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason + "; reopened on a software adapter: " +
+                     reopened.gpu.adapterName);
+    }
+    const replacedDevice = gpu.device;
+    Object.assign(gpu, reopened.gpu, {
+      nextDevelopment: gpu.nextDevelopment,
+      nextNetworkObject: gpu.nextNetworkObject,
+      reopenings: gpu.reopenings + 1,
+    });
+    markLostIfStillTheDeviceInUse(gpu, gpu.device);
+    replacedDevice.destroy();
+  }
+
+  function markLostAndStop(gpu, device, why) {
+    if (gpu.device === device && gpu.lostReason === null) gpu.lostReason = why;
+    return gpuError(GPU_STOPPED, why);
+  }
+
+  async function mapForReadingOrStop(gpu, device, readback, bytes, what) {
+    try {
+      await readback.mapAsync(GPUMapMode.READ, 0, bytes);
+    } catch (e) {
+      throw markLostAndStop(gpu, device, what + " readback: " + (e && e.message || e));
+    }
   }
 
   function readQxGpuNoise(memory, qxGpuNoiseByteOffset) {
@@ -919,9 +974,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
 
   async function reduceNoise(gpu, memory, rgbPixelsByteOffset, width, height,
                              qxGpuNoiseByteOffset, bandRowsOrZeroForAsManyAsFit) {
-    if (gpu.lostReason !== null) {
-      throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
-    }
+    await reopenIfLost(gpu);
     const device = gpu.device;
     const settings = readQxGpuNoise(memory, qxGpuNoiseByteOffset);
     const band = bandRowsOrZeroForAsManyAsFit
@@ -1021,7 +1074,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
           const error = await device.popErrorScope();
           if (error) throw gpuError(GPU_STOPPED, "noise " + scope + ": " + error.message);
         }
-        await readback.mapAsync(GPUMapMode.READ, 0, bandBytes);
+        await mapForReadingOrStop(gpu, device, readback, bandBytes, "noise");
         const heapViewMadeAfterTheAwait =
           new Float32Array(memory.buffer, rgbPixelsByteOffset + 3 * start * rowBytes,
                            3 * (end - start) * width);
@@ -1037,9 +1090,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
   async function quantiseJpegBlocks(gpu, memory, rgbRowsByteOffset, width,
                                     blockRows, tablesByteOffset,
                                     coefficientsByteOffset) {
-    if (gpu.lostReason !== null) {
-      throw gpuError(GPU_STOPPED, "device lost: " + gpu.lostReason);
-    }
+    await reopenIfLost(gpu);
     const device = gpu.device;
     const blocksAcross = Math.ceil(width / 8);
     const blockCount = blocksAcross * blockRows;
@@ -1086,7 +1137,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
         const error = await device.popErrorScope();
         if (error) throw gpuError(GPU_STOPPED, "jpeg " + scope + ": " + error.message);
       }
-      await readback.mapAsync(GPUMapMode.READ, 0, coefficientBytes);
+      await mapForReadingOrStop(gpu, device, readback, coefficientBytes, "jpeg");
       const heapViewMadeAfterTheAwait =
         new Uint8Array(memory.buffer, coefficientsByteOffset, coefficientBytes);
       heapViewMadeAfterTheAwait.set(new Uint8Array(readback.getMappedRange(0, coefficientBytes)));
@@ -1152,7 +1203,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
   }
 
   async function openDevelop(gpu, memory, qxGpuDevelopFrameByteOffset) {
-    throwIfLost(gpu);
+    await reopenIfLost(gpu);
     const F = QX_GPU_DEVELOP_FRAME_OFFSETS_QX_GPU_C_STATIC_ASSERTS;
     const device = gpu.device;
     const view = new DataView(memory.buffer, qxGpuDevelopFrameByteOffset, F.bytes);
@@ -1285,7 +1336,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     device.queue.submit([encoder.finish()]);
     await popScopes(device, "develop");
     const readBytes = coefficientBytes + thumbBytes + rgb8Bytes;
-    await readback.mapAsync(GPUMapMode.READ, 0, readBytes);
+    await mapForReadingOrStop(gpu, device, readback, readBytes, "develop");
     try {
       const mapped = readback.getMappedRange(0, readBytes);
       const intoHeapMadeAfterTheAwait = (byteOffset, from, length) =>
@@ -1314,7 +1365,6 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
   const CPU_ADAPTER_NAMES = /swiftshader|llvmpipe|lavapipe|softpipe|software|basic render/i;
   const NO_GPU_OBJECT = 0;
   const READ = 0;
-  const READ_REFUSED = -1;
   const SHARED_WGSL = "common";
 
   const isSoftwareAdapter = gpu => gpu.isFallbackAdapter || CPU_ADAPTER_NAMES.test(gpu.adapterName);
@@ -1324,14 +1374,13 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     if (!gpu) return { hasNoWebGpu: Boolean(opened.hasNoWebGpu), hasNoAdapter: Boolean(opened.hasNoAdapter),
                        error: opened.error, detail: opened.detail || opened.error };
     if (isSoftwareAdapter(gpu)) return { isSoftware: true, detail: "software adapter: " + gpu.adapterName };
-    if (gpu.lostReason !== null) return { isLost: true, error: GPU_STOPPED, detail: "device lost: " + gpu.lostReason };
     return null;
   }
 
   async function openNetwork(opened, network, wgslByPipelineName) {
     const gpu = opened.gpu;
     if (!gpu.networks) {
-      gpu.networks = { device: gpu.device, pipelines: {}, opened: new Set(), objects: new Map(), nextObject: 1,
+      gpu.networks = { device: gpu.device, pipelines: {}, opened: new Set(), objects: new Map(),
                        encoder: null, pass: null };
     }
     const n = gpu.networks;
@@ -1349,11 +1398,16 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
 
   function networkImports(gpuOrUndefined, memory) {
     const opened = () => {
-      if (!gpuOrUndefined || !gpuOrUndefined.networks) throw gpuError("the graphics card stopped", "no network open");
+      if (!gpuOrUndefined || !gpuOrUndefined.networks) throw gpuError(GPU_STOPPED, "no network open");
       return gpuOrUndefined.networks;
     };
+    const objectOf = (d, id) => {
+      const object = d.objects.get(id);
+      if (object === undefined) throw gpuError(GPU_STOPPED, "network object " + id + " is gone");
+      return object;
+    };
     const keep = (d, object) => {
-      const id = d.nextObject++;
+      const id = gpuOrUndefined.nextNetworkObject++;
       d.objects.set(id, object);
       return id;
     };
@@ -1366,7 +1420,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
     return {
       net_buffer(sizeBytes, usage) {
         const d = opened();
-        if (gpuOrUndefined.lostReason !== null) return NO_GPU_OBJECT;
+        if (gpuOrUndefined.lostReason !== null) throw gpuError(GPU_STOPPED, "device lost: " + gpuOrUndefined.lostReason);
         try {
           return keep(d, d.device.createBuffer({ size: sizeBytes, usage }));
         } catch {
@@ -1375,22 +1429,23 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
       },
       net_write(buffer, offsetBytes, bytes, lengthBytes) {
         const d = opened();
-        d.device.queue.writeBuffer(d.objects.get(buffer), offsetBytes, memory().buffer, bytes, lengthBytes);
+        d.device.queue.writeBuffer(objectOf(d, buffer), offsetBytes, memory().buffer, bytes, lengthBytes);
       },
       net_bind(pipelineName, uniformBuffer, uniformOffsetBytes, uniformLengthBytes, storageBuffers, count) {
         const d = opened(), heap = new Uint8Array(memory().buffer);
         let end = pipelineName;
         while (heap[end]) end++;
-        const pipeline = d.pipelines[new TextDecoder().decode(heap.subarray(pipelineName, end))];
-        const entries = [{ binding: 0, resource: { buffer: d.objects.get(uniformBuffer),
+        const name = new TextDecoder().decode(heap.subarray(pipelineName, end)), pipeline = d.pipelines[name];
+        if (!pipeline) throw gpuError(GPU_STOPPED, "network pipeline " + name + " is not open");
+        const entries = [{ binding: 0, resource: { buffer: objectOf(d, uniformBuffer),
                                                    offset: uniformOffsetBytes, size: uniformLengthBytes } }];
         new Uint32Array(memory().buffer, storageBuffers, count).forEach((id, i) =>
-          entries.push({ binding: i + 1, resource: { buffer: d.objects.get(id) } }));
+          entries.push({ binding: i + 1, resource: { buffer: objectOf(d, id) } }));
         return keep(d, { pipeline,
                          group: d.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }) });
       },
       net_dispatch(bindGroup, x, y, z) {
-        const d = opened(), bound = d.objects.get(bindGroup);
+        const d = opened(), bound = objectOf(d, bindGroup);
         if (!d.pass) d.pass = encoderOf(d).beginComputePass();
         d.pass.setPipeline(bound.pipeline);
         d.pass.setBindGroup(0, bound.group);
@@ -1399,7 +1454,7 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
       net_copy(from, fromOffsetBytes, to, toOffsetBytes, lengthBytes) {
         const d = opened();
         endPass(d);
-        encoderOf(d).copyBufferToBuffer(d.objects.get(from), fromOffsetBytes, d.objects.get(to), toOffsetBytes,
+        encoderOf(d).copyBufferToBuffer(objectOf(d, from), fromOffsetBytes, objectOf(d, to), toOffsetBytes,
                                         lengthBytes);
       },
       net_submit() {
@@ -1409,24 +1464,22 @@ fn quantise_bytes(@builtin(global_invocation_id) id: vec3u) {
         d.encoder = null;
       },
       net_read: suspending(async (buffer, lengthBytes, into) => {
-        const d = opened(), read = d.objects.get(buffer);
-        try {
-          await read.mapAsync(GPUMapMode.READ, 0, lengthBytes);
-        } catch {
-          return READ_REFUSED;
-        }
+        const d = opened(), read = objectOf(d, buffer);
+        await mapForReadingOrStop(gpuOrUndefined, d.device, read, lengthBytes, "network");
         new Uint8Array(memory().buffer, into, lengthBytes).set(new Uint8Array(read.getMappedRange(0, lengthBytes)));
         read.unmap();
         return READ;
       }),
       net_release(object) {
-        const d = opened(), released = d.objects.get(object);
+        const d = gpuOrUndefined && gpuOrUndefined.networks;
+        if (!d) return;
+        const released = d.objects.get(object);
         d.objects.delete(object);
         if (released instanceof GPUBuffer) released.destroy();
       },
     };
   }
 
-  return { open, reduceNoise, quantiseJpegBlocks, openDevelop, developBand, developBandAlsoReadingTheWholeBlockRgb8ItFedTheDct, closeDevelop,
+  return { open, reopenIfLost, reduceNoise, quantiseJpegBlocks, openDevelop, developBand, developBandAlsoReadingTheWholeBlockRgb8ItFedTheDct, closeDevelop,
            refusalOf, openNetwork, networkImports, isSoftwareAdapter };
 })();
