@@ -42,12 +42,34 @@ def test_the_deferred_scripts_load_as_one_bundle_in_their_order(tmp_path):
         '"use strict";\nconst one = 1;\n;\n"use strict";\nconst two = one + 1;\n')
 
 
-def test_the_bundled_files_stay_served_for_workers_that_load_them(tmp_path):
+def test_a_bundled_file_stays_served_only_if_a_page_file_loads_it(tmp_path):
     embed_page = load_embed_page()
     files = write_page(tmp_path)
+    (tmp_path / "worker.js").write_text('importScripts("second.js");\n')
+    files = sorted(tmp_path.iterdir())
+    by_name = embed_page.page_bytes_by_name(tmp_path, files)
+    assert "first.js" not in by_name
+    assert by_name["second.js"] == (tmp_path / "second.js").read_bytes()
+
+
+def test_a_bundled_file_that_names_itself_as_a_worker_stays_served(tmp_path):
+    embed_page = load_embed_page()
+    files = write_page(tmp_path)
+    (tmp_path / "first.js").write_text('const w = new Worker("first.js");\n')
     by_name = embed_page.page_bytes_by_name(tmp_path, files)
     assert by_name["first.js"] == (tmp_path / "first.js").read_bytes()
-    assert by_name["second.js"] == (tmp_path / "second.js").read_bytes()
+    assert "second.js" not in by_name
+
+
+def test_the_real_page_serves_only_the_bundled_files_its_workers_load():
+    embed_page = load_embed_page()
+    www = ROOT / "quixote" / "www"
+    by_name = embed_page.page_bytes_by_name(
+        www, sorted(p for p in www.iterdir() if p.is_file()))
+    bundled = embed_page.DEFERRED_LOCAL_SCRIPT.findall(
+        (www / "index.html").read_text())
+    assert sorted(set(bundled) & set(by_name)) == [
+        "clock.js", "retry.js", "stream.js"]
 
 
 def test_a_page_without_deferred_scripts_is_left_as_it_is(tmp_path):

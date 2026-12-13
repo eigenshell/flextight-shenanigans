@@ -29,13 +29,18 @@ STATEMENT_BREAK_BETWEEN_BUNDLED_FILES = "\n;\n"
 def bundle_the_deferred_scripts(www, index_html):
     names = DEFERRED_LOCAL_SCRIPT.findall(index_html)
     if not names:
-        return index_html, None
+        return index_html, None, []
     bundle = STATEMENT_BREAK_BETWEEN_BUNDLED_FILES.join(
         (www / name).read_text() for name in names)
     the_first_tag_only = iter([f'<script src="{BUNDLE_NAME}" defer></script>'])
     index_html = DEFERRED_LOCAL_SCRIPT.sub(
         lambda found: next(the_first_tag_only, ""), index_html)
-    return index_html, bundle.encode()
+    return index_html, bundle.encode(), names
+
+
+def is_loaded_by_name(name, by_name):
+    quoted = re.compile(rb"[\"'`]" + re.escape(name.encode()) + rb"[\"'`]")
+    return any(quoted.search(data) for data in by_name.values())
 
 
 def page_bytes_by_name(www, files):
@@ -43,11 +48,14 @@ def page_bytes_by_name(www, files):
     if BUNDLE_NAME in by_name:
         sys.exit(f"embed_page.py: {www} has its own {BUNDLE_NAME}, the name "
                  "the bundle of the deferred scripts is served at")
-    index_html, bundle = bundle_the_deferred_scripts(
+    index_html, bundle, bundled_names = bundle_the_deferred_scripts(
         www, by_name["index.html"].decode())
     by_name["index.html"] = index_html.encode()
     if bundle is not None:
         by_name[BUNDLE_NAME] = bundle
+    for name in bundled_names:
+        if not is_loaded_by_name(name, by_name):
+            del by_name[name]
     return by_name
 
 
