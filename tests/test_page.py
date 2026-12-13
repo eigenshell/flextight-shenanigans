@@ -2120,13 +2120,13 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     f1 = tiles_by_frame(bw["tiles"], "2026-11-26_001")
     assert {n: (f["state"], f["buttons"], bool(f["img"]))
             for n, f in f1.items()} == {
-        1: ("rendered", ["Edit"], True),
-        2: ("not rendered", ["Edit"], False),
-        4: ("rendered", ["Edit"], True),
+        1: ("developed", ["Edit"], True),
+        2: ("not developed", ["Edit"], False),
+        4: ("developed", ["Edit"], True),
         5: ("raw missing", [], False),
         6: ("raw changed", [], False),
         7: ("not scanned", [], False)}
-    assert f1[1]["st"] == "rendered"
+    assert f1[1]["st"] == "developed"
     assert {n: f["size"] for n, f in f1.items()} == {
         1: "750 ppi", 2: "750 ppi", 4: "750 ppi", 5: "750 ppi",
         6: "750 ppi", 7: ""}
@@ -2139,12 +2139,12 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     one = next(t for t in bw["tiles"] if t["id"] == "2026-11-26_001")
     assert "notes.txt" in one["unknown"]
     f2 = tiles_by_frame(bw["tiles"], "2026-11-26_002")
-    assert (f2[1]["state"], f2[1]["buttons"]) == ("rendered", ["Edit"])
+    assert (f2[1]["state"], f2[1]["buttons"]) == ("developed", ["Edit"])
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
                              "page (scan schema 10, this page knows 9): "
-                             "nothing is rendered or written here")
+                             "nothing is developed or written here")
 
 
 @needs_chrome
@@ -2186,8 +2186,8 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     r2 = out["r2"]
     assert r2["during"] == "2026-11-26_001/2"
     t2 = tiles_by_frame(r2["tiles"], "2026-11-26_001")[2]
-    assert (t2["state"], t2["buttons"]) == ("rendered", ["Edit"])
-    assert t2["say"] == "rendered", t2["say"]
+    assert (t2["state"], t2["buttons"]) == ("developed", ["Edit"])
+    assert t2["say"] == "developed", t2["say"]
     jpg = base64.b64decode(r2["jpg"])
     thumb = base64.b64decode(r2["thumb"])
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
@@ -2243,8 +2243,8 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
     made = dl.parent / "made"
     ed = out["edited"]
     t = tiles_by_frame(ed["tiles"], "2026-11-26_002")[1]
-    assert (t["state"], t["buttons"]) == ("rendered", ["Edit"]), t
-    assert t["say"] == "rendered", t["say"]
+    assert (t["state"], t["buttons"]) == ("developed", ["Edit"]), t
+    assert t["say"] == "developed", t["say"]
     assert offsets_and_sizes_read(
         ed["reads"], "scans/2026-11-26_002/raw/01.dng") == \
         header_then_bands_of_64_rows_twice(
@@ -2266,9 +2266,9 @@ def test_page_library_viewer_renders_a_deleted_jpeg_again(libviewer):
     made = dl.parent / "made"
     bk = out["back"]
     g = tiles_by_frame(bk["gone"], "2026-11-26_001")[1]
-    assert (g["state"], g["buttons"], g["img"]) == ("not rendered", ["Edit"], "")
+    assert (g["state"], g["buttons"], g["img"]) == ("not developed", ["Edit"], "")
     t = tiles_by_frame(bk["tiles"], "2026-11-26_001")[1]
-    assert (t["state"], t["buttons"]) == ("rendered", ["Edit"]) and t["img"]
+    assert (t["state"], t["buttons"]) == ("developed", ["Edit"]) and t["img"]
     assert by_frame(json.loads(bk["scan"]))[1]["out"] == {
         "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
         "libft": LIBFT_VERSION_LITERAL,
@@ -2311,7 +2311,7 @@ def test_page_library_editor_shows_base_beside_current_and_resets_to_it(
     done = e["rendered"]["frame"]
     assert (done["out"]["file"], done["out"]["cmyd"], done["earlier"]) == (
         "out/02-2.jpg", [0, 0, 0, 0], ["out/02.jpg"]), done
-    assert e["rendered"]["said"] == "rendered", e["rendered"]["said"]
+    assert e["rendered"]["said"] == "developed", e["rendered"]["said"]
 
 
 @needs_chrome
@@ -2332,8 +2332,8 @@ def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picke
                                     "chosen (2 files): choose the library "
                                     "folder itself")
     f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
-    assert (f2["state"], f2["buttons"]) == ("rendered", ["Edit"])
-    assert f2["say"] == "rendered", f2["say"]
+    assert (f2["state"], f2["buttons"]) == ("developed", ["Edit"])
+    assert f2["say"] == "developed", f2["say"]
 
 
 def check_live_jpeg(jpg):

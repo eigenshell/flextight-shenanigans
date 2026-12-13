@@ -47,7 +47,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Feature | How to reach it | Works when |
 |---|---|---|
 | Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | every scan in the folder shows, in scan-id (date) order |
-| Editor | "Edit" on a frame: Film/Paper for the whole scan, turn, Render (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Render writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D clicks, no dust removal |
+| Editor | "Edit" on a frame: Film/Paper for the whole scan, turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D clicks, no dust removal |
 
 ## Setup (`#settings`)
 

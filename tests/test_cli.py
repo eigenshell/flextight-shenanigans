@@ -716,11 +716,11 @@ def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
         ("library", 1, ["scans/notes.txt"])
     assert (scan["id"], scan["state"], scan["bad"]) == (at.name, "ok", False)
     assert [(t["label"], t["state"], t["thumb"]) for t in scan["tiles"]] == \
-        [("%02d" % n, "rendered", "out/thumbs/%02d.jpg" % n)
+        [("%02d" % n, "developed", "out/thumbs/%02d.jpg" % n)
          if n in SCANNED_FRAMES else ("%02d" % n, "not scanned", None)
          for n in range(1, 7)]
     r = qx_offline(tools, folder, "ls", config=tmp_path)
-    assert r.returncode == 0 and "  01  rendered  1000 ppi" in r.stdout, \
+    assert r.returncode == 0 and "  01  developed  1000 ppi" in r.stdout, \
         r.stdout + r.stderr
 
 
@@ -831,7 +831,7 @@ def test_look_keeps_the_editors_choices_and_draws_its_looks(
     assert r.returncode == 0, r.stderr
     [look] = json_lines(r.stdout)
     assert (look["emulsion"], look["view"]["state"]) == \
-        ("generic-neg", "rendered")
+        ("generic-neg", "developed")
     assert [f["id"] for f in look["view"]["films"] if f["selected"]] == \
         ["generic-neg"]
     before = scan_record(at)

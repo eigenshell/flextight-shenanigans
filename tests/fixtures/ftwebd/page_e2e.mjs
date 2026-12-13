@@ -1851,8 +1851,8 @@ async function libviewer(out) {
                  scan: await ev(scanText("2026-11-26_002")) };
   await ev('__kit.rm("lib/scans/2026-11-26_001/out/01.jpg")');
   await ev('document.getElementById("vw-again").click()');
-  await until(VW_DRAWN(3) + '&&document.querySelector(\'#lib .vw-scan[data-id="2026-11-26_001"] figure[data-n="1"]\').dataset.state==="not rendered"',
-              "not rendered", 30000);
+  await until(VW_DRAWN(3) + '&&document.querySelector(\'#lib .vw-scan[data-id="2026-11-26_001"] figure[data-n="1"]\').dataset.state==="not developed"',
+              "not developed", 30000);
   out.back = { gone: await ev(TILES) };
   await ev("__reads.length=0");
   await vwRenderFrame("2026-11-26_001", 1);
@@ -1883,7 +1883,7 @@ async function editorBaseAndReset(out) {
   await until(`${FRAME_2_OF_001}.then(f=>f.cmyd.every(c=>c===0))`, "reset kept", 30000);
   out.reset = await ev(FRAME_2_OF_001);
   await ev('document.getElementById("ed-render").click()');
-  await until(`vw.renderingFrameKey===""&&document.getElementById("ed-render").textContent==="Render"`, "the editor's render", 120000);
+  await until(`vw.renderingFrameKey===""&&document.getElementById("ed-render").textContent==="Develop"`, "the editor's render", 120000);
   out.rendered = { frame: await ev(FRAME_2_OF_001), said: await ev('document.getElementById("ed-say").textContent') };
   await ev("edClose()");
   await until(VW_DRAWN(3), "the viewer after the editor", 30000);
@@ -1908,7 +1908,7 @@ const VW_RAWS_SHOWN = 'document.getElementById("vw-again").textContent==="Read t
 async function androidHidesDngs(out) {
   await ev('__kit.rm("lib/scans/2026-11-26_001/out/02-2.jpg")');
   await ev('document.getElementById("vw-again").click()');
-  await until(VW_DRAWN(3) + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 2, "not rendered"), "frame 2 not rendered", 30000);
+  await until(VW_DRAWN(3) + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 2, "not developed"), "frame 2 not developed", 30000);
   out.before = await ev(TILES);
   out.beforeRawsShown = await ev(VW_RAWS_SHOWN);
   out.beforeSay = await ev('document.getElementById("vw-say").textContent');
@@ -1918,7 +1918,7 @@ async function androidHidesDngs(out) {
               "the raws hidden", 30000);
   out.hidden = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
   await ev(PICK_THE_LIBRARY_WITH_THE_OLDER_PICKER);
-  await until(VW_DRAWN(3) + "&&!(" + VW_RAWS_SHOWN + ")&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "rendered"),
+  await until(VW_DRAWN(3) + "&&!(" + VW_RAWS_SHOWN + ")&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "developed"),
               "the raws read from the older picker", 30000);
   out.picked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
   await ev(PICK_FILES_WITHOUT_THEIR_FOLDERS);

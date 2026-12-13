@@ -73,11 +73,11 @@ one's bench check; once it passes, its line leaves the table in
 The Library's commands run without a scanner and ask the engine what
 the page asks it. `ls` reads each scan as the Library does (the engine's
 look and tiles). `render` writes a frame's JPEG and thumb from its DNG as
-the Library's Render button does: the frame's print from `scan.json`, the
+the Library's Develop button does: the frame's print from `scan.json`, the
 strip's balance (`raw/strip.dng`), a new name (`out/03-2.jpg`) when one
 is there already, the older one kept in `earlier`, and `scan.json`'s
 `out`. A frame with dust removal on is cleaned on the GPU between its
-rows and the JPEG, as the Library's Render does (see "Dust removal").
+rows and the JPEG, as the Library's Develop does (see "Dust removal").
 `rm` deletes the scan's folder and all in it, as the
 page does; with `--sancho` or `SANCHO_URL` it first refuses a scan a task
 still scans. `print` takes the scan screen's print rules (`--emulsion`

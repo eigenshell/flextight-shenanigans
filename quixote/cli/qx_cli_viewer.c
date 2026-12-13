@@ -520,7 +520,7 @@ static void print_library(const char* library_folder,
   printf("library %s: %u scan%s", library_folder, (unsigned)scans->count,
          scans->count == 1 ? "" : "s");
   if(state->is_read_only) {
-    printf(" (%s: read only, nothing is rendered or written)", state->why);
+    printf(" (%s: read only, nothing is developed or written)", state->why);
   }
   printf("\n");
   if(not_scans->count > 0) {

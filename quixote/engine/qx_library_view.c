@@ -686,9 +686,9 @@ static const char* frame_state_words(frame_state state) {
     case FRAME_RAW_CHANGED:
       return "raw changed";
     case FRAME_NOT_RENDERED:
-      return "not rendered";
+      return "not developed";
     case FRAME_RENDERED:
-      return "rendered";
+      return "developed";
   }
   return "";
 }
@@ -771,7 +771,7 @@ static void scan_note(heap_text* note, const qx_json* look,
   if(is_text(member(look, "proxy"), "missing")) {
     grow_text(note, " " MIDDLE_DOT
                     " this strip's colour balance is missing: "
-                    "its frames cannot be rendered");
+                    "its frames cannot be developed");
   }
 }
 
@@ -788,7 +788,7 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
     bool is_read_only = is_text(state, "read-only");
     grow_text(&note, is_read_only ? "read only: " : "broken: ");
     grow_js_string_of(&note, why);
-    grow_text(&note, is_read_only ? ": nothing is rendered or written here"
+    grow_text(&note, is_read_only ? ": nothing is developed or written here"
                                   : ": shown as it is, never written over");
     grow_text_then_json_text(&out, "{\"note\":", &note);
     grow_text_then_bool(&out, ",\"bad\":", is_text(state, "broken"));
@@ -854,7 +854,7 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
   if(qx_json_is_js_truthy(member(scan, "proxy")) == false) {
     grow_text(why,
               "this strip's colour balance is missing: this frame "
-              "cannot be rendered");
+              "cannot be developed");
     return;
   }
   *found_frame = f;
@@ -989,7 +989,7 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   const qx_json* frame = member(in, "frame");
   heap_text out = {NULL, 0, 0, false};
   const char* state =
-    qx_json_is_js_truthy(member(frame, "out")) ? "rendered" : "not rendered";
+    qx_json_is_js_truthy(member(frame, "out")) ? "developed" : "not developed";
   grow_text(&out, "{\"state\":\"");
   grow_text(&out, state);
   grow_text(&out, "\",\"films\":[");

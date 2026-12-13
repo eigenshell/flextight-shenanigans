@@ -80,6 +80,39 @@ function wgslOf(network) {
   if (!(self.QxWgsl && self.QxWgsl[network])) LOAD_WGSL_OF_EACH_NETWORK[network]();
   return self.QxWgsl[network];
 }
+const reopenTheGpuIfLost = async () => {
+  if (gpuOpened.gpu) await self.QxGpu.reopenIfLost(gpuOpened.gpu);
+};
+const gpuReopenings = () => (gpuOpened.gpu ? gpuOpened.gpu.reopenings : 0);
+const networkLoadedOnTheGpu = {};
+function loadNetwork(network, loadIntoEngine, bytes) {
+  withPut([bytes], (p, n) => ok(loadIntoEngine(w, p, n)));
+  networkLoadedOnTheGpu[network] = { loadIntoEngine, bytes, reopenings: gpuReopenings() };
+  return null;
+}
+async function loadNetworkAgainIfTheGpuWasReopened(network) {
+  const loaded = networkLoadedOnTheGpu[network];
+  if (!loaded) return;
+  await reopenTheGpuIfLost();
+  if (loaded.reopenings === gpuReopenings()) return;
+  await self.QxGpu.openNetwork(gpuOpened, network, wgslOf(network));
+  loadNetwork(network, loaded.loadIntoEngine, loaded.bytes);
+}
+function unwindingTheShadowStackWhenItThrows(exported, stackPointer) {
+  return (...a) => {
+    const before = stackPointer.value;
+    const unwound = e => {
+      stackPointer.value = before;
+      throw e;
+    };
+    try {
+      const r = exported(...a);
+      return r instanceof Promise ? r.catch(unwound) : r;
+    } catch (e) {
+      return unwound(e);
+    }
+  };
+}
 const ready = (async () => {
   gpuOpened = await openGpu();
   const r = await WebAssembly.instantiateStreaming(fetch("ftweb.wasm"),
@@ -87,6 +120,12 @@ const ready = (async () => {
   X = { ...r.instance.exports };
   if (typeof WebAssembly.promising === "function") {
     for (const name of EXPORTS_THAT_AWAIT_GPU) X[name] = WebAssembly.promising(X[name]);
+  }
+  const stackPointer = r.instance.exports.__stack_pointer;
+  if (stackPointer) {
+    for (const [name, exported] of Object.entries(X)) {
+      if (typeof exported === "function") X[name] = unwindingTheShadowStackWhenItThrows(exported, stackPointer);
+    }
   }
   M = X.memory;
   if (X._initialize) X._initialize();
@@ -459,7 +498,8 @@ const ops = {
   libraryState: t => withPut([t], (...a) => (ok(X.ftw_library_state(w, ...a)), JSON.parse(text()))),
   libraryNew: () => (ok(X.ftw_library_new(w)), text()),
   keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
-  dustGpu: () => {
+  dustGpu: async () => {
+    await reopenTheGpuIfLost();
     const refused = self.QxGpu.refusalOf(gpuOpened);
     if (refused) {
       const linuxFlags = refused.hasNoAdapter || refused.isSoftware ? "; " + DUST_CHROMIUM_LINUX_GPU_FLAGS : "";
@@ -474,10 +514,14 @@ const ops = {
       : refused.error;
     return { canDevelop: !refused, why };
   },
-  orientGpu: () => (self.QxGpu.refusalOf(gpuOpened) ? "" : self.QxGpu.openNetwork(gpuOpened, "orient", wgslOf("orient"))),
-  orientOpen: bytes => withPut([bytes], (p, n) => (ok(X.ftw_orient_open(w, p, n)), null)),
-  orientOpenStandIn: bytes => withPut([bytes], (p, n) => (ok(X.ftw_orient_open_stand_in(w, p, n)), null)),
+  orientGpu: async () => {
+    await reopenTheGpuIfLost();
+    return self.QxGpu.refusalOf(gpuOpened) ? "" : self.QxGpu.openNetwork(gpuOpened, "orient", wgslOf("orient"));
+  },
+  orientOpen: bytes => loadNetwork("orient", X.ftw_orient_open, bytes),
+  orientOpenStandIn: bytes => loadNetwork("orient", X.ftw_orient_open_stand_in, bytes),
   orientPreview: async frames => {
+    await loadNetworkAgainIfTheGpuWasReopened("orient");
     const p = frames.length ? X.ftw_alloc(frames.length * 4) : 0;
     try {
       if (p) new Int32Array(M.buffer, p, frames.length).set(frames);
@@ -487,9 +531,11 @@ const ops = {
       if (p) X.ftw_release(p);
     }
   },
-  dustOpen: bytes => withPut([bytes], (p, n) => (ok(X.ftw_dust_open(w, p, n)), null)),
-  dustBegin: (columns, rows, ppi, isCheckBeforeTheGpuOpens) =>
-    ok(X.ftw_dust_begin(w, columns, rows, ppi, isCheckBeforeTheGpuOpens ? 1 : 0)),
+  dustOpen: bytes => loadNetwork("dust", X.ftw_dust_open, bytes),
+  dustBegin: async (columns, rows, ppi, isCheckBeforeTheGpuOpens) => {
+    if (!isCheckBeforeTheGpuOpens) await loadNetworkAgainIfTheGpuWasReopened("dust");
+    return ok(X.ftw_dust_begin(w, columns, rows, ppi, isCheckBeforeTheGpuOpens ? 1 : 0));
+  },
   dustRows: (handle, rows) => withPutWaiting([rows], async (p, n) => (ok(await X.ftw_dust_rows(w, handle, p, n)), out())),
   dustEnd: handle => (ok(X.ftw_dust_end(w, handle)), null),
   view: input => withF64(input, (p, n) => {

@@ -24,7 +24,7 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 <div id="ed-keys"></div>
 <div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the base beside it: no C/M/Y/D clicks, no dust removal">Base / current</button><button id="ed-reset" title="back to base: C/M/Y/D to 0, dust removal off, noise reduction as a new scan has it">Reset<kbd></kbd></button></div>
 <div class="row"><button class="tog" id="ed-dust" aria-pressed="false">Dust removal</button><button class="tog" id="ed-nr" aria-pressed="false">Noise reduction</button></div>
-<div class="row acts"><button id="ed-prev" aria-label="previous frame">‹<kbd></kbd></button><button id="ed-render">Render</button><button id="ed-next" aria-label="next frame">›<kbd></kbd></button></div>
+<div class="row acts"><button id="ed-prev" aria-label="previous frame">‹<kbd></kbd></button><button id="ed-render">Develop</button><button id="ed-next" aria-label="next frame">›<kbd></kbd></button></div>
 <p class="note" id="ed-note"></p></div></aside></div>`;
 
 let ed = null,
@@ -135,7 +135,7 @@ async function edCtrls() {
 function edButtons() {
   if (!ed || !$("ed-render")) return;
   $("ed-render").disabled = !ed.ready || !!vw.renderingFrameKey;
-  $("ed-render").textContent = vw.renderingFrameKey === ed.id + "/" + ed.n ? "Rendering…" : "Render";
+  $("ed-render").textContent = vw.renderingFrameKey === ed.id + "/" + ed.n ? "Developing…" : "Develop";
 }
 
 async function edOpen(id, n) {
@@ -380,7 +380,7 @@ async function edNr(on) {
   ed.frame.detail = detail;
   edSave();
   const drawn = edCtrls();
-  edSay("noise reduction " + (on ? "on" : "off") + ": seen in the JPEG once rendered, at 1:1");
+  edSay("noise reduction " + (on ? "on" : "off") + ": seen in the JPEG once developed, at 1:1");
   await drawn;
 }
 

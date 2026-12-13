@@ -9,7 +9,7 @@ const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fil
 #lib figcaption{padding:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 #lib figcaption button{flex:1 1 100%}#lib .vw-st{font-weight:700;text-transform:uppercase;font-size:11px}
 #lib .vw-size{flex:1 1 100%;font-size:11px}#lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say.err{color:var(--red)}
-#lib .vw-st[data-state="rendered"]{color:#1a7f3c}#lib .vw-st[data-state^="raw"]{color:var(--red)}
+#lib .vw-st[data-state="developed"]{color:#1a7f3c}#lib .vw-st[data-state^="raw"]{color:var(--red)}
 #lib .vw-head{justify-content:space-between}#lib .vw-path{overflow-wrap:anywhere}#lib .vw-del{background:var(--red);color:#fff}
 #lib dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,460px)}#lib dialog::backdrop{background:#0006}`;
 
@@ -91,7 +91,7 @@ async function vwShow() {
     (someNamedFilesHidden
       ? " · Read the folder and choose this library folder to see the raws"
       : "") +
-    (readOnly ? " · " + lib.why + ": read only, nothing is rendered or written" : "") +
+    (readOnly ? " · " + lib.why + ": read only, nothing is developed or written" : "") +
     (listing.unknown.length ? " · not scans (left as they are): " + listing.unknown.join(", ") : "");
   say.classList.toggle("err", readOnly);
   for (const s of listing.scans.slice().reverse()) {
@@ -251,7 +251,7 @@ function vwRender(id, n, tell, stillWantedOrNull) {
   }
   const renderUnlessMadeMeanwhile = () => {
     if (!stillWantedOrNull || stillWantedOrNull()) return vwRenderNow(id, n, tell);
-    if (tell) tell("its JPEG is already made this way: not rendered again");
+    if (tell) tell("its JPEG is already made this way: not developed again");
     return vwRedrawThenEndTheRender();
   };
   vwRenderQueue = vwRenderQueue.then(renderUnlessMadeMeanwhile).catch(() => {});
@@ -318,7 +318,7 @@ async function vwRenderNow(id, n, tell) {
       if (band.length !== want) throw shortRead(row, band.length, want);
       const answer = await ft.t("renderMeasure", [band.buffer], band);
       if (answer.jpg.length) await jpg.put(answer.jpg);
-      say("rendering " + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows) + " %");
+      say("developing " + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows) + " %");
     }
     logSay("render", "frame " + n + ": measure pass done in " + Math.round(performance.now() - renderStartedAt) + " ms");
     if (f.dust) {
@@ -340,7 +340,7 @@ async function vwRenderNow(id, n, tell) {
         if (answer.jpg.length) await jpg.put(answer.jpg);
         left = answer.left;
       }
-      say("rendering " + (50 + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows)) + " %");
+      say("developing " + (50 + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows)) + " %");
     }
     if (cleaner) await cleaner.end();
     if (left) {
@@ -366,14 +366,14 @@ async function vwRenderNow(id, n, tell) {
                    { columns: layout.columns, rows: layout.rows });
     logSay("render", "frame " + n + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
       " in " + Math.round(performance.now() - renderStartedAt) + " ms");
-    say("rendered");
+    say("developed");
   } catch (e) {
     if (rendering) await ft("renderAbort").catch(() => {});
     for (const stagedFile of open) await stagedFile.abort();
     const why = (e && e.message) || String(e);
     logSay("render", "frame " + n + ": failed: " + why + (written ? " (" + written + ", scan.json not updated)" : ""));
-    say((written ? "rendered, but not recorded in the library: " : "not rendered: ") +
-      textForUser(e, "open the frame in the Library and press Render"), true);
+    say((written ? "developed, but not recorded in the library: " : "not developed: ") +
+      textForUser(e, "open the frame in the Library and press Develop"), true);
   } finally {
     if (cleaner) cleaner.free();
     await vwRedrawThenEndTheRender();
