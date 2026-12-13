@@ -79,6 +79,7 @@
         if (!gpuDevelop || !cpuDevelop) throw new Error(name + ": develop did not open: " + errorText());
         let samples = 0, samplesDiffering = 0, largestStep = 0;
         let blocks = 0, blocksDiffering = 0, largestCoefficientStep = 0;
+        let blocksApartFromTheC = 0, largestStepApartFromTheC = 0;
         let worstRelative = 0;
         for (let firstRow = 0; firstRow < height; firstRow += BAND_ROWS) {
           const rowCount = Math.min(BAND_ROWS, height - firstRow), blockRows = Math.ceil(rowCount / 8);
@@ -102,15 +103,20 @@
           await QxGpu.quantiseJpegBlocks(opened.gpu, M, rgb8, width, blockRows, tables, standaloneCoefficients);
           const a = new Int16Array(M.buffer, standaloneCoefficients, bandBlocks * 64);
           const b = new Int16Array(M.buffer, gpuCoefficients, bandBlocks * 64);
+          const ofTheC = new Int16Array(M.buffer, cpuCoefficients, bandBlocks * 64);
           for (let block = 0; block < bandBlocks; block++) {
-            let differs = false;
+            let differs = false, apartFromTheC = false;
             for (let i = block * 64; i < block * 64 + 64; i++) {
               const step = Math.abs(a[i] - b[i]);
               if (step) differs = true;
               largestCoefficientStep = Math.max(largestCoefficientStep, step);
+              const stepFromTheC = Math.abs(ofTheC[i] - b[i]);
+              if (stepFromTheC) apartFromTheC = true;
+              largestStepApartFromTheC = Math.max(largestStepApartFromTheC, stepFromTheC);
             }
             blocks++;
             if (differs) blocksDiffering++;
+            if (apartFromTheC) blocksApartFromTheC++;
           }
           const sumCount = rowCount * thumbWidth * 3;
           const c = new Float64Array(M.buffer, cpuSums, sumCount), g = new Float64Array(M.buffer, gpuSums, sumCount);
@@ -126,6 +132,7 @@
         lines.push("rgb8 " + name + " " + samples + " " + samplesDiffering + " " + largestStep);
         lines.push("coefficients " + name + " " + blocks + " " + blocksDiffering + " " + largestCoefficientStep);
         lines.push("thumb " + name + " " + worstRelative);
+        lines.push("parity " + name + " " + blocks + " " + blocksApartFromTheC + " " + largestStepApartFromTheC);
       }
     }
   } catch (e) {
