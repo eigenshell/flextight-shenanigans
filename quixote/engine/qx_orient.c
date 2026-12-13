@@ -32,7 +32,6 @@ enum {
 static const char* const PIPELINE_CONV = "orient/conv";
 static const char* const PIPELINE_GAP = "orient/gap";
 static const char* const PIPELINE_LINEAR = "orient/linear";
-static const char* const PIPELINE_SOFTMAX = "orient/softmax";
 
 static uint32_t whole_groups(uint32_t count, uint32_t group_size) {
   return (count + group_size - 1) / group_size;
@@ -64,15 +63,14 @@ static int make_buffers(qx_orient_network* network, ft_err* error) {
   size_t sizes[QX_ORIENT_BUFFER_COUNT] = {
     [QX_ORIENT_BUFFER_WEIGHTS] = model->float_count * FLOAT_BYTES,
     [QX_ORIENT_BUFFER_UNIFORMS] =
-      ((size_t)model->layer_count + 1) * UNIFORM_SLOT_BYTES,
+      (size_t)model->layer_count * UNIFORM_SLOT_BYTES,
     [QX_ORIENT_BUFFER_FIRST_ACTIVATION] =
       (size_t)model->most_activation_floats * FLOAT_BYTES,
     [QX_ORIENT_BUFFER_SECOND_ACTIVATION] =
       (size_t)model->most_activation_floats * FLOAT_BYTES,
     [QX_ORIENT_BUFFER_POOLED] = (size_t)gap_channels(model) * FLOAT_BYTES,
     [QX_ORIENT_BUFFER_LOGITS] = CLASS_BYTES,
-    [QX_ORIENT_BUFFER_PROBABILITIES] = CLASS_BYTES,
-    [QX_ORIENT_BUFFER_READ] = CLASS_BYTES,
+    [QX_ORIENT_BUFFER_READ] = QX_ORIENT_CLASSES * CLASS_BYTES,
   };
   const uint32_t usages[QX_ORIENT_BUFFER_COUNT] = {
     [QX_ORIENT_BUFFER_WEIGHTS] = QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_DST,
@@ -82,8 +80,7 @@ static int make_buffers(qx_orient_network* network, ft_err* error) {
     [QX_ORIENT_BUFFER_SECOND_ACTIVATION] =
       QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_DST,
     [QX_ORIENT_BUFFER_POOLED] = QX_NET_GPU_STORAGE,
-    [QX_ORIENT_BUFFER_LOGITS] = QX_NET_GPU_STORAGE,
-    [QX_ORIENT_BUFFER_PROBABILITIES] = QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_SRC,
+    [QX_ORIENT_BUFFER_LOGITS] = QX_NET_GPU_STORAGE | QX_NET_GPU_COPY_SRC,
     [QX_ORIENT_BUFFER_READ] = QX_NET_GPU_MAP_READ | QX_NET_GPU_COPY_DST,
   };
   if(sizes[QX_ORIENT_BUFFER_FIRST_ACTIVATION] < input_bytes()) {
@@ -162,18 +159,6 @@ static int bind_every_step(qx_orient_network* network, ft_err* error) {
                      (unsigned)index);
     }
   }
-  qx_orient_layer softmax;
-  memset(&softmax, 0, sizeof softmax);
-  softmax.input_channels = QX_ORIENT_CLASSES;
-  softmax.output_channels = QX_ORIENT_CLASSES;
-  write_uniforms(network, model->layer_count, &softmax);
-  qx_orient_buffer storage[] = {QX_ORIENT_BUFFER_LOGITS,
-                                QX_ORIENT_BUFFER_PROBABILITIES};
-  network->bind_groups[model->layer_count] =
-    bind(network, PIPELINE_SOFTMAX, model->layer_count, storage, 2);
-  if(network->bind_groups[model->layer_count] == 0) {
-    return ft_fail(error, "orientation: the GPU bound no softmax");
-  }
   return 0;
 }
 
@@ -185,7 +170,9 @@ int qx_orient_network_open(qx_orient_model* model_whose_weights_it_takes,
   model_whose_weights_it_takes->malloced_weights_and_biases = NULL;
   network->shapes_without_weights.malloced_weights_and_biases = NULL;
   network->malloced_input_planes = malloc(input_bytes());
-  int rc = network->malloced_input_planes == NULL
+  network->malloced_turned_planes = malloc(input_bytes());
+  int rc = network->malloced_input_planes == NULL ||
+               network->malloced_turned_planes == NULL
              ? ft_fail(error, "out of memory")
              : make_buffers(network, error);
   if(rc == 0) {
@@ -203,7 +190,7 @@ int qx_orient_network_open(qx_orient_model* model_whose_weights_it_takes,
 }
 
 void qx_orient_network_close(qx_orient_network* network) {
-  for(uint32_t n = 0; n < QX_ORIENT_LAYERS_MOST + 1; n++) {
+  for(uint32_t n = 0; n < QX_ORIENT_LAYERS_MOST; n++) {
     if(network->bind_groups[n] != 0)
       qx_net_gpu_release(network->bind_groups[n]);
     network->bind_groups[n] = 0;
@@ -215,6 +202,8 @@ void qx_orient_network_close(qx_orient_network* network) {
   }
   free(network->malloced_input_planes);
   network->malloced_input_planes = NULL;
+  free(network->malloced_turned_planes);
+  network->malloced_turned_planes = NULL;
   network->is_open = false;
 }
 
@@ -238,26 +227,37 @@ static void dispatch_layer(const qx_orient_network* network, uint32_t index) {
   }
 }
 
+static void run_one_turn(qx_orient_network* network, const float* planes,
+                         uint32_t turns) {
+  const qx_orient_model* model = &network->shapes_without_weights;
+  qx_net_gpu_write(network->buffers[QX_ORIENT_BUFFER_FIRST_ACTIVATION], 0,
+                   planes, input_bytes());
+  for(uint32_t index = 0; index < model->layer_count; index++) {
+    dispatch_layer(network, index);
+  }
+  qx_net_gpu_copy(network->buffers[QX_ORIENT_BUFFER_LOGITS], 0,
+                  network->buffers[QX_ORIENT_BUFFER_READ],
+                  (size_t)turns * CLASS_BYTES, CLASS_BYTES);
+  qx_net_gpu_submit();
+}
+
 int qx_orient_classify(qx_orient_network* network, const uint8_t* rgba,
                        int32_t width, int32_t height,
                        float probabilities[QX_ORIENT_CLASSES], ft_err* error) {
   if(network->is_open == false) {
     return ft_fail(error, "orientation: the network is not on the GPU");
   }
-  const qx_orient_model* model = &network->shapes_without_weights;
   qx_orient_letterbox(rgba, width, height, network->malloced_input_planes);
-  qx_net_gpu_write(network->buffers[QX_ORIENT_BUFFER_FIRST_ACTIVATION], 0,
-                   network->malloced_input_planes, input_bytes());
-  for(uint32_t index = 0; index < model->layer_count; index++) {
-    dispatch_layer(network, index);
+  float logits_by_turn[QX_ORIENT_CLASSES * QX_ORIENT_CLASSES];
+  for(uint32_t turns = 0; turns < QX_ORIENT_CLASSES; turns++) {
+    qx_orient_turn_planes(network->malloced_input_planes, turns,
+                          network->malloced_turned_planes);
+    run_one_turn(network, network->malloced_turned_planes, turns);
   }
-  qx_net_gpu_dispatch(network->bind_groups[model->layer_count], 1, 1, 1);
-  qx_net_gpu_copy(network->buffers[QX_ORIENT_BUFFER_PROBABILITIES], 0,
-                  network->buffers[QX_ORIENT_BUFFER_READ], 0, CLASS_BYTES);
-  qx_net_gpu_submit();
-  if(qx_net_gpu_read(network->buffers[QX_ORIENT_BUFFER_READ], CLASS_BYTES,
-                     probabilities) != 0) {
-    return ft_fail(error, "orientation: the GPU gave no probabilities");
+  if(qx_net_gpu_read(network->buffers[QX_ORIENT_BUFFER_READ],
+                     sizeof logits_by_turn, logits_by_turn) != 0) {
+    return ft_fail(error, "orientation: the GPU gave no logits");
   }
+  qx_orient_vote(logits_by_turn, probabilities);
   return 0;
 }

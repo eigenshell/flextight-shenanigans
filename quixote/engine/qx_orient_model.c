@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qx_orient_model.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -339,5 +340,57 @@ void qx_orient_letterbox(const uint8_t* rgba, int32_t width, int32_t height,
         planes[plane * plane_floats + at] = pixel[plane] / BYTE_FULL_SCALE;
       }
     }
+  }
+}
+
+void qx_orient_turn_planes(const float* planes,
+                           uint32_t clockwise_quarter_turns, float* turned) {
+  const uint32_t side = QX_ORIENT_INPUT_SIDE_PIXELS;
+  const uint32_t last = side - 1;
+  const size_t plane_floats = (size_t)side * side;
+  for(uint32_t plane = 0; plane < QX_ORIENT_INPUT_PLANES; plane++) {
+    const float* from = planes + plane * plane_floats;
+    float* to = turned + plane * plane_floats;
+    for(uint32_t y = 0; y < side; y++) {
+      for(uint32_t x = 0; x < side; x++) {
+        uint32_t turns = clockwise_quarter_turns % QX_ORIENT_CLASSES;
+        uint32_t source_y = y, source_x = x;
+        if(turns == 1) {
+          source_y = last - x;
+          source_x = y;
+        } else if(turns == 2) {
+          source_y = last - y;
+          source_x = last - x;
+        } else if(turns == 3) {
+          source_y = x;
+          source_x = last - y;
+        }
+        to[(size_t)y * side + x] = from[(size_t)source_y * side + source_x];
+      }
+    }
+  }
+}
+
+void qx_orient_vote(
+  const float logits_by_turn_then_class[QX_ORIENT_CLASSES * QX_ORIENT_CLASSES],
+  float probabilities[QX_ORIENT_CLASSES]) {
+  double averaged[QX_ORIENT_CLASSES];
+  double largest = -HUGE_VAL;
+  for(int32_t k = 0; k < QX_ORIENT_CLASSES; k++) {
+    double sum = 0;
+    for(int32_t turns = 0; turns < QX_ORIENT_CLASSES; turns++) {
+      int32_t realigned = (k - turns + QX_ORIENT_CLASSES) % QX_ORIENT_CLASSES;
+      sum += logits_by_turn_then_class[turns * QX_ORIENT_CLASSES + realigned];
+    }
+    averaged[k] = sum / QX_ORIENT_CLASSES;
+    if(averaged[k] > largest) largest = averaged[k];
+  }
+  double total = 0;
+  for(int32_t k = 0; k < QX_ORIENT_CLASSES; k++) {
+    averaged[k] = exp(averaged[k] - largest);
+    total += averaged[k];
+  }
+  for(int32_t k = 0; k < QX_ORIENT_CLASSES; k++) {
+    probabilities[k] = (float)(averaged[k] / total);
   }
 }

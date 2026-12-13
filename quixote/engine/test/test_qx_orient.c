@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -37,7 +38,8 @@ static struct {
   uint32_t submits;
   uint32_t copies;
   size_t input_bytes_written;
-  float answer[QX_ORIENT_CLASSES];
+  float answers[QX_ORIENT_CLASSES][QX_ORIENT_CLASSES];
+  uint32_t reads;
   bool refuses_buffers;
   bool fails_reads;
 } gpu;
@@ -100,7 +102,9 @@ void qx_net_gpu_copy(uint32_t from_buffer, size_t from_offset_bytes,
                      size_t length_bytes) {
   CHECK(object_of(from_buffer)->usage_bits & QX_NET_GPU_COPY_SRC);
   CHECK(object_of(to_buffer)->usage_bits & QX_NET_GPU_MAP_READ);
-  CHECK(from_offset_bytes == 0 && to_offset_bytes == 0);
+  CHECK(from_offset_bytes == 0);
+  CHECK(to_offset_bytes ==
+        gpu.copies % QX_ORIENT_CLASSES * QX_ORIENT_CLASSES * sizeof(float));
   CHECK(length_bytes == QX_ORIENT_CLASSES * sizeof(float));
   gpu.copies++;
 }
@@ -111,8 +115,9 @@ int32_t qx_net_gpu_read(uint32_t map_read_buffer, size_t length_bytes,
                         void* into) {
   CHECK(object_of(map_read_buffer)->usage_bits & QX_NET_GPU_MAP_READ);
   if(gpu.fails_reads) return -1;
-  CHECK(length_bytes == sizeof gpu.answer);
-  memcpy(into, gpu.answer, sizeof gpu.answer);
+  CHECK(length_bytes == sizeof gpu.answers);
+  memcpy(into, gpu.answers, sizeof gpu.answers);
+  gpu.reads++;
   return 0;
 }
 
@@ -145,7 +150,7 @@ static void make_model(qx_orient_model* model) {
   CHECK(model->malloced_weights_and_biases != NULL);
 }
 
-static void test_the_network_binds_each_layer_and_a_softmax(void) {
+static void test_the_network_binds_each_layer(void) {
   memset(&gpu, 0, sizeof gpu);
   qx_orient_model model;
   make_model(&model);
@@ -154,8 +159,8 @@ static void test_the_network_binds_each_layer_and_a_softmax(void) {
   CHECK(qx_orient_network_open(&model, &network, &error) == 0);
   CHECK(model.malloced_weights_and_biases == NULL);
   const char* const want[] = {"orient/conv", "orient/conv", "orient/gap",
-                              "orient/linear", "orient/softmax"};
-  for(uint32_t n = 0; n < 5; n++) {
+                              "orient/linear"};
+  for(uint32_t n = 0; n < 4; n++) {
     fake_object* group = object_of(network.bind_groups[n]);
     CHECK(strcmp(group->pipeline, want[n]) == 0);
     CHECK(group->uniform_offset_bytes == n * UNIFORM_SLOT_BYTES);
@@ -174,30 +179,35 @@ static void test_the_network_binds_each_layer_and_a_softmax(void) {
   }
 }
 
-static void test_a_frame_is_one_submit_whose_probabilities_are_read(void) {
+static void test_a_frame_is_four_turned_passes_whose_logits_vote(void) {
   memset(&gpu, 0, sizeof gpu);
   qx_orient_model model;
   make_model(&model);
   qx_orient_network network;
   ft_err error = {""};
   CHECK(qx_orient_network_open(&model, &network, &error) == 0);
-  const float answer[QX_ORIENT_CLASSES] = {0.1f, 0.2f, 0.6f, 0.1f};
-  memcpy(gpu.answer, answer, sizeof answer);
+  for(uint32_t turns = 0; turns < QX_ORIENT_CLASSES; turns++) {
+    gpu.answers[turns][(1 + QX_ORIENT_CLASSES - turns) % QX_ORIENT_CLASSES] =
+      2.0f;
+  }
+  gpu.answers[0][0] = 3.0f;
   uint8_t rgba[16 * 8 * 4];
   memset(rgba, 128, sizeof rgba);
   float probabilities[QX_ORIENT_CLASSES];
   CHECK(qx_orient_classify(&network, rgba, 16, 8, probabilities, &error) == 0);
-  CHECK(memcmp(probabilities, answer, sizeof answer) == 0);
-  CHECK(gpu.input_bytes_written == 3 * 256 * 256 * 4);
-  CHECK(gpu.submits == 1 && gpu.copies == 1 && gpu.dispatch_count == 5);
+  double others = exp(0.75) + 2.0;
+  CHECK_NEAR(probabilities[1], exp(2.0) / (exp(2.0) + others), 1e-6);
+  CHECK_NEAR(probabilities[0], exp(0.75) / (exp(2.0) + others), 1e-6);
+  CHECK(gpu.input_bytes_written == 4 * 3 * 256 * 256 * 4);
+  CHECK(gpu.submits == 4 && gpu.copies == 4 && gpu.dispatch_count == 16);
+  CHECK(gpu.reads == 1);
   CHECK(gpu.dispatches[0].groups[0] == 16 && gpu.dispatches[0].groups[1] == 16);
   CHECK(gpu.dispatches[0].groups[2] == 4);
   CHECK(gpu.dispatches[1].groups[0] == 8 && gpu.dispatches[1].groups[2] == 70);
   CHECK(gpu.dispatches[2].groups[0] == 2);
   gpu.fails_reads = true;
   CHECK(qx_orient_classify(&network, rgba, 16, 8, probabilities, &error) == -1);
-  CHECK(strcmp(error.message, "orientation: the GPU gave no probabilities") ==
-        0);
+  CHECK(strcmp(error.message, "orientation: the GPU gave no logits") == 0);
   qx_orient_network_close(&network);
 }
 
@@ -217,8 +227,8 @@ static void test_without_a_gpu_the_network_never_opens(void) {
 }
 
 int main(void) {
-  test_the_network_binds_each_layer_and_a_softmax();
-  test_a_frame_is_one_submit_whose_probabilities_are_read();
+  test_the_network_binds_each_layer();
+  test_a_frame_is_four_turned_passes_whose_logits_vote();
   test_without_a_gpu_the_network_never_opens();
   return TEST_DONE();
 }

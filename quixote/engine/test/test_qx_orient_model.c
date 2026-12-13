@@ -266,6 +266,27 @@ static void test_the_letterbox_centres_the_frame_on_mid_grey(void) {
   free(planes);
 }
 
+static void test_a_quarter_turn_moves_each_pixel_clockwise(void) {
+  enum { SIDE = QX_ORIENT_INPUT_SIDE_PIXELS, LAST = SIDE - 1 };
+  size_t floats = 3 * (size_t)SIDE * SIDE;
+  float* planes = calloc(floats, sizeof *planes);
+  float* turned = calloc(floats, sizeof *turned);
+  CHECK(planes != NULL && turned != NULL);
+  planes[1] = 1.0f;
+  planes[(size_t)SIDE * SIDE + 1] = 2.0f;
+  qx_orient_turn_planes(planes, 1, turned);
+  CHECK(turned[(size_t)1 * SIDE + LAST] == 1.0f);
+  CHECK(turned[(size_t)SIDE * SIDE + (size_t)1 * SIDE + LAST] == 2.0f);
+  qx_orient_turn_planes(planes, 2, turned);
+  CHECK(turned[(size_t)LAST * SIDE + LAST - 1] == 1.0f);
+  qx_orient_turn_planes(planes, 3, turned);
+  CHECK(turned[(size_t)(LAST - 1) * SIDE] == 1.0f);
+  qx_orient_turn_planes(planes, 0, turned);
+  CHECK(memcmp(planes, turned, floats * sizeof *planes) == 0);
+  free(planes);
+  free(turned);
+}
+
 int main(void) {
   test_a_stand_in_reads_its_layers_without_the_digest();
   test_the_product_reader_refuses_a_file_not_pinned();
@@ -274,5 +295,6 @@ int main(void) {
   test_a_damaged_eight_bit_file_is_refused();
   test_the_top_class_turns_only_at_or_above_the_cutoff();
   test_the_letterbox_centres_the_frame_on_mid_grey();
+  test_a_quarter_turn_moves_each_pixel_clockwise();
   return TEST_DONE();
 }
