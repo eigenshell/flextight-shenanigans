@@ -1187,3 +1187,4 @@ def test_setup_wifi_lists_joins_and_hands_off_as_the_portal_does(
         joined["url"], joined["fingerprint"]) in r.stderr
     assert "passphrase" not in r.stdout + r.stderr + srv.output()
     assert 'setup joins "Home"' in srv.output()
+

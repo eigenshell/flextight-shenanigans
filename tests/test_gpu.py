@@ -12,8 +12,13 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
+from tests.test_cli import (ALIVE_MS_LONGER_THAN_A_PREVIEW, SCAN_OPTIONS,
+                            Server, address_options, environment,
+                            has_the_first_open_sent_its_inquiry, json_lines,
+                            library, tools)
 from tests.test_ftweb import WASI_SDK, write_synthetic_preview
-from tests.test_orient import (reference_probabilities,
+from tests.test_orient import (CLASSES, network_bytes, stand_in_layers,
+                               reference_probabilities,
                                write_eight_bit_stand_in_and_its_float_twin,
                                write_stand_in)
 
@@ -465,3 +470,77 @@ def test_an_eight_bit_network_orients_as_its_float_twin(tmp_path):
         for got, wanted in zip(frame["p"], want):
             assert abs(got - wanted) <= \
                 GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY, (frame, want)
+
+
+STAND_IN_CUTOFF = 0.5
+STAND_IN_LOGIT_OF_THE_CLASS_IT_PICKS = 4.0
+UPSIDE_DOWN_CLASS = 2
+QX_PREVIEW_OF_THE_TEST_STRIP_MOST_S = 240
+
+
+def stand_in_that_turns_every_frame_upside_down(path):
+    layers, parameters = stand_in_layers(271, 1.0)
+    weights, _ = parameters[-1]
+    parameters[-1] = ([0.0] * len(weights),
+                      [STAND_IN_LOGIT_OF_THE_CLASS_IT_PICKS
+                       if k == UPSIDE_DOWN_CLASS else 0.0
+                       for k in range(CLASSES)])
+    path.write_bytes(network_bytes(1, STAND_IN_CUTOFF, layers, parameters))
+    return path
+
+
+@pytest.fixture(scope="module")
+def qx_on_wgpu_native(tmp_path_factory):
+    build = tmp_path_factory.mktemp("qx-on-wgpu-native")
+    on_wgpu_native = ["-C", CLI, "BUILD=%s" % (build / "build"),
+                      "WGPU_NATIVE_DIR=%s" % WGPU_NATIVE_DIR]
+    r = run_make("-s", *on_wgpu_native, "--eval",
+                 "qx-link: ; @echo '$(BUILD)/qx.o $(CLI_OBJ) $(GPU_OBJ) "
+                 "$(ENGINE_OBJ) $(LIBFT)/libft.a $(MBEDTLS_ARCHIVES)|"
+                 "$(TLS_LIBS) $(WGPU_LIBS)'", "qx-link")
+    assert r.returncode == 0, r.stdout + r.stderr
+    inputs, libraries = r.stdout.strip().split("|")
+    r = run_make("-j4", *on_wgpu_native, *inputs.split())
+    assert r.returncode == 0, r.stdout + r.stderr
+    qx_path = build / "qx"
+    subprocess.run(["cc", "-pthread", "-o", str(qx_path), *inputs.split(),
+                    *libraries.split(), "-lm"], cwd=CLI, check=True)
+    return qx_path
+
+
+@pytest.fixture
+def test_strip(tools, tmp_path):
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip"})
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    yield s
+    s.close()
+
+
+@pytest.mark.dust
+@pytest.mark.skipif(not ON_GPU or not WGPU_NATIVE_DIR,
+                    reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
+                           "(wgpu-native v29.0.1.1, quixote/cli/README.md)")
+@pytest.mark.timeout(600)
+def test_a_preview_on_a_gpu_writes_each_turned_frame_into_scan_json(
+        tools, qx_on_wgpu_native, test_strip, tmp_path):
+    stand_in = stand_in_that_turns_every_frame_upside_down(
+        tmp_path / "orient.bin")
+    folder = library(tools, tmp_path)
+    r = subprocess.run(
+        [str(qx_on_wgpu_native), *address_options(test_strip), "--json",
+         *SCAN_OPTIONS, "--library", str(folder)],
+        capture_output=True, text=True,
+        timeout=QX_PREVIEW_OF_THE_TEST_STRIP_MOST_S,
+        env=dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
+                 QX_ORIENT_BIN=str(stand_in),
+                 QX_TEST_ORIENT_WITHOUT_DIGEST_CHECK="1"))
+    assert r.returncode == 0, r.stderr
+    events = json_lines(r.stdout)
+    [made] = [e for e in events if e["event"] == "scan"]
+    found = [e["data"]["n"] for e in events if e["event"] == "frame"]
+    assert found and not [e for e in events if e["event"] == "error"]
+    scan = json.loads((folder / "scans" / made["id"] / "scan.json")
+                      .read_text())
+    assert {f["n"]: f["rotate"] for f in scan["frames"]} == \
+        {n: 180 for n in found}
