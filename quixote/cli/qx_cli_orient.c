@@ -18,6 +18,9 @@
 #define ORIENT_BIN_NAME "orient.bin"
 #define THIS_PROGRAM "/proc/self/exe"
 #define ORIENT_BIN_MOST_BYTES (16L << 20)
+#define NEW_FRAME_SETTINGS                                           \
+  "\"focus_probe\":null,\"dust\":false,\"detail\":{\"nr_sensor\":1," \
+  "\"nr_chroma\":2}"
 
 static const char* const ORIENT_BIN_BESIDE_QX[] = {ORIENT_BIN_NAME,
                                                    "../www/" ORIENT_BIN_NAME};
@@ -69,7 +72,10 @@ bool qx_cli_orient_open(ftw* engine) {
   uint8_t* bytes = read_whole_or_null(file, &length);
   fclose(file);
   if(bytes == NULL) return false;
-  bool is_open = ftw_orient_open(engine, bytes, length) == 0;
+  const char* stand_in = getenv(QX_CLI_ORIENT_STAND_IN_VARIABLE);
+  bool is_stand_in = stand_in != NULL && strcmp(stand_in, "1") == 0;
+  bool is_open = (is_stand_in ? ftw_orient_open_stand_in(engine, bytes, length)
+                              : ftw_orient_open(engine, bytes, length)) == 0;
   free(bytes);
   return is_open;
 }
@@ -115,7 +121,10 @@ static int32_t write_sync_of_the_turned(const void* context,
   bool is_first = true;
   for(const qx_json* frame = list->first; frame != NULL; frame = frame->next) {
     if(is_turned(frame) == false) continue;
-    ft_append_format(out, "%s{\"n\":%d,\"print\":{\"rotate\":%d}}",
+    ft_append_format(out,
+                     "%s{\"n\":%d," NEW_FRAME_SETTINGS
+                     ",\"print\":{\"name\":\"\",\"cmyd\":[0,0,0,0],"
+                     "\"rotate\":%d}}",
                      is_first ? "" : ",", (int)qx_json_get(frame, "n")->number,
                      (int)qx_json_get(frame, "rotate")->number);
     is_first = false;

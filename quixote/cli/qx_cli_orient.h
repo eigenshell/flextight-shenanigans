@@ -9,6 +9,7 @@
 #include "ftweb.h"
 
 #define QX_CLI_ORIENT_BIN_VARIABLE "QX_ORIENT_BIN"
+#define QX_CLI_ORIENT_STAND_IN_VARIABLE "QX_TEST_ORIENT_WITHOUT_DIGEST_CHECK"
 
 bool qx_cli_orient_open(ftw* engine);
 
