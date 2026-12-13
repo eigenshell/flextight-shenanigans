@@ -28,6 +28,17 @@ bool ft_parse_number(const char* text, double* value);
 
 bool ft_parse_film(const char* text, ft_film* film);
 
+const char* ft_skip_spaces(const char* text);
+
+const char* ft_after_number_or_null(const char* text, double* value);
+
+const char* ft_after_unsigned_or_null(const char* text, unsigned* value);
+
+const char* ft_after_word_or_null(const char* text, char* word,
+                                  size_t word_capacity);
+
+bool ft_is_the_end(const char* text_or_null);
+
 #ifdef __GNUC__
 __attribute__((format(printf, 2, 3)))
 #endif

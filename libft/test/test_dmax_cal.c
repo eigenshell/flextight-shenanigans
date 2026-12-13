@@ -287,6 +287,30 @@ static void test_bad_table_text_is_refused_and_leaves_the_table(void) {
   }
 }
 
+static void test_table_rows_take_any_spacing_and_a_date_of_31_bytes(void) {
+  ft_dmax_table read_back = {0};
+  ft_err e;
+  static const char tabs_and_31[] =
+    "\t6300\t185 53  330 330 330 3000 2000 2000 3 3 3 "
+    "abcdefghijklmnopqrstuvwxyz01234 \r\n";
+  CHECK(ft_parse_dmax_table(&read_back, tabs_and_31, strlen(tabs_and_31), &e) ==
+        0);
+  CHECK(read_back.count == 1 && read_back.rows[0].dark_lines == 185);
+  CHECK(strcmp(read_back.rows[0].taken_text_or_empty,
+               "abcdefghijklmnopqrstuvwxyz01234") == 0);
+  static const char* const bad[] = {
+    "6300 185 53 330 330 330 3000 2000 2000 3 3 3 "
+    "abcdefghijklmnopqrstuvwxyz012345\n",
+    "6300 185.5 53 330 330 330 3000 2000 2000 3 3 3 -\n",
+    "6300 185 53 330 330 330 3000 2000 2000 3 3 x -\n",
+  };
+  for(size_t index = 0; index < sizeof bad / sizeof bad[0]; index++) {
+    CHECK(ft_parse_dmax_table(&read_back, bad[index], strlen(bad[index]), &e) ==
+          -1);
+    CHECK(strstr(e.message, "expected scale") != NULL);
+  }
+}
+
 static void test_more_rows_than_the_table_holds_are_refused(void) {
   ft_dmax_measure m = measure_clean_burst();
   ft_dmax_table small = make_small_table(&m);
@@ -319,5 +343,6 @@ int main(void) {
   test_empty_text_is_an_empty_table();
   test_bad_table_text_is_refused_and_leaves_the_table();
   test_more_rows_than_the_table_holds_are_refused();
+  test_table_rows_take_any_spacing_and_a_date_of_31_bytes();
   return TEST_DONE();
 }

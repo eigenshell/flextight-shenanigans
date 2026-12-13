@@ -77,16 +77,24 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table_replaced_or_untouched,
     unsigned dark_lines = 0;
     unsigned white_lines = 0;
     char taken[FT_DMAX_TAKEN_TEXT_BYTES];
-    int parsed_characters = 0;
-    int read =
-      sscanf(cursor, "%lf %u %u %lf %lf %lf %lf %lf %lf %lf %lf %lf %31s %n",
-             &row.optical_scale_ppi, &dark_lines, &white_lines,
-             &row.mean_dark_dn[0], &row.mean_dark_dn[1], &row.mean_dark_dn[2],
-             &row.mean_white_minus_dark_dn[0], &row.mean_white_minus_dark_dn[1],
-             &row.mean_white_minus_dark_dn[2], &row.read_noise_sigma_dn[0],
-             &row.read_noise_sigma_dn[1], &row.read_noise_sigma_dn[2], taken,
-             &parsed_characters);
-    if(read != 13 || cursor[parsed_characters] != '\0') {
+    const char* at = ft_after_number_or_null(cursor, &row.optical_scale_ppi);
+    if(at != NULL) at = ft_after_unsigned_or_null(at, &dark_lines);
+    if(at != NULL) at = ft_after_unsigned_or_null(at, &white_lines);
+    double* numbers[] = {
+      &row.mean_dark_dn[0],
+      &row.mean_dark_dn[1],
+      &row.mean_dark_dn[2],
+      &row.mean_white_minus_dark_dn[0],
+      &row.mean_white_minus_dark_dn[1],
+      &row.mean_white_minus_dark_dn[2],
+      &row.read_noise_sigma_dn[0],
+      &row.read_noise_sigma_dn[1],
+      &row.read_noise_sigma_dn[2],
+    };
+    for(size_t n = 0; n < sizeof numbers / sizeof numbers[0] && at != NULL; n++)
+      at = ft_after_number_or_null(at, numbers[n]);
+    if(at != NULL) at = ft_after_word_or_null(at, taken, sizeof taken);
+    if(!ft_is_the_end(at)) {
       return ft_fail(error,
                      "dmax file line %u: expected scale, 2 line "
                      "counts, 9 numbers and a date",
