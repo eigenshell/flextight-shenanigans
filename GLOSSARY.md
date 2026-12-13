@@ -129,6 +129,11 @@ One pass of the scanner over a set of adjacent frames on a strip, at the
 resolution and settings they share; afterwards the page cuts it into frames.
 _Avoid_: capture, read, share scan, archive scan
 
+**Scan record**:
+What a scan keeps on disk next to its frames: each frame's raw file and its
+size, and the strip's print choices. Quixote reads it back to open the scan.
+_Avoid_: scan.json, stored scan, scan metadata
+
 **Preview**:
 A quick low-resolution pass over the strip, used to find its frames and
 set them up before they are scanned.

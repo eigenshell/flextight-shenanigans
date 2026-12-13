@@ -129,6 +129,13 @@ static void test_dofs_list_each_frame_in_a_scan_not_0(void) {
                             "{\"1\":37,\"12\":0}"));
 }
 
+static void test_dofs_refuse_a_frame_whose_n_writes_no_key(void) {
+  static const char JOB[] = "{\"frames\":[{\"n\":[],\"scan\":1,\"dof\":37}]}";
+  ft_err error;
+  CHECK(qx_plan_dofs(JOB, strlen(JOB), &error) == NULL);
+  CHECK(strcmp(error.message, "dofs: a scanned frame's n writes no key") == 0);
+}
+
 #define OFFSET_WINDOW_TASK_FROM_FTW_TASKS                                 \
   "{\"task\":{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w01.02_"       \
   "h0badf00d\",\"window\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"ppi\":1730," \
@@ -463,6 +470,7 @@ int main(void) {
   test_a_skipped_frame_is_never_planned();
   test_some_asked_and_no_px_above_0_is_nothing_to_plan();
   test_dofs_list_each_frame_in_a_scan_not_0();
+  test_dofs_refuse_a_frame_whose_n_writes_no_key();
   test_a_window_task_posts_its_record_with_the_history_focus();
   test_without_history_or_offset_source_say_is_empty_focus_null();
   test_a_task_open_already_or_done_and_not_rescanned_is_not_posted();

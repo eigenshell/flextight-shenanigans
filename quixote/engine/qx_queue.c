@@ -298,7 +298,7 @@ static const qx_json* next_pending_frame_wrapping(const page_facts* page,
   return next;
 }
 
-static int call_table(const qx_json* in, ft_text_buffer* out) {
+static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   page_facts page;
   facts_read(in, &page);
   ft_append_text(out, "{\"state\":{");
@@ -332,7 +332,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
       if(is_number(m) &&
          is_frame_started(&page, m->number) &&
          !numbers_add(&started, m->number)) {
-        return -1;
+        return ft_fail(error, "out of memory");
       }
     }
   }
@@ -356,7 +356,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out) {
          (!js_includes_number(page.written_frames, m->number) ||
           js_includes_number(page.rescan_frames, m->number)) &&
          !numbers_add(&left, m->number)) {
-        return -1;
+        return ft_fail(error, "out of memory");
       }
     }
   }
@@ -518,7 +518,7 @@ static int write_new(const qx_json* x, const qx_json* kept, bool unseen_end,
   return undefined.length < sizeof undefined_text ? 0 : -1;
 }
 
-static int call_step(const qx_json* in, ft_text_buffer* out) {
+static int call_step(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* q = get(in, "q");
   const qx_json* last = get(in, "last");
   const qx_json* snapshot = get(q, "tasks");
@@ -649,6 +649,10 @@ static int call_step(const qx_json* in, ft_text_buffer* out) {
       (!j->has_wait ||
        !is_js_strictly_equal(j->wait_crops_or_undefined, crops));
     if(stamps_wait_first_seen_waiting_for_these_crops) {
+      if(now == NULL) {
+        rc = ft_fail(error, "step: no now to stamp task %g's wait", id);
+        goto end;
+      }
       write_key_with_comma_unless_first("wait", &none, out);
       ft_append_text(out, "[");
       if(crops != NULL) {
@@ -1355,9 +1359,9 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
   const qx_json* in = call->in;
   switch((call_kind)call->kind) {
     case CALL_TABLE:
-      return call_table(in, out);
+      return call_table(in, out, error);
     case CALL_STEP:
-      return call_step(in, out);
+      return call_step(in, out, error);
     case CALL_RECOVER:
       return call_recover(in, out);
     case CALL_LEDGER:
