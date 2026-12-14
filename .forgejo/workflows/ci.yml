@@ -18,7 +18,7 @@ jobs:
       - name: Format
         run: >-
           git ls-files -z '*.c' '*.h' |
-          xargs -0 uvx "clang-format==$CLANG_FORMAT_VERSION" -i
+          xargs -0 uvx --offline "clang-format==$CLANG_FORMAT_VERSION" -i
       - name: Commit the fix
         if: >-
           github.event_name == 'push' &&
