@@ -15,12 +15,12 @@ const FRAME_LENGTH_MM = 36;
 const FRAME_FIRST_COLUMN = 60;
 const FRAME_LAST_COLUMN = 560;
 const FILM_FRAMES_URL = "film.json";
-const PHOTO_VALUES = 256;
-const PHOTO_DENSEST_DENSITY = 3;
+const DNG_FULL_SCALE = 65535;
+const PHOTO_DENSEST_TRANSMISSION = 0.001;
 const PHOTO_BASE_PERCENTILE = 0.995;
 const PHOTO_HIGHLIGHT_PERCENTILE = 0.02;
 const PHOTO_SHADOW_PERCENTILE = 0.99;
-const PHOTO_CLIPPED_VALUE = 2;
+const PHOTO_CLIPPED_TRANSMISSION = 0.002;
 const SAMPLES_PER_AXIS = 3;
 const NEGATIVE_GAMMA = 0.78;
 const HIGHLIGHT_REFLECTANCE = 0.9;
@@ -34,17 +34,7 @@ const CCD_ROW_SPACING_LINES_AT_THIS_BIN = 1;
 const DENSITY_TABLE_STEPS_PER_UNIT = 4096;
 const DENSITY_TABLE_MAX = 6;
 
-function linear_from_srgb_level(level) {
-  const v = level / (PHOTO_VALUES - 1);
-  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-}
-
-const TRANSMISSION_BY_VALUE = Float64Array.from({ length: PHOTO_VALUES }, (_, value) => {
-  const densest = Math.pow(10, -PHOTO_DENSEST_DENSITY);
-  return densest + linear_from_srgb_level(value) * (1 - densest);
-});
-
-async function read_rgb_of_image(url) {
+async function read_frame_of_16_bits(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(url + ": " + response.status);
   const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
@@ -52,14 +42,14 @@ async function read_rgb_of_image(url) {
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.drawImage(bitmap, 0, 0);
   const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-  const rgb = new Uint8Array(bitmap.width * bitmap.height * 3);
-  for (let from = 0, to = 0; from < rgba.length; from += 4, to += 3) {
-    rgb[to] = rgba[from];
-    rgb[to + 1] = rgba[from + 1];
-    rgb[to + 2] = rgba[from + 2];
-  }
+  const width = bitmap.width, height = bitmap.height / 2, low_bytes_at = width * height * 4;
+  const transmission = new Float32Array(width * height * 3);
+  for (let from = 0, to = 0; from < low_bytes_at; from += 4, to += 3)
+    for (let channel = 0; channel < 3; channel++)
+      transmission[to + channel] = Math.max(PHOTO_DENSEST_TRANSMISSION,
+        (rgba[from + channel] * 256 + rgba[low_bytes_at + from + channel]) / DNG_FULL_SCALE);
   bitmap.close();
-  return { width: canvas.width, height: canvas.height, rgb };
+  return { width, height, transmission };
 }
 
 async function read_film_frames() {
@@ -67,24 +57,22 @@ async function read_film_frames() {
   const response = await fetch(film_url);
   if (!response.ok) throw new Error(film_url + ": " + response.status);
   const film = await response.json();
-  if (!film.frames || !film.frames.length) throw new Error("film.json has no frames");
-  const photos = await Promise.all(film.frames.map((frame) => read_rgb_of_image(new URL(frame, film_url))));
-  return { photos, rotate: film.frames.map((_, index) => (film.demo_rotate || [])[index] || 0) };
+  if (!film.demo_frames || !film.demo_frames.length) throw new Error("film.json has no demo_frames");
+  const photos = await Promise.all(film.demo_frames.map((frame) => read_frame_of_16_bits(new URL(frame, film_url))));
+  return { photos, rotate: film.demo_frames.map((_, index) => (film.demo_rotate || [])[index] || 0) };
 }
 
-function value_at_percentile(photos, channel, percentile, without_clipped) {
-  const counts = new Float64Array(PHOTO_VALUES);
-  let pixels = 0;
-  for (const photo of photos)
-    for (let at = 0; at < photo.rgb.length; at += 3) {
-      const rgb = photo.rgb;
-      if (without_clipped && Math.min(rgb[at], rgb[at + 1], rgb[at + 2]) <= PHOTO_CLIPPED_VALUE) continue;
-      counts[rgb[at + channel]]++;
-      pixels++;
+function transmission_at_percentile(photos, channel, percentile, without_clipped) {
+  const kept = [];
+  for (const photo of photos) {
+    const t = photo.transmission;
+    for (let at = 0; at < t.length; at += 3) {
+      if (without_clipped && Math.min(t[at], t[at + 1], t[at + 2]) <= PHOTO_CLIPPED_TRANSMISSION) continue;
+      kept.push(t[at + channel]);
     }
-  let seen = 0, value = 0;
-  while (value < PHOTO_VALUES - 1 && (seen += counts[value]) < pixels * percentile) value++;
-  return value;
+  }
+  const sorted = Float32Array.from(kept).sort();
+  return sorted[Math.min(sorted.length - 1, Math.floor(percentile * sorted.length))];
 }
 
 function photo_transmission(photo, x, y, channel) {
@@ -94,7 +82,7 @@ function photo_transmission(photo, x, y, channel) {
   const left = Math.floor(x), top = Math.floor(y);
   const next_column = Math.min(left + 1, right), next_row = Math.min(top + 1, bottom);
   const across = x - left, down = y - top;
-  const at = (row, column) => TRANSMISSION_BY_VALUE[photo.rgb[(row * photo.width + column) * 3 + channel]];
+  const at = (row, column) => photo.transmission[(row * photo.width + column) * 3 + channel];
   const upper = at(top, left) + (at(top, next_column) - at(top, left)) * across;
   const lower = at(next_row, left) + (at(next_row, next_column) - at(next_row, left)) * across;
   return upper + (lower - upper) * down;
@@ -114,9 +102,9 @@ function make_strip(mode, photos) {
   const frame_columns = FRAME_LAST_COLUMN - FRAME_FIRST_COLUMN;
   const frame_first_lines = photos.map((_, index) => Math.round((FIRST_FRAME_START_MM + index * FRAME_PITCH_MM) * STRIP_LINES_PER_MM));
   const strip_lines = Math.round((FIRST_FRAME_START_MM + (photos.length - 1) * FRAME_PITCH_MM + FRAME_LENGTH_MM + FILM_TAIL_MM) * STRIP_LINES_PER_MM);
-  const base_density = [0, 1, 2].map((channel) => -Math.log10(TRANSMISSION_BY_VALUE[value_at_percentile(photos, channel, PHOTO_BASE_PERCENTILE)]));
+  const base_density = [0, 1, 2].map((channel) => -Math.log10(transmission_at_percentile(photos, channel, PHOTO_BASE_PERCENTILE)));
   const density_at = (photo, channel, percentile) =>
-    -Math.log10(TRANSMISSION_BY_VALUE[value_at_percentile([photo], channel, percentile, true)]);
+    -Math.log10(transmission_at_percentile([photo], channel, percentile, true));
   const levels = photos.map((photo) => [0, 1, 2].map((channel) =>
     [density_at(photo, channel, PHOTO_HIGHLIGHT_PERCENTILE), density_at(photo, channel, PHOTO_SHADOW_PERCENTILE)]));
   const density_from_negative = (negative, frame_index) => {
