@@ -788,6 +788,66 @@ def test_scan_of_a_photo_value_of_zero_stays_above_the_dark_counts(
         s.close()
 
 
+PHOTO_LINEAR16_COLOURS = [(27000, 13700, 7100), (5, 60000, 900)]
+
+
+def film_transmission_of_a_linear16_value(value):
+    return max(PHOTO_DENSEST_TRANSMISSION, value / 65535)
+
+
+def linear16_photo_frames_file(colours):
+    out = b"VDF2" + struct.pack("<I", len(colours))
+    out += struct.pack("<II", PHOTO_WIDTH, PHOTO_HEIGHT) * len(colours)
+    for colour in colours:
+        out += struct.pack("<3H", *colour) * (PHOTO_WIDTH * PHOTO_HEIGHT)
+    return out
+
+
+def test_scan_of_16_bit_linear_photo_frames_keeps_their_transmission(
+        binary, tmp_path):
+    frames = tmp_path / "frames.vdf"
+    frames.write_bytes(
+        linear16_photo_frames_file([PHOTO_LINEAR16_COLOURS[0]] * 6))
+    s = server_keeping_data_until_acked(binary, tmp_path, env={
+        "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
+    try:
+        sh = s.add(scan_task())
+        sc = records_per_scan(sock_all(s, sh))[0]
+        assert s.wait(sh)["state"] == "done"
+        want = [round(300 + film_transmission_of_a_linear16_value(v) * 4700)
+                for v in PHOTO_LINEAR16_COLOURS[0]]
+        pixels = [struct.unpack_from("<3H", line, at) for line in sc["image"]
+                  for at in range(0, len(line) - 5, 6)]
+        seen = sum(all(abs(p[c] - want[c]) <= 1 for c in range(3))
+                   for p in pixels)
+        assert seen > 0.9 * len(pixels), (want, pixels[:4], seen)
+    finally:
+        s.close()
+
+
+def test_16_bit_photo_frames_below_the_densest_transmission_stay_at_it(
+        binary, tmp_path):
+    frames = tmp_path / "frames.vdf"
+    frames.write_bytes(
+        linear16_photo_frames_file([PHOTO_LINEAR16_COLOURS[1]] * 6))
+    s = server_keeping_data_until_acked(binary, tmp_path, env={
+        "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
+    try:
+        sh = s.add(scan_task())
+        sc = records_per_scan(sock_all(s, sh))[0]
+        assert s.wait(sh)["state"] == "done"
+        want = [round(300 + film_transmission_of_a_linear16_value(v) * 4700)
+                for v in PHOTO_LINEAR16_COLOURS[1]]
+        assert want[0] == round(300 + PHOTO_DENSEST_TRANSMISSION * 4700)
+        pixels = [struct.unpack_from("<3H", line, at) for line in sc["image"]
+                  for at in range(0, len(line) - 5, 6)]
+        seen = sum(all(abs(p[c] - want[c]) <= 1 for c in range(3))
+                   for p in pixels)
+        assert seen > 0.9 * len(pixels), (want, pixels[:4], seen)
+    finally:
+        s.close()
+
+
 def test_data_search_calibrates_once(binary, tmp_path):
     s = server_keeping_data_until_acked(binary, tmp_path)
     try:
