@@ -4,7 +4,7 @@ set -eu
 
 NAME=ft-ci
 DOCKERFILE=.forgejo/ci-image/Dockerfile
-INPUTS="$DOCKERFILE tools/site/deps.sh"
+INPUTS="$DOCKERFILE tools/site/deps.sh .forgejo/ci-image/ft-checkout"
 RUNNER_HOST_FILE="$HOME/.config/forgejo/runner-host"
 DEFAULT_RUNNER_HOST=git
 TAGS_KEPT=3

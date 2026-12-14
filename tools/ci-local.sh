@@ -48,7 +48,8 @@ run_job() {
   mkdir -p "$work/home-whose-runner-cache-only-this-job-opens/$job"
   if HOME="$work/home-whose-runner-cache-only-this-job-opens/$job" nice "$RUNNER" exec \
     -C "$work/repo" -W .forgejo/workflows/ci.yml -E pull_request -j "$job" \
-    --container-opts "$CONTAINER_CAP_AS_ON_THE_RUNNER" >"$work/$job.log" 2>&1; then
+    --container-opts "$CONTAINER_CAP_AS_ON_THE_RUNNER -v $work/repo:/ft-checkout-source:ro" \
+    --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1; then
     echo "   $job green in $((SECONDS - start)) s"
   else
     echo "   $job FAILED in $((SECONDS - start)) s"

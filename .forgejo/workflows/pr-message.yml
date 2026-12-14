@@ -8,11 +8,12 @@ jobs:
   message:
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
-        with:
-          fetch-depth: 0
+      - name: Check out the whole history
+        run: ft-checkout --all-history
+        env:
+          TOKEN: ${{ github.token }}
       - name: One commit; short commit message, title and description; no attribution
         env:
           BASE: ${{ github.base_ref }}

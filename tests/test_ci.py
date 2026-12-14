@@ -72,8 +72,15 @@ def test_the_runner_runs_as_root_for_the_docker_socket():
 
 def test_the_format_job_pushes_its_fix_with_ci_push_token():
     format_job = ci_job("format")
-    assert "token: ${{ secrets.CI_PUSH_TOKEN || github.token }}" in format_job
+    assert "TOKEN: ${{ secrets.CI_PUSH_TOKEN || github.token }}" in format_job
     assert 'push origin "HEAD:${GITHUB_REF#refs/heads/}"' in format_job
+
+
+def test_no_workflow_needs_github_com_to_start_a_job():
+    for workflow in (ROOT / ".forgejo" / "workflows").glob("*.yml"):
+        text = workflow.read_text()
+        assert not re.search(r"^\s*(- )?uses:", text, re.M), workflow.name
+        assert "run: ft-checkout" in text, workflow.name
 
 
 def test_a_required_job_runs_every_pico_host_test_over_the_sdk():

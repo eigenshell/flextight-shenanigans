@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+
+usage() {
+  echo "usage: TOKEN=<token> ft-checkout [--all-history]" >&2
+  echo "  or FT_CHECKOUT_SOURCE=<local clone> ft-checkout [--all-history], as tools/ci-local.sh runs it" >&2
+  exit 2
+}
+
+all_history=false
+case "${1:-}" in
+  "") ;;
+  --all-history) all_history=true ;;
+  *) usage ;;
+esac
+: "${GITHUB_SHA:?}"
+
+git config --global --add safe.directory "$PWD"
+git config --global advice.detachedHead false
+git init -q
+
+if [ -n "${FT_CHECKOUT_SOURCE:-}" ]; then
+  git config --global --add safe.directory "$FT_CHECKOUT_SOURCE/.git"
+  git remote add origin "$FT_CHECKOUT_SOURCE"
+  branches="+refs/remotes/origin/*:refs/remotes/origin/*"
+else
+  : "${TOKEN:?}" "${GITHUB_SERVER_URL:?}" "${GITHUB_REPOSITORY:?}"
+  git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+  basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+  git config "http.$GITHUB_SERVER_URL/.extraheader" "AUTHORIZATION: basic $basic"
+  branches="+refs/heads/*:refs/remotes/origin/*"
+fi
+
+if $all_history; then
+  git fetch -q --no-tags origin "$branches" "$GITHUB_SHA"
+else
+  git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+fi
+git checkout -q --force --detach "$GITHUB_SHA"
+git log -1 --format="ft-checkout: %h %s"

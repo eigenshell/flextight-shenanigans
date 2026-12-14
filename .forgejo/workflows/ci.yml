@@ -9,12 +9,12 @@ jobs:
   format:
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out with CI_PUSH_TOKEN, so a pushed format fix starts its own checked run
-        uses: https://github.com/actions/checkout@v7
-        with:
-          token: ${{ secrets.CI_PUSH_TOKEN || github.token }}
+        run: ft-checkout
+        env:
+          TOKEN: ${{ secrets.CI_PUSH_TOKEN || github.token }}
       - name: Format
         run: >-
           git ls-files -z '*.c' '*.h' |
@@ -43,12 +43,12 @@ jobs:
   hygiene:
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out the whole history, for the paths each new commit added
-        uses: https://github.com/actions/checkout@v7
-        with:
-          fetch-depth: 0
+        run: ft-checkout --all-history
+        env:
+          TOKEN: ${{ github.token }}
       - name: No vendor data, notes, traces or scans
         env:
           BEFORE: ${{ github.event.before }}
@@ -77,9 +77,12 @@ jobs:
   lint:
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: ESLint on quixote/www
         run: make -C quixote/lint
       - name: The page's shell renders from the first packet
@@ -89,9 +92,12 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: Every feature in the page's feature map works in a real browser
         run: make -C tools/page check WASI_SDK="$WASI_SDK"
       - name: A broken feature map still fails, so the check is not blind
@@ -100,9 +106,12 @@ jobs:
   model:
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: The page and Sancho never scan a frame twice or lose one
         run: make -C tests/tla check TLA_JAR="$TLA_JAR"
       - name: The model still catches the double scan without the page's guard
@@ -112,9 +121,12 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: Build everything, failing on any warning
         run: |
           set -o pipefail
@@ -130,9 +142,12 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: Sancho's browser platform builds to wasm without warnings; its fibers, its WASI runtime and the page bridge on the wasm scan server pass
         run: |
           set -o pipefail
@@ -149,9 +164,12 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: Sancho's Windows platform cross-builds, 32-bit as FlexColor's SCSI calls need, without warnings
         run: |
           set -o pipefail
@@ -168,9 +186,12 @@ jobs:
   pico:
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: Pico host tests over the SDK's lwIP, plain (the required sanitize job runs them sanitized)
         run: make -C sancho/pico/test test
       - name: The Pico's static RAM stays within its budget
@@ -216,14 +237,17 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     env:
       CFLAGS: &asan_ubsan_and_debians_default_fortify_spelled_out_for_local_runs >-
         -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
         -fsanitize=address,undefined -fno-sanitize-recover=all
         -Wall -Wextra -Wpedantic
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - name: libft tests
         run: make -C libft test
       - name: Sancho tests
@@ -241,9 +265,12 @@ jobs:
     if: github.event_name != 'push'
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - run: uv sync --extra test
       - name: Everything but the page and the GPU (the merge tier's), in the commit tier's 3 minutes (6 on the night runner's one worker)
         run: |
