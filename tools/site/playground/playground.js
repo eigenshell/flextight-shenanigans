@@ -117,7 +117,7 @@ function fill_paper_picker() {
   picker.replaceChildren();
   const own = document.createElement("option");
   own.value = "";
-  own.textContent = film && film.papers ? "The film's own look" : "The film's own look (no papers for this film)";
+  own.textContent = "None";
   picker.appendChild(own);
   if (film && film.papers)
     for (const p of papers_for_mode(film.mode)) {
