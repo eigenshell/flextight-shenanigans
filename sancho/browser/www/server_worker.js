@@ -8,9 +8,10 @@ const FAKE_IMAGE_PATH = "/fake_image.raw";
 const FAKE_IMAGE_PARAMETER = "image";
 const FILM_PARAMETER = "film";
 const FILM_FRAMES_PATH = "/fake_film_frames.vdf";
-const FILM_FRAMES_MAGIC = "VDF1";
+const FILM_FRAMES_MAGIC = "VDF2";
 const FILM_HEADER_WORD_BYTES = 4;
 const RGB_CHANNELS = 3;
+const SAMPLE_BYTES = 2;
 const RGBA_CHANNELS = 4;
 
 const waiting_messages = [];
@@ -111,7 +112,7 @@ const report_failure = (error) => {
   connections_by_server_id.clear();
 };
 
-const read_rgb_of_image = async (url) => {
+const read_16_bit_samples_of_frame = async (url) => {
   const response = await fetch(url);
   if (!response.ok) throw new Error(url + ": " + response.status);
   const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
@@ -119,14 +120,15 @@ const read_rgb_of_image = async (url) => {
   const context = canvas.getContext("2d", { willReadFrequently: true });
   context.drawImage(bitmap, 0, 0);
   const rgba = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-  const rgb = new Uint8Array(bitmap.width * bitmap.height * RGB_CHANNELS);
-  for (let from = 0, to = 0; from < rgba.length; from += RGBA_CHANNELS, to += RGB_CHANNELS) {
-    rgb[to] = rgba[from];
-    rgb[to + 1] = rgba[from + 1];
-    rgb[to + 2] = rgba[from + 2];
-  }
+  const width = bitmap.width, height = Math.floor(bitmap.height / 2), low_bytes_at = width * height * RGBA_CHANNELS;
+  const samples = new Uint8Array(width * height * RGB_CHANNELS * SAMPLE_BYTES);
+  for (let from = 0, to = 0; from < low_bytes_at; from += RGBA_CHANNELS)
+    for (let channel = 0; channel < RGB_CHANNELS; channel++, to += SAMPLE_BYTES) {
+      samples[to] = rgba[low_bytes_at + from + channel];
+      samples[to + 1] = rgba[from + channel];
+    }
   bitmap.close();
-  return { width: canvas.width, height: canvas.height, rgb };
+  return { width, height, samples };
 };
 
 const read_film_frames = async (film_name) => {
@@ -134,10 +136,10 @@ const read_film_frames = async (film_name) => {
   const response = await fetch(film_url);
   if (!response.ok) throw new Error(film_url + ": " + response.status);
   const film = await response.json();
-  const frames = await Promise.all(film.frames.map((frame) => read_rgb_of_image(new URL(frame, film_url))));
+  const frames = await Promise.all((film.frames || []).map((frame) => read_16_bit_samples_of_frame(new URL(frame, film_url))));
   if (frames.length === 0) return null;
   const header_bytes = FILM_FRAMES_MAGIC.length + FILM_HEADER_WORD_BYTES * (1 + 2 * frames.length);
-  const pixel_bytes = frames.reduce((sum, frame) => sum + frame.rgb.length, 0);
+  const pixel_bytes = frames.reduce((sum, frame) => sum + frame.samples.length, 0);
   const file = new Uint8Array(header_bytes + pixel_bytes);
   const words = new DataView(file.buffer);
   file.set(new TextEncoder().encode(FILM_FRAMES_MAGIC), 0);
@@ -150,8 +152,8 @@ const read_film_frames = async (film_name) => {
     at += 2 * FILM_HEADER_WORD_BYTES;
   }
   for (const frame of frames) {
-    file.set(frame.rgb, at);
-    at += frame.rgb.length;
+    file.set(frame.samples, at);
+    at += frame.samples.length;
   }
   return file;
 };

@@ -90,7 +90,8 @@ async function landing() {
       $("res").append(b);
     }
     pickRes(+ls("ppi") || 1730);
-    if (ls("em")) $("em").value = ls("em");
+    const startFilm = ls("em") || new URLSearchParams(location.search).get("film");
+    if (startFilm && ems.some((e) => e.id === startFilm)) $("em").value = startFilm;
     if (ls("holder")) $("holder").value = ls("holder");
   } catch (e) {
     st(plainAfterLog("engine", e, "the page could not start: reload it"), 1);

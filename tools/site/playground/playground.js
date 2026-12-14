@@ -9,7 +9,7 @@ const CLICK_LIMIT = 20;
 const CLICK_NAMES = ["C", "M", "Y", "D"];
 const CLICK_TITLES = ["Cyan", "Magenta", "Yellow", "Density"];
 const MODE_TITLES = { negative: "Colour negative", slide: "Slide", bw: "Black and white" };
-const FIRST_FILM_FOR_MODE = { negative: "kodak-portra-400", slide: "fujichrome-velvia-100", bw: "kodak-t-max-100" };
+const FIRST_FILM_FOR_MODE = { negative: "kodak-pro-image-100", slide: "fujichrome-velvia-100", bw: "kodak-t-max-100" };
 const ENGINE_FILES_RELATIVE_URLS = ["importScripts(\"gpu.js\")", "importScripts(\"dust_wgsl.js\")", "fetch(\"ftweb.wasm\")"];
 
 const $ = (id) => document.getElementById(id);

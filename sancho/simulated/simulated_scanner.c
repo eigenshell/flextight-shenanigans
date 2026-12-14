@@ -1206,12 +1206,15 @@ static void draw_frame_picture(int32_t frame_index, double u, double v,
 
 #define PHOTO_FRAMES_VARIABLE "FTIO_FAKE_FILM_FRAMES"
 #define PHOTO_FRAMES_MAGIC "VDF1"
+#define PHOTO_FRAMES_MAGIC_LINEAR16 "VDF2"
 #define PHOTO_FRAMES_MAGIC_BYTES 4
 #define PHOTO_HEADER_WORD_BYTES 4
 #define PHOTO_FILM_TAIL_ALONG_MM 2.0
 #define PHOTO_BASE_PERCENTILE 0.995
 #define PHOTO_MOST_SAMPLES_PER_AXIS 4
 #define PHOTO_VALUES 256
+#define PHOTO_LINEAR16_VALUES 65536
+#define PHOTO_LINEAR16_FULL_SCALE 65535.0
 #define PHOTO_DENSEST_DENSITY 3.0
 #define SRGB_LINEAR_BELOW 0.04045
 #define SRGB_LINEAR_SLOPE 12.92
@@ -1233,6 +1236,8 @@ static uint32_t g_photo_count;
 static uint8_t* g_photo_bytes;
 static bool g_were_photos_looked_for;
 static double g_transmission_by_value[PHOTO_VALUES];
+static double g_densest_transmission;
+static uint32_t g_photo_bytes_per_sample = 1;
 static double g_mask_densities[CHANNELS] = {
   ORANGE_MASK_RED_DENSITY, ORANGE_MASK_GREEN_DENSITY, ORANGE_MASK_BLUE_DENSITY};
 
@@ -1263,6 +1268,7 @@ static uint8_t* read_whole_file(const char* path, size_t* size) {
 
 static void prepare_transmission_table(void) {
   double densest_transmission = pow(10.0, -PHOTO_DENSEST_DENSITY);
+  g_densest_transmission = densest_transmission;
   for(uint32_t value = 0; value < PHOTO_VALUES; value++) {
     double encoded = value / (double)(PHOTO_VALUES - 1);
     double linear = encoded <= SRGB_LINEAR_BELOW
@@ -1271,6 +1277,25 @@ static void prepare_transmission_table(void) {
     g_transmission_by_value[value] =
       densest_transmission + linear * (1 - densest_transmission);
   }
+}
+
+static uint32_t get_photo_sample_value(const photo_frame* photo,
+                                       size_t sample) {
+  if(g_photo_bytes_per_sample == 1) return photo->rgb[sample];
+  const uint8_t* at = photo->rgb + sample * 2;
+  return (uint32_t)at[0] | ((uint32_t)at[1] << 8);
+}
+
+static double get_photo_value_transmission(uint32_t value) {
+  if(g_photo_bytes_per_sample == 1) return g_transmission_by_value[value];
+  double transmission = value / PHOTO_LINEAR16_FULL_SCALE;
+  return transmission > g_densest_transmission ? transmission
+                                               : g_densest_transmission;
+}
+
+static double get_photo_sample_transmission(const photo_frame* photo,
+                                            size_t sample) {
+  return get_photo_value_transmission(get_photo_sample_value(photo, sample));
 }
 
 static void place_photo_in_frame(photo_frame* photo) {
@@ -1286,7 +1311,13 @@ static void place_photo_in_frame(photo_frame* photo) {
 
 static bool read_photo_frames(const uint8_t* bytes, size_t size) {
   size_t at = PHOTO_FRAMES_MAGIC_BYTES + PHOTO_HEADER_WORD_BYTES;
-  if(size < at || memcmp(bytes, PHOTO_FRAMES_MAGIC, PHOTO_FRAMES_MAGIC_BYTES))
+  if(size < at) return false;
+  if(memcmp(bytes, PHOTO_FRAMES_MAGIC, PHOTO_FRAMES_MAGIC_BYTES) == 0)
+    g_photo_bytes_per_sample = 1;
+  else if(memcmp(bytes, PHOTO_FRAMES_MAGIC_LINEAR16,
+                 PHOTO_FRAMES_MAGIC_BYTES) == 0)
+    g_photo_bytes_per_sample = 2;
+  else
     return false;
   uint32_t count = read_little_endian32_at(bytes + PHOTO_FRAMES_MAGIC_BYTES);
   if(count == 0 || count > FRAME_COUNT) return false;
@@ -1298,11 +1329,16 @@ static bool read_photo_frames(const uint8_t* bytes, size_t size) {
     photo->height =
       read_little_endian32_at(bytes + at + PHOTO_HEADER_WORD_BYTES);
     at += 2 * PHOTO_HEADER_WORD_BYTES;
-    size_t photo_bytes = (size_t)photo->width * photo->height * CHANNELS;
     if(photo->width == 0 ||
        photo->height == 0 ||
-       size - pixels_at < photo_bytes)
+       photo->height >
+         SIZE_MAX / CHANNELS / g_photo_bytes_per_sample / photo->width)
       return false;
+    size_t photo_bytes = (size_t)photo->width *
+                         photo->height *
+                         CHANNELS *
+                         g_photo_bytes_per_sample;
+    if(size - pixels_at < photo_bytes) return false;
     photo->rgb = bytes + pixels_at;
     pixels_at += photo_bytes;
     place_photo_in_frame(photo);
@@ -1312,29 +1348,36 @@ static bool read_photo_frames(const uint8_t* bytes, size_t size) {
 }
 
 static void measure_photo_base(void) {
-  uint64_t counts_by_value[CHANNELS][PHOTO_VALUES] = {{0}};
+  uint32_t values =
+    g_photo_bytes_per_sample == 1 ? PHOTO_VALUES : PHOTO_LINEAR16_VALUES;
+  uint64_t* counts_by_value =
+    calloc((size_t)CHANNELS * values, sizeof *counts_by_value);
+  if(counts_by_value == NULL) return;
   uint64_t pixels = 0;
   for(uint32_t index = 0; index < g_photo_count; index++) {
     const photo_frame* photo = &g_photos[index];
     size_t photo_pixels = (size_t)photo->width * photo->height;
     for(size_t pixel = 0; pixel < photo_pixels; pixel++) {
       for(uint32_t channel = 0; channel < CHANNELS; channel++) {
-        counts_by_value[channel][photo->rgb[pixel * CHANNELS + channel]]++;
+        uint32_t value =
+          get_photo_sample_value(photo, pixel * CHANNELS + channel);
+        counts_by_value[(size_t)channel * values + value]++;
       }
     }
     pixels += photo_pixels;
   }
   uint64_t below_base = (uint64_t)(pixels * PHOTO_BASE_PERCENTILE);
   for(uint32_t channel = 0; channel < CHANNELS; channel++) {
+    const uint64_t* counts = counts_by_value + (size_t)channel * values;
     uint64_t seen = 0;
     uint32_t value = 0;
-    while(value < PHOTO_VALUES - 1 &&
-          (seen += counts_by_value[channel][value]) < below_base) {
+    while(value < values - 1 && (seen += counts[value]) < below_base) {
       value++;
     }
-    double transmission = g_transmission_by_value[value];
+    double transmission = get_photo_value_transmission(value);
     if(transmission > 0) g_mask_densities[channel] = -log10(transmission);
   }
+  free(counts_by_value);
 }
 
 static void load_photos_once(void) {
@@ -1385,16 +1428,15 @@ static double get_photo_value(const photo_frame* photo, double x, double y,
     left_column + 1 < photo->width ? left_column + 1 : left_column;
   uint32_t bottom_row = top_row + 1 < photo->height ? top_row + 1 : top_row;
   double across = x - left_column, down = y - top_row;
-  const uint8_t* rgb = photo->rgb;
   size_t width = photo->width;
-  double top_left = g_transmission_by_value
-    [rgb[((size_t)top_row * width + left_column) * CHANNELS + channel]];
-  double top_right = g_transmission_by_value
-    [rgb[((size_t)top_row * width + right_column) * CHANNELS + channel]];
-  double bottom_left = g_transmission_by_value
-    [rgb[((size_t)bottom_row * width + left_column) * CHANNELS + channel]];
-  double bottom_right = g_transmission_by_value
-    [rgb[((size_t)bottom_row * width + right_column) * CHANNELS + channel]];
+  double top_left = get_photo_sample_transmission(
+    photo, ((size_t)top_row * width + left_column) * CHANNELS + channel);
+  double top_right = get_photo_sample_transmission(
+    photo, ((size_t)top_row * width + right_column) * CHANNELS + channel);
+  double bottom_left = get_photo_sample_transmission(
+    photo, ((size_t)bottom_row * width + left_column) * CHANNELS + channel);
+  double bottom_right = get_photo_sample_transmission(
+    photo, ((size_t)bottom_row * width + right_column) * CHANNELS + channel);
   double top = top_left + (top_right - top_left) * across;
   double bottom_value = bottom_left + (bottom_right - bottom_left) * across;
   return top + (bottom_value - top) * down;

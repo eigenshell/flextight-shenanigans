@@ -57,9 +57,9 @@ async function read_film_frames() {
   const response = await fetch(film_url);
   if (!response.ok) throw new Error(film_url + ": " + response.status);
   const film = await response.json();
-  if (!film.demo_frames || !film.demo_frames.length) throw new Error("film.json has no demo_frames");
-  const photos = await Promise.all(film.demo_frames.map((frame) => read_frame_of_16_bits(new URL(frame, film_url))));
-  return { photos, rotate: film.demo_frames.map((_, index) => (film.demo_rotate || [])[index] || 0) };
+  if (!film.frames || !film.frames.length) throw new Error("film.json has no frames");
+  const photos = await Promise.all(film.frames.map((frame) => read_frame_of_16_bits(new URL(frame, film_url))));
+  return { photos, rotate: film.frames.map((_, index) => (film.rotate || [])[index] || 0) };
 }
 
 function transmission_at_percentile(photos, channel, percentile, without_clipped) {
