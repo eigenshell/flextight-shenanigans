@@ -1546,6 +1546,7 @@ def check_end_to_end(tmp_path, out, box):
     w1 = re.findall(r"window = (\S+) (\S+) (\S+)", out["after"])
     assert w1[:2] == w0[:2] and w1[3:] == w0[3:]
     assert float(w1[2][2]) < float(w0[2][2]) - 1
+    assert out["keptHalfWhileDragged"] == out["keptHalfBeforeDrag"]
     t1, t2 = out["tasks"][0], out["tasks"][3]
     assert [t["body"]["frames"] for t in out["tasks"][:4]] == \
         [[1], [2], [3], [5, 6]]

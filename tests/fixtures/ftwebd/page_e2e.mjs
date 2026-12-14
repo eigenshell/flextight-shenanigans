@@ -122,11 +122,16 @@ async function reload(s = R().sid, query = "granted") {
 const key = (k, s = R().sid) => ev('dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(k) + '}))', s);
 const mouse = (type, x, y) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left",
   buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, R().sid);
-async function dragSelectedRightEdgeLeft(leftCssPx) {
+const BIG_LEFT_QUARTER_OF_FRAME_INSIDE_THE_HANDLES = '(async()=>{await new Promise(requestAnimationFrame);' +
+  'const S=toScreen(frame(sel)),inset=8*devicePixelRatio,' +
+  'd=document.getElementById("big").getContext("2d").getImageData(Math.ceil(S.x+inset),Math.ceil(S.y+inset),' +
+  'Math.floor(S.w/4-inset),Math.floor(S.h-2*inset)).data;let h=0;for(let i=0;i<d.length;i++)h=(h*31+d[i])>>>0;return h})()';
+async function dragSelectedRightEdgeLeft(leftCssPx, whileHeld = async () => {}) {
   const [x, y] = await ev('(()=>{const S=toScreen(frame(sel)),c=document.getElementById("big"),' +
     'r=c.getBoundingClientRect(),k=r.width/c.width;return [r.left+(S.x+S.w)*k,r.top+(S.y+S.h/2)*k]})()');
   await mouse("mousePressed", x, y);
   for (let i = 1; i <= 5; i++) await mouse("mouseMoved", x - leftCssPx * i / 5, y);
+  await whileHeld();
   await mouse("mouseReleased", x - leftCssPx, y);
 }
 const SCAN_JSON = '(async()=>{try{const d=await (await (await (await navigator.storage.getDirectory())' +
@@ -308,7 +313,11 @@ async function full(out) {
   out.previewJob = (await scanNow()).detected;
   await ev("pick(3)");
   out.before = (await scanNow()).job;
-  await dragSelectedRightEdgeLeft(40);
+  out.keptHalfBeforeDrag = await ev(BIG_LEFT_QUARTER_OF_FRAME_INSIDE_THE_HANDLES);
+  await dragSelectedRightEdgeLeft(40, async () => {
+    await until("drag && drag.moved && bigPrint", "crop drag drawn");
+    out.keptHalfWhileDragged = await ev(BIG_LEFT_QUARTER_OF_FRAME_INSIDE_THE_HANDLES);
+  });
   await until(scanHas('s.job!==' + JSON.stringify(out.before)), "crop kept");
   out.after = (await scanNow()).job;
   await key("Enter");
