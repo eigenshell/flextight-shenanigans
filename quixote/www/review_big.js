@@ -98,17 +98,25 @@ async function drawBig(tok) {
     x.globalAlpha = 0.4;
     x.drawImage(I, v.x, v.y, v.w, v.h, v.x, v.y, v.w, v.h);
     x.globalAlpha = 1;
-    if (!bigPrint) x.drawImage(I, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h);
+    if (!bigPrint || drag) x.drawImage(I, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h);
   }
   x.setTransform(1, 0, 0, 1, 0, 0);
-  const S = toScreen(B);
+  const S = toScreen(B),
+    printAt = toScreen(f);
   if (!bigPrint) {
     const n = f.n,
       p = await printFor(n, v.edge);
     if (moved()) return;
     bigPrint = p;
   }
-  if (bigPrint) x.drawImage(bigPrint, S.x, S.y, S.w, S.h);
+  if (bigPrint) {
+    x.save();
+    x.beginPath();
+    x.rect(S.x, S.y, S.w, S.h);
+    x.clip();
+    x.drawImage(bigPrint, printAt.x, printAt.y, printAt.w, printAt.h);
+    x.restore();
+  }
   x.strokeStyle = started(f) && !rescan.has(f.n) ? FRAME_STATE_COLOURS.done : FRAME_STATE_COLOURS.confirmed;
   x.lineWidth = 2 * dpr;
   x.strokeRect(S.x, S.y, S.w, S.h);
