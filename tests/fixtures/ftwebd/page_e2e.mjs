@@ -1385,6 +1385,14 @@ async function short(out) {
   out.said = await ev(QSW);
   out.landed = await ev("framesWithDngInLibrary.slice()");
 }
+async function orient(out) {
+  await previewEnd();
+  const shownTurns = 'JSON.stringify(Object.fromEntries(frames.map((f) => [f.n, turnOf(f.n)])))';
+  await until(scanHas("s.frames.length === 6 && s.frames.every((f) => f.rotate === turnOf(f.n))"), "rotations saved", 30000);
+  out.shown = JSON.parse(await ev(shownTurns));
+  out.status = await ev('document.getElementById("rst").textContent');
+  out.scan = await scanNow();
+}
 async function broken(out) {
   await previewEnd();
   await onlyFrame1();
@@ -2109,7 +2117,7 @@ async function softgpu(out) {
   out.landingSkip = await landingSkip();
 }
 
-const MODES = { nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer", "softgpu"].includes(R().mode))
     await scan(out);

@@ -63,7 +63,7 @@ async function turnNewPreviewFramesRightSideUp(numbers) {
   const fresh = numbers.filter((n) => !streamedPreview.framesBefore.has(n) && !streamedPreview.oriented.has(n));
   for (const n of fresh) streamedPreview.oriented.add(n);
   const turned = await orientNewPreviewFrames(fresh);
-  for (const t of turned) await readPrint(t.n);
+  for (const t of turned) turns[t.n] = t.rotate;
   if (turned.length) scanSave();
 }
 async function previewDone(ok, j) {

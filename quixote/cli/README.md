@@ -262,7 +262,9 @@ After a preview, `qx` turns each preview frame right side up as the page
 does: the engine's orientation step runs `orient.bin` (the orientation
 network, its WGSL in `quixote/engine/orient/*.wgsl`) on the GPU through
 wgpu-native and writes the rotation into the frame's print in
-`scan.json`. A frame the network is unsure about keeps 0 degrees. Like
+`scan.json`. The network sees the frame turned four ways and their
+evidence is averaged (rotation voting); a frame it is unsure about keeps
+0 degrees. Like
 the page it needs a hardware GPU and the network its SHA-256 pins, and
 is silent without them (docs/adr/0001): no GPU, a CPU adapter, a `qx`
 built without wgpu-native or no `orient.bin` leave every rotation as it

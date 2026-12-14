@@ -16,7 +16,6 @@ typedef enum qx_orient_buffer {
   QX_ORIENT_BUFFER_SECOND_ACTIVATION,
   QX_ORIENT_BUFFER_POOLED,
   QX_ORIENT_BUFFER_LOGITS,
-  QX_ORIENT_BUFFER_PROBABILITIES,
   QX_ORIENT_BUFFER_READ,
   QX_ORIENT_BUFFER_COUNT
 } qx_orient_buffer;
@@ -25,8 +24,9 @@ typedef struct qx_orient_network {
   bool is_open;
   qx_orient_model shapes_without_weights;
   uint32_t buffers[QX_ORIENT_BUFFER_COUNT];
-  uint32_t bind_groups[QX_ORIENT_LAYERS_MOST + 1];
+  uint32_t bind_groups[QX_ORIENT_LAYERS_MOST];
   float* malloced_input_planes;
+  float* malloced_turned_planes;
 } qx_orient_network;
 
 int qx_orient_network_open(qx_orient_model* model_whose_weights_it_takes,

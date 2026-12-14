@@ -472,21 +472,10 @@ def test_an_eight_bit_network_orients_as_its_float_twin(tmp_path):
                 GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY, (frame, want)
 
 
-STAND_IN_CUTOFF = 0.5
-STAND_IN_LOGIT_OF_THE_CLASS_IT_PICKS = 4.0
-UPSIDE_DOWN_CLASS = 2
+STAND_IN_CUTOFF_THAT_TURNS_EVERY_FRAME_NOT_UPRIGHT = 0.0
+STAND_IN_SURE_LOGITS = 40.0
 QX_PREVIEW_OF_THE_TEST_STRIP_MOST_S = 240
-
-
-def stand_in_that_turns_every_frame_upside_down(path):
-    layers, parameters = stand_in_layers(271, 1.0)
-    weights, _ = parameters[-1]
-    parameters[-1] = ([0.0] * len(weights),
-                      [STAND_IN_LOGIT_OF_THE_CLASS_IT_PICKS
-                       if k == UPSIDE_DOWN_CLASS else 0.0
-                       for k in range(CLASSES)])
-    path.write_bytes(network_bytes(1, STAND_IN_CUTOFF, layers, parameters))
-    return path
+TURNS = (90, 180, 270)
 
 
 @pytest.fixture(scope="module")
@@ -524,8 +513,10 @@ def test_strip(tools, tmp_path):
 @pytest.mark.timeout(600)
 def test_a_preview_on_a_gpu_writes_each_turned_frame_into_scan_json(
         tools, qx_on_wgpu_native, test_strip, tmp_path):
-    stand_in = stand_in_that_turns_every_frame_upside_down(
-        tmp_path / "orient.bin")
+    stand_in = write_stand_in(
+        tmp_path / "orient.bin",
+        STAND_IN_CUTOFF_THAT_TURNS_EVERY_FRAME_NOT_UPRIGHT,
+        logit_scale=STAND_IN_SURE_LOGITS)
     folder = library(tools, tmp_path)
     r = subprocess.run(
         [str(qx_on_wgpu_native), *address_options(test_strip), "--json",
@@ -542,5 +533,44 @@ def test_a_preview_on_a_gpu_writes_each_turned_frame_into_scan_json(
     assert found and not [e for e in events if e["event"] == "error"]
     scan = json.loads((folder / "scans" / made["id"] / "scan.json")
                       .read_text())
-    assert {f["n"]: f["rotate"] for f in scan["frames"]} == \
-        {n: 180 for n in found}
+    assert scan["frames"] and {f["n"] for f in scan["frames"]} <= set(found)
+    for entry in scan["frames"]:
+        assert entry["rotate"] in TURNS, entry
+        assert {"focus_probe", "dust", "detail"} <= entry.keys(), entry
+
+
+ROTATION_BLIND_CUTOFF = 0.5
+ROTATION_BLIND_LOGIT_OF_90 = 3.0
+
+
+def rotation_blind_stand_in_sure_of_90(path):
+    layers, parameters = stand_in_layers(271, 1.0)
+    weights, _ = parameters[-1]
+    parameters[-1] = ([0.0] * len(weights),
+                      [ROTATION_BLIND_LOGIT_OF_90 if k == 1 else 0.0
+                       for k in range(CLASSES)])
+    path.write_bytes(network_bytes(1, ROTATION_BLIND_CUTOFF, layers,
+                                   parameters))
+    return path
+
+
+@pytest.mark.skipif(not ON_GPU,
+                    reason="the GPU tier's: FT_TEST_GPU=1")
+@pytest.mark.timeout(300)
+def test_voting_leaves_a_frame_a_rotation_blind_network_would_turn(tmp_path):
+    stand_in = rotation_blind_stand_in_sure_of_90(tmp_path / "blind.bin")
+    preview = write_synthetic_preview(tmp_path / "pv")
+    page = page_orients_on_the_gpu(tmp_path, stand_in, preview)
+    network = stand_in.read_bytes()
+    assert page["frames"]
+    for frame in page["frames"]:
+        shown = page["shown"][str(frame["n"])]
+        rgba = base64.b64decode(shown["rgba"])
+        single = reference_probabilities(network, rgba, shown["width"],
+                                         shown["height"], vote=False)
+        assert max(single) == single[1] >= ROTATION_BLIND_CUTOFF
+        assert frame["rotate"] == 0
+        for got in frame["p"]:
+            assert abs(got - 1 / CLASSES) <= \
+                GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY, frame
+    assert page["rotations"] == [0] * len(page["frames"])

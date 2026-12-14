@@ -9,7 +9,7 @@
 #include "ft.h"
 
 #define QX_ORIENT_TRAINED_NETWORK_SHA256 \
-  "5902fc25980a2d52df6a939673381081256217ad09f767d821513c108cc16253"
+  "57e01a9eff2840708ebd38192c8c2d1d0b5340e99f3a99d928443e9f951057ac"
 #define QX_ORIENT_INPUT_SIDE_PIXELS 256
 #define QX_ORIENT_INPUT_PLANES 3
 #define QX_ORIENT_CLASSES 4
@@ -57,6 +57,13 @@ void qx_orient_model_free(qx_orient_model* model);
 
 int32_t qx_orient_rotation_to_turn(const float probabilities[QX_ORIENT_CLASSES],
                                    float cutoff);
+
+void qx_orient_turn_planes(const float* planes,
+                           uint32_t clockwise_quarter_turns, float* turned);
+
+void qx_orient_vote(
+  const float logits_by_turn_then_class[QX_ORIENT_CLASSES * QX_ORIENT_CLASSES],
+  float probabilities[QX_ORIENT_CLASSES]);
 
 void qx_orient_letterbox(const uint8_t* rgba, int32_t width, int32_t height,
                          float* planes);

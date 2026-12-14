@@ -556,8 +556,15 @@ def is_window(px, head):
         bool(WINDOW_TASK_NAME.match(t["name"]))
 
 
-def page_rule(rule, hold, crops, gate):
+ORIENTATION_NETWORK_GET = "GET /orient.bin "
+HTTP_NOT_FOUND = 404
+
+
+def page_rule(rule, hold, crops, gate, is_orientation_served=False):
     def r(px, head):
+        if head.startswith(ORIENTATION_NETWORK_GET) and \
+                is_orientation_served is False:
+            return [("status", HTTP_NOT_FOUND)]
         a = rule(px, head) if rule else None
         if a is not None and any(w == "status" for w, _ in a):
             return a
@@ -749,7 +756,7 @@ def fake_scanner_preview_raw(tmp):
 
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
-             make_library_in=None):
+             make_library_in=None, is_orientation_served=False):
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
@@ -762,7 +769,8 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(pages.raw)),
                  alive_ms=30000, args=args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
-                                   gate and (gf, gate, gate_at, end_gate)))
+                                   gate and (gf, gate, gate_at, end_gate),
+                                   is_orientation_served))
     cmd = {"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
            "mode": mode, "hold": str(hold), "gate": str(gf)}
     drv = pages.live_driver()
@@ -2770,6 +2778,27 @@ def test_page_short_scan_leaves_nothing(short):
     assert fr[1]["failed"], fr[1]
     assert not [f for f in fr.values() if f["raw"] or f["out"]]
     assert not [f for f in out["opfs"] if f.startswith(out["win"] + "@")]
+
+
+orient = run_fixture("orient", "orient", is_orientation_served=True)
+ROTATIONS = (0, 90, 180, 270)
+SIMULATOR_FRAMES_THE_SHIPPED_V3_NETWORK_TURNS = {1: 90, 2: 90, 3: 90, 4: 90,
+                                                 5: 90}
+
+
+@needs_chrome
+def test_page_preview_turns_frames_with_the_shipped_network(orient):
+    out, _, _ = orient
+    assert "fell behind" not in out["status"], out["status"]
+    shown = {int(n): r for n, r in out["shown"].items()}
+    assert sorted(shown) == [1, 2, 3, 4, 5, 6], shown
+    assert all(r in ROTATIONS for r in shown.values()), shown
+    assert {n: f["rotate"] for n, f in by_frame(out["scan"]).items()} == \
+        shown
+    turned = {n: r for n, r in shown.items() if r}
+    assert turned, ("the shipped network turns none of the simulator's "
+                    "frames now; it turned %s"
+                    % SIMULATOR_FRAMES_THE_SHIPPED_V3_NETWORK_TURNS)
 
 
 recover = run_fixture("recover", "recover", gate="window", gate_at=0.25)

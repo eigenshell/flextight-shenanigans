@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import json
+import math
 import random
 import struct
 import subprocess
@@ -129,14 +130,19 @@ def read_network(data):
     return cutoff, layers, parameters
 
 
-def reference_probabilities(data, rgba, width, height):
+def letterboxed(rgba, width, height):
     np = pytest.importorskip("numpy")
-    _, layers, parameters = read_network(data)
     image = np.frombuffer(bytes(rgba), np.uint8).reshape(height, width, 4)
     x = np.full((3, INPUT_SIDE, INPUT_SIDE), 0.5)
     left, top = (INPUT_SIDE - width) // 2, (INPUT_SIDE - height) // 2
     x[:, top:top + height, left:left + width] = \
         image[:, :, :3].transpose(2, 0, 1) / 255.0
+    return x
+
+
+def reference_logits(data, x):
+    np = pytest.importorskip("numpy")
+    _, layers, parameters = read_network(data)
     for (kind, inputs, outputs, kernel, stride, relu), held in \
             zip(layers, parameters):
         if kind == CONV:
@@ -159,8 +165,30 @@ def reference_probabilities(data, rgba, width, height):
         else:
             weights = np.array(held[0]).reshape(outputs, inputs)
             x = weights @ x + np.array(held[1])
-    e = np.exp(x - x.max())
+    return x
+
+
+def softmax(logits):
+    np = pytest.importorskip("numpy")
+    e = np.exp(logits - logits.max())
     return list(e / e.sum())
+
+
+def reference_probabilities(data, rgba, width, height, vote=True):
+    np = pytest.importorskip("numpy")
+    x = letterboxed(rgba, width, height)
+    if not vote:
+        return softmax(reference_logits(data, x))
+    voted = np.zeros(CLASSES)
+    for turns in range(CLASSES):
+        z = reference_logits(data, np.rot90(x, -turns, axes=(1, 2)))
+        voted += [z[(k - turns) % CLASSES] for k in range(CLASSES)]
+    return softmax(voted / CLASSES)
+
+
+def logits_read_per_turn_that_vote(probabilities):
+    return [[math.log(probabilities[(j + turns) % CLASSES])
+             for j in range(CLASSES)] for turns in range(CLASSES)]
 
 
 WORKER_WITH_OR_WITHOUT_A_FAKE_GPU_IN_NODE_JS = r"""
@@ -174,7 +202,7 @@ WORKER_WITH_OR_WITHOUT_A_FAKE_GPU_IN_NODE_JS = r"""
       constructor(d) { this.data = new Uint8Array(d.size); }
       async mapAsync(mode, at, n) {
         reads++;
-        if (n === 16) this.data.set(new Uint8Array(new Float32Array(answers.shift()).buffer), at);
+        if (n === 64) this.data.set(new Uint8Array(new Float32Array(answers.splice(0, 4).flat()).buffer), at);
       }
       getMappedRange(at, n) { return this.data.buffer.slice(at, at + n); }
       unmap() {}
@@ -256,7 +284,9 @@ def worker(page_wasm, tmp_path, calls, answers=None, cutoff=0.6):
     r = subprocess.run([NODE, "-e", WORKER_WITH_OR_WITHOUT_A_FAKE_GPU_IN_NODE_JS,
                         str(WWW), str(on_gpu if answers is not None
                                       else without_webgpu),
-                        json.dumps(answers) if answers is not None else "",
+                        json.dumps([read for frame in answers for read in
+                                    logits_read_per_turn_that_vote(frame)])
+                        if answers is not None else "",
                         str(pv), str(stand_in), json.dumps(calls)],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
@@ -360,12 +390,12 @@ def test_a_turned_frame_keeps_its_rotation_across_a_new_preview(
 PAGE_RULES_IN_NODE_JS = r"""
 const fs = require("fs"), vm = require("vm"), path = require("path");
 const [www, scenario] = process.argv.slice(1);
-const asked = [], read = [], saved = [], shown = [];
+const asked = [], saved = [], shown = [];
 let fetched = 0;
 Object.assign(globalThis, {
   frames: [], jobBeforePreviewAgain: "", streamedPreview: {}, pickNextSealedFrame: 0, sel: 1,
   drawMarks() {}, jobs() {}, qStale: () => false, stateOf: () => "pending", pick: async () => {},
-  readPrint: async n => read.push(n), scanSave: () => saved.push(1),
+  turns: {}, scanSave: () => saved.push(1),
   st: () => { throw new Error("the page said something"); },
   logSay: () => { throw new Error("the page logged something"); },
 });
@@ -388,7 +418,7 @@ globalThis.ft = async (op, a) => {
   streamedPreview = { framesBefore: new Set([1, 2]), oriented: new Set() };
   await sealed({ frames: [{ n: 1 }, { n: 3 }, { n: 4 }, { n: 5 }] });
   await sealed({ frames: [{ n: 3 }] });
-  console.log(JSON.stringify({ asked, read, saved: saved.length, fetched, shown,
+  console.log(JSON.stringify({ asked, turns, saved: saved.length, fetched, shown,
                                frames: frames.map(f => f.n) }));
 })().catch(e => { console.error(e.stack || e.message); process.exit(1); });
 """
@@ -407,7 +437,7 @@ def test_the_page_turns_only_frames_new_in_this_preview_before_showing_them():
     said = page_rules({"gpu": "a GPU", "file": True, "refuses": False})
     assert said["asked"] == [[3, 4, 5]]
     assert said["shown"] == [2]
-    assert said["read"] == [3, 5] and said["saved"] == 1
+    assert said["turns"] == {"3": 90, "5": 90} and said["saved"] == 1
     assert said["frames"] == [1, 2, 1, 3, 4, 5, 3]
 
 
@@ -420,7 +450,7 @@ def test_the_page_turns_only_frames_new_in_this_preview_before_showing_them():
 def test_the_page_shows_frames_unturned_and_says_nothing_without_the_network(
         scenario):
     said = page_rules(scenario)
-    assert said["asked"] == [] and said["read"] == [] and said["saved"] == 0
+    assert said["asked"] == [] and said["turns"] == {} and said["saved"] == 0
     assert said["fetched"] == (0 if scenario["gpu"] == "" else 1)
     assert said["frames"] == [1, 2, 1, 3, 4, 5, 3]
 
