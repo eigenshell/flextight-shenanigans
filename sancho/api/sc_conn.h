@@ -13,6 +13,8 @@
 #define SC_CONN_AGAIN (-2)
 #define SC_CONN_PEER_CLOSED 0
 #define SC_CONN_BROKEN (-1)
+#define SC_CONN_DRAIN_AFTER_A_REFUSAL_MAX_MS 2000
+#define SC_CONN_DRAIN_AFTER_A_REFUSAL_MAX_BYTES (256u * 1024u)
 
 typedef struct sc_conn_request {
   const sc_http_request* head;
@@ -61,6 +63,7 @@ typedef enum sc_conn_state {
   SC_CONN_EVENTS_OPEN,
   SC_CONN_EVENTS,
   SC_CONN_SOCKET,
+  SC_CONN_DRAIN_AFTER_A_REFUSAL,
   SC_CONN_CLOSED
 } sc_conn_state;
 
@@ -72,6 +75,8 @@ typedef struct sc_conn {
   uint32_t state_since_ms;
   uint32_t last_active_ms;
   bool has_asked_events;
+  bool is_refused_before_the_body;
+  size_t drained_bytes;
   char* in;
   size_t in_bytes;
   size_t in_at, in_n;
