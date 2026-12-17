@@ -15,13 +15,10 @@ const ft_microcode_entry ft_microcode_tested[] = {
 const uint32_t ft_microcode_tested_count =
   sizeof ft_microcode_tested / sizeof ft_microcode_tested[0];
 
-ft_microcode_match ft_check_microcode(const uint8_t* file_bytes_or_null,
-                                      size_t file_length_bytes,
-                                      const ft_microcode_entry* known_list,
-                                      uint32_t known_count) {
+ft_microcode_match ft_match_microcode_digest(
+  const uint8_t digest[FT_SHA256_DIGEST_BYTES], size_t file_length_bytes,
+  const ft_microcode_entry* known_list, uint32_t known_count) {
   ft_microcode_match match;
-  uint8_t digest[FT_SHA256_DIGEST_BYTES];
-  ft_sha256(file_bytes_or_null, file_length_bytes, digest);
   ft_sha256_hex(digest, match.sha256);
   match.entry = NULL;
   if(file_length_bytes != FT_MICROCODE_BYTES) {
@@ -37,4 +34,14 @@ ft_microcode_match ft_check_microcode(const uint8_t* file_bytes_or_null,
     }
   }
   return match;
+}
+
+ft_microcode_match ft_check_microcode(const uint8_t* file_bytes_or_null,
+                                      size_t file_length_bytes,
+                                      const ft_microcode_entry* known_list,
+                                      uint32_t known_count) {
+  uint8_t digest[FT_SHA256_DIGEST_BYTES];
+  ft_sha256(file_bytes_or_null, file_length_bytes, digest);
+  return ft_match_microcode_digest(digest, file_length_bytes, known_list,
+                                   known_count);
 }

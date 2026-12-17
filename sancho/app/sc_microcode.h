@@ -8,6 +8,7 @@
 
 #include "ft_microcode.h"
 #include "sc_api_reply.h"
+#include "sc_conn.h"
 #include "sc_events.h"
 #include "sc_flash.h"
 #include "sc_platform.h"
@@ -34,9 +35,9 @@ sc_scanner_watcher sc_microcode_watcher(void);
 
 void sc_microcode_get(sc_api_reply* reply);
 
-void sc_microcode_post(sc_api_reply* reply, const char* body,
-                       size_t length_bytes, bool has_job_read_before_the_call,
-                       const char* unverified_phrase_or_empty);
+sc_conn_body_destination sc_microcode_upload_destination(
+  sc_api_reply* refusal, uint64_t declared_length_bytes,
+  bool has_job_read_before_the_call, const char* unverified_phrase_or_empty);
 
 bool sc_microcode_is_stored(void);
 

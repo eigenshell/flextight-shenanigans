@@ -6,7 +6,9 @@
 #include <stdint.h>
 
 #include "ft_microcode.h"
+#include "ft_sha256.h"
 #include "sc_flash.h"
+#include "sc_record.h"
 
 #define SC_MICROCODE_STORE_OFFSET 0x10000u
 #define SC_MICROCODE_STORE_COPY_BYTES 0x11000u
@@ -23,6 +25,16 @@ typedef enum sc_microcode_saved {
   SC_MICROCODE_SAVE_FAILED
 } sc_microcode_saved;
 
+typedef struct sc_microcode_store_writer {
+  sc_record_writer record;
+  ft_sha256_state sha256;
+  uint32_t received_bytes;
+  const ft_microcode_entry* known;
+  uint32_t known_count;
+  bool is_unverified_accepted;
+  bool is_open;
+} sc_microcode_store_writer;
+
 typedef enum sc_microcode_loaded {
   SC_MICROCODE_LOADED,
   SC_MICROCODE_LOADED_UNVERIFIED,
@@ -35,6 +47,20 @@ sc_microcode_saved sc_microcode_store_save(
   const sc_flash* flash, const uint8_t* image, uint32_t length,
   const ft_microcode_entry* known, uint32_t known_count,
   bool is_unverified_accepted, ft_microcode_match* match_out);
+
+int32_t sc_microcode_store_save_start(sc_microcode_store_writer* writer,
+                                      const sc_flash* flash,
+                                      const ft_microcode_entry* known,
+                                      uint32_t known_count,
+                                      bool is_unverified_accepted);
+
+void sc_microcode_store_save_add(sc_microcode_store_writer* writer,
+                                 const uint8_t* bytes, uint32_t length);
+
+sc_microcode_saved sc_microcode_store_save_finish(
+  sc_microcode_store_writer* writer, ft_microcode_match* match_out);
+
+void sc_microcode_store_save_abort(sc_microcode_store_writer* writer);
 
 sc_microcode_loaded sc_microcode_store_load(
   const sc_flash* flash,

@@ -33,6 +33,10 @@ typedef struct ft_microcode_match {
 extern const ft_microcode_entry ft_microcode_tested[];
 extern const uint32_t ft_microcode_tested_count;
 
+ft_microcode_match ft_match_microcode_digest(
+  const uint8_t digest[FT_SHA256_DIGEST_BYTES], size_t file_length_bytes,
+  const ft_microcode_entry* known_list, uint32_t known_count);
+
 ft_microcode_match ft_check_microcode(const uint8_t* file_bytes_or_null,
                                       size_t file_length_bytes,
                                       const ft_microcode_entry* known_list,

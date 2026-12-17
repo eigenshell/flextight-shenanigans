@@ -24,8 +24,6 @@
 #define LOG_LINE_BYTES 128
 
 typedef char setup_body_fits_uint32_t[SC_SETUP_BODY_MAX <= UINT32_MAX ? 1 : -1];
-typedef char a_body_within_the_apps_cap_fits_uint32_t
-  [SC_APP_MICROCODE_BODY_MAX_BYTES <= UINT32_MAX ? 1 : -1];
 
 static const uint8_t AP_ADDRESS_BYTES[4] = SC_SETUP_AP_ADDRESS_BYTES;
 
@@ -346,15 +344,15 @@ static sc_api_route_result route_port_80(void* context,
   return SC_API_REPLIED;
 }
 
-static int refuse_a_body_over_the_setup_limit(const char* path,
-                                              uint64_t length_bytes) {
-  (void)path;
-  return length_bytes > SC_SETUP_BODY_MAX ? SC_PORTAL_BODY_TOO_LONG_CODE : 0;
-}
-
-static char* take_body_memory(void* context, size_t length_without_nul) {
+static sc_conn_body_destination take_body_memory_up_to_the_setup_limit(
+  void* context, const sc_conn_request* request, sc_api_reply* refusal) {
   (void)context;
-  return malloc(length_without_nul + 1);
+  uint64_t length = request->head->content_length;
+  if(length > SC_SETUP_BODY_MAX)
+    return sc_conn_refuse_the_body(refusal, SC_PORTAL_BODY_TOO_LONG_CODE,
+                                   SC_PORTAL_BODY_TOO_LONG_MESSAGE);
+  char* memory = length > 0 ? malloc((size_t)length + 1) : NULL;
+  return sc_conn_body_in_memory_or_503(memory, length, refusal);
 }
 
 static void give_body_memory(void* context, char* body) {
@@ -364,9 +362,7 @@ static void give_body_memory(void* context, char* body) {
 
 static const sc_conn_config g_conn = {
   .route = route_port_80,
-  .body_refusal_status_or_0 = refuse_a_body_over_the_setup_limit,
-  .body_refusal_message_or_null = SC_PORTAL_BODY_TOO_LONG_MESSAGE,
-  .take_body_memory_or_null = take_body_memory,
+  .choose_the_body_destination = take_body_memory_up_to_the_setup_limit,
   .give_body_memory = give_body_memory,
   .idle_close_ms = SC_PORTAL_IDLE_CLOSE_MS,
   .exchange_max_ms_or_0 = SC_PORTAL_EXCHANGE_MAX_MS,

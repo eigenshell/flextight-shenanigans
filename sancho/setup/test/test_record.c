@@ -346,6 +346,165 @@ static void test_a_payload_written_in_two_reads_back_as_one(void) {
   CHECK(memcmp(in_two, copy_bytes(0), sizeof in_two) == 0);
 }
 
+#define STREAM_COPY_BYTES (3 * FLASH_RAM_SECTOR)
+#define STREAM_PAYLOAD_BYTES 9000
+#define STREAM_REGION_BYTES (2 * STREAM_COPY_BYTES)
+
+static uint8_t g_stream_payload[STREAM_PAYLOAD_BYTES];
+
+static void fresh_for_streams(void) {
+  fresh();
+  g_record.copy_bytes = STREAM_COPY_BYTES;
+  for(uint32_t i = 0; i < STREAM_PAYLOAD_BYTES; i++)
+    g_stream_payload[i] = (uint8_t)(i * 7 + i / 251);
+}
+
+static int32_t write_in_pieces_of(uint32_t piece_bytes) {
+  sc_record_writer writer;
+  if(sc_record_write_start(&writer, &g_record) != 0) return -1;
+  for(uint32_t at = 0; at < STREAM_PAYLOAD_BYTES; at += piece_bytes) {
+    uint32_t piece = STREAM_PAYLOAD_BYTES - at;
+    if(piece > piece_bytes) piece = piece_bytes;
+    if(sc_record_write_add(&writer, g_stream_payload + at, piece) != 0) {
+      sc_record_write_abort(&writer);
+      return -1;
+    }
+  }
+  return sc_record_write_finish(&writer);
+}
+
+static bool reads_back_the_stream_payload(void) {
+  static uint8_t got[STREAM_PAYLOAD_BYTES];
+  uint32_t length = 0;
+  if(sc_record_read(&g_record, got, sizeof got, &length) != SC_RECORD_FOUND)
+    return false;
+  return length == STREAM_PAYLOAD_BYTES &&
+         memcmp(got, g_stream_payload, STREAM_PAYLOAD_BYTES) == 0;
+}
+
+static void test_any_piece_size_writes_the_same_bytes_as_one_call(void) {
+  static uint8_t one_call[STREAM_REGION_BYTES];
+  static const uint32_t PIECES[] = {1, 7, 235, 236, 255, 256, 257, 4096, 9000};
+  fresh_for_streams();
+  CHECK(sc_record_write(&g_record, g_stream_payload, STREAM_PAYLOAD_BYTES) ==
+        0);
+  memcpy(one_call, copy_bytes(0), sizeof one_call);
+  for(uint32_t i = 0; i < sizeof PIECES / sizeof PIECES[0]; i++) {
+    fresh_for_streams();
+    CHECK(write_in_pieces_of(PIECES[i]) == 0);
+    CHECK(memcmp(one_call, copy_bytes(0), sizeof one_call) == 0);
+    CHECK(reads_back_the_stream_payload());
+  }
+}
+
+static void test_each_sector_is_erased_just_before_its_first_write(void) {
+  sc_record_writer writer;
+  fresh_for_streams();
+  memset(copy_bytes(0), 0x5A, STREAM_COPY_BYTES);
+  CHECK(sc_record_write_start(&writer, &g_record) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 256 - 20) == 0);
+  CHECK(g_ram.erase_calls == 0 && g_ram.program_calls == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload + 236, 255) == 0);
+  CHECK(g_ram.erase_calls == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload + 491, 1) == 0);
+  CHECK(g_ram.erase_calls == 1 && g_ram.program_calls == 1);
+  CHECK(copy_bytes(0)[4096] == 0x5A);
+  CHECK(sc_record_write_add(&writer, g_stream_payload + 492, 4096 - 492) == 0);
+  CHECK(g_ram.erase_calls == 1);
+  CHECK(sc_record_write_add(&writer, g_stream_payload + 4096, 256) == 0);
+  CHECK(g_ram.erase_calls == 2);
+  CHECK(copy_bytes(0)[2 * 4096] == 0x5A);
+  CHECK(sc_record_write_add(&writer, g_stream_payload + 4352, 100) == 0);
+  CHECK(sc_record_write_finish(&writer) == 0);
+  CHECK(g_ram.erase_calls == 2);
+  CHECK(copy_bytes(0)[2 * 4096] == 0x5A);
+  CHECK(copy_bytes(0)[0] == 'S');
+
+  fresh_for_streams();
+  CHECK(sc_record_write_start(&writer, &g_record) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 10) == 0);
+  CHECK(sc_record_write_finish(&writer) == 0);
+  CHECK(g_ram.erase_calls == 1 && g_ram.program_calls == 1);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 1) == -1);
+  CHECK(sc_record_write_finish(&writer) == -1);
+}
+
+static void check_the_kept_copy_stays(const uint8_t* kept_copy) {
+  char text[64];
+  flash_ram_reboot(&g_ram);
+  CHECK(read_text(text, sizeof text) == SC_RECORD_FOUND);
+  CHECK(strcmp(text, "kept") == 0);
+  CHECK(memcmp(kept_copy, copy_bytes(0), STREAM_COPY_BYTES) == 0);
+}
+
+static void test_a_streamed_cut_at_every_page_keeps_the_old_copy(void) {
+  static uint8_t kept_copy[STREAM_COPY_BYTES];
+  uint32_t pages = (20 + STREAM_PAYLOAD_BYTES + 255) / 256;
+  for(int32_t cut = 0; cut < (int32_t)pages; cut++) {
+    fresh_for_streams();
+    CHECK(write_text("kept") == 0);
+    memcpy(kept_copy, copy_bytes(0), sizeof kept_copy);
+    g_ram.programs_before_cut_or_no_cut = cut;
+    CHECK(write_in_pieces_of(100) == -1);
+    check_the_kept_copy_stays(kept_copy);
+    CHECK(write_in_pieces_of(100) == 0);
+    CHECK(reads_back_the_stream_payload());
+    CHECK(g_ram.has_overprogram == false);
+  }
+  for(int32_t cut = 0; cut < 3; cut++) {
+    fresh_for_streams();
+    CHECK(write_text("kept") == 0);
+    memcpy(kept_copy, copy_bytes(0), sizeof kept_copy);
+    g_ram.erases_before_cut_or_no_cut = cut;
+    CHECK(write_in_pieces_of(1000) == -1);
+    check_the_kept_copy_stays(kept_copy);
+  }
+}
+
+static void test_abort_short_and_long_writes_keep_the_old_copy(void) {
+  static uint8_t kept_copy[STREAM_COPY_BYTES];
+  sc_record_writer writer;
+  fresh_for_streams();
+  CHECK(write_text("kept") == 0);
+  memcpy(kept_copy, copy_bytes(0), sizeof kept_copy);
+
+  CHECK(sc_record_write_start(&writer, &g_record) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 5000) == 0);
+  sc_record_write_abort(&writer);
+  CHECK(sc_record_write_finish(&writer) == -1);
+  check_the_kept_copy_stays(kept_copy);
+
+  CHECK(sc_record_write_start(&writer, &g_record) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 3000) == 0);
+  check_the_kept_copy_stays(kept_copy);
+
+  uint32_t capacity = sc_record_capacity(&g_record);
+  CHECK(sc_record_write_start(&writer, &g_record) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 5000) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, capacity - 4999) == -1);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 1) == -1);
+  CHECK(sc_record_write_finish(&writer) == -1);
+  check_the_kept_copy_stays(kept_copy);
+
+  CHECK(write_in_pieces_of(333) == 0);
+  CHECK(reads_back_the_stream_payload());
+  CHECK(get_sequence(1) == 2);
+}
+
+static void test_a_program_that_lands_other_bytes_is_never_made_valid(void) {
+  static uint8_t kept_copy[STREAM_COPY_BYTES];
+  sc_record_writer writer;
+  fresh_for_streams();
+  CHECK(write_text("kept") == 0);
+  memcpy(kept_copy, copy_bytes(0), sizeof kept_copy);
+  CHECK(sc_record_write_start(&writer, &g_record) == 0);
+  CHECK(sc_record_write_add(&writer, g_stream_payload, 600) == 0);
+  copy_bytes(1)[300] ^= 0x10;
+  CHECK(sc_record_write_finish(&writer) == -1);
+  check_the_kept_copy_stays(kept_copy);
+  CHECK(copy_bytes(1)[0] == 0xFF);
+}
+
 int main(void) {
   test_crc32_matches_the_catalogue_and_chains_in_pieces();
   test_place_must_fit_sectors_pages_and_the_region();
@@ -359,5 +518,10 @@ int main(void) {
   test_wipe_erases_both_copies_and_nothing_around();
   test_locate_points_at_the_newest_payload_in_place();
   test_a_payload_written_in_two_reads_back_as_one();
+  test_any_piece_size_writes_the_same_bytes_as_one_call();
+  test_each_sector_is_erased_just_before_its_first_write();
+  test_a_streamed_cut_at_every_page_keeps_the_old_copy();
+  test_abort_short_and_long_writes_keep_the_old_copy();
+  test_a_program_that_lands_other_bytes_is_never_made_valid();
   return TEST_DONE();
 }

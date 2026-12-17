@@ -27,13 +27,35 @@ typedef struct sc_conn_request {
 typedef sc_api_route_result sc_conn_route_function(
   void* context, const sc_conn_request* request, sc_api_reply* reply);
 
+typedef struct sc_conn_body_writer {
+  void (*add)(void* context, const char* bytes, size_t length);
+  void (*finish)(void* context, const sc_conn_request* request,
+                 sc_api_reply* reply);
+  void (*abandon)(void* context);
+  void* context;
+} sc_conn_body_writer;
+
+typedef enum sc_conn_body_place {
+  SC_CONN_BODY_REFUSED,
+  SC_CONN_BODY_IN_MEMORY,
+  SC_CONN_BODY_TO_A_WRITER
+} sc_conn_body_place;
+
+typedef struct sc_conn_body_destination {
+  sc_conn_body_place place;
+  char* memory_of_the_length_and_a_nul_or_null;
+  sc_conn_body_writer writer;
+} sc_conn_body_destination;
+
+typedef sc_conn_body_destination sc_conn_body_chooser(
+  void* context, const sc_conn_request* request_without_its_body,
+  sc_api_reply* refusal);
+
 typedef struct sc_conn_config {
   sc_api* api;
   sc_conn_route_function* route;
   void* route_context;
-  int (*body_refusal_status_or_0)(const char* path, uint64_t length);
-  const char* body_refusal_message_or_null;
-  char* (*take_body_memory_or_null)(void* context, size_t length_without_nul);
+  sc_conn_body_chooser* choose_the_body_destination;
   void (*give_body_memory)(void* context, char* body);
   void* body_context;
   int32_t (*websocket_reply)(const char* key, char* out, size_t capacity);
@@ -84,12 +106,25 @@ typedef struct sc_conn {
   sc_http_request request;
   char* body;
   size_t body_length, body_want;
+  sc_conn_body_writer body_writer;
+  bool is_writing_the_body;
   sc_api_reply reply;
   sc_api_socket* socket;
   char* out;
   size_t out_bytes;
   size_t out_at, out_n;
 } sc_conn;
+
+sc_conn_body_destination sc_conn_body_refused_as_replied(void);
+
+sc_conn_body_destination sc_conn_refuse_the_body(sc_api_reply* refusal,
+                                                 int code, const char* message);
+
+sc_conn_body_destination sc_conn_body_in_memory_or_503(
+  char* memory_of_the_length_and_a_nul_or_null, uint64_t length,
+  sc_api_reply* refusal);
+
+sc_conn_body_destination sc_conn_body_to(const sc_conn_body_writer* writer);
 
 void sc_conn_begin(sc_conn* conn, const sc_conn_config* config,
                    const sc_conn_io* io,

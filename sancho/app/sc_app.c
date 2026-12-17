@@ -271,19 +271,6 @@ static void start_queue_and_api(const ft_lens* lens) {
   sc_api_init(&g_api, &api);
 }
 
-static int refuse_a_body_too_long_for_its_path(const char* path,
-                                               uint64_t length_bytes) {
-  bool is_microcode = strcmp(path, SC_APP_MICROCODE_PATH) == 0;
-  uint64_t most_bytes = is_microcode ? SC_APP_MICROCODE_BODY_MAX_BYTES
-                                     : SC_APP_REQUEST_BODY_MAX_BYTES;
-  return length_bytes > most_bytes ? 413 : 0;
-}
-
-static char* take_body_memory(void* context, size_t length_without_nul) {
-  (void)context;
-  return malloc(length_without_nul + 1);
-}
-
 static void give_body_memory(void* context, char* body) {
   (void)context;
   free(body);
@@ -294,35 +281,58 @@ static int32_t reply_to_a_websocket_upgrade_without_a_got_entry(
   return sc_ws_handshake_reply(key, out, capacity);
 }
 
+static bool is_the_microcode_path(const sc_conn_request* request) {
+  return request->is_plain_http_on_https_port == false &&
+         strcmp(request->head->decoded_path, SC_APP_MICROCODE_PATH) == 0;
+}
+
 static void route_microcode(const sc_conn_request* request,
                             sc_api_reply* reply) {
   const sc_http_request* head = request->head;
-  sc_api_check check = sc_api_touch(&g_api, head->token);
-  if(strcmp(head->method, "GET") == 0) {
-    sc_microcode_get(reply);
-    return;
-  }
-  if(strcmp(head->method, "POST") != 0) {
+  sc_api_touch(&g_api, head->token);
+  if(strcmp(head->method, "GET") != 0) {
     sc_api_reply_error(reply, 405, "GET or POST only");
     return;
   }
-  switch(check) {
+  sc_microcode_get(reply);
+}
+
+static sc_conn_body_destination choose_where_the_microcode_upload_goes(
+  const sc_http_request* head, sc_api_reply* refusal) {
+  switch(sc_api_touch(&g_api, head->token)) {
     case SC_API_CONTROLLER:
       break;
     case SC_API_NO_TOKEN:
-      sc_api_reply_error(reply, 401, "no token: claim the session first");
-      return;
+      return sc_conn_refuse_the_body(refusal, 401,
+                                     "no token: claim the session first");
     case SC_API_WRONG_TOKEN:
-      sc_api_reply_error(reply, 403, "not the controller");
-      return;
+      return sc_conn_refuse_the_body(refusal, 403, "not the controller");
   }
   char phrase[sizeof FT_MICROCODE_UNVERIFIED_PHRASE + 1] = "";
   if(head->raw_query != NULL &&
      sc_http_param(head->raw_query, "unverified", phrase, sizeof phrase) != 0) {
     phrase[0] = '\0';
   }
-  sc_microcode_post(reply, request->body, request->body_length,
-                    sc_queue_has_job(&g_queue), phrase);
+  return sc_microcode_upload_destination(refusal, head->content_length,
+                                         sc_queue_has_job(&g_queue), phrase);
+}
+
+static sc_conn_body_destination choose_where_the_body_goes(
+  void* context, const sc_conn_request* request, sc_api_reply* refusal) {
+  (void)context;
+  const sc_http_request* head = request->head;
+  if(is_the_microcode_path(request)) {
+    bool is_get = strcmp(head->method, "GET") == 0;
+    bool is_post = strcmp(head->method, "POST") == 0;
+    if(is_get == false && is_post == false)
+      return sc_conn_refuse_the_body(refusal, 405, "GET or POST only");
+    if(is_post) return choose_where_the_microcode_upload_goes(head, refusal);
+  }
+  uint64_t length = head->content_length;
+  if(length > SC_APP_REQUEST_BODY_MAX_BYTES)
+    return sc_conn_refuse_the_body(refusal, 413, SC_HTTP_BAD_REQUEST_MESSAGE);
+  char* memory = length > 0 ? malloc((size_t)length + 1) : NULL;
+  return sc_conn_body_in_memory_or_503(memory, length, refusal);
 }
 
 static void redirect_to_https_on_the_same_host(const sc_conn_request* request,
@@ -347,7 +357,7 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
     redirect_to_https_on_the_same_host(request, reply);
     return SC_API_REPLIED;
   }
-  if(strcmp(head->decoded_path, SC_APP_MICROCODE_PATH) == 0) {
+  if(is_the_microcode_path(request)) {
     route_microcode(request, reply);
     return SC_API_REPLIED;
   }
@@ -363,8 +373,7 @@ static void make_the_connection_config(void) {
   memset(&g_conn, 0, sizeof g_conn);
   g_conn.api = &g_api;
   g_conn.route = route;
-  g_conn.body_refusal_status_or_0 = refuse_a_body_too_long_for_its_path;
-  g_conn.take_body_memory_or_null = take_body_memory;
+  g_conn.choose_the_body_destination = choose_where_the_body_goes;
   g_conn.give_body_memory = give_body_memory;
   g_conn.websocket_reply = reply_to_a_websocket_upgrade_without_a_got_entry;
   g_conn.idle_close_ms = SC_APP_KEPT_CONNECTION_IDLE_MS;

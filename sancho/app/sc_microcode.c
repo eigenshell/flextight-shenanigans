@@ -303,10 +303,6 @@ static void bring_up_then_tell_the_page(void* context) {
   tell_the_page_the_microcode_changed();
 }
 
-static const uint8_t* bytes_of_the_body(const char* body) {
-  return (const uint8_t*)body;
-}
-
 static bool save_the_checked_image(const uint8_t* checked_image,
                                    bool is_unverified_accepted) {
   const sc_microcode_config* config = g_microcode.config;
@@ -323,57 +319,29 @@ static void stop_storing(void) {
   sc_lock_give(&g_microcode.shared.lock);
 }
 
-void sc_microcode_post(sc_api_reply* reply, const char* body,
-                       size_t length_bytes, bool has_job_read_before_the_call,
-                       const char* unverified_phrase_or_empty) {
-  const uint8_t* image = bytes_of_the_body(body);
-  ft_microcode_match match = check_against_the_known_list(image, length_bytes);
-  bool is_unverified = false;
-  switch(match.result) {
-    case FT_MICROCODE_OK:
-      break;
-    case FT_MICROCODE_WRONG_SIZE:
-      sc_api_reply_json(reply, 400, "{\"error\":\"size\",\"size\":%lu}",
-                        (unsigned long)length_bytes);
-      return;
-    case FT_MICROCODE_UNKNOWN:
-      if(strcmp(unverified_phrase_or_empty, FT_MICROCODE_UNVERIFIED_PHRASE) !=
-         0) {
-        sc_api_reply_json(reply, 422,
-                          "{\"error\":\"unknown\",\"sha256\":\"%s\","
-                          "\"phrase\":\"%s\"}",
-                          match.sha256, FT_MICROCODE_UNVERIFIED_PHRASE);
-        return;
-      }
-      is_unverified = true;
-      break;
-  }
+static void reply_wrong_size(sc_api_reply* reply, uint64_t length_bytes) {
+  sc_api_reply_json(reply, 400, "{\"error\":\"size\",\"size\":%lu}",
+                    (unsigned long)length_bytes);
+}
+
+static void add_to_the_upload(void* upload, const char* bytes, size_t length) {
+  sc_microcode_store_save_add(upload, (const uint8_t*)bytes, (uint32_t)length);
+}
+
+static void abandon_the_upload(void* upload) {
+  sc_microcode_store_save_abort(upload);
+  free(upload);
+  stop_storing();
+  log_line("microcode upload cut off: the stored microcode stays");
+}
+
+static void keep_the_stored_upload(sc_api_reply* reply,
+                                   const ft_microcode_match* match) {
+  bool is_unverified = match->result == FT_MICROCODE_UNKNOWN;
   stored_identity identity =
-    identity_of(&match, is_unverified ? SC_MICROCODE_LOADED_UNVERIFIED
-                                      : SC_MICROCODE_LOADED);
-
+    identity_of(match, is_unverified ? SC_MICROCODE_LOADED_UNVERIFIED
+                                     : SC_MICROCODE_LOADED);
   shared_under_lock_state* shared = &g_microcode.shared;
-  sc_lock_take(&shared->lock);
-  bool is_busy = has_job_read_before_the_call ||
-                 shared->last_upload == SC_SCANNER_UPLOAD_RUNNING ||
-                 shared->is_storing;
-  if(is_busy == false) shared->is_storing = true;
-  sc_lock_give(&shared->lock);
-  if(has_job_read_before_the_call) {
-    sc_api_reply_error(reply, 409, "busy: a task is queued or running");
-    return;
-  }
-  if(is_busy) {
-    sc_api_reply_error(reply, 409, "busy: the microcode is being uploaded");
-    return;
-  }
-
-  if(save_the_checked_image(image, is_unverified) == false) {
-    stop_storing();
-    log_line(CANNOT_STORE_TEXT);
-    sc_api_reply_error(reply, 500, CANNOT_STORE_TEXT);
-    return;
-  }
   sc_lock_take(&shared->lock);
   shared->stored = identity;
   shared->is_stored = true;
@@ -389,11 +357,10 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
     log_line(
       "microcode stored, unverified (sha256 %s): the user accepted the "
       "risk",
-      match.sha256);
+      match->sha256);
   } else {
-    log_line("microcode stored, %s", match.entry->version);
+    log_line("microcode stored, %s", match->entry->version);
   }
-
   if(is_upload_asked &&
      sc_queue_post_call(g_microcode.config->queue, bring_up_then_tell_the_page,
                         NULL) == false) {
@@ -403,6 +370,85 @@ void sc_microcode_post(sc_api_reply* reply, const char* body,
   write_stored_object_json(&identity, stored, sizeof stored);
   sc_api_reply_json(reply, 202, "{\"stored\":%s,\"uploading\":%s}", stored,
                     is_upload_asked ? "true" : "false");
+}
+
+static void finish_the_upload(void* upload, const sc_conn_request* request,
+                              sc_api_reply* reply) {
+  (void)request;
+  ft_microcode_match match;
+  sc_microcode_store_writer* writer = upload;
+  sc_microcode_saved saved = sc_microcode_store_save_finish(writer, &match);
+  uint32_t received_bytes = writer->received_bytes;
+  free(writer);
+  switch(saved) {
+    case SC_MICROCODE_SAVED:
+      keep_the_stored_upload(reply, &match);
+      return;
+    case SC_MICROCODE_SAVE_REFUSED:
+      stop_storing();
+      if(match.result == FT_MICROCODE_WRONG_SIZE) {
+        reply_wrong_size(reply, received_bytes);
+        return;
+      }
+      sc_api_reply_json(reply, 422,
+                        "{\"error\":\"unknown\",\"sha256\":\"%s\","
+                        "\"phrase\":\"%s\"}",
+                        match.sha256, FT_MICROCODE_UNVERIFIED_PHRASE);
+      return;
+    case SC_MICROCODE_SAVE_FAILED:
+      stop_storing();
+      log_line(CANNOT_STORE_TEXT);
+      sc_api_reply_error(reply, 500, CANNOT_STORE_TEXT);
+      return;
+  }
+}
+
+static const char* start_storing_or_say_why_busy(bool has_job) {
+  shared_under_lock_state* shared = &g_microcode.shared;
+  sc_lock_take(&shared->lock);
+  bool is_sending_to_the_scanner =
+    shared->last_upload == SC_SCANNER_UPLOAD_RUNNING;
+  bool is_storing_another = shared->is_storing;
+  bool is_free = has_job == false &&
+                 is_sending_to_the_scanner == false &&
+                 is_storing_another == false;
+  if(is_free) shared->is_storing = true;
+  sc_lock_give(&shared->lock);
+  if(has_job) return "busy: a task is queued or running";
+  if(is_sending_to_the_scanner)
+    return "busy: the microcode is being sent to the scanner";
+  if(is_storing_another)
+    return "busy: another microcode upload is being stored";
+  return NULL;
+}
+
+sc_conn_body_destination sc_microcode_upload_destination(
+  sc_api_reply* refusal, uint64_t declared_length_bytes,
+  bool has_job_read_before_the_call, const char* unverified_phrase_or_empty) {
+  if(declared_length_bytes > FT_MICROCODE_BYTES)
+    return sc_conn_refuse_the_body(refusal, 413, SC_HTTP_BAD_REQUEST_MESSAGE);
+  if(declared_length_bytes < FT_MICROCODE_BYTES) {
+    reply_wrong_size(refusal, declared_length_bytes);
+    return sc_conn_body_refused_as_replied();
+  }
+  const char* busy =
+    start_storing_or_say_why_busy(has_job_read_before_the_call);
+  if(busy != NULL) return sc_conn_refuse_the_body(refusal, 409, busy);
+  const sc_microcode_config* config = g_microcode.config;
+  bool is_unverified_accepted =
+    strcmp(unverified_phrase_or_empty, FT_MICROCODE_UNVERIFIED_PHRASE) == 0;
+  sc_microcode_store_writer* upload = malloc(sizeof *upload);
+  if(upload == NULL || sc_microcode_store_save_start(
+                         upload, config->data, config->known,
+                         config->known_count, is_unverified_accepted) != 0) {
+    free(upload);
+    stop_storing();
+    log_line(CANNOT_STORE_TEXT);
+    return sc_conn_refuse_the_body(refusal, 500, CANNOT_STORE_TEXT);
+  }
+  sc_conn_body_writer writer = {add_to_the_upload, finish_the_upload,
+                                abandon_the_upload, upload};
+  return sc_conn_body_to(&writer);
 }
 
 static bool start_storing_if_none_stored(void) {
