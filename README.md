@@ -2,14 +2,13 @@
 
 ## Install
 
-The scan server runs the scanner from one of three platforms; you then
-scan from a browser on any device that can reach it:
+You can run the scan server from any of the three listed platforms currently and you can then scan from a browser on any device that can reach it:
 
-- [Linux](sancho/posix/README.md): a PC with a SCSI card, on Debian 13.
-- [Windows](sancho/windows/README.md): a PC set up so FlexColor sees the
-  scanner.
-- [Pico](sancho/pico/README.md): a Raspberry Pi Pico 2 W on the SCSI
-  adapter board, reached over USB or Wi-Fi.
+- [Linux](sancho/posix/README.md) 
+
+- [Windows](sancho/windows/README.md)
+ 
+- [BlueSCSI/Pico 2 W](sancho/pico/README.md)
 
 ## How it started
 
