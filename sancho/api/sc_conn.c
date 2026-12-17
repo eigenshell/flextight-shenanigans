@@ -54,10 +54,17 @@ static void refuse(sc_conn* conn, int code, const char* message) {
   conn->state = SC_CONN_REPLY;
 }
 
+static void refuse_before_the_body(sc_conn* conn, int code,
+                                   const char* message) {
+  refuse(conn, code, message);
+  conn->is_refused_before_the_body = true;
+}
+
 static void begin_head(sc_conn* conn, uint32_t now) {
   conn->state = SC_CONN_HEAD;
   sc_http_reset(&conn->parser);
   memset(&conn->request, 0, sizeof conn->request);
+  conn->is_refused_before_the_body = false;
   conn->state_since_ms = now;
   conn->last_active_ms = now;
 }
@@ -129,13 +136,13 @@ static void feed_head(sc_conn* conn) {
   if(result == SC_HTTP_MORE) return;
   if(result != SC_HTTP_HEAD) {
     sc_http_refusal refusal = sc_http_refusal_of(result);
-    refuse(conn, refusal.code, refusal.message);
+    refuse_before_the_body(conn, refusal.code, refusal.message);
     return;
   }
   int code = conn->config->body_refusal_status_or_0(
     conn->request.decoded_path, conn->request.content_length);
   if(code != 0) {
-    refuse(conn, code, body_refusal_message(conn->config));
+    refuse_before_the_body(conn, code, body_refusal_message(conn->config));
     return;
   }
   conn->body_want = conn->request.content_length;
@@ -148,7 +155,7 @@ static void feed_head(sc_conn* conn) {
     conn->config->body_context, conn->body_want);
   if(conn->body == NULL) {
     conn->body_want = 0;
-    refuse(conn, 503, "no room for the body now: try again");
+    refuse_before_the_body(conn, 503, "no room for the body now: try again");
     return;
   }
   conn->body[0] = 0;
@@ -188,8 +195,42 @@ static void take_request(sc_conn* conn, uint32_t now) {
   }
 }
 
+static void begin_the_drain_after_a_refusal(sc_conn* conn, uint32_t now) {
+  conn->in_at = conn->in_n;
+  conn->drained_bytes = 0;
+  conn->state_since_ms = now;
+  conn->state = SC_CONN_DRAIN_AFTER_A_REFUSAL;
+}
+
+static bool is_the_drain_over(const sc_conn* conn, uint32_t now) {
+  return now - conn->state_since_ms >= SC_CONN_DRAIN_AFTER_A_REFUSAL_MAX_MS ||
+         conn->drained_bytes >= SC_CONN_DRAIN_AFTER_A_REFUSAL_MAX_BYTES;
+}
+
+static void drain_after_a_refusal(sc_conn* conn, uint32_t now) {
+  while(conn->state == SC_CONN_DRAIN_AFTER_A_REFUSAL) {
+    if(is_the_drain_over(conn, now)) {
+      sc_conn_close(conn);
+      return;
+    }
+    int32_t got = conn->io.read(conn->io.context, conn->in, conn->in_bytes);
+    if(got == SC_CONN_AGAIN) return;
+    if(got <= 0) {
+      sc_conn_close(conn);
+      return;
+    }
+    conn->drained_bytes += (size_t)got;
+    conn->last_active_ms = now;
+  }
+}
+
 static void finish_request(sc_conn* conn, uint32_t now) {
   give_body(conn);
+  if(conn->is_refused_before_the_body) {
+    begin_the_drain_after_a_refusal(conn, now);
+    drain_after_a_refusal(conn, now);
+    return;
+  }
   if(conn->reply.head.is_keep_alive == false) {
     sc_conn_close(conn);
     return;
@@ -233,6 +274,7 @@ void sc_conn_begin(sc_conn* conn, const sc_conn_config* config,
   conn->socket = NULL;
   conn->out_at = 0;
   conn->out_n = 0;
+  conn->drained_bytes = 0;
   begin_head(conn, now);
 }
 
@@ -246,6 +288,9 @@ void sc_conn_input(sc_conn* conn, uint32_t now) {
     case SC_CONN_EVENTS:
     case SC_CONN_SOCKET:
       take_stream(conn, now);
+      break;
+    case SC_CONN_DRAIN_AFTER_A_REFUSAL:
+      drain_after_a_refusal(conn, now);
       break;
     case SC_CONN_REPLY:
     case SC_CONN_CLOSED:
@@ -321,6 +366,7 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         break;
       case SC_CONN_HEAD:
       case SC_CONN_BODY:
+      case SC_CONN_DRAIN_AFTER_A_REFUSAL:
       case SC_CONN_CLOSED:
         return;
     }
@@ -346,6 +392,7 @@ void sc_conn_close_if_stalled(sc_conn* conn, uint32_t now) {
     case SC_CONN_EVENTS_OPEN:
     case SC_CONN_EVENTS:
     case SC_CONN_SOCKET:
+    case SC_CONN_DRAIN_AFTER_A_REFUSAL:
     case SC_CONN_CLOSED:
       break;
   }
@@ -358,6 +405,7 @@ bool sc_conn_is_taking_input(const sc_conn* conn) {
     case SC_CONN_EVENTS_OPEN:
     case SC_CONN_EVENTS:
     case SC_CONN_SOCKET:
+    case SC_CONN_DRAIN_AFTER_A_REFUSAL:
       return true;
     case SC_CONN_REPLY:
     case SC_CONN_CLOSED:

@@ -50,6 +50,7 @@ typedef struct client {
   size_t request_length;
   size_t bytes_sent_so_far;
   size_t read_at;
+  bool has_closed_after_sending;
   char reply[REPLY_BYTES];
   size_t reply_length;
   uint32_t local_ipv4_network_order;
@@ -164,7 +165,8 @@ static void fresh_portal_on_the_ap(void) {
 static int32_t read_what_the_client_sent(void* context, char* bytes, size_t n) {
   client* from = context;
   size_t left = from->bytes_sent_so_far - from->read_at;
-  if(left == 0) return SC_CONN_AGAIN;
+  if(left == 0)
+    return from->has_closed_after_sending ? SC_CONN_PEER_CLOSED : SC_CONN_AGAIN;
   size_t taken = n < left ? n : left;
   memcpy(bytes, from->request + from->read_at, taken);
   from->read_at += taken;
@@ -205,6 +207,7 @@ static const char* send_and_read_until_closed(uint32_t local,
                                               size_t request_length) {
   begin_a_connection(local, request, request_length);
   g_client.bytes_sent_so_far = request_length;
+  g_client.has_closed_after_sending = true;
   for(uint32_t turn = 0; turn < TURNS_MAX && g_conn.state != SC_CONN_CLOSED;
       turn++) {
     sc_conn_input(&g_conn, START_MS);

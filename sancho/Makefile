@@ -228,7 +228,8 @@ CORE_TESTS = core/test/test_window core/test/test_ledger \
 	core/test/test_session core/test/test_queue core/test/test_focusmap \
 	core/test/test_data core/test/test_lock core/test/test_connect
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
-	api/test/test_api api/test/test_events api/test/test_caps
+	api/test/test_api api/test/test_events api/test/test_caps \
+	api/test/test_conn
 APP_TESTS = app/test/test_outputs app/test/test_scanner \
 	app/test/test_app_microcode app/test/test_app app/test/test_tls \
 	app/test/test_server app/test/test_machine_names app/test/test_portal \
@@ -362,6 +363,7 @@ test: layering $(TESTS) test-setup contract fuzz-replay
 	./api/test/test_api
 	./api/test/test_events
 	./api/test/test_caps
+	./api/test/test_conn
 	./app/test/test_outputs
 	rm -f $(SCANNER_HANDLE_LOG)
 	$(SCANNER_TEST_ENV) ./app/test/test_scanner
