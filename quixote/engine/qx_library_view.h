@@ -6,7 +6,7 @@
 
 #include "ft.h"
 
-#define QX_LIBRARY_VIEW_NO_API                                               \
+#define QX_LIBRARY_VIEW_NO_API          \
   "This browser is not supported. Use " \
   "a Chrome based browser."
 
