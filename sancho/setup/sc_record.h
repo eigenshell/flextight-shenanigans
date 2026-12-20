@@ -17,6 +17,20 @@ typedef struct sc_record {
   uint32_t copy_bytes;
 } sc_record;
 
+typedef struct sc_record_writer {
+  sc_record record;
+  uint32_t copy_index;
+  uint32_t copy_start;
+  uint32_t sequence;
+  uint32_t payload_bytes;
+  uint32_t erased_bytes;
+  uint32_t sent_payload_crc;
+  bool is_open;
+  bool has_failed;
+  uint8_t header_page[SC_RECORD_PAGE_MAX];
+  uint8_t filling_page[SC_RECORD_PAGE_MAX];
+} sc_record_writer;
+
 typedef enum sc_record_found {
   SC_RECORD_FOUND,
   SC_RECORD_EMPTY,
@@ -41,6 +55,16 @@ int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
 int32_t sc_record_write_in_two(const sc_record* record, const uint8_t* first,
                                uint32_t first_bytes, const uint8_t* then,
                                uint32_t then_bytes);
+
+int32_t sc_record_write_start(sc_record_writer* writer,
+                              const sc_record* record);
+
+int32_t sc_record_write_add(sc_record_writer* writer, const uint8_t* bytes,
+                            uint32_t length);
+
+int32_t sc_record_write_finish(sc_record_writer* writer);
+
+void sc_record_write_abort(sc_record_writer* writer);
 
 int32_t sc_record_wipe(const sc_record* record);
 

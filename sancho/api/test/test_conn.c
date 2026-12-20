@@ -38,6 +38,7 @@ typedef struct client {
 } client;
 
 static client g_client;
+static size_t g_read_piece_bytes;
 static sc_conn g_conn;
 static char g_in[IN_BYTES];
 static char g_out[OUT_BYTES];
@@ -51,6 +52,8 @@ static int32_t read_what_the_client_sent(void* context, char* bytes, size_t n) {
   if(left == 0)
     return from->has_closed_after_sending ? SC_CONN_PEER_CLOSED : SC_CONN_AGAIN;
   size_t taken = n < left ? n : left;
+  if(g_read_piece_bytes > 0 && taken > g_read_piece_bytes)
+    taken = g_read_piece_bytes;
   memcpy(bytes, from->request + from->read_at, taken);
   from->read_at += taken;
   return (int32_t)taken;
@@ -81,22 +84,30 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
   return SC_API_REPLIED;
 }
 
-static int refuse_bodies_over_the_limit(const char* path, uint64_t length) {
-  (void)path;
-  return length > BODY_LIMIT_BYTES ? 413 : 0;
+static sc_conn_body_destination take_memory_or_say_no_room(
+  const sc_conn_request* request, sc_api_reply* refusal) {
+  size_t length = request->head->content_length;
+  char* memory = NULL;
+  if(g_has_room_for_bodies && length > 0) {
+    CHECK(length < sizeof g_body_memory);
+    memory = g_body_memory;
+  }
+  return sc_conn_body_in_memory_or_503(memory, length, refusal);
 }
 
-static int refuse_no_body(const char* path, uint64_t length) {
-  (void)path;
-  (void)length;
-  return 0;
-}
-
-static char* take_body_memory_or_null(void* context, size_t length) {
+static sc_conn_body_destination refuse_bodies_over_the_limit(
+  void* context, const sc_conn_request* request, sc_api_reply* refusal) {
   (void)context;
-  if(g_has_room_for_bodies == false) return NULL;
-  CHECK(length < sizeof g_body_memory);
-  return g_body_memory;
+  if(request->head->content_length > BODY_LIMIT_BYTES)
+    return sc_conn_refuse_the_body(refusal, 413, "body: too big");
+  return take_memory_or_say_no_room(request, refusal);
+}
+
+static sc_conn_body_destination take_every_body(void* context,
+                                                const sc_conn_request* request,
+                                                sc_api_reply* refusal) {
+  (void)context;
+  return take_memory_or_say_no_room(request, refusal);
 }
 
 static void give_body_memory(void* context, char* body) {
@@ -106,17 +117,14 @@ static void give_body_memory(void* context, char* body) {
 
 static const sc_conn_config g_config_with_a_limit = {
   .route = route,
-  .body_refusal_status_or_0 = refuse_bodies_over_the_limit,
-  .body_refusal_message_or_null = "body: too big",
-  .take_body_memory_or_null = take_body_memory_or_null,
+  .choose_the_body_destination = refuse_bodies_over_the_limit,
   .give_body_memory = give_body_memory,
   .idle_close_ms = IDLE_CLOSE_MS,
 };
 
 static const sc_conn_config g_config_without_a_limit = {
   .route = route,
-  .body_refusal_status_or_0 = refuse_no_body,
-  .take_body_memory_or_null = take_body_memory_or_null,
+  .choose_the_body_destination = take_every_body,
   .give_body_memory = give_body_memory,
   .idle_close_ms = IDLE_CLOSE_MS,
 };
@@ -244,6 +252,163 @@ static void test_the_drain_stops_at_its_timeout(void) {
   CHECK(g_client.read_at == g_client.head_length);
 }
 
+#define WRITTEN_BODY_BYTES 5000
+#define WRITER_PATH "/to/the/writer"
+
+typedef struct written_body {
+  char bytes[WRITTEN_BODY_BYTES];
+  size_t length;
+  uint32_t adds;
+  uint32_t finishes;
+  uint32_t abandons;
+  uint32_t choices;
+} written_body;
+
+static written_body g_written;
+
+static void add_to_the_written_body(void* context, const char* bytes,
+                                    size_t length) {
+  written_body* body = context;
+  CHECK(body->length + length <= sizeof body->bytes);
+  if(body->length + length > sizeof body->bytes) return;
+  memcpy(body->bytes + body->length, bytes, length);
+  body->length += length;
+  body->adds++;
+}
+
+static void finish_the_written_body(void* context,
+                                    const sc_conn_request* request,
+                                    sc_api_reply* reply) {
+  written_body* body = context;
+  CHECK(request->body_length == 0);
+  body->finishes++;
+  sc_api_reply_error(reply, 202, "written");
+}
+
+static void abandon_the_written_body(void* context) {
+  written_body* body = context;
+  body->abandons++;
+}
+
+static sc_conn_body_destination write_the_writer_path(
+  void* context, const sc_conn_request* request, sc_api_reply* refusal) {
+  (void)context;
+  g_written.choices++;
+  if(strcmp(request->head->decoded_path, WRITER_PATH) == 0) {
+    sc_conn_body_writer writer = {add_to_the_written_body,
+                                  finish_the_written_body,
+                                  abandon_the_written_body, &g_written};
+    return sc_conn_body_to(&writer);
+  }
+  return take_memory_or_say_no_room(request, refusal);
+}
+
+static const sc_conn_config g_config_with_a_writer = {
+  .route = route,
+  .choose_the_body_destination = write_the_writer_path,
+  .give_body_memory = give_body_memory,
+  .idle_close_ms = IDLE_CLOSE_MS,
+};
+
+static char pattern_byte(size_t at) { return (char)('A' + at % 23); }
+
+static size_t put_a_post(size_t at, const char* path, size_t body_length) {
+  int head = snprintf(g_client.request + at, sizeof g_client.request - at,
+                      "POST %s HTTP/1.1\r\nHost: scanner\r\n"
+                      "Content-Length: %zu\r\n\r\n",
+                      path, body_length);
+  CHECK(head > 0);
+  at += (size_t)head;
+  for(size_t i = 0; i < body_length; i++)
+    g_client.request[at + i] = pattern_byte(i);
+  return at + body_length;
+}
+
+static void begin_posts_with_a_writer(void) {
+  memset(&g_client, 0, sizeof g_client);
+  memset(&g_written, 0, sizeof g_written);
+  g_client.read_at_the_first_reply_byte = NOT_WRITTEN_YET;
+  g_routed = 0;
+  g_has_room_for_bodies = true;
+  sc_conn_io io = {read_what_the_client_sent, write_to_the_client, NULL,
+                   no_local_address, &g_client};
+  sc_conn_buffers buffers = {g_in, sizeof g_in, g_out, sizeof g_out};
+  sc_conn_begin(&g_conn, &g_config_with_a_writer, &io, &buffers, false,
+                START_MS);
+}
+
+static bool is_the_written_body_the_pattern(size_t length) {
+  if(g_written.length != length) return false;
+  for(size_t i = 0; i < length; i++) {
+    if(g_written.bytes[i] != pattern_byte(i)) return false;
+  }
+  return true;
+}
+
+static void test_a_writer_gets_the_body_in_pieces_of_any_size(void) {
+  static const size_t PIECES[] = {1, 7, 100, 1023, 1024, 0};
+  for(size_t i = 0; i < sizeof PIECES / sizeof PIECES[0]; i++) {
+    begin_posts_with_a_writer();
+    g_read_piece_bytes = PIECES[i];
+    g_client.request_length = put_a_post(0, WRITER_PATH, WRITTEN_BODY_BYTES);
+    g_client.bytes_sent_so_far = g_client.request_length;
+    step_at(START_MS);
+    CHECK(is_the_written_body_the_pattern(WRITTEN_BODY_BYTES));
+    CHECK(g_written.finishes == 1 && g_written.abandons == 0);
+    CHECK(g_routed == 0);
+    CHECK(status_of_the_reply() == 202);
+    CHECK(g_conn.state == SC_CONN_HEAD);
+  }
+  g_read_piece_bytes = 0;
+}
+
+static void test_the_next_request_gets_its_own_destination(void) {
+  begin_posts_with_a_writer();
+  size_t at = put_a_post(0, WRITER_PATH, WRITTEN_BODY_BYTES);
+  at = put_a_post(at, "/to/memory", 10);
+  g_client.request_length = at;
+  g_client.bytes_sent_so_far = at;
+  step_at(START_MS);
+  CHECK(g_written.choices == 2);
+  CHECK(g_written.finishes == 1 && g_written.abandons == 0);
+  CHECK(is_the_written_body_the_pattern(WRITTEN_BODY_BYTES));
+  CHECK(g_routed == 1);
+  CHECK(strstr(g_client.reply, "HTTP/1.1 202") != NULL);
+  CHECK(strstr(g_client.reply, "HTTP/1.1 200") != NULL);
+}
+
+static void test_a_body_cut_short_is_abandoned_exactly_once(void) {
+  begin_posts_with_a_writer();
+  g_client.request_length = put_a_post(0, WRITER_PATH, WRITTEN_BODY_BYTES);
+  g_client.bytes_sent_so_far = g_client.request_length / 2;
+  step_at(START_MS);
+  CHECK(g_conn.state == SC_CONN_BODY);
+  CHECK(g_written.abandons == 0);
+  g_client.has_closed_after_sending = true;
+  step_at(START_MS);
+  CHECK(g_conn.state == SC_CONN_CLOSED);
+  CHECK(g_written.abandons == 1 && g_written.finishes == 0);
+  sc_conn_close(&g_conn);
+  CHECK(g_written.abandons == 1);
+  CHECK(g_client.reply_length == 0);
+
+  begin_posts_with_a_writer();
+  g_client.request_length = put_a_post(0, WRITER_PATH, WRITTEN_BODY_BYTES);
+  g_client.bytes_sent_so_far = g_client.request_length / 2;
+  step_at(START_MS);
+  step_at(START_MS + IDLE_CLOSE_MS);
+  CHECK(g_conn.state == SC_CONN_CLOSED);
+  CHECK(g_written.abandons == 1 && g_written.finishes == 0);
+  CHECK(g_client.reply_length == 0);
+
+  begin_posts_with_a_writer();
+  g_client.request_length = put_a_post(0, WRITER_PATH, WRITTEN_BODY_BYTES);
+  g_client.bytes_sent_so_far = g_client.request_length;
+  g_client.has_closed_after_sending = true;
+  step_at(START_MS);
+  CHECK(g_written.finishes == 1 && g_written.abandons == 0);
+}
+
 int main(void) {
   test_no_room_for_the_body_replies_503_then_drains_it();
   test_a_body_over_the_limit_replies_413_then_drains_it();
@@ -251,5 +416,8 @@ int main(void) {
   test_an_accepted_body_is_not_drained();
   test_the_drain_stops_at_its_byte_cap();
   test_the_drain_stops_at_its_timeout();
+  test_a_writer_gets_the_body_in_pieces_of_any_size();
+  test_the_next_request_gets_its_own_destination();
+  test_a_body_cut_short_is_abandoned_exactly_once();
   return TEST_DONE();
 }

@@ -235,35 +235,156 @@ sc_record_found sc_record_read(const sc_record* record, uint8_t* payload,
   return SC_RECORD_FOUND;
 }
 
-static uint32_t round_up_to_multiple(uint32_t value, uint32_t unit) {
-  return (value + unit - 1) / unit * unit;
+static void fill_header_start(sc_record_writer* writer) {
+  uint8_t* header = writer->header_page;
+  memcpy(header + MAGIC_AT, record_magic, sizeof record_magic);
+  put_little_endian16(header + FORMAT_AT, SC_RECORD_FORMAT);
+  put_little_endian16(header + RESERVED_AT, 0);
+  put_little_endian32(header + SEQUENCE_AT, writer->sequence);
+  put_little_endian32(header + LENGTH_AT, writer->payload_bytes);
 }
 
-typedef struct payload_in_two {
-  const uint8_t* first;
-  uint32_t first_bytes;
-  const uint8_t* then;
-  uint32_t then_bytes;
-} payload_in_two;
-
-static uint8_t payload_byte_at(const payload_in_two* payload, uint32_t at) {
-  if(at < payload->first_bytes) return payload->first[at];
-  return payload->then[at - payload->first_bytes];
+static int32_t fail_writer(sc_record_writer* writer) {
+  writer->has_failed = true;
+  return -1;
 }
 
-static void fill_page(uint8_t* page, uint32_t page_bytes, uint32_t page_start,
-                      const uint8_t* header, const payload_in_two* payload) {
-  uint32_t payload_bytes = payload->first_bytes + payload->then_bytes;
-  for(uint32_t i = 0; i < page_bytes; i++) {
-    uint32_t at = page_start + i;
-    if(at < SC_RECORD_HEADER_BYTES) {
-      page[i] = header[at];
-    } else if(at - SC_RECORD_HEADER_BYTES < payload_bytes) {
-      page[i] = payload_byte_at(payload, at - SC_RECORD_HEADER_BYTES);
-    } else {
-      page[i] = ERASED_BYTE;
-    }
+int32_t sc_record_write_start(sc_record_writer* writer,
+                              const sc_record* record) {
+  memset(writer, 0, sizeof *writer);
+  writer->record = *record;
+  if(sc_record_fits(record) == false) return -1;
+  uint32_t newest = 0;
+  copy_header newest_header;
+  writer->copy_index = 0;
+  writer->sequence = 1;
+  switch(find_newest(record, &newest, &newest_header, NULL, 0)) {
+    case SC_RECORD_FOUND:
+      writer->copy_index = COPY_COUNT - 1 - newest;
+      writer->sequence = newest_header.sequence + 1;
+      break;
+    case SC_RECORD_EMPTY:
+      break;
+    case SC_RECORD_FAILED:
+      return -1;
   }
+  writer->copy_start = get_copy_start(record, writer->copy_index);
+  memset(writer->header_page, ERASED_BYTE, sizeof writer->header_page);
+  memset(writer->filling_page, ERASED_BYTE, sizeof writer->filling_page);
+  writer->is_open = true;
+  return 0;
+}
+
+static int32_t erase_each_sector_up_to(sc_record_writer* writer,
+                                       uint32_t at_in_copy) {
+  const sc_flash* flash = writer->record.flash;
+  while(writer->erased_bytes <= at_in_copy) {
+    if(flash->erase(flash->ctx, writer->copy_start + writer->erased_bytes,
+                    flash->sector_bytes) != 0)
+      return -1;
+    writer->erased_bytes += flash->sector_bytes;
+  }
+  return 0;
+}
+
+static int32_t program_the_filling_page(sc_record_writer* writer,
+                                        uint32_t page_start_in_copy) {
+  const sc_flash* flash = writer->record.flash;
+  if(erase_each_sector_up_to(writer, page_start_in_copy) != 0) return -1;
+  if(flash->program(flash->ctx, writer->copy_start + page_start_in_copy,
+                    writer->filling_page, flash->page_bytes) != 0)
+    return -1;
+  memset(writer->filling_page, ERASED_BYTE, flash->page_bytes);
+  return 0;
+}
+
+int32_t sc_record_write_add(sc_record_writer* writer, const uint8_t* bytes,
+                            uint32_t length) {
+  if(writer->is_open == false || writer->has_failed) return -1;
+  if(bytes == NULL && length > 0) return fail_writer(writer);
+  uint32_t room = sc_record_capacity(&writer->record) - writer->payload_bytes;
+  if(length > room) return fail_writer(writer);
+  writer->sent_payload_crc =
+    sc_record_crc32(writer->sent_payload_crc, bytes, length);
+  uint32_t page_bytes = writer->record.flash->page_bytes;
+  for(uint32_t i = 0; i < length; i++) {
+    uint32_t at = SC_RECORD_HEADER_BYTES + writer->payload_bytes;
+    uint32_t in_page = at % page_bytes;
+    uint32_t page_start = at - in_page;
+    bool is_the_header_page = page_start == 0;
+    uint8_t* page =
+      is_the_header_page ? writer->header_page : writer->filling_page;
+    page[in_page] = bytes[i];
+    writer->payload_bytes++;
+    bool is_page_full = in_page == page_bytes - 1;
+    if(is_the_header_page == false &&
+       is_page_full &&
+       program_the_filling_page(writer, page_start) != 0)
+      return fail_writer(writer);
+  }
+  return 0;
+}
+
+static uint32_t smaller(uint32_t first, uint32_t second) {
+  return first < second ? first : second;
+}
+
+static int32_t read_back_the_payload(sc_record_writer* writer,
+                                     uint32_t* record_crc_out) {
+  const sc_flash* flash = writer->record.flash;
+  uint32_t total = SC_RECORD_HEADER_BYTES + writer->payload_bytes;
+  uint32_t header_page_end = smaller(total, flash->page_bytes);
+  const uint8_t* in_the_header_page =
+    writer->header_page + SC_RECORD_HEADER_BYTES;
+  uint32_t in_the_header_page_bytes = header_page_end - SC_RECORD_HEADER_BYTES;
+  uint32_t record_crc = sc_record_crc32(0, writer->header_page, CRC_AT);
+  record_crc =
+    sc_record_crc32(record_crc, in_the_header_page, in_the_header_page_bytes);
+  uint32_t landed_payload_crc =
+    sc_record_crc32(0, in_the_header_page, in_the_header_page_bytes);
+  uint8_t chunk[CRC_CHUNK_BYTES];
+  for(uint32_t at = header_page_end; at < total;) {
+    uint32_t piece = smaller(total - at, sizeof chunk);
+    if(flash->read(flash->ctx, writer->copy_start + at, chunk, piece) != 0)
+      return -1;
+    record_crc = sc_record_crc32(record_crc, chunk, piece);
+    landed_payload_crc = sc_record_crc32(landed_payload_crc, chunk, piece);
+    at += piece;
+  }
+  if(landed_payload_crc != writer->sent_payload_crc) return -1;
+  *record_crc_out = record_crc;
+  return 0;
+}
+
+int32_t sc_record_write_finish(sc_record_writer* writer) {
+  if(writer->is_open == false) return -1;
+  writer->is_open = false;
+  if(writer->has_failed) return -1;
+  const sc_flash* flash = writer->record.flash;
+  uint32_t total = SC_RECORD_HEADER_BYTES + writer->payload_bytes;
+  uint32_t in_last_page = total % flash->page_bytes;
+  uint32_t last_page_start = total - in_last_page;
+  if(last_page_start != 0 &&
+     in_last_page != 0 &&
+     program_the_filling_page(writer, last_page_start) != 0)
+    return -1;
+  if(erase_each_sector_up_to(writer, 0) != 0) return -1;
+  fill_header_start(writer);
+  uint32_t record_crc = 0;
+  if(read_back_the_payload(writer, &record_crc) != 0) return -1;
+  put_little_endian32(writer->header_page + CRC_AT, record_crc);
+  if(flash->program(flash->ctx, writer->copy_start, writer->header_page,
+                    flash->page_bytes) != 0)
+    return -1;
+  copy_header written;
+  if(check_copy(&writer->record, writer->copy_index, &written) != COPY_VALID)
+    return -1;
+  if(written.sequence != writer->sequence) return -1;
+  return 0;
+}
+
+void sc_record_write_abort(sc_record_writer* writer) {
+  writer->is_open = false;
 }
 
 int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
@@ -274,55 +395,14 @@ int32_t sc_record_write(const sc_record* record, const uint8_t* payload,
 int32_t sc_record_write_in_two(const sc_record* record, const uint8_t* first,
                                uint32_t first_bytes, const uint8_t* then,
                                uint32_t then_bytes) {
-  payload_in_two payload = {first, first_bytes, then, then_bytes};
-  uint32_t payload_bytes = first_bytes + then_bytes;
-  if(sc_record_fits(record) == false) return -1;
-  if(payload_bytes < first_bytes) return -1;
-  if(payload_bytes > sc_record_capacity(record)) return -1;
-  if(first == NULL && first_bytes > 0) return -1;
-  if(then == NULL && then_bytes > 0) return -1;
-  uint32_t newest = 0;
-  copy_header newest_header;
-  uint32_t target = 0;
-  uint32_t sequence = 1;
-  switch(find_newest(record, &newest, &newest_header, NULL, 0)) {
-    case SC_RECORD_FOUND:
-      target = COPY_COUNT - 1 - newest;
-      sequence = newest_header.sequence + 1;
-      break;
-    case SC_RECORD_EMPTY:
-      break;
-    case SC_RECORD_FAILED:
-      return -1;
-  }
-  uint8_t header[SC_RECORD_HEADER_BYTES];
-  memcpy(header + MAGIC_AT, record_magic, sizeof record_magic);
-  put_little_endian16(header + FORMAT_AT, SC_RECORD_FORMAT);
-  put_little_endian16(header + RESERVED_AT, 0);
-  put_little_endian32(header + SEQUENCE_AT, sequence);
-  put_little_endian32(header + LENGTH_AT, payload_bytes);
-  uint32_t crc = sc_record_crc32(0, header, CRC_AT);
-  crc = sc_record_crc32(crc, first, first_bytes);
-  crc = sc_record_crc32(crc, then, then_bytes);
-  put_little_endian32(header + CRC_AT, crc);
-
-  const sc_flash* flash = record->flash;
-  uint32_t start = get_copy_start(record, target);
-  uint32_t total = SC_RECORD_HEADER_BYTES + payload_bytes;
-  if(flash->erase(flash->ctx, start,
-                  round_up_to_multiple(total, flash->sector_bytes)) != 0)
+  sc_record_writer writer;
+  if(sc_record_write_start(&writer, record) != 0) return -1;
+  if(sc_record_write_add(&writer, first, first_bytes) != 0 ||
+     sc_record_write_add(&writer, then, then_bytes) != 0) {
+    sc_record_write_abort(&writer);
     return -1;
-  uint8_t page[SC_RECORD_PAGE_MAX];
-  uint32_t programmed = round_up_to_multiple(total, flash->page_bytes);
-  for(uint32_t at = 0; at < programmed; at += flash->page_bytes) {
-    fill_page(page, flash->page_bytes, at, header, &payload);
-    if(flash->program(flash->ctx, start + at, page, flash->page_bytes) != 0)
-      return -1;
   }
-  copy_header written;
-  if(check_copy(record, target, &written) != COPY_VALID) return -1;
-  if(written.sequence != sequence) return -1;
-  return 0;
+  return sc_record_write_finish(&writer);
 }
 
 int32_t sc_record_wipe(const sc_record* record) {

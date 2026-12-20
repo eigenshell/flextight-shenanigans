@@ -368,15 +368,12 @@ static sc_api_route_result route_for_the_test(void* context,
   return SC_API_REPLIED;
 }
 
-static int accept_every_body(const char* path, uint64_t length) {
-  (void)path;
-  (void)length;
-  return 0;
-}
-
-static char* take_body_memory(void* context, size_t length_without_nul) {
+static sc_conn_body_destination take_every_body_in_memory(
+  void* context, const sc_conn_request* request, sc_api_reply* refusal) {
   (void)context;
-  return malloc(length_without_nul + 1);
+  size_t length = request->head->content_length;
+  char* memory = length > 0 ? malloc(length + 1) : NULL;
+  return sc_conn_body_in_memory_or_503(memory, length, refusal);
 }
 
 static void give_body_memory(void* context, char* body) {
@@ -394,8 +391,7 @@ static int32_t refuse_websockets(const char* key, char* out, size_t capacity) {
 static const sc_conn_config g_connection = {
   .api = &g_api,
   .route = route_for_the_test,
-  .body_refusal_status_or_0 = accept_every_body,
-  .take_body_memory_or_null = take_body_memory,
+  .choose_the_body_destination = take_every_body_in_memory,
   .give_body_memory = give_body_memory,
   .websocket_reply = refuse_websockets,
   .idle_close_ms = IDLE_CLOSE_MS,

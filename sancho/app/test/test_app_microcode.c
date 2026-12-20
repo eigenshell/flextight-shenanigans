@@ -12,6 +12,7 @@
 #include "ft_microcode.h"
 #include "ft_sha256.h"
 #include "sc_api_reply.h"
+#include "sc_conn.h"
 #include "sc_events.h"
 #include "sc_microcode.h"
 #include "sc_microcode_store.h"
@@ -159,12 +160,33 @@ static reply_seen get(void) {
   return copy_reply(&reply);
 }
 
-static reply_seen post_saying(const uint8_t* image, size_t length_bytes,
-                              bool has_job, const char* phrase) {
+static reply_seen post_in_pieces_saying(const uint8_t* image,
+                                        size_t length_bytes, bool has_job,
+                                        const char* phrase,
+                                        size_t piece_bytes) {
   static sc_api_reply reply;
   memset(&reply, 0, sizeof reply);
-  sc_microcode_post(&reply, (const char*)image, length_bytes, has_job, phrase);
+  sc_conn_body_destination destination =
+    sc_microcode_upload_destination(&reply, length_bytes, has_job, phrase);
+  if(destination.place == SC_CONN_BODY_REFUSED) return copy_reply(&reply);
+  CHECK(destination.place == SC_CONN_BODY_TO_A_WRITER);
+  sc_conn_body_writer* writer = &destination.writer;
+  for(size_t at = 0; at < length_bytes; at += piece_bytes) {
+    size_t piece = length_bytes - at;
+    if(piece > piece_bytes) piece = piece_bytes;
+    writer->add(writer->context, (const char*)image + at, piece);
+  }
+  sc_http_request head;
+  memset(&head, 0, sizeof head);
+  sc_conn_request request = {&head, "", 0, false, 0};
+  writer->finish(writer->context, &request, &reply);
   return copy_reply(&reply);
+}
+
+static reply_seen post_saying(const uint8_t* image, size_t length_bytes,
+                              bool has_job, const char* phrase) {
+  return post_in_pieces_saying(image, length_bytes, has_job, phrase,
+                               length_bytes > 0 ? length_bytes : 1);
 }
 
 static reply_seen post(const uint8_t* image, size_t length_bytes,
@@ -279,7 +301,9 @@ static void test_post_while_an_upload_runs_409(void) {
   reply_seen posted = post(g_first_image, FT_MICROCODE_BYTES, false);
   CHECK(posted.code == 409);
   CHECK(strcmp(posted.body,
-               "{\"error\":\"busy: the microcode is being uploaded\"}") == 0);
+               "{\"error\":\"busy: the microcode is being sent to the "
+               "scanner\"}") == 0);
+  CHECK(g_ram.erase_calls == 0 && g_ram.program_calls == 0);
   finish();
 }
 
@@ -613,6 +637,149 @@ static void test_an_import_whose_store_fails_says_so(void) {
   finish();
 }
 
+static sc_microcode_saved save_in_pieces(const uint8_t* image,
+                                         size_t length_bytes,
+                                         size_t piece_bytes,
+                                         bool is_unverified_accepted,
+                                         ft_microcode_match* match) {
+  sc_microcode_store_writer writer;
+  CHECK(sc_microcode_store_save_start(&writer, &g_flash, g_known, KNOWN_IMAGES,
+                                      is_unverified_accepted) == 0);
+  for(size_t at = 0; at < length_bytes; at += piece_bytes) {
+    size_t piece = length_bytes - at;
+    if(piece > piece_bytes) piece = piece_bytes;
+    sc_microcode_store_save_add(&writer, image + at, (uint32_t)piece);
+  }
+  return sc_microcode_store_save_finish(&writer, match);
+}
+
+static sc_microcode_loaded load_the_store(uint8_t* payload,
+                                          ft_microcode_match* match) {
+  return sc_microcode_store_load(&g_flash, payload, g_known, KNOWN_IMAGES,
+                                 match);
+}
+
+static bool is_the_stored_image(const uint8_t* image) {
+  static uint8_t payload[SC_MICROCODE_STORE_PAYLOAD_MAX];
+  ft_microcode_match match;
+  return load_the_store(payload, &match) == SC_MICROCODE_LOADED &&
+         memcmp(payload, image, FT_MICROCODE_BYTES) == 0;
+}
+
+static void test_a_streamed_save_round_trips_in_pieces_of_any_size(void) {
+  static const size_t PIECES[] = {1, 63, 64, 1000, 4096, FT_MICROCODE_BYTES};
+  for(size_t i = 0; i < sizeof PIECES / sizeof PIECES[0]; i++) {
+    flash_ram_init(&g_ram, &g_flash);
+    ft_microcode_match match;
+    CHECK(save_in_pieces(g_first_image, FT_MICROCODE_BYTES, PIECES[i], false,
+                         &match) == SC_MICROCODE_SAVED);
+    CHECK(match.result == FT_MICROCODE_OK && match.entry == &g_known[0]);
+    CHECK(is_the_stored_image(g_first_image));
+    CHECK(g_ram.has_overprogram == false);
+  }
+}
+
+static void test_unknown_short_long_and_abandoned_saves_keep_the_stored_image(
+  void) {
+  static uint8_t longer[FT_MICROCODE_BYTES + 1];
+  memcpy(longer, g_second_image, FT_MICROCODE_BYTES);
+  ft_microcode_match match;
+  flash_ram_init(&g_ram, &g_flash);
+  CHECK(save_in_pieces(g_first_image, FT_MICROCODE_BYTES, 4096, false,
+                       &match) == SC_MICROCODE_SAVED);
+  CHECK(save_in_pieces(g_unknown_image, FT_MICROCODE_BYTES, 4096, false,
+                       &match) == SC_MICROCODE_SAVE_REFUSED);
+  CHECK(match.result == FT_MICROCODE_UNKNOWN);
+  CHECK(is_the_stored_image(g_first_image));
+  CHECK(save_in_pieces(g_second_image, FT_MICROCODE_BYTES - 1, 4096, false,
+                       &match) == SC_MICROCODE_SAVE_REFUSED);
+  CHECK(match.result == FT_MICROCODE_WRONG_SIZE);
+  CHECK(is_the_stored_image(g_first_image));
+  CHECK(save_in_pieces(longer, sizeof longer, 4096, true, &match) ==
+        SC_MICROCODE_SAVE_REFUSED);
+  CHECK(match.result == FT_MICROCODE_WRONG_SIZE);
+  CHECK(is_the_stored_image(g_first_image));
+  sc_microcode_store_writer writer;
+  CHECK(sc_microcode_store_save_start(&writer, &g_flash, g_known, KNOWN_IMAGES,
+                                      false) == 0);
+  sc_microcode_store_save_add(&writer, g_second_image, FT_MICROCODE_BYTES / 2);
+  sc_microcode_store_save_abort(&writer);
+  CHECK(sc_microcode_store_save_finish(&writer, &match) ==
+        SC_MICROCODE_SAVE_FAILED);
+  CHECK(is_the_stored_image(g_first_image));
+  CHECK(save_in_pieces(g_second_image, FT_MICROCODE_BYTES, 4096, false,
+                       &match) == SC_MICROCODE_SAVED);
+  CHECK(is_the_stored_image(g_second_image));
+}
+
+static void test_an_upload_never_touches_the_current_copy(void) {
+  static uint8_t current_copy[SC_MICROCODE_STORE_COPY_BYTES];
+  ft_microcode_match match;
+  flash_ram_init(&g_ram, &g_flash);
+  CHECK(save_in_pieces(g_first_image, FT_MICROCODE_BYTES, 4096, false,
+                       &match) == SC_MICROCODE_SAVED);
+  CHECK(save_in_pieces(g_second_image, FT_MICROCODE_BYTES, 4096, false,
+                       &match) == SC_MICROCODE_SAVED);
+  const uint8_t* second_copy =
+    g_ram.bytes + SC_MICROCODE_STORE_OFFSET + SC_MICROCODE_STORE_COPY_BYTES;
+  memcpy(current_copy, second_copy, sizeof current_copy);
+  CHECK(save_in_pieces(g_unknown_image, FT_MICROCODE_BYTES, 1000, false,
+                       &match) == SC_MICROCODE_SAVE_REFUSED);
+  CHECK(memcmp(current_copy, second_copy, sizeof current_copy) == 0);
+  g_ram.programs_before_cut_or_no_cut = 100;
+  CHECK(save_in_pieces(g_first_image, FT_MICROCODE_BYTES, 1000, false,
+                       &match) == SC_MICROCODE_SAVE_FAILED);
+  flash_ram_reboot(&g_ram);
+  CHECK(memcmp(current_copy, second_copy, sizeof current_copy) == 0);
+  CHECK(is_the_stored_image(g_second_image));
+}
+
+static void test_an_unverified_streamed_save_round_trips(void) {
+  static uint8_t payload[SC_MICROCODE_STORE_PAYLOAD_MAX];
+  ft_microcode_match match;
+  flash_ram_init(&g_ram, &g_flash);
+  CHECK(save_in_pieces(g_unknown_image, FT_MICROCODE_BYTES, 777, true,
+                       &match) == SC_MICROCODE_SAVED);
+  CHECK(load_the_store(payload, &match) == SC_MICROCODE_LOADED_UNVERIFIED);
+  CHECK(memcmp(payload, g_unknown_image, FT_MICROCODE_BYTES) == 0);
+  char unknown_sha256[FT_SHA256_HEX_BYTES];
+  write_sha256(g_unknown_image, unknown_sha256);
+  CHECK(strcmp(match.sha256, unknown_sha256) == 0);
+}
+
+static void test_an_upload_in_pieces_is_stored(void) {
+  start("micro-scan", false);
+  note_seen(SC_SCANNER_SEEN_RUNNING);
+  reply_seen posted =
+    post_in_pieces_saying(g_first_image, FT_MICROCODE_BYTES, false, "", 1460);
+  CHECK(posted.code == 202);
+  CHECK(is_the_stored_image(g_first_image));
+  finish();
+}
+
+static void test_a_cut_off_upload_frees_the_next_and_keeps_the_stored_one(
+  void) {
+  start("micro-scan", false);
+  note_seen(SC_SCANNER_SEEN_RUNNING);
+  CHECK(post(g_first_image, FT_MICROCODE_BYTES, false).code == 202);
+  static sc_api_reply reply;
+  memset(&reply, 0, sizeof reply);
+  sc_conn_body_destination cut_off =
+    sc_microcode_upload_destination(&reply, FT_MICROCODE_BYTES, false, "");
+  CHECK(cut_off.place == SC_CONN_BODY_TO_A_WRITER);
+  cut_off.writer.add(cut_off.writer.context, (const char*)g_second_image,
+                     FT_MICROCODE_BYTES / 2);
+  CHECK(post(g_second_image, FT_MICROCODE_BYTES, false).code == 409);
+  cut_off.writer.abandon(cut_off.writer.context);
+  CHECK(is_logged("microcode upload cut off: the stored microcode stays\n"));
+  CHECK(is_the_stored_image(g_first_image));
+  init_keeping_the_flash(false);
+  CHECK(is_logged("microcode stored: " FIRST_VERSION "\n"));
+  CHECK(post(g_second_image, FT_MICROCODE_BYTES, false).code == 202);
+  CHECK(is_the_stored_image(g_second_image));
+  finish();
+}
+
 int main(void) {
   make_the_images();
   test_get_with_nothing_stored();
@@ -634,6 +801,12 @@ int main(void) {
   test_init_finds_the_stored_image();
   test_import_only_when_none_stored();
   test_an_import_whose_store_fails_says_so();
+  test_a_streamed_save_round_trips_in_pieces_of_any_size();
+  test_unknown_short_long_and_abandoned_saves_keep_the_stored_image();
+  test_an_upload_never_touches_the_current_copy();
+  test_an_unverified_streamed_save_round_trips();
+  test_an_upload_in_pieces_is_stored();
+  test_a_cut_off_upload_frees_the_next_and_keeps_the_stored_one();
   test_post_with_a_loader_posts_the_bring_up_and_ends_with_an_event();
   return TEST_DONE();
 }

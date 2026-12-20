@@ -92,6 +92,7 @@ static int32_t upload_microcode(void) {
     "its microcode\n");
   const sc_scanner_image* source = &g_executor.config->image;
   g_executor.reason[0] = '\0';
+  note_upload(SC_SCANNER_UPLOAD_RUNNING, NULL);
   const uint8_t* image =
     source->borrow_or_null(source->context, g_executor.reason);
   if(image == NULL) {
@@ -99,7 +100,6 @@ static int32_t upload_microcode(void) {
     note_upload(SC_SCANNER_UPLOAD_FAILED, g_executor.reason);
     return -1;
   }
-  note_upload(SC_SCANNER_UPLOAD_RUNNING, NULL);
   sc_upload_result result = sc_upload_microcode(
     &g_executor.scanner, image, FT_MICROCODE_BYTES, words(), NULL);
   source->give_back(source->context, image);

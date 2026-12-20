@@ -24,26 +24,81 @@ static void write_unverified_mark(
   memcpy(mark_out + start_bytes, sha256, FT_SHA256_HEX_BYTES - 1);
 }
 
+int32_t sc_microcode_store_save_start(sc_microcode_store_writer* writer,
+                                      const sc_flash* flash,
+                                      const ft_microcode_entry* known,
+                                      uint32_t known_count,
+                                      bool is_unverified_accepted) {
+  memset(writer, 0, sizeof *writer);
+  sc_record record = make_record(flash);
+  if(sc_record_write_start(&writer->record, &record) != 0) return -1;
+  ft_sha256_begin(&writer->sha256);
+  writer->known = known;
+  writer->known_count = known_count;
+  writer->is_unverified_accepted = is_unverified_accepted;
+  writer->is_open = true;
+  return 0;
+}
+
+void sc_microcode_store_save_add(sc_microcode_store_writer* writer,
+                                 const uint8_t* bytes, uint32_t length) {
+  if(writer->is_open == false) return;
+  ft_sha256_add(&writer->sha256, bytes, length);
+  uint32_t room_in_the_image = 0;
+  if(writer->received_bytes < FT_MICROCODE_BYTES)
+    room_in_the_image = FT_MICROCODE_BYTES - writer->received_bytes;
+  uint32_t into_the_image =
+    length < room_in_the_image ? length : room_in_the_image;
+  sc_record_write_add(&writer->record, bytes, into_the_image);
+  uint32_t most_counted = UINT32_MAX - writer->received_bytes;
+  writer->received_bytes += length < most_counted ? length : most_counted;
+}
+
+void sc_microcode_store_save_abort(sc_microcode_store_writer* writer) {
+  if(writer->is_open == false) return;
+  writer->is_open = false;
+  sc_record_write_abort(&writer->record);
+}
+
+static sc_microcode_saved finish_the_record(sc_microcode_store_writer* writer) {
+  if(sc_record_write_finish(&writer->record) != 0)
+    return SC_MICROCODE_SAVE_FAILED;
+  return SC_MICROCODE_SAVED;
+}
+
+sc_microcode_saved sc_microcode_store_save_finish(
+  sc_microcode_store_writer* writer, ft_microcode_match* match_out) {
+  memset(match_out, 0, sizeof *match_out);
+  if(writer->is_open == false) return SC_MICROCODE_SAVE_FAILED;
+  writer->is_open = false;
+  uint8_t digest[FT_SHA256_DIGEST_BYTES];
+  ft_sha256_end(&writer->sha256, digest);
+  *match_out = ft_match_microcode_digest(digest, writer->received_bytes,
+                                         writer->known, writer->known_count);
+  if(match_out->result == FT_MICROCODE_OK) return finish_the_record(writer);
+  if(match_out->result != FT_MICROCODE_UNKNOWN ||
+     writer->is_unverified_accepted == false) {
+    sc_record_write_abort(&writer->record);
+    return SC_MICROCODE_SAVE_REFUSED;
+  }
+  uint8_t mark[SC_MICROCODE_UNVERIFIED_MARK_BYTES];
+  write_unverified_mark(match_out->sha256, mark);
+  sc_record_write_add(&writer->record, mark, sizeof mark);
+  return finish_the_record(writer);
+}
+
 sc_microcode_saved sc_microcode_store_save(
   const sc_flash* flash, const uint8_t* image, uint32_t length,
   const ft_microcode_entry* known, uint32_t known_count,
   bool is_unverified_accepted, ft_microcode_match* match_out) {
-  *match_out = ft_check_microcode(image, length, known, known_count);
-  sc_record record = make_record(flash);
-  if(match_out->result == FT_MICROCODE_OK) {
-    if(sc_record_write(&record, image, length) != 0)
-      return SC_MICROCODE_SAVE_FAILED;
-    return SC_MICROCODE_SAVED;
-  }
-  if(match_out->result != FT_MICROCODE_UNKNOWN ||
-     is_unverified_accepted == false)
-    return SC_MICROCODE_SAVE_REFUSED;
-  uint8_t mark[SC_MICROCODE_UNVERIFIED_MARK_BYTES];
-  write_unverified_mark(match_out->sha256, mark);
-  if(sc_record_write_in_two(&record, image, FT_MICROCODE_BYTES, mark,
-                            sizeof mark) != 0)
+  sc_microcode_store_writer writer;
+  if(sc_microcode_store_save_start(&writer, flash, known, known_count,
+                                   is_unverified_accepted) != 0) {
+    *match_out = ft_check_microcode(image, length, known, known_count);
     return SC_MICROCODE_SAVE_FAILED;
-  return SC_MICROCODE_SAVED;
+  }
+  sc_microcode_store_save_add(&writer, image, length);
+  return sc_microcode_store_save_finish(&writer, match_out);
 }
 
 sc_microcode_loaded sc_microcode_store_judge(const uint8_t* payload_image_first,

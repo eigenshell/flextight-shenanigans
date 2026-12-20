@@ -1923,15 +1923,16 @@ def test_strip_store_gone(ctl, method, path, body):
 
 
 def test_body_cap(ctl):
-    def code_for(path, length):
+    def code_for(path, length, method=b"PUT"):
         with socket.create_connection(("127.0.0.1", ctl.port), 5) as c:
-            c.sendall(b"PUT %s HTTP/1.1\r\nX-Scanner-Token: %s\r\n"
+            c.sendall(b"%s %s HTTP/1.1\r\nX-Scanner-Token: %s\r\n"
                       b"Content-Length: %d\r\n\r\n"
-                      % (path.encode(), ctl.token.encode(), length))
+                      % (method, path.encode(), ctl.token.encode(), length))
             return int(c.recv(65536).split()[1])
     assert code_for("/api/focusmap", 16 * 1024 + 1) == 413
     assert code_for("/api/dmax.txt", 64 * 1024) == 413
-    assert code_for("/setup/microcode", 64 * 1024 + 1) == 413
+    assert code_for("/setup/microcode", 64 * 1024 + 1, b"POST") == 413
+    assert code_for("/setup/microcode", 64 * 1024, b"PUT") == 405
 
 
 def head_of(s, path, inm=None):

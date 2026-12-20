@@ -39,12 +39,21 @@ static uint8_t g_image[FT_UPLOAD_CHUNK_BYTES * FT_UPLOAD_CHUNK_COUNT];
 static bool g_is_image_stored;
 static bool g_does_the_image_say_why_it_has_none;
 static int32_t g_images_lent;
+static bool g_was_sending_noted_before_the_borrow;
 static sc_atomic_flag g_abort;
 static sc_scan_sinks g_sinks;
 
 static const uint8_t* borrow_image_or_null(
+  void* context, char reason[SC_SCANNER_REASON_BYTES]);
+
+static bool is_upload_call(uint32_t index, sc_scanner_upload upload);
+
+static const uint8_t* borrow_image_or_null(
   void* context, char reason[SC_SCANNER_REASON_BYTES]) {
   (void)context;
+  g_was_sending_noted_before_the_borrow =
+    g_call_count > 0 &&
+    is_upload_call(g_call_count - 1, SC_SCANNER_UPLOAD_RUNNING);
   if(g_is_image_stored == false) {
     if(g_does_the_image_say_why_it_has_none)
       snprintf(reason, SC_SCANNER_REASON_BYTES, "%s", REASON_THE_IMAGE_GIVES);
@@ -181,6 +190,7 @@ static void test_upload_then_only_the_next_scan_holds_cold(void) {
   CHECK(g_call_count == 4);
   CHECK(is_seen_call(0, SC_SCANNER_SEEN_LOADER));
   CHECK(is_upload_call(1, SC_SCANNER_UPLOAD_RUNNING));
+  CHECK(g_was_sending_noted_before_the_borrow);
   CHECK(is_upload_call(2, SC_SCANNER_UPLOAD_IDLE));
   CHECK(is_seen_call(3, SC_SCANNER_SEEN_RUNNING));
   CHECK(g_images_lent == 0);
@@ -204,6 +214,7 @@ static void test_no_stored_image_fails_and_tells(void) {
   CHECK(upload != NULL);
   CHECK(upload->upload == SC_SCANNER_UPLOAD_FAILED);
   CHECK(strcmp(upload->error, NO_STORED_IMAGE_REASON) == 0);
+  CHECK(g_was_sending_noted_before_the_borrow);
   const watcher_call* seen = find_last_call(CALL_SEEN);
   CHECK(seen != NULL && seen->seen == SC_SCANNER_SEEN_LOADER);
   sc_scanner_close();

@@ -333,6 +333,27 @@ static void pull_whole_reply(sc_api_reply* reply, char* text, size_t capacity) {
   sc_api_reply_end(reply);
 }
 
+static void fill_the_head(sc_http_request* head, const char* method,
+                          const char* target, const char* host,
+                          const char* token, uint32_t content_length) {
+  memset(head, 0, sizeof *head);
+  const char* query = strchr(target, '?');
+  size_t path_length =
+    query != NULL ? (size_t)(query - target) : strlen(target);
+  head->method = method;
+  head->raw_target = target;
+  snprintf(head->decoded_path, sizeof head->decoded_path, "%.*s",
+           (int)path_length, target);
+  head->raw_query = query != NULL ? query + 1 : "";
+  head->host = host;
+  head->last_event_id = "";
+  head->if_none_match = "";
+  snprintf(head->token, sizeof head->token, "%s", token);
+  head->websocket_key = "";
+  head->content_length = content_length;
+  head->is_keep_alive = true;
+}
+
 static answer route_as_sent(const char* method, const char* target,
                             const char* host, const char* token,
                             const char* body,
@@ -343,21 +364,7 @@ static answer route_as_sent(const char* method, const char* target,
   memset(&head, 0, sizeof head);
   memset(&reply, 0, sizeof reply);
   memset(&got, 0, sizeof got);
-  const char* query = strchr(target, '?');
-  size_t path_length =
-    query != NULL ? (size_t)(query - target) : strlen(target);
-  head.method = method;
-  head.raw_target = target;
-  snprintf(head.decoded_path, sizeof head.decoded_path, "%.*s",
-           (int)path_length, target);
-  head.raw_query = query != NULL ? query + 1 : "";
-  head.host = host;
-  head.last_event_id = "";
-  head.if_none_match = "";
-  snprintf(head.token, sizeof head.token, "%s", token);
-  head.websocket_key = "";
-  head.content_length = (uint32_t)strlen(body);
-  head.is_keep_alive = true;
+  fill_the_head(&head, method, target, host, token, (uint32_t)strlen(body));
   sc_conn_request request = {&head, body, strlen(body),
                              is_plain_http_on_https_port,
                              LOCAL_ADDRESS_THE_APP_DOES_NOT_LOOK_AT};
@@ -373,6 +380,74 @@ static answer route_as_sent(const char* method, const char* target,
 
 static answer route(const char* method, const char* target, const char* body) {
   return route_as_sent(method, target, "scanner.local", g_token, body, false);
+}
+
+typedef struct chosen {
+  sc_conn_body_destination destination;
+  int code;
+  char text[ANSWER_TEXT_BYTES];
+} chosen;
+
+static chosen choose_as_sent(const char* method, const char* target,
+                             const char* token, uint32_t content_length) {
+  static sc_http_request head;
+  static sc_api_reply reply;
+  static chosen got;
+  memset(&reply, 0, sizeof reply);
+  memset(&got, 0, sizeof got);
+  fill_the_head(&head, method, target, "scanner.local", token, content_length);
+  sc_conn_request request = {&head, "", 0, false,
+                             LOCAL_ADDRESS_THE_APP_DOES_NOT_LOOK_AT};
+  const sc_conn_config* conn = sc_app_conn_config();
+  got.destination =
+    conn->choose_the_body_destination(conn->body_context, &request, &reply);
+  switch(got.destination.place) {
+    case SC_CONN_BODY_REFUSED:
+      got.code = reply.head.code;
+      pull_whole_reply(&reply, got.text, sizeof got.text);
+      break;
+    case SC_CONN_BODY_IN_MEMORY:
+      conn->give_body_memory(
+        conn->body_context,
+        got.destination.memory_of_the_length_and_a_nul_or_null);
+      break;
+    case SC_CONN_BODY_TO_A_WRITER:
+      break;
+  }
+  return got;
+}
+
+static chosen choose(const char* method, const char* target,
+                     uint32_t content_length) {
+  return choose_as_sent(method, target, g_token, content_length);
+}
+
+static const char* body_of_the_refusal(const chosen* got) {
+  const char* body = strstr(got->text, "\r\n\r\n");
+  return body != NULL ? body + 4 : "";
+}
+
+static bool has_touched_no_flash(void) {
+  return g_ram.erase_calls == 0 && g_ram.program_calls == 0;
+}
+
+static answer finish_the_written_body(const sc_conn_body_writer* writer,
+                                      const uint8_t* bytes, size_t length) {
+  static sc_http_request head;
+  static sc_api_reply reply;
+  static answer got;
+  memset(&reply, 0, sizeof reply);
+  memset(&got, 0, sizeof got);
+  fill_the_head(&head, "POST", "/setup/microcode", "scanner.local", g_token,
+                (uint32_t)length);
+  sc_conn_request request = {&head, "", 0, false,
+                             LOCAL_ADDRESS_THE_APP_DOES_NOT_LOOK_AT};
+  writer->add(writer->context, (const char*)bytes, length);
+  writer->finish(writer->context, &request, &reply);
+  got.result = SC_API_REPLIED;
+  got.code = reply.head.code;
+  pull_whole_reply(&reply, got.text, sizeof got.text);
+  return got;
 }
 
 static const char* body_of(const answer* got) {
@@ -591,18 +666,80 @@ static void test_microcode_route_is_exact(void) {
   CHECK(got.code == 200);
   CHECK(strncmp(body_of(&got), "{\"scanner\":", strlen("{\"scanner\":")) == 0);
   CHECK(route("GET", "/setup/microcode/x", "").code == 404);
-  got = route("PUT", "/setup/microcode", "");
-  CHECK(got.code == 405);
-  CHECK(strstr(body_of(&got), "GET or POST only") != NULL);
-  got = route("POST", "/setup/microcode", "x");
-  CHECK(got.code == 401);
-  CHECK(strstr(body_of(&got), "no token: claim the session first") != NULL);
+  CHECK(choose("GET", "/setup/microcode", 0).destination.place ==
+        SC_CONN_BODY_IN_MEMORY);
+  chosen refused = choose("PUT", "/setup/microcode", 65536);
+  CHECK(refused.code == 405);
+  CHECK(strstr(body_of_the_refusal(&refused), "GET or POST only") != NULL);
+  CHECK(route("PUT", "/setup/microcode", "").code == 405);
+  refused = choose("POST", "/setup/microcode", 65536);
+  CHECK(refused.code == 401);
+  CHECK(strstr(body_of_the_refusal(&refused),
+               "no token: claim the session first") != NULL);
   claim_the_session();
-  got = route_as_sent("POST", "/setup/microcode", "scanner.local", "beef", "x",
-                      false);
-  CHECK(got.code == 403);
-  CHECK(strstr(body_of(&got), "not the controller") != NULL);
-  CHECK(route("POST", "/setup/microcode", "x").code == 400);
+  refused = choose_as_sent("POST", "/setup/microcode", "beef", 65536);
+  CHECK(refused.code == 403);
+  CHECK(strstr(body_of_the_refusal(&refused), "not the controller") != NULL);
+  refused = choose("POST", "/setup/microcode", 1000);
+  CHECK(refused.code == 400);
+  CHECK(strcmp(body_of_the_refusal(&refused),
+               "{\"error\":\"size\",\"size\":1000}") == 0);
+  CHECK(choose("POST", "/setup/microcode", 0).code == 400);
+  CHECK(choose("POST", "/setup/microcode", 65537).code == 413);
+  CHECK(has_touched_no_flash());
+  finish();
+}
+
+static void test_a_busy_upload_is_409_and_touches_no_flash(void) {
+  prepare();
+  start();
+  claim_the_session();
+  chosen first = choose("POST", "/setup/microcode", 65536);
+  CHECK(first.destination.place == SC_CONN_BODY_TO_A_WRITER);
+  chosen second = choose("POST", "/setup/microcode", 65536);
+  CHECK(second.code == 409);
+  CHECK(strstr(body_of_the_refusal(&second),
+               "busy: another microcode upload is being stored") != NULL);
+  CHECK(has_touched_no_flash());
+  first.destination.writer.abandon(first.destination.writer.context);
+  CHECK(has_touched_no_flash());
+  CHECK(route("POST", "/api/tasks", PREVIEW_THEN_WAIT).code == 202);
+  chosen during_a_task = choose("POST", "/setup/microcode", 65536);
+  CHECK(during_a_task.code == 409);
+  CHECK(strstr(body_of_the_refusal(&during_a_task),
+               "busy: a task is queued or running") != NULL);
+  CHECK(has_touched_no_flash());
+  wait_until_the_task_is_done_without_polling();
+  finish();
+}
+
+static void test_an_upload_is_written_to_flash_as_it_arrives(void) {
+  static uint8_t unknown[65536];
+  memset(unknown, 0x5A, sizeof unknown);
+  prepare();
+  start();
+  claim_the_session();
+  chosen upload = choose("POST", "/setup/microcode", 65536);
+  CHECK(upload.destination.place == SC_CONN_BODY_TO_A_WRITER);
+  answer got =
+    finish_the_written_body(&upload.destination.writer, unknown, 4096);
+  CHECK(got.code == 400);
+  CHECK(strstr(body_of(&got), "{\"error\":\"size\",\"size\":4096}") != NULL);
+  CHECK(g_ram.erase_calls == 1);
+  upload = choose("POST", "/setup/microcode", 65536);
+  got = finish_the_written_body(&upload.destination.writer, unknown,
+                                sizeof unknown);
+  CHECK(got.code == 422);
+  CHECK(strstr(body_of(&got), "\"error\":\"unknown\"") != NULL);
+  upload = choose("POST",
+                  "/setup/microcode?unverified=I%20UNDERSTAND%20THE%20RISK%2C"
+                  "%20CONTINUE%20UPLOADING%20UNVERIFIED%20SCANNER%20FIRMWARE",
+                  65536);
+  CHECK(upload.destination.place == SC_CONN_BODY_TO_A_WRITER);
+  got = finish_the_written_body(&upload.destination.writer, unknown,
+                                sizeof unknown);
+  CHECK(got.code == 202);
+  CHECK(strstr(body_of(&got), "\"verified\":false") != NULL);
   finish();
 }
 
@@ -667,19 +804,11 @@ static void test_body_limits_and_connection_settings(void) {
   prepare();
   start();
   const sc_conn_config* conn = sc_app_conn_config();
-  CHECK(conn->body_refusal_status_or_0("/api/focusmap",
-                                       SC_APP_REQUEST_BODY_MAX_BYTES) == 0);
-  CHECK(conn->body_refusal_status_or_0(
-          "/api/focusmap", SC_APP_REQUEST_BODY_MAX_BYTES + 1) == 413);
-  CHECK(conn->body_refusal_status_or_0(
-          "/setup/microcode/x", SC_APP_REQUEST_BODY_MAX_BYTES + 1) == 413);
-  CHECK(conn->body_refusal_status_or_0("/setup/microcode",
-                                       SC_APP_REQUEST_BODY_MAX_BYTES + 1) == 0);
-  CHECK(conn->body_refusal_status_or_0(
-          "/setup/microcode", SC_APP_MICROCODE_BODY_MAX_BYTES + 1) == 413);
-  char* body = conn->take_body_memory_or_null(conn->body_context, 10);
-  CHECK(body != NULL);
-  conn->give_body_memory(conn->body_context, body);
+  CHECK(choose("PUT", "/api/focusmap", 16384).destination.place ==
+        SC_CONN_BODY_IN_MEMORY);
+  CHECK(choose("PUT", "/api/focusmap", 16385).code == 413);
+  CHECK(choose("POST", "/setup/microcode/x", 16385).code == 413);
+  CHECK(choose("GET", "/setup/microcode", 16385).code == 413);
   char got_reply[WEBSOCKET_REPLY_BYTES];
   char want_reply[WEBSOCKET_REPLY_BYTES];
   int32_t got_length =
@@ -844,6 +973,8 @@ int main(void) {
   test_plain_http_redirects_on_host();
   test_an_empty_host_without_a_fallback_gets_400();
   test_microcode_route_is_exact();
+  test_a_busy_upload_is_409_and_touches_no_flash();
+  test_an_upload_is_written_to_flash_as_it_arrives();
   test_status_line_once_a_minute();
   test_a_stall_logs_the_status_on_the_next_poll();
   test_stop_parks_and_flushes();
