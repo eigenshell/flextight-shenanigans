@@ -236,6 +236,8 @@ static void test_across_offset_is_the_16_mm_centre_line(void) {
   CHECK(ft_get_holder_across_offset_um(wide_holder()) == -12800);
   CHECK(ft_get_holder_width_um(narrow_holder()) == 32000);
   CHECK(ft_get_holder_width_um(wide_holder()) == 57600);
+  CHECK(ft_get_holder_end_um(narrow_holder()) == 232000);
+  CHECK(ft_get_holder_end_um(wide_holder()) == 188500);
 }
 
 static void test_holder_mapping_adds_the_offset(void) {

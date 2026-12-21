@@ -426,6 +426,10 @@ int32_t ft_get_holder_width_um(const ft_holder* holder) {
   return (int32_t)lround(holder->width_mm * UM_PER_MM);
 }
 
+int32_t ft_get_holder_end_um(const ft_holder* holder) {
+  return (int32_t)lround(holder->end_mm * UM_PER_MM);
+}
+
 double ft_get_ccd_pixel_from_holder_mm(const ft_holder* holder,
                                        double across_mm, double scale_ppi) {
   return ft_get_ccd_pixel_from_mm(

@@ -50,6 +50,8 @@ int32_t ft_get_holder_across_offset_um(const ft_holder* holder);
 
 int32_t ft_get_holder_width_um(const ft_holder* holder);
 
+int32_t ft_get_holder_end_um(const ft_holder* holder);
+
 double ft_get_ccd_pixel_from_holder_mm(const ft_holder* holder,
                                        double across_mm, double scale_ppi);
 
