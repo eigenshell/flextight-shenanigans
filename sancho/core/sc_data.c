@@ -10,21 +10,25 @@
 #define HEAD_INDEX_OFFSET 1
 #define HEAD_LENGTH_OFFSET 5
 
-static size_t wrap(size_t offset) { return offset % SC_DATA_RING_BYTES; }
+static size_t wrap(const sc_data* data, size_t offset) {
+  return offset % data->ring_bytes_before_the_tail;
+}
 
 static void copy_in(sc_data* data, size_t offset, const uint8_t* source,
                     size_t n) {
   if(n == 0) return;
-  size_t at = wrap(offset);
-  size_t first = SC_DATA_RING_BYTES - at < n ? SC_DATA_RING_BYTES - at : n;
+  size_t at = wrap(data, offset);
+  size_t left = data->ring_bytes_before_the_tail - at;
+  size_t first = left < n ? left : n;
   memcpy(data->bytes + at, source, first);
   memcpy(data->bytes, source + first, n - first);
 }
 
 static void copy_out(const sc_data* data, size_t offset, uint8_t* out,
                      size_t n) {
-  size_t at = wrap(offset);
-  size_t first = SC_DATA_RING_BYTES - at < n ? SC_DATA_RING_BYTES - at : n;
+  size_t at = wrap(data, offset);
+  size_t left = data->ring_bytes_before_the_tail - at;
+  size_t first = left < n ? left : n;
   memcpy(out, data->bytes + at, first);
   memcpy(out + first, data->bytes, n - first);
 }
@@ -36,12 +40,18 @@ static size_t get_record_bytes(const sc_data* data, size_t offset) {
          ft_read_little_endian32(head + HEAD_LENGTH_OFFSET);
 }
 
+static void take_back_an_unlent_tail_when_empty_locked(sc_data* data) {
+  if(data->used_bytes == 0 && data->is_tail_lent == false)
+    data->ring_bytes_before_the_tail = SC_DATA_RING_BYTES;
+}
+
 static void forget_records_locked(sc_data* data) {
   data->first_index = data->next_index;
   data->head_offset = 0;
   data->used_bytes = 0;
   data->seek_index = data->next_index;
   data->seek_offset = 0;
+  take_back_an_unlent_tail_when_empty_locked(data);
 }
 
 static uint32_t read_clock_locked(const sc_data* data) {
@@ -101,6 +111,7 @@ void sc_data_init(sc_data* data) {
   data->unread = NULL;
   data->watch_context = NULL;
   data->last_progress_ms = 0;
+  data->is_tail_lent = false;
   forget_records_locked(data);
 }
 
@@ -220,7 +231,7 @@ int64_t sc_data_push_or_give_up(sc_data* data, uint32_t task, sc_data_type type,
       give_lock_then_wake(data);
       return -1;
     }
-    if(SC_DATA_RING_BYTES - data->used_bytes >= needed) break;
+    if(data->ring_bytes_before_the_tail - data->used_bytes >= needed) break;
     if(is_reader_gone_locked(data)) {
       fail_locked(data, SC_DATA_NO_READER);
       data->is_unread = true;
@@ -256,6 +267,53 @@ int64_t sc_data_push_or_give_up(sc_data* data, uint32_t task, sc_data_type type,
   return index;
 }
 
+static bool are_records_clear_of_a_tail_from_locked(const sc_data* data,
+                                                    size_t tail_offset) {
+  return data->head_offset + data->used_bytes <= tail_offset;
+}
+
+uint8_t* sc_data_borrow_tail_or_null(sc_data* data, size_t bytes,
+                                     sc_atomic_flag* abort,
+                                     uint32_t give_up_after_waiting_ms) {
+  size_t aligned = (bytes + SC_DATA_LENT_TAIL_ALIGNMENT - 1) /
+                   SC_DATA_LENT_TAIL_ALIGNMENT *
+                   SC_DATA_LENT_TAIL_ALIGNMENT;
+  if(bytes == 0 || aligned + SC_DATA_HEAD_BYTES + bytes > SC_DATA_RING_BYTES)
+    return NULL;
+  size_t tail_offset = SC_DATA_RING_BYTES - aligned;
+  sc_lock_take(&data->lock);
+  uint32_t waited_from = read_clock_locked(data);
+  while(data->is_tail_lent ||
+        (data->ring_bytes_before_the_tail > tail_offset &&
+         are_records_clear_of_a_tail_from_locked(data, tail_offset) == false)) {
+    uint32_t waited_ms =
+      ms_elapsed_across_clock_wrap(read_clock_locked(data), waited_from);
+    if(data->is_tail_lent ||
+       is_aborted(abort) ||
+       waited_ms >= give_up_after_waiting_ms) {
+      give_lock_then_wake(data);
+      return NULL;
+    }
+    uint32_t left_ms = give_up_after_waiting_ms - waited_ms;
+    sc_lock_wait(&data->lock, left_ms < SC_DATA_ABORT_POLL_MS
+                                ? left_ms
+                                : SC_DATA_ABORT_POLL_MS);
+  }
+  if(data->ring_bytes_before_the_tail > tail_offset)
+    data->ring_bytes_before_the_tail = tail_offset;
+  data->is_tail_lent = true;
+  uint8_t* tail = data->bytes + data->ring_bytes_before_the_tail;
+  give_lock_then_wake(data);
+  return tail;
+}
+
+void sc_data_give_back_tail(sc_data* data) {
+  sc_lock_take(&data->lock);
+  data->is_tail_lent = false;
+  take_back_an_unlent_tail_when_empty_locked(data);
+  give_lock_then_wake(data);
+}
+
 static void fail_locked(sc_data* data, const char* text) {
   forget_records_locked(data);
   size_t length = strlen(text);
@@ -276,7 +334,7 @@ static void free_below_locked(sc_data* data, uint32_t record) {
   if(record > data->next_index) record = data->next_index;
   while(data->first_index < record) {
     size_t bytes = get_record_bytes(data, data->head_offset);
-    data->head_offset = wrap(data->head_offset + bytes);
+    data->head_offset = wrap(data, data->head_offset + bytes);
     data->used_bytes -= bytes;
     data->first_index++;
   }
@@ -284,6 +342,7 @@ static void free_below_locked(sc_data* data, uint32_t record) {
     data->head_offset = 0;
     data->seek_index = data->first_index;
     data->seek_offset = 0;
+    take_back_an_unlent_tail_when_empty_locked(data);
   } else if(data->seek_index < data->first_index) {
     data->seek_index = data->first_index;
     data->seek_offset = data->head_offset;
@@ -308,7 +367,8 @@ bool sc_data_is_drain_urgent(sc_data* data) {
                                                   data->last_progress_ms) <
                      SC_DATA_DRAINING_READER_MS;
   bool is_urgent = data->is_scanning &&
-                   data->used_bytes > SC_DATA_URGENT_FILL_BYTES &&
+                   data->used_bytes > SC_DATA_URGENT_FILL_BYTES(
+                                        data->ring_bytes_before_the_tail) &&
                    is_draining;
   sc_lock_give(&data->lock);
   return is_urgent;
@@ -344,7 +404,7 @@ static size_t find_offset_locked(sc_data* data, uint32_t index) {
     offset = data->seek_offset;
   }
   for(; at < index; at++)
-    offset = wrap(offset + get_record_bytes(data, offset));
+    offset = wrap(data, offset + get_record_bytes(data, offset));
   data->seek_index = index;
   data->seek_offset = offset;
   return offset;
@@ -398,7 +458,7 @@ bool sc_data_read_part(sc_data* data, uint32_t task, uint32_t reader,
     is_there = at <= get_record_bytes(data, offset) &&
                n <= get_record_bytes(data, offset) - at;
     if(is_there) {
-      copy_out(data, wrap(offset + at), out, n);
+      copy_out(data, wrap(data, offset + at), out, n);
       restart_reader_timeout_locked(data);
     }
   }

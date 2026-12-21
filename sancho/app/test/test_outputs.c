@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "io_scsi.h"
 #include "sc_outputs.h"
 #include "sc_thread.h"
 #include "test/ftest.h"
@@ -206,6 +207,16 @@ static void fail_after_the_page_lets_the_scanner_wait(
   CHECK(close_the_crop_scan(true) == SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND);
 }
 
+static void test_the_line_being_read_lies_in_the_data_ring(void) {
+  const sc_data* ring = sc_outputs_data_ring();
+  const uint16_t widest_3x6x6_line_bytes = 47952;
+  start_outputs();
+  uint8_t* line = io_borrow_line_or_null(widest_3x6x6_line_bytes);
+  CHECK(line >= ring->bytes &&
+        line + widest_3x6x6_line_bytes <= ring->bytes + SC_DATA_RING_BYTES);
+  io_give_back_line();
+}
+
 static void test_a_page_that_falls_behind_fails_the_scan_everywhere(void) {
   fail_after_the_page_lets_the_scanner_wait(
     false, IMAGE_WAIT_THE_SCANNER_STILL_TAKES_MS,
@@ -277,6 +288,7 @@ static void test_close_keeps_the_output_while_the_page_keeps_up(void) {
 }
 
 int main(void) {
+  test_the_line_being_read_lies_in_the_data_ring();
   test_scanner_message_goes_to_the_platform_log();
   test_a_message_of_several_lines_logs_each_line();
   test_a_page_that_falls_behind_fails_the_scan_everywhere();
