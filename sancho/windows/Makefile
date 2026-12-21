@@ -12,7 +12,7 @@ WINDOWS_7_OR_LATER = 0x0601
 WINCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic -DSC_THREAD_WINDOWS \
 	-D_WIN32_WINNT=$(WINDOWS_7_OR_LATER) -D__USE_MINGW_ANSI_STDIO=1
 NO_RUNTIME_DLLS_BESIDE_THE_EXE = -static
-WINDOWS_LIBS = -lws2_32 -liphlpapi -lbcrypt -lwinmm
+WINDOWS_LIBS = -lws2_32 -liphlpapi -lbcrypt -lwinmm -lwinpthread
 TOOLS_HINT = install mingw-w64 (Debian: gcc-mingw-w64-i686; Arch: mingw-w64-gcc)
 MBEDTLS_NEEDS_A_3_6_TREE = the Windows build compiles mbedTLS 3.6 itself: \
 	MBEDTLS_36_DIR=<a 3.6 source tree, e.g. $$PICO_SDK_PATH/lib/mbedtls>
