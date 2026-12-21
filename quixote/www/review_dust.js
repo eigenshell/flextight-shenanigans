@@ -3,6 +3,7 @@
 
 const PPI_OF_A_PREVIEW_HEADER_WITHOUT_ONE = 525,
   A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX = 4096,
+  dustMeasuredByPpi = new Map(),
   pvDusting = new Map(),
   pvDustErr = new Map();
 function previewHeaderPpi() {
@@ -10,11 +11,14 @@ function previewHeaderPpi() {
     said = header.match(/^ppi=([\d.]+)$/m);
   return said ? +said[1] : PPI_OF_A_PREVIEW_HEADER_WITHOUT_ONE;
 }
-const isDustMeasuredAt = (ppi) =>
-  ft("dustBegin", A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX, A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX, ppi, true).then(
-    () => true,
-    () => false,
-  );
+function isDustMeasuredAt(ppi) {
+  if (!dustMeasuredByPpi.has(ppi))
+    dustMeasuredByPpi.set(ppi, ft("dustBegin", A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX, A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX, ppi, true).then(
+      () => true,
+      () => false,
+    ));
+  return dustMeasuredByPpi.get(ppi);
+}
 async function pvDust(n) {
   while (pvDusting.has(n)) await pvDusting.get(n).catch(() => {});
   const ppi = previewHeaderPpi(),

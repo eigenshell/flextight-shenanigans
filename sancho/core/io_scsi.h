@@ -38,6 +38,10 @@ io_bytes_transferred_or_command_failure io_send_command(
   uint32_t data_length_bytes, uint32_t timeout_ms);
 const char* io_describe_last_failure(int32_t negative_io_command_failure);
 
+uint8_t* io_borrow_line_or_null(uint16_t bytes);
+
+void io_give_back_line(void);
+
 typedef struct io_read_queue io_read_queue;
 typedef enum io_read_result {
   IO_READ_FULL = 0,

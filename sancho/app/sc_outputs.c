@@ -9,9 +9,11 @@
 
 #include "ft_companding.h"
 #include "ft_endian.h"
+#include "ft_geom.h"
 #include "ft_holder_code.h"
 #include "ft_preview.h"
 #include "ft_progress.h"
+#include "io_scsi.h"
 #include "sc_window.h"
 
 #define DESCRIPTOR_X_OFFSET 14
@@ -109,6 +111,21 @@ void sc_outputs_init(const sc_outputs_config* config) {
 }
 
 sc_data* sc_outputs_data_ring(void) { return &g_data; }
+
+#define WIDEST_LINE_BYTES ((size_t)FT_CCD_PIXELS_READ * RGB_CHANNELS * 2)
+typedef char the_ring_holds_the_widest_line_beside_the_one_being_read
+  [SC_DATA_RING_BYTES >=
+       2 * WIDEST_LINE_BYTES + SC_DATA_HEAD_BYTES + SC_DATA_LENT_TAIL_ALIGNMENT
+     ? 1
+     : -1];
+
+uint8_t* io_borrow_line_or_null(uint16_t bytes) {
+  return sc_data_borrow_tail_or_null(
+    &g_data, bytes, g_config.running_scan_abort_flag,
+    SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST);
+}
+
+void io_give_back_line(void) { sc_data_give_back_tail(&g_data); }
 
 static void fake_auto_ack(uint32_t id) {
   if(g_config.test_knobs.is_every_record_acked_at_once) {

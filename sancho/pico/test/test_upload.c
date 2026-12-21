@@ -14,6 +14,13 @@
 
 void sc_run_reset_session(void) {}
 
+uint8_t* io_borrow_line_or_null(uint16_t bytes) {
+  (void)bytes;
+  return NULL;
+}
+
+void io_give_back_line(void) {}
+
 #define SIMULATED_NS_PER_READ 1000u
 #define NS_PER_US 1000u
 #define NS_PER_MS 1000000ull
