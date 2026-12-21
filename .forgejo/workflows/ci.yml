@@ -63,6 +63,17 @@ jobs:
             range="origin/main..HEAD"
           fi
           .forgejo/hygiene.sh "$range"
+      - name: The Pico's RAM budget never rises, checked by the base branch's copy of the check
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          base="origin/${BASE:-main}"
+          if git cat-file -e "$base:.forgejo/ram-ceiling.sh" 2>/dev/null; then
+            bash <(git show "$base:.forgejo/ram-ceiling.sh") check "$base"
+          else
+            .forgejo/ram-ceiling.sh check "$base"
+          fi
       - name: Every workflow runs in the CI image its Dockerfile names
         run: tools/ci-image.sh check
       - name: No new comments, and each file's count only falls

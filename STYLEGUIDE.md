@@ -288,6 +288,7 @@ of a failing check rather than working around it.
 | layer prefix | a public name without its layer's prefix (`ft_`, `io_`, `sc_`, `qx_`/`ftw_`) | `libft/test/prefix.sh`, run by each layer's make |
 | contracts | a Sancho component's seam calls | `sancho/test/contract.sh`, `check-core` |
 | RAM budget | the Pico's static RAM | `tools/ram_budget.py` |
+| RAM budget never rises | a higher `PICO_STATIC_RAM_BUDGET_BYTES` than the base branch's, or the budget rule or its check removed | `.forgejo/ram-ceiling.sh`, CI `hygiene` (base branch's copy), Claude hook |
 | page features | a screen or control in the feature map no longer reachable, slower than its budget, or a JS error while using it, on desktop or phone; a scrollbar inside the page; the scan screen not fitting a 16:10 laptop at 125 % and 150 % | `tools/page/features.json`, CI `page` |
 | first packet | `index.html` outgrowing the first TCP packet (14 KB) | `make -C quixote/lint first-packet`, CI `lint` |
 | sanitizers | memory and UB errors in every C suite | CI `sanitize` |

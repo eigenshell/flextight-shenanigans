@@ -332,3 +332,85 @@ def test_hygiene_caps_the_orientation_network_at_140000_bytes(tmp_path):
         "quixote/www/orient.bin": 140_032})
     assert r.returncode == 1
     assert "quixote/www/orient.bin: 140032 bytes, over 140000" in r.stdout
+
+
+RAM_RULE = ("PICO_STATIC_RAM_BUDGET_BYTES = {}\nram-budget: ftwebd\n"
+            "\tpython3 ram_budget.py ftwebd \\\n"
+            "\t\t--budget $(PICO_STATIC_RAM_BUDGET_BYTES)\n")
+
+
+def ram_ceiling_of_a_repo_moving(tmp_path, base, head, ci=None):
+    repo = tmp_path / "repo"
+    makefile = repo / "sancho" / "posix" / "Makefile"
+    workflow = repo / ".forgejo" / "workflows" / "ci.yml"
+    makefile.parent.mkdir(parents=True)
+    workflow.parent.mkdir(parents=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=ram",
+           "-c", "user.email=ram@example.invalid"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    for text, label in ((base, "base"), (head, "head")):
+        makefile.write_text(text)
+        workflow.write_text(ci if ci is not None and label == "head" else
+                            "run: .forgejo/ram-ceiling.sh check main\n")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", label, "--allow-empty"],
+                       check=True)
+        if label == "base":
+            subprocess.run([*git, "branch", "base"], check=True)
+    return subprocess.run(
+        ["bash", str(ROOT / ".forgejo" / "ram-ceiling.sh"), "check", "base"],
+        cwd=repo, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("head, refused", [
+    (RAM_RULE.format(222632), False),
+    (RAM_RULE.format(220000), False),
+    (RAM_RULE.format(222633), True),
+    (RAM_RULE.format(222632).replace("$(PICO_STATIC_RAM_BUDGET_BYTES)",
+                                     "999999"), True),
+    ("ram-budget: ftwebd\n", True),
+])
+def test_the_pico_s_ram_budget_never_rises(tmp_path, head, refused):
+    r = ram_ceiling_of_a_repo_moving(tmp_path, RAM_RULE.format(222632), head)
+    assert (r.returncode != 0) == refused, r.stdout + r.stderr
+    if refused:
+        assert "free static RAM instead" in r.stderr
+
+
+def test_the_ram_budget_check_cannot_be_dropped_from_ci(tmp_path):
+    r = ram_ceiling_of_a_repo_moving(tmp_path, RAM_RULE.format(222632),
+                                     RAM_RULE.format(222632), ci="run: true\n")
+    assert r.returncode == 1
+    assert "no longer runs .forgejo/ram-ceiling.sh check" in r.stderr
+
+
+@pytest.mark.parametrize("tool_input, refused", [
+    ({"command": "sed -i 's/= 222632/= 230000/' sancho/posix/Makefile"}, True),
+    ({"command": "perl -pi -e 's/222632/230000/' sancho/posix/Makefile"}, True),
+    ({"command": "echo PICO_STATIC_RAM_BUDGET_BYTES = 9 >> m.mk"}, True),
+    ({"command": "grep -n PICO_STATIC_RAM_BUDGET_BYTES sancho/posix/Makefile"},
+     False),
+    ({"command": "make -C sancho/posix ram-budget 2>&1 | tail -3"}, False),
+    ({"command": "sed -i 's/a/b/' sancho/core/Makefile"}, False),
+    ({"file_path": "{makefile}", "old_string": "= 222632",
+      "new_string": "PICO_STATIC_RAM_BUDGET_BYTES = 222700"}, True),
+    ({"file_path": "{makefile}", "old_string": "= 222632",
+      "new_string": "PICO_STATIC_RAM_BUDGET_BYTES = 222000"}, False),
+    ({"file_path": "{makefile}", "old_string": "a", "new_string": "b"}, False),
+    ({"file_path": "{makefile}", "edits": [{
+        "old_string": "x", "new_string": "PICO_STATIC_RAM_BUDGET_BYTES = 1"
+    }, {"old_string": "y", "new_string": "z"}]}, False),
+])
+def test_agents_cannot_raise_the_ram_budget(tmp_path, tool_input, refused):
+    makefile = tmp_path / "Makefile"
+    makefile.write_text(RAM_RULE.format(222632))
+    tool_input = {k: (str(makefile) if v == "{makefile}" else v)
+                  for k, v in tool_input.items()}
+    tool = "Bash" if "command" in tool_input else "Edit"
+    guard = subprocess.run(
+        [str(ROOT / ".forgejo" / "ram-ceiling.sh"), "hook"],
+        input=json.dumps({"tool_name": tool, "tool_input": tool_input}),
+        capture_output=True, text=True)
+    assert (guard.returncode != 0) == refused, guard.stderr
+    if refused:
+        assert "never rises" in guard.stderr

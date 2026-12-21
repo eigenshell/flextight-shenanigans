@@ -58,7 +58,8 @@ def main():
         print("left out: %s's symbols (%s)" % (archive, LEFT_OUT_REASON))
     print("%9d  total, .bss + .data" % total)
     if args.budget is not None and total > args.budget:
-        print("ram_budget: %d B over the budget of %d B" %
+        print("ram_budget: %d B over the budget of %d B; the budget never "
+              "rises, so free that much static RAM" %
               (total - args.budget, args.budget), file=sys.stderr)
         return 1
     return 0
