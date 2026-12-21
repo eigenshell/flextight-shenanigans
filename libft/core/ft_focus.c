@@ -55,16 +55,16 @@ double ft_estimate_depth_of_field95_steps(const ft_lens* lens, double scale_ppi,
          bin_at_least_1;
 }
 
-int32_t ft_get_bin_for_ppi(double ppi) {
+int32_t ft_get_bin_for_ppi(double ppi, double scale_ceiling_ppi) {
   for(size_t index = 0; index < BIN_COUNT; index++) {
     int32_t bin = BINS_LARGEST_FIRST[index];
-    if(ppi * bin <= FT_SCALE_MAX_PPI + SCALE_TOLERANCE) return bin;
+    if(ppi * bin <= scale_ceiling_ppi + SCALE_TOLERANCE) return bin;
   }
   return -1;
 }
 
-bool ft_is_ppi_supported(double ppi) {
-  int32_t bin = ft_get_bin_for_ppi(ppi);
+bool ft_is_ppi_supported(double ppi, double scale_ceiling_ppi) {
+  int32_t bin = ft_get_bin_for_ppi(ppi, scale_ceiling_ppi);
   if(ppi < LOWEST_CROP_PPI || bin < 0) return false;
   return is_scale_in_range(ppi * bin);
 }

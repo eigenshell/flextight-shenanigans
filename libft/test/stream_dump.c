@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
   t = ft_develop_transmittance_before_crop(raw, (int)(nr / (px * 6)), (int)px,
                                            cal, (int)(nc / (px * 6)), NULL, 0,
                                            &o, &nl, &e);
-  ft_get_preview_axes(ft_find_preview("standard"), x, &ax);
+  ft_get_preview_axes(ft_find_preview("standard"), NULL, x, &ax);
   if(!t || ft_init_stream_detector(&d, &ax, (int)px, film,
                                    ft_find_holder("24x217"), &bands, &e)) {
     fprintf(stderr, "stream_dump: %s\n", e.message);

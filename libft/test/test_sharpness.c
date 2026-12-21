@@ -37,7 +37,8 @@ static void make_strip_raw_synth_strip(void) {
     frames[i].across_start_mm = PRE_SPLIT_FT_RUN_FRAME_BOXES[i][2];
     frames[i].across_width_mm = PRE_SPLIT_FT_RUN_FRAME_BOXES[i][3];
   }
-  ft_get_preview_axes(ft_find_preview("standard"), FT_PREVIEW_FIRST_PIXEL, &ax);
+  ft_get_preview_axes(ft_find_preview("standard"), NULL, FT_PREVIEW_FIRST_PIXEL,
+                      &ax);
   synth_default(&s, FT_FILM_NEGATIVE);
   s.x_mm_at_pixel_0 = ax.pixel_0_centre_across_mm;
   s.x_mm_per_px = ax.mm_per_pixel;

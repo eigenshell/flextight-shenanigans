@@ -7,6 +7,7 @@
 #include "ft_focus.h"
 #include "ft_holder.h"
 #include "ft_job.h"
+#include "ft_text.h"
 
 #define FT_CROP_REACH_ROUNDING_INSET_MM 0.01
 #define FT_FOCUS_BAND_REACH_MARGIN_MM 0.3
@@ -24,6 +25,8 @@ typedef struct {
 
 int ft_make_scan_request(const ft_job* job, const ft_holder* holder, int scan,
                          ft_crop_request* request);
+bool ft_say_frame_cut_by_the_ccd(const ft_job_frame* frame,
+                                 const ft_holder* holder, ft_text_buffer* said);
 int ft_get_scan_todo(const ft_job* job, int scan);
 long ft_get_scan_focus_step(const ft_lens* lens, double scale_ppi, int bin);
 

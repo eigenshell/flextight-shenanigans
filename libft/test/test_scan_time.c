@@ -7,6 +7,7 @@
 #include "ft_scan_plan.h"
 #include "ft_scan_time.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define FRAME_LONG_MM 36.0
 #define FRAME_PIXELS 1890
@@ -23,6 +24,7 @@ static ft_frame_time_inputs stock_frame(uint32_t bin) {
   inputs.pixels_per_line = FRAME_PIXELS;
   inputs.exposure_x100 = FT_EXPOSURE_STOCK_X100;
   inputs.focus_crop_count = 0;
+  inputs.holder_or_null = NULL;
   return inputs;
 }
 
@@ -113,7 +115,19 @@ static void test_exposure_below_stock_fails(void) {
   expect_refused(&inputs, "exposure");
 }
 
+static void test_bins_are_checked_against_the_holders_ceiling(void) {
+  ft_frame_time_inputs inputs = stock_frame(2);
+  CHECK(seconds_of(&inputs) > 0);
+  inputs.holder_or_null = ft_find_holder("24x217");
+  CHECK(seconds_of(&inputs) > 0);
+  inputs.holder_or_null = ft_find_holder("3x6x6");
+  expect_refused(&inputs, "bin 2 is not usable at 2000 ppi");
+  inputs.bin = 1;
+  CHECK(seconds_of(&inputs) > 0);
+}
+
 int main(void) {
+  load_repo_holders();
   test_stock_without_focus_is_ft_estimate_scan_seconds();
   test_exposure_stretches_lines_and_calibration_only();
   test_frame_and_planner_share_one_scan_time();
@@ -122,5 +136,6 @@ int main(void) {
   test_fast_bin_exposure_fails_as_never_measured();
   test_bin_unusable_at_this_ppi_fails();
   test_exposure_below_stock_fails();
+  test_bins_are_checked_against_the_holders_ceiling();
   return TEST_DONE();
 }

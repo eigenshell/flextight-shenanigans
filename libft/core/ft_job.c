@@ -92,9 +92,9 @@ static const key_of_older_files FRAME_KEYS_OF_OLDER_FILES[] = {
 
 static const char* yes_or_no(bool value) { return value ? "yes" : "no"; }
 
-int32_t ft_get_frame_bin(const ft_job_frame* frame) {
+int32_t ft_get_frame_bin(const ft_job_frame* frame, double scale_ceiling_ppi) {
   if(frame->bin_or_0_fastest != 0) return frame->bin_or_0_fastest;
-  return ft_get_bin_for_ppi(frame->output_ppi);
+  return ft_get_bin_for_ppi(frame->output_ppi, scale_ceiling_ppi);
 }
 
 double ft_get_frame_target_long_side_pixels(const ft_job* job,
@@ -104,9 +104,17 @@ double ft_get_frame_target_long_side_pixels(const ft_job* job,
   return job->target_long_side_pixels_or_0;
 }
 
-static void append_bin_options(ft_text_buffer* out, const ft_job_frame* frame) {
+static double get_job_scale_ceiling_ppi(const ft_job* job) {
+  const ft_holder* holder = ft_find_holder(job->holder_type);
+  return holder != NULL ? ft_get_holder_scale_ceiling_ppi(holder)
+                        : FT_SCALE_MAX_PPI;
+}
+
+static void append_bin_options(ft_text_buffer* out, const ft_job* job,
+                               const ft_job_frame* frame) {
   uint32_t bins[6];
-  uint32_t bin_count = ft_find_bins_for_ppi(frame->output_ppi, bins);
+  uint32_t bin_count = ft_find_bins_for_ppi(
+    frame->output_ppi, get_job_scale_ceiling_ppi(job), bins);
   if(bin_count < 2) return;
   ft_append_format(out,
                    "# bin options at %g ppi (time, light):", frame->output_ppi);
@@ -136,7 +144,7 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
                    (unsigned)frame->number, ft_frame_type_words[frame->type],
                    yes_or_no(frame->is_included), frame->output_ppi,
                    (int)frame->bin_or_0_fastest);
-  append_bin_options(out, frame);
+  append_bin_options(out, job, frame);
   ft_append_format(
     out,
     "window = %.3f %.3f %.3f %.3f   # y0 x0 length width, mm\n"
@@ -695,17 +703,20 @@ static int32_t check_frame(const ft_job* job, uint32_t frame_index,
   char where[WHERE_BYTES];
   describe_frame(where, sizeof where, frame);
 
+  double scale_ceiling_ppi = ft_get_holder_scale_ceiling_ppi(holder);
   if(isfinite(frame->output_ppi) == false ||
-     ft_is_ppi_supported(frame->output_ppi) == false) {
-    return ft_fail(error, "%s: ppi %g not supported (525..6300)", where,
-                   frame->output_ppi);
+     ft_is_ppi_supported(frame->output_ppi, scale_ceiling_ppi) == false) {
+    return ft_fail(error, "%s: ppi %g not supported on %s (scale ceiling %.0f)",
+                   where, frame->output_ppi, holder->id, scale_ceiling_ppi);
   }
   if(frame->bin_or_0_fastest != 0 &&
-     ft_is_bin_usable(frame->output_ppi, frame->bin_or_0_fastest) == false) {
+     ft_is_bin_usable(frame->output_ppi, frame->bin_or_0_fastest,
+                      scale_ceiling_ppi) == false) {
     return ft_fail(error,
                    "%s: bin %d not usable at %g ppi (the optics "
-                   "ppi x bin must be 1500..6300)",
-                   where, (int)frame->bin_or_0_fastest, frame->output_ppi);
+                   "ppi x bin must be 1500..%.0f)",
+                   where, (int)frame->bin_or_0_fastest, frame->output_ppi,
+                   scale_ceiling_ppi);
   }
   if(is_window_inside(frame, holder) == false) {
     return ft_fail(error, "%s: window outside the holder (%.0f x %.0f mm)",
@@ -722,11 +733,12 @@ static int32_t check_frame(const ft_job* job, uint32_t frame_index,
   int64_t lens_steps;
   bool is_offset_small_enough_to_add = offset_steps >= -FT_SCAN_CCD_MAX_STEPS &&
                                        offset_steps <= FT_SCAN_CCD_MAX_STEPS;
-  bool is_safe = is_offset_small_enough_to_add &&
-                 ft_find_focused_optics_positions(
-                   lens, frame->output_ppi * ft_get_frame_bin(frame),
-                   offset_steps, &ccd_steps, &lens_steps) == 0 &&
-                 ft_are_positions_safe(ccd_steps, lens_steps);
+  bool is_safe =
+    is_offset_small_enough_to_add &&
+    ft_find_focused_optics_positions(
+      lens, frame->output_ppi * ft_get_frame_bin(frame, scale_ceiling_ppi),
+      offset_steps, &ccd_steps, &lens_steps) == 0 &&
+    ft_are_positions_safe(ccd_steps, lens_steps);
   if(is_safe == false) {
     return ft_fail(error,
                    "%s: focus offset %" PRId64

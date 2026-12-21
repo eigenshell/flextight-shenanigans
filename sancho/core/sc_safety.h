@@ -7,11 +7,9 @@
 
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_holder.h"
 #include "ft_line_period.h"
 #include "sancho.h"
-
-#define SC_CROP_X_MAX_MM FT_CROP_ACROSS_MAX_MM
-#define SC_CROP_Y_MAX_MM FT_CROP_ALONG_MAX_MM
 
 bool sc_are_positions_ok(int64_t ccd, int64_t lens,
                          const sc_message_target* message);
@@ -57,10 +55,11 @@ typedef struct sc_crop_window {
   bool is_offset_on_ccd_only;
 } sc_crop_window;
 
-int32_t sc_get_crop_bin(const sc_crop_window* window);
+int32_t sc_get_crop_bin(const sc_crop_window* window, double scale_ceiling_ppi);
 
 int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
-                      int64_t* ccd_it_would_use, int64_t* lens_it_would_use,
+                      const ft_holder* holder, int64_t* ccd_it_would_use,
+                      int64_t* lens_it_would_use,
                       const sc_message_target* message);
 
 #endif

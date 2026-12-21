@@ -2,6 +2,7 @@
 #ifndef SYNTH_H
 #define SYNTH_H
 #include "ft.h"
+#include "ft_holder.h"
 
 #define SYNTH_MAX 32
 
@@ -71,6 +72,7 @@ typedef struct {
     double y0, y1, x0, x1;
   } base_like_patches[4];
   int is_open_beam_without_film;
+  const ft_holder* holder_or_null_for_offset_0;
 } synth_win;
 
 typedef struct {

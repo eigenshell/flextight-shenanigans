@@ -8,6 +8,7 @@
 
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_holder.h"
 #include "ft_line_period.h"
 #include "ft_plan.h"
 #include "ft_preview.h"
@@ -99,11 +100,13 @@ int64_t sc_cap_lines(int64_t wanted, uint32_t window_lines) {
   return wanted;
 }
 
-int32_t sc_get_crop_bin(const sc_crop_window* window) {
+int32_t sc_get_crop_bin(const sc_crop_window* window,
+                        double scale_ceiling_ppi) {
   if(window->bin_or_0_fastest == 0)
-    return ft_get_bin_for_ppi(window->output_ppi);
+    return ft_get_bin_for_ppi(window->output_ppi, scale_ceiling_ppi);
   if(window->bin_or_0_fastest > 0 &&
-     ft_is_bin_usable(window->output_ppi, (uint32_t)window->bin_or_0_fastest))
+     ft_is_bin_usable(window->output_ppi, (uint32_t)window->bin_or_0_fastest,
+                      scale_ceiling_ppi))
     return window->bin_or_0_fastest;
   double scale = window->output_ppi * window->bin_or_0_fastest;
   bool has_explicit_positions = window->ccd_steps_or_curve >= 0;
@@ -111,7 +114,7 @@ int32_t sc_get_crop_bin(const sc_crop_window* window) {
      window->bin_or_0_fastest >= 1 &&
      SC_RUN_BIN_TIMES_BIN_DIVIDER % window->bin_or_0_fastest == 0 &&
      scale >= FT_EXPLICIT_POSITIONS_MIN_SCALE_PPI - 1e-6 &&
-     scale <= FT_SCALE_MAX_PPI + 1e-6)
+     scale <= scale_ceiling_ppi + 1e-6)
     return window->bin_or_0_fastest;
   return -1;
 }
@@ -120,13 +123,14 @@ static bool is_within_and_not_nan(double value, double min, double max) {
   return value >= min && value <= max;
 }
 
-static bool is_inside_crop_area_and_not_nan(const sc_crop_window* window) {
+static bool is_inside_crop_area_and_not_nan(const sc_crop_window* window,
+                                            const ft_holder* holder) {
   return window->x_across_mm >= 0 &&
          window->w_mm > 0 &&
-         window->x_across_mm + window->w_mm <= SC_CROP_X_MAX_MM &&
+         window->x_across_mm + window->w_mm <= holder->width_mm &&
          window->y_along_mm >= 0 &&
          window->h_mm > 0 &&
-         window->y_along_mm + window->h_mm <= SC_CROP_Y_MAX_MM;
+         window->y_along_mm + window->h_mm <= holder->end_mm;
 }
 
 static bool is_on_ccd_and_not_nan(double first_ccd_pixel,
@@ -137,8 +141,8 @@ static bool is_on_ccd_and_not_nan(double first_ccd_pixel,
 }
 
 int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
-                      int64_t* ccd_out, int64_t* lens_out,
-                      const sc_message_target* message) {
+                      const ft_holder* holder, int64_t* ccd_out,
+                      int64_t* lens_out, const sc_message_target* message) {
   const sc_crop_window* r = window;
   int64_t ccd = r->ccd_steps_or_curve, optic = r->lens_steps;
 
@@ -155,21 +159,22 @@ int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
     sc_say(message, SC_MESSAGE_ERROR, "crop: ppi 525..6300\n");
     return -1;
   }
-  if(is_inside_crop_area_and_not_nan(r) == false) {
+  if(is_inside_crop_area_and_not_nan(r, holder) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "crop: window outside the holder area FlexColor "
            "scanned (x+w <= %g mm, y+h <= %g mm)\n",
-           SC_CROP_X_MAX_MM, SC_CROP_Y_MAX_MM);
+           holder->width_mm, holder->end_mm);
     return -1;
   }
-  int32_t bin = sc_get_crop_bin(r);
+  double scale_ceiling_ppi = ft_get_holder_scale_ceiling_ppi(holder);
+  int32_t bin = sc_get_crop_bin(r, scale_ceiling_ppi);
   if(bin < 0) {
     sc_say(message, SC_MESSAGE_ERROR,
            "crop: bin %" PRId32
            " not usable at %g ppi (the optics ppi x "
            "bin must be %.0f..%.0f)\n",
            r->bin_or_0_fastest, r->output_ppi, FT_CURVE_TRUSTED_MIN_SCALE_PPI,
-           FT_SCALE_MAX_PPI);
+           scale_ceiling_ppi);
     return -1;
   }
   double scale = r->output_ppi * bin;
@@ -206,7 +211,7 @@ int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
     if(r->is_offset_on_ccd_only == false) optic += r->focus_offset_steps;
   }
   if(sc_are_positions_ok(ccd, optic, message) == false) return -1;
-  double cx = ft_get_ccd_pixel_from_mm(r->x_across_mm, scale);
+  double cx = ft_get_ccd_pixel_from_holder_mm(holder, r->x_across_mm, scale);
   if(is_on_ccd_and_not_nan(cx, r->w_mm / MM_PER_INCH * scale) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "crop: window runs off the CCD at this scale\n");

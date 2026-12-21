@@ -2,6 +2,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "ft_focus.h"
 #include "ft_plan.h"
 #include "test/ftest.h"
 
@@ -13,31 +14,32 @@
 
 static void test_usable_bins_keep_optics_in_1500_to_6300_largest_first(void) {
   uint32_t b[6], n;
-  n = ft_find_bins_for_ppi(2000, b);
+  n = ft_find_bins_for_ppi(2000, FT_SCALE_MAX_PPI, b);
   CHECK(n == 3 && b[0] == 3 && b[1] == 2 && b[2] == 1);
-  n = ft_find_bins_for_ppi(1000, b);
+  n = ft_find_bins_for_ppi(1000, FT_SCALE_MAX_PPI, b);
   CHECK(n == 4 && b[0] == 6 && b[1] == 4 && b[2] == 3 && b[3] == 2);
-  n = ft_find_bins_for_ppi(525, b);
+  n = ft_find_bins_for_ppi(525, FT_SCALE_MAX_PPI, b);
   CHECK(n == 4 && b[0] == 12 && b[3] == 3);
-  n = ft_find_bins_for_ppi(3150, b);
+  n = ft_find_bins_for_ppi(3150, FT_SCALE_MAX_PPI, b);
   CHECK(n == 2 && b[0] == 2 && b[1] == 1);
-  n = ft_find_bins_for_ppi(6300, b);
+  n = ft_find_bins_for_ppi(6300, FT_SCALE_MAX_PPI, b);
   CHECK(n == 1 && b[0] == 1);
-  CHECK(ft_find_bins_for_ppi(6301, b) == 0);
-  CHECK(ft_find_bins_for_ppi(500, b) == 0);
-  CHECK(ft_find_bins_for_ppi(NAN, b) == 0);
+  CHECK(ft_find_bins_for_ppi(6301, FT_SCALE_MAX_PPI, b) == 0);
+  CHECK(ft_find_bins_for_ppi(500, FT_SCALE_MAX_PPI, b) == 0);
+  CHECK(ft_find_bins_for_ppi(NAN, FT_SCALE_MAX_PPI, b) == 0);
 }
 
 static void test_the_fastest_bin_is_ft_get_bin_for_ppis(void) {
   uint32_t b[6];
-  CHECK(ft_find_bins_for_ppi(2000, b) &&
-        (int32_t)b[0] == ft_get_bin_for_ppi(2000));
-  CHECK(ft_find_bins_for_ppi(1200, b) &&
-        (int32_t)b[0] == ft_get_bin_for_ppi(1200));
-  CHECK(ft_is_bin_usable(2000, 1) && ft_is_bin_usable(2000, 3));
-  CHECK(!ft_is_bin_usable(2000, 6) &&
-        !ft_is_bin_usable(2000, 5) &&
-        !ft_is_bin_usable(1000, 1));
+  CHECK(ft_find_bins_for_ppi(2000, FT_SCALE_MAX_PPI, b) &&
+        (int32_t)b[0] == ft_get_bin_for_ppi(2000, FT_SCALE_MAX_PPI));
+  CHECK(ft_find_bins_for_ppi(1200, FT_SCALE_MAX_PPI, b) &&
+        (int32_t)b[0] == ft_get_bin_for_ppi(1200, FT_SCALE_MAX_PPI));
+  CHECK(ft_is_bin_usable(2000, 1, FT_SCALE_MAX_PPI) &&
+        ft_is_bin_usable(2000, 3, FT_SCALE_MAX_PPI));
+  CHECK(!ft_is_bin_usable(2000, 6, FT_SCALE_MAX_PPI) &&
+        !ft_is_bin_usable(2000, 5, FT_SCALE_MAX_PPI) &&
+        !ft_is_bin_usable(1000, 1, FT_SCALE_MAX_PPI));
 }
 
 static void test_light_is_1_at_6300_3_5x_at_2000_4_4x_at_1500(void) {
@@ -66,11 +68,29 @@ static void test_whole_scan_is_overhead_plus_calibration_plus_lines(void) {
         2.5 * ft_estimate_scan_seconds(2000, 3, 36));
 }
 
+static void test_bins_stop_at_the_ceiling(void) {
+  uint32_t b[6];
+  CHECK(ft_find_bins_for_ppi(1730, 3524, b) == 2 && b[0] == 2 && b[1] == 1);
+  CHECK(ft_find_bins_for_ppi(2450, 3524, b) == 1 && b[0] == 1);
+  CHECK(ft_find_bins_for_ppi(4000, 3524, b) == 0);
+  CHECK(ft_find_bins_for_ppi(1730, 6300, b) == 3 &&
+        b[0] == 3 &&
+        b[1] == 2 &&
+        b[2] == 1);
+  CHECK(ft_get_bin_for_ppi(1730, 3524) == 2);
+  CHECK(ft_get_bin_for_ppi(1730, 6300) == 3);
+  for(int32_t ppi = 525; ppi <= 3524; ppi++) {
+    CHECK(ft_get_bin_for_ppi(ppi, 3524) > 0);
+    CHECK(ft_get_bin_for_ppi(ppi, 3524) != 12);
+  }
+}
+
 int main(void) {
   test_usable_bins_keep_optics_in_1500_to_6300_largest_first();
   test_the_fastest_bin_is_ft_get_bin_for_ppis();
   test_light_is_1_at_6300_3_5x_at_2000_4_4x_at_1500();
   test_line_times_match_the_measured_line_floods();
   test_whole_scan_is_overhead_plus_calibration_plus_lines();
+  test_bins_stop_at_the_ceiling();
   return TEST_DONE();
 }

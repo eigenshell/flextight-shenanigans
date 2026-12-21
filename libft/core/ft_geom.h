@@ -9,8 +9,7 @@
 #define FT_CCD_PIXELS_READ 7992
 #define FT_CCD_ROW_SPACING_LINES_AT_BIN_1 12
 
-#define FT_CROP_ACROSS_MAX_MM 32.0
-#define FT_CROP_ALONG_MAX_MM 232.0
+#define FT_DRUM_TRAVEL_MM 232.0
 
 typedef struct ft_axes {
   double line_0_centre_along_mm;

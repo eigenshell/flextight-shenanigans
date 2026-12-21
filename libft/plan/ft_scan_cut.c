@@ -275,7 +275,8 @@ static int64_t get_aligned_row_from_along_mm(const ft_scan_metadata* metadata,
 
 static int64_t get_output_column_from_across_mm(
   const ft_scan_metadata* metadata, double across_mm, double scale_ppi) {
-  double ccd_pixel = ft_get_ccd_pixel_from_mm(across_mm, scale_ppi);
+  double ccd_pixel = ft_get_ccd_pixel_from_holder_mm(
+    ft_find_holder(metadata->holder), across_mm, scale_ppi);
   return round_half_up_to_int64((ccd_pixel - FT_CCD_PIXEL_AT_WINDOW_X_0) /
                                 metadata->bin) -
          metadata->first_output_pixel_across;

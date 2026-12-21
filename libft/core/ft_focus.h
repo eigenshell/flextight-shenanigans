@@ -46,9 +46,9 @@ double ft_get_lens_correction(const ft_lens* lens, double scale_ppi);
 double ft_estimate_depth_of_field95_steps(const ft_lens* lens, double scale_ppi,
                                           int32_t bin);
 
-int32_t ft_get_bin_for_ppi(double ppi);
+int32_t ft_get_bin_for_ppi(double ppi, double scale_ceiling_ppi);
 
-bool ft_is_ppi_supported(double ppi);
+bool ft_is_ppi_supported(double ppi, double scale_ceiling_ppi);
 
 int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                                  int64_t* ccd_steps, int64_t* lens_steps);

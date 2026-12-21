@@ -14,14 +14,15 @@
 #define LOWEST_PPI_6300_OVER_BIN_12 525
 #define LIGHT_MODEL_REFERENCE_SCALE_PPI 6300.0
 
-uint32_t ft_find_bins_for_ppi(double ppi, uint32_t bins_largest_first[6]) {
+uint32_t ft_find_bins_for_ppi(double ppi, double scale_ceiling_ppi,
+                              uint32_t bins_largest_first[6]) {
   static const uint32_t ALL_BINS[] = {12, 6, 4, 3, 2, 1};
   if(isfinite(ppi) == false || ppi < LOWEST_PPI_6300_OVER_BIN_12) return 0;
   uint32_t count = 0;
   for(size_t index = 0; index < sizeof ALL_BINS / sizeof ALL_BINS[0]; index++) {
     double scale_ppi = ppi * ALL_BINS[index];
     if(scale_ppi >= FT_CURVE_TRUSTED_MIN_SCALE_PPI - SCALE_COMPARISON_SLACK &&
-       scale_ppi <= FT_SCALE_MAX_PPI + SCALE_COMPARISON_SLACK) {
+       scale_ppi <= scale_ceiling_ppi + SCALE_COMPARISON_SLACK) {
       bins_largest_first[count] = ALL_BINS[index];
       count++;
     }
@@ -29,9 +30,9 @@ uint32_t ft_find_bins_for_ppi(double ppi, uint32_t bins_largest_first[6]) {
   return count;
 }
 
-bool ft_is_bin_usable(double ppi, uint32_t bin) {
+bool ft_is_bin_usable(double ppi, uint32_t bin, double scale_ceiling_ppi) {
   uint32_t bins[6];
-  uint32_t count = ft_find_bins_for_ppi(ppi, bins);
+  uint32_t count = ft_find_bins_for_ppi(ppi, scale_ceiling_ppi, bins);
   for(uint32_t index = 0; index < count; index++) {
     if(bins[index] == bin) return true;
   }

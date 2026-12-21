@@ -70,13 +70,7 @@ async function review(s) {
   opened(ok);
   if (!ok || s !== cur) return;
   holderSay();
-  longSidePxByPpi = new Map();
-  try {
-    const ps = [...new Set([...PPI, openScan.ppi].filter((x) => x > 0))];
-    for (const r of await ft("resolutions", ps)) longSidePxByPpi.set(r.ppi, r.px);
-  } catch (e) {
-    st(textForUser(e, "the frame sizes could not be worked out: reload the page"), 1);
-  }
+  await frameResolutionsRead();
   await mapBoot().catch((e) => fmSay("focus map: " + textForUser(e, "the scanner's focus settings could not be read")));
   await ft("focusStripLoad", openScan.focus || "");
   if (fm.warn) fmSay(fm.warn);
@@ -89,6 +83,15 @@ async function review(s) {
   stripWhoseReviewHandlesItsQueue = s;
   if (s === cur) await onQueue(staleQ(snap) ? lastQ : snap);
   if (s === cur) recoverQueueWithoutWaitingForAPermissionClick(s, touched);
+}
+async function frameResolutionsRead() {
+  longSidePxByPpi = new Map();
+  try {
+    const ps = [...new Set([...PPI, openScan.ppi].filter((x) => x > 0))];
+    for (const r of await ft("resolutions", ps, "", holderOf())) longSidePxByPpi.set(r.ppi, r.px);
+  } catch (e) {
+    st(textForUser(e, "the frame sizes could not be worked out: reload the page"), 1);
+  }
 }
 function recoverQueueWithoutWaitingForAPermissionClick(s, touched) {
   recoverQueue(s, touched);
@@ -158,7 +161,7 @@ function wire() {
       const old = (openScan && openScan.job) || "";
       jobBeforePreviewAgain = (await isStructural(old)) ? old : "";
       await redo(cur, "strip");
-      await postPreview(cur, openScan.holder.choice);
+      await postPreview(cur, openScan.holder.choice, openScan.ppi);
       $("pb").style.width = "0";
       liveReset();
       await streamStart();

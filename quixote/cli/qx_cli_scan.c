@@ -163,7 +163,7 @@ static qx_cli_exit check_choices(scan_run* run) {
   qx_cli_exit result = check_emulsion(run);
   if(result == QX_CLI_EXIT_OK) result = check_frames(run);
   if(result != QX_CLI_EXIT_OK) return result;
-  if(ftw_resolutions(run->engine, &run->options->ppi, 1) != 0) {
+  if(ftw_resolutions(run->engine, &run->options->ppi, 1, NULL, 0) != 0) {
     fprintf(stderr, "qx: --ppi: %s\n", ftw_error(run->engine));
     return QX_CLI_EXIT_BAD_COMMAND_LINE;
   }

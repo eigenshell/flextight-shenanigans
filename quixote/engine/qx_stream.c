@@ -65,7 +65,7 @@ int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
   }
   stream->has_noise_profile = qx_flat_has_noise_profile(
     calibration, calibration_lines, pixels, stream->noise_profile);
-  qx_frames_preview_axes(meta, meta_length, &stream->axes);
+  qx_frames_preview_axes_else_on(meta, meta_length, holder, &stream->axes);
   ft_frame_bands bands = {0};
   memset(&stream->detector, 0, sizeof stream->detector);
   stream->is_detecting_frames =

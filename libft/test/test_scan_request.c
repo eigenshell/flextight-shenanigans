@@ -4,7 +4,9 @@
 #include "ft_focus.h"
 #include "ft_holder.h"
 #include "ft_job.h"
+#include "ft_scan_plan.h"
 #include "ft_scan_request.h"
+#include "ft_text.h"
 #include "test/ftest.h"
 #include "test/holders_from_repo.h"
 
@@ -170,10 +172,94 @@ static void test_scan_is_todo_while_an_included_frame_is_not_done(void) {
   CHECK(ft_get_scan_todo(&j, 1) == 0);
 }
 
+static void make_3x6x6_job_at(double ppi) {
+  memset(&j, 0, sizeof j);
+  strcpy(j.holder_type, "3x6x6");
+  j.target_long_side_pixels_or_0 = 2000;
+  j.frame_count = 1;
+  j.frames[0].number = 1;
+  j.frames[0].type = FT_FRAME_USER_EDITED;
+  j.frames[0].is_included = true;
+  j.frames[0].scan_or_0 = 1;
+  j.frames[0].output_ppi = ppi;
+  j.frames[0].bin_or_0_fastest = 1;
+  j.frames[0].along_start_mm = 10;
+  j.frames[0].along_length_mm = 56;
+  j.frames[0].across_start_mm = 0.8;
+  j.frames[0].across_width_mm = 56;
+}
+
+static void test_3x6x6_request_cuts_across_to_the_holder_and_the_reach(void) {
+  ft_crop_request q;
+  const ft_holder* h = ft_find_holder("3x6x6");
+  make_3x6x6_job_at(3460);
+  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK(q.ppi == 3460 && q.bin_or_0_fastest == 1);
+  CHECK_NEAR(q.x_mm, 0.460, 0.002);
+  CHECK_NEAR(q.w_mm, 57.130, 0.002);
+  CHECK_NEAR(q.y_mm, 8, 1e-9);
+  CHECK_NEAR(q.h_mm, 60, 1e-9);
+  make_3x6x6_job_at(3000);
+  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK_NEAR(q.x_mm, 0.010, 0.002);
+  CHECK_NEAR(q.w_mm, 57.580, 0.002);
+}
+
+static void test_24x217_frame_at_half_a_mm_plans_at_6300_cut_to_the_reach(
+  void) {
+  ft_err e;
+  ft_crop_request q;
+  char said[160];
+  ft_text_buffer say = {said, sizeof said, 0};
+  const ft_holder* h = ft_find_holder("24x217");
+  double target_px[1] = {8929};
+  memset(&j, 0, sizeof j);
+  strcpy(j.holder_type, "24x217");
+  j.frame_count = 1;
+  j.next_frame_number = 2;
+  j.frames[0].number = 1;
+  j.frames[0].type = FT_FRAME_FULL;
+  j.frames[0].along_start_mm = 10;
+  j.frames[0].along_length_mm = 36;
+  j.frames[0].across_start_mm = 0.5;
+  j.frames[0].across_width_mm = 24;
+  CHECK(ft_plan_scans(&j, target_px, false, &ft_lens_default, h, &e) == 1);
+  CHECK(j.frames[0].is_included && j.frames[0].output_ppi == 6300);
+  CHECK(j.frames[0].bin_or_0_fastest == 1);
+  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK(q.ppi == 6300 && q.bin_or_0_fastest == 1);
+  CHECK_NEAR(q.x_mm, 0.81, 0.005);
+  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h, &say));
+  CHECK(strcmp(said,
+               "scan: frame 1 at 0.5..24.5 mm: 0.30 mm at the near edge is "
+               "past the CCD at 6300 ppi") == 0);
+  j.frames[0].across_start_mm = 4;
+  say.length = 0;
+  said[0] = '\0';
+  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h, &say) == false);
+  CHECK(said[0] == '\0');
+}
+
+static void test_3x6x6_whole_width_frame_says_the_near_edge_cut(void) {
+  char said[160];
+  ft_text_buffer say = {said, sizeof said, 0};
+  const ft_holder* h = ft_find_holder("3x6x6");
+  make_3x6x6_job_at(3461);
+  j.frames[0].across_start_mm = 0;
+  j.frames[0].across_width_mm = 57.6;
+  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h, &say));
+  CHECK(strcmp(said,
+               "scan: frame 1 at 0.0..57.6 mm: 0.46 mm at the near edge is "
+               "past the CCD at 3461 ppi") == 0);
+}
+
 int main(void) {
   load_repo_holders();
   test_scan_focus_step_is_half_the_dof95_at_least_500();
   test_scan_request_of_scan_1_and_none_for_2_and_0();
   test_scan_is_todo_while_an_included_frame_is_not_done();
+  test_3x6x6_request_cuts_across_to_the_holder_and_the_reach();
+  test_24x217_frame_at_half_a_mm_plans_at_6300_cut_to_the_reach();
+  test_3x6x6_whole_width_frame_says_the_near_edge_cut();
   return TEST_DONE();
 }

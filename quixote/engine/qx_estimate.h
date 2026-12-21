@@ -18,11 +18,9 @@ typedef struct qx_frame_estimate {
   qx_frame_exposure exposure;
 } qx_frame_estimate;
 
-qx_frame_estimate qx_estimate_frame(const qx_strip_view* strip,
-                                    const ft_dmax_table* dmax,
-                                    const ft_lens* lens,
-                                    const ft_job_frame* frame,
-                                    const ft_crop_request* request,
-                                    uint32_t focus_crop_count);
+qx_frame_estimate qx_estimate_frame(
+  const qx_strip_view* strip, const ft_dmax_table* dmax, const ft_lens* lens,
+  const ft_job_frame* frame, const ft_crop_request* request,
+  const ft_holder* holder_or_null, uint32_t focus_crop_count);
 
 #endif

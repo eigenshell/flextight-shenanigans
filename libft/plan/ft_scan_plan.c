@@ -20,12 +20,12 @@
 static const int32_t BINS_LARGEST_FIRST[] = {12, 6, 4, 3, 2, 1};
 #define BIN_COUNT (sizeof BINS_LARGEST_FIRST / sizeof BINS_LARGEST_FIRST[0])
 
-void ft_init_scan_options(ft_scan_options* options,
-                          double holder_scan_length_mm) {
+void ft_init_scan_options(ft_scan_options* options, const ft_holder* holder) {
   memset(options, 0, sizeof *options);
   options->target_long_side_pixels = FT_SCAN_DEFAULT_LONG_SIDE_PIXELS;
   options->window_end_margin_mm = FT_SCAN_CREEP_MARGIN_ALONG_MM;
-  options->holder_scan_length_mm = holder_scan_length_mm;
+  options->holder_scan_length_mm = holder->end_mm;
+  options->holder = holder;
 }
 
 static double get_own_long_side_mm(const ft_scan_frame* frame) {
@@ -107,11 +107,25 @@ static int32_t check_scan_input(const ft_scan_frame* frames,
   return 0;
 }
 
-static bool is_bin_usable(int32_t bin, double scale_ppi) {
+static bool is_bin_usable(int32_t bin, double scale_ppi,
+                          double scale_ceiling_ppi) {
   bool does_bin_divide_12 = bin >= 1 && bin <= MAX_BIN && MAX_BIN % bin == 0;
   return does_bin_divide_12 &&
          scale_ppi >= FT_CURVE_TRUSTED_MIN_SCALE_PPI - SCALE_TOLERANCE_PPI &&
-         scale_ppi <= FT_SCALE_MAX_PPI + SCALE_TOLERANCE_PPI;
+         scale_ppi <= scale_ceiling_ppi + SCALE_TOLERANCE_PPI;
+}
+
+static int32_t find_frame_wholly_off_the_reach_or_minus1(
+  const ft_scan_frame* frames, uint32_t frame_count, double first_mm,
+  double last_mm) {
+  for(uint32_t index = 0; index < frame_count; index++) {
+    const ft_scan_frame* frame = &frames[index];
+    if(frame->across_start_mm + frame->width_mm <= first_mm ||
+       frame->across_start_mm >= last_mm) {
+      return (int32_t)index;
+    }
+  }
+  return -1;
 }
 
 static void reverse_windows_into_strip_order(ft_scan_estimate* estimate) {
@@ -130,10 +144,11 @@ int32_t ft_estimate_scan(const ft_scan_frame* selected_frames_ascending,
   const ft_scan_frame* frames = selected_frames_ascending;
   if(check_scan_input(frames, frame_count, options, error) != 0) return -1;
   double scale_ppi = ppi * bin;
-  if(is_bin_usable(bin, scale_ppi) == false) {
+  double scale_ceiling_ppi = ft_get_holder_scale_ceiling_ppi(options->holder);
+  if(is_bin_usable(bin, scale_ppi, scale_ceiling_ppi) == false) {
     return ft_fail(
       error, "scan: %g ppi x bin %d = optics %g, outside %.0f..%.0f", ppi,
-      (int)bin, scale_ppi, FT_CURVE_TRUSTED_MIN_SCALE_PPI, FT_SCALE_MAX_PPI);
+      (int)bin, scale_ppi, FT_CURVE_TRUSTED_MIN_SCALE_PPI, scale_ceiling_ppi);
   }
   memset(estimate, 0, sizeof *estimate);
   estimate->ppi = ppi;
@@ -185,7 +200,10 @@ int32_t ft_find_scan_candidates(const ft_scan_frame* frames,
   if(frame_count < 1) return ft_fail(error, "scan: no frames selected");
   double needed = ft_get_scan_ppi_needed(frames, frame_count, options);
   if(!(needed > 0)) return ft_fail(error, "scan: frames have no size");
+  double scale_ceiling_ppi = ft_get_holder_scale_ceiling_ppi(options->holder);
   int32_t candidate_count = 0;
+  int32_t frame_off_the_reach = -1;
+  double off_ppi = 0, reach_first_mm = 0, reach_last_mm = 0;
   for(size_t index = 0; index < BIN_COUNT; index++) {
     int32_t bin = BINS_LARGEST_FIRST[index];
     double ppi = needed;
@@ -193,7 +211,18 @@ int32_t ft_find_scan_candidates(const ft_scan_frame* frames,
       ceil(FT_CURVE_TRUSTED_MIN_SCALE_PPI / bin - COMPARE_TOLERANCE);
     if(ppi < lowest_ppi_in_focus_range) ppi = lowest_ppi_in_focus_range;
     if(ppi < MIN_SCAN_PPI ||
-       ppi * bin > FT_SCALE_MAX_PPI + SCALE_TOLERANCE_PPI) {
+       ppi * bin > scale_ceiling_ppi + SCALE_TOLERANCE_PPI) {
+      continue;
+    }
+    double first_mm, last_mm;
+    ft_get_holder_ccd_reach_mm(options->holder, ppi, bin, &first_mm, &last_mm);
+    int32_t off = find_frame_wholly_off_the_reach_or_minus1(frames, frame_count,
+                                                            first_mm, last_mm);
+    if(off >= 0) {
+      frame_off_the_reach = off;
+      off_ppi = ppi;
+      reach_first_mm = first_mm;
+      reach_last_mm = last_mm;
       continue;
     }
     if(ft_estimate_scan(frames, frame_count, options, ppi, bin, lens,
@@ -202,9 +231,21 @@ int32_t ft_find_scan_candidates(const ft_scan_frame* frames,
     }
     candidate_count++;
   }
+  if(candidate_count == 0 && frame_off_the_reach >= 0) {
+    const ft_scan_frame* off = &frames[frame_off_the_reach];
+    return ft_fail(error,
+                   "scan: frame %u at %.1f..%.1f mm is off the CCD at %g ppi "
+                   "(reach %.2f..%.2f mm)",
+                   (unsigned)off->job_frame_number, off->across_start_mm,
+                   off->across_start_mm + off->width_mm, off_ppi,
+                   reach_first_mm, reach_last_mm);
+  }
   if(candidate_count == 0) {
-    return ft_fail(error, "scan: %g ppi is beyond the optics (max %.0f)",
-                   needed, FT_SCALE_MAX_PPI);
+    return ft_fail(error,
+                   "scan: %g ppi is over what %s can scan (highest %d "
+                   "ppi)",
+                   needed, options->holder->id,
+                   (int)ft_get_holder_highest_listed_ppi(options->holder));
   }
   return candidate_count;
 }
@@ -264,7 +305,7 @@ static uint32_t find_window_index_holding(const ft_scan_estimate* estimate,
 int32_t ft_plan_scans(ft_job* job,
                       const double* target_pixels_per_job_frame_or_0,
                       bool every_frame_at_strip_ppi, const ft_lens* lens,
-                      double scan_length_mm, ft_err* error) {
+                      const ft_holder* holder, ft_err* error) {
   ft_scan_frame selected_in_strip_order[FT_MAX_FRAMES_PER_STRIP];
   double targets[FT_MAX_FRAMES_PER_STRIP];
   bool probes[FT_MAX_FRAMES_PER_STRIP];
@@ -325,7 +366,7 @@ int32_t ft_plan_scans(ft_job* job,
       run_end++;
     }
     ft_scan_options options;
-    ft_init_scan_options(&options, scan_length_mm);
+    ft_init_scan_options(&options, holder);
     options.target_long_side_pixels = targets[run_start];
     options.every_frame_at_strip_ppi = every_frame_at_strip_ppi;
     int32_t candidate_count = ft_find_scan_candidates(

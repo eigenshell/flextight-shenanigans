@@ -13,7 +13,6 @@
 #include "sc_run.h"
 
 #define SC_UM_PER_INCH 25400
-#define SC_WINDOW_X_MAX_UM 32000
 #define SC_WINDOW_Y_MAX_UM 232000
 #define SC_WINDOW_PPI_MIN 525
 #define SC_WINDOW_PPI_MAX FT_FIRMWARE_PPI_MAX
@@ -26,7 +25,8 @@ typedef enum {
   SC_WINDOW_INVALID_HOLDER = 3,
   SC_WINDOW_UNRECOGNIZED_HOLDER = 4,
   SC_WINDOW_BARCODE_PASS_FAILED = 5,
-  SC_WINDOW_REFUSED_AFTER_BARCODE_PASS = 6
+  SC_WINDOW_REFUSED_AFTER_BARCODE_PASS = 6,
+  SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER = 7
 } sc_window_outcome;
 
 typedef struct sc_task_context {
@@ -40,6 +40,7 @@ typedef struct sc_task_context {
   void* progress_context;
   const sc_message_target* message;
   const char* holder_id;
+  int32_t frame_ppi_or_0;
 } sc_task_context;
 
 typedef struct sc_window {
@@ -73,8 +74,7 @@ ft_line_period_setting sc_get_window_line_period_setting(
   const sc_window_fields* fields);
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
-                       const ft_holder* holder_or_null_for_the_drum_end,
-                       sc_window_fields* fields,
+                       const ft_holder* holder, sc_window_fields* fields,
                        const sc_message_target* message);
 
 int32_t sc_scan_unchecked_descriptor(

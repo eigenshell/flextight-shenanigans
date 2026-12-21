@@ -223,6 +223,20 @@ static void test_locate_refuses_an_unlisted_frame_and_a_box_under_8_px(void) {
   CHECK(ft_locate_scan_frame(&m, 8, box, &e) == -1);
 }
 
+static void test_3x6x6_frame_columns_use_the_offset(void) {
+  static const char txt[] =
+    "ppi=3000\npx=7000\nx=478\ny=1181\nlines=7100\nbin=1\n"
+    "holder=3x6x6\ntarget_px=2000\n"
+    "scan_frame=1 full 12.000 56.000 2.000 53.000\n";
+  int64_t box[FT_FRAME_BOX_COUNT];
+  CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 1, box, &e) == 0);
+  CHECK(box[FT_FRAME_BOX_FIRST_COLUMN] == 236);
+  int64_t end_column =
+    box[FT_FRAME_BOX_FIRST_COLUMN] + box[FT_FRAME_BOX_COLUMNS];
+  CHECK(end_column >= 6492 && end_column <= 6494);
+}
+
 int main(void) {
   load_repo_holders();
   test_parse_reads_the_scanners_and_the_jobs_keys();
@@ -238,5 +252,6 @@ int main(void) {
   test_format_cut_short_returns_full_length_nul_terminated();
   test_locate_clamps_along_to_aligned_lines_only_with_lines();
   test_locate_refuses_an_unlisted_frame_and_a_box_under_8_px();
+  test_3x6x6_frame_columns_use_the_offset();
   return TEST_DONE();
 }

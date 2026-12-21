@@ -608,6 +608,10 @@ static void copy_image_line_wrapping(uint8_t* buf, uint16_t len) {
 
 #define FILM_MODE_VARIABLE "FTIO_FAKE_FILM"
 #define FILM_MODE_STRIP "strip"
+#define FILM_MODE_MARKS "marks"
+#define FILM_MARKS_VARIABLE "FTIO_FAKE_FILM_MARKS_ACROSS_MM"
+#define FILM_MARKS_MOST 16
+#define FILM_MARK_WIDTH_MM 0.2
 #define BYTES_PER_PIXEL 6
 #define CHANNELS 3
 #define MM_PER_INCH 25.4
@@ -1860,14 +1864,63 @@ static void draw_film_line(uint8_t* buf, uint16_t len) {
   blur_the_line(buf, pixels);
 }
 
+static bool is_film_mode(const char* wanted) {
+  const char* mode = getenv(FILM_MODE_VARIABLE);
+  return mode != NULL && strcmp(mode, wanted) == 0;
+}
+
 static bool is_film_strip_mode(void) {
   static int32_t is_strip_or_minus_one_when_unread = -1;
   if(is_strip_or_minus_one_when_unread < 0) {
-    const char* mode = getenv(FILM_MODE_VARIABLE);
-    is_strip_or_minus_one_when_unread =
-      mode != NULL && strcmp(mode, FILM_MODE_STRIP) == 0;
+    is_strip_or_minus_one_when_unread = is_film_mode(FILM_MODE_STRIP);
   }
   return is_strip_or_minus_one_when_unread == 1;
+}
+
+static double g_marks_across_mm[FILM_MARKS_MOST];
+static uint32_t g_mark_count;
+
+static bool is_film_marks_mode(void) {
+  static int32_t is_marks_or_minus_one_when_unread = -1;
+  if(is_marks_or_minus_one_when_unread >= 0) {
+    return is_marks_or_minus_one_when_unread == 1;
+  }
+  is_marks_or_minus_one_when_unread = is_film_mode(FILM_MODE_MARKS);
+  const char* marks = getenv(FILM_MARKS_VARIABLE);
+  while(marks != NULL && *marks != 0 && g_mark_count < FILM_MARKS_MOST) {
+    char* after = NULL;
+    double across_mm = strtod(marks, &after);
+    if(after == marks) break;
+    g_marks_across_mm[g_mark_count++] = across_mm;
+    marks = *after == ',' ? after + 1 : after;
+  }
+  return is_marks_or_minus_one_when_unread == 1;
+}
+
+static bool is_on_a_mark(double across_mm) {
+  for(uint32_t index = 0; index < g_mark_count; index++) {
+    if(fabs(across_mm - g_marks_across_mm[index]) < FILM_MARK_WIDTH_MM / 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void draw_marks_line(uint8_t* buf, uint16_t len) {
+  long k = g_image_lines_since_set_window++;
+  if(k < g_holder_lead_lines) {
+    draw_holder_lead_line(buf, len, k);
+    return;
+  }
+  fill_little_endian_counts(buf, len, WHITE_COUNTS);
+  uint32_t pixels = len / BYTES_PER_PIXEL;
+  for(uint32_t pixel = 0; pixel < pixels; pixel++) {
+    if(is_on_a_mark(get_across_mm_of_pixel(pixel)) == false) continue;
+    uint8_t* bytes = buf + (size_t)pixel * BYTES_PER_PIXEL;
+    for(uint32_t channel = 0; channel < CHANNELS; channel++) {
+      write_little_endian16(bytes + channel * 2, DARK_COUNTS);
+    }
+  }
 }
 
 #define DARK_NOISE_VARIABLE "FTIO_FAKE_DARK_NOISE"
@@ -1908,6 +1961,13 @@ static void fill_full_line(flood_kind kind, uint8_t* buf, uint16_t len) {
 static void fill_film_strip_line(flood_kind kind, uint8_t* buf, uint16_t len) {
   if(kind == FLOOD_IMAGE)
     draw_film_line(buf, len);
+  else
+    fill_full_line(kind, buf, len);
+}
+
+static void fill_film_marks_line(flood_kind kind, uint8_t* buf, uint16_t len) {
+  if(kind == FLOOD_IMAGE)
+    draw_marks_line(buf, len);
   else
     fill_full_line(kind, buf, len);
 }
@@ -2001,6 +2061,11 @@ io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot,
   if(is_lead_line) sleep_for_a_lead_line();
   if(is_film_strip_mode()) {
     fill_film_strip_line(q->full_line_kind, q->buf, q->blklen);
+    *received_bytes = q->blklen;
+    return IO_READ_FULL;
+  }
+  if(is_film_marks_mode()) {
+    fill_film_marks_line(q->full_line_kind, q->buf, q->blklen);
     *received_bytes = q->blklen;
     return IO_READ_FULL;
   }

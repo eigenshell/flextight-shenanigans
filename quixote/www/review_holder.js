@@ -31,5 +31,7 @@ async function holderCheck() {
   h.note = d.note;
   factsByScan.set(sc, facts);
   holderSay();
+  await frameResolutionsRead();
+  if (s === cur && openScan === sc && sel) frameCtrls(sel);
   scanSave();
 }

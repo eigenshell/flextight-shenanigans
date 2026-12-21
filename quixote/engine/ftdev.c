@@ -11,6 +11,7 @@
 #include "ft_dmax.h"
 #include "ft_dmax_text.h"
 #include "ft_exposure.h"
+#include "ft_holder.h"
 #include "ft_scan_cut.h"
 #include "ft_version.h"
 #include "ftweb.h"
@@ -1159,8 +1160,20 @@ static int motor_positions_export(ftw* w, int argc, char** argv) {
   return rc;
 }
 
+static int listed_ppis(ftw* w, int argc, char** argv) {
+  (void)w;
+  (void)argv;
+  if(argc != 0) return EXIT_BAD_COMMAND_LINE;
+  printf("[");
+  for(uint32_t i = 0; i < ft_listed_ppi_count; i++)
+    printf("%s%d", i ? "," : "", (int)ft_listed_ppis[i]);
+  printf("]\n");
+  return 0;
+}
+
 static int resolutions(ftw* w, int argc, char** argv) {
   double ppi[64];
+  const char* holder = NULL;
   int n = 0, i;
   if(argc < 1) return EXIT_BAD_COMMAND_LINE;
   for(i = 0; i < argc && n < 64; i++) {
@@ -1172,9 +1185,14 @@ static int resolutions(ftw* w, int argc, char** argv) {
       if(pass_text_file_to(w, argv[++i], call)) return 1;
       continue;
     }
+    if(strcmp(argv[i], "--holder") == 0 && i + 1 < argc) {
+      holder = argv[++i];
+      continue;
+    }
     ppi[n++] = atof(argv[i]);
   }
-  if(ftw_resolutions(w, ppi, n) < 0) return report_engine_error(w);
+  if(ftw_resolutions(w, ppi, n, holder, holder ? strlen(holder) : 0) < 0)
+    return report_engine_error(w);
   fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
   printf("\n");
   return 0;
@@ -1187,6 +1205,7 @@ static const struct {
   command_function* run;
 } COMMANDS[] = {
   {"--dmax", dmax},
+  {"--listed-ppis", listed_ppis},
   {"--dmax-measure", dmax_measure},
   {"--motor-positions-import", motor_positions_import},
   {"--motor-positions-export", motor_positions_export},

@@ -2,6 +2,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ft_focus.h"
+#include "ft_geom.h"
 #include "ft_holder.h"
 #include "ft_holder_code.h"
 #include "test/ftest.h"
@@ -212,6 +214,82 @@ static void test_every_paired_code_has_a_valid_definition(void) {
   CHECK(seen == 2);
 }
 
+static const ft_holder* narrow_holder(void) {
+  load_repo_holders();
+  return ft_find_holder("24x217");
+}
+
+static const ft_holder* wide_holder(void) {
+  load_repo_holders();
+  return ft_find_holder("3x6x6");
+}
+
+static void test_scale_ceiling_comes_from_the_width(void) {
+  CHECK(ft_get_holder_scale_ceiling_ppi(narrow_holder()) == 6300.0);
+  CHECK(ft_get_holder_scale_ceiling_ppi(wide_holder()) == 3524.0);
+}
+
+static void test_across_offset_is_the_16_mm_centre_line(void) {
+  CHECK_NEAR(ft_get_holder_across_offset_mm(narrow_holder()), 0.0, 1e-12);
+  CHECK_NEAR(ft_get_holder_across_offset_mm(wide_holder()), -12.8, 1e-12);
+  CHECK(ft_get_holder_across_offset_um(narrow_holder()) == 0);
+  CHECK(ft_get_holder_across_offset_um(wide_holder()) == -12800);
+  CHECK(ft_get_holder_width_um(narrow_holder()) == 32000);
+  CHECK(ft_get_holder_width_um(wide_holder()) == 57600);
+}
+
+static void test_holder_mapping_adds_the_offset(void) {
+  double first, last;
+  CHECK(ft_get_ccd_pixel_from_holder_mm(narrow_holder(), 10, 6000) ==
+        ft_get_ccd_pixel_from_mm(10, 6000));
+  CHECK_NEAR(ft_get_ccd_pixel_from_holder_mm(wide_holder(), 0, 3000), 622.391,
+             1e-3);
+  ft_get_holder_ccd_reach_mm(wide_holder(), 3460, 1, &first, &last);
+  CHECK_NEAR(first, 0.450, 1e-3);
+  CHECK_NEAR(last, 59.120, 1e-3);
+  ft_get_holder_ccd_reach_mm(wide_holder(), 3524, 1, &first, &last);
+  CHECK_NEAR(first, 0.980, 1e-3);
+  CHECK_NEAR(last, 58.584, 1e-3);
+}
+
+static void test_which_ppis_a_holder_can_scan(void) {
+  static const double SCANNABLE[] = {1220, 1730, 2450, 3000, 3460, 525, 3524};
+  static const double TOO_FINE[] = {4000, 4800, 6300, 3525};
+  for(size_t index = 0; index < sizeof SCANNABLE / sizeof SCANNABLE[0];
+      index++) {
+    CHECK(ft_can_holder_scan_ppi(wide_holder(), SCANNABLE[index]));
+  }
+  for(size_t index = 0; index < sizeof TOO_FINE / sizeof TOO_FINE[0]; index++) {
+    CHECK(!ft_can_holder_scan_ppi(wide_holder(), TOO_FINE[index]));
+  }
+  for(uint32_t index = 0; index < ft_listed_ppi_count; index++) {
+    CHECK(ft_can_holder_scan_ppi(narrow_holder(), ft_listed_ppis[index]));
+  }
+  CHECK(ft_get_holder_highest_listed_ppi(wide_holder()) == 3460);
+  CHECK(ft_get_holder_highest_listed_ppi(narrow_holder()) == 6300);
+}
+
+static void test_validator_refuses_a_width_too_wide_to_scan(void) {
+  char reason[FT_HOLDER_REASON_MAX];
+  const char* too_wide =
+    "{\"label\":\"x\",\"ppi\":125,\"end_mm\":100,\"width_mm\":136}";
+  const char* widest =
+    "{\"label\":\"x\",\"ppi\":125,\"end_mm\":100,\"width_mm\":135.3}";
+  CHECK(read_text("w1", too_wide, reason) == -1);
+  CHECK(strcmp(reason, "holder definition w1: width_mm 136 over 135.3") == 0);
+  CHECK(read_text("w2", widest, reason) == 0);
+}
+
+static void test_validator_refuses_a_preview_scale_over_the_ceiling(void) {
+  char reason[FT_HOLDER_REASON_MAX];
+  const char* too_fine =
+    "{\"label\":\"x\",\"ppi\":300,\"end_mm\":188.5,\"width_mm\":57.6}";
+  CHECK(read_text("3x6x6", too_fine, reason) == -1);
+  CHECK(strcmp(reason,
+               "holder definition 3x6x6: preview scale 3600 over 3524") == 0);
+  CHECK(read_text("3x6x6", GOOD_3X6X6, reason) == 0);
+}
+
 int main(void) {
   test_repo_files_are_valid();
   test_each_rule_refuses_with_its_reason();
@@ -224,5 +302,11 @@ int main(void) {
   test_an_id_twice_is_refused_and_loads_nothing();
   test_file_names();
   test_every_paired_code_has_a_valid_definition();
+  test_scale_ceiling_comes_from_the_width();
+  test_across_offset_is_the_16_mm_centre_line();
+  test_holder_mapping_adds_the_offset();
+  test_which_ppis_a_holder_can_scan();
+  test_validator_refuses_a_width_too_wide_to_scan();
+  test_validator_refuses_a_preview_scale_over_the_ceiling();
   return TEST_DONE();
 }

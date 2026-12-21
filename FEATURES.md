@@ -20,7 +20,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 |---|---|---|
 | Film | Holder (`#holder`, "Autodetect" reads the holder's barcode) and emulsion (`#em`) | both remembered on the next visit |
 | Library | "Choose…" a folder, "Create library here", "Allow access" | the card names the library folder; SCAN can be pressed |
-| Resolution | Eight tiles (1220-6300 ppi) with MP and measured Dmax (`#N/A` until a preview measured it) | the chosen tile stays pressed and is remembered |
+| Resolution | Eight tiles (1220-6300 ppi), cut to what the holder can scan (3x6x6: 1220-3460), with MP and measured Dmax (`#N/A` until a preview measured it) | the chosen tile stays pressed and is remembered |
 | SCAN | `#scan` | a new scan in the library, its preview starts, the Review screen opens |
 | Recent scans | Table under SCAN; "continue <scan>" link above it | a row or the link opens that scan's review |
 

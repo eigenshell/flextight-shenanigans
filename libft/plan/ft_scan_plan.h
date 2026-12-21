@@ -7,6 +7,7 @@
 
 #include "ft.h"
 #include "ft_focus.h"
+#include "ft_holder.h"
 #include "ft_job.h"
 
 #define FT_SCAN_DEFAULT_LONG_SIDE_PIXELS 2000.0
@@ -31,6 +32,7 @@ typedef struct ft_scan_options {
   bool every_frame_at_strip_ppi;
   double window_end_margin_mm;
   double holder_scan_length_mm;
+  const ft_holder* holder;
 } ft_scan_options;
 
 typedef struct ft_scan_window {
@@ -52,8 +54,7 @@ typedef struct ft_scan_estimate {
   ft_scan_window windows[FT_MAX_FRAMES_PER_STRIP];
 } ft_scan_estimate;
 
-void ft_init_scan_options(ft_scan_options* options,
-                          double holder_scan_length_mm);
+void ft_init_scan_options(ft_scan_options* options, const ft_holder* holder);
 
 double ft_get_frame_long_side_mm(const ft_scan_frame* frame,
                                  bool every_frame_at_strip_ppi);
@@ -84,7 +85,7 @@ uint32_t ft_pick_fastest(const ft_scan_estimate* candidates,
 int32_t ft_plan_scans(ft_job* job,
                       const double* target_pixels_per_job_frame_or_0,
                       bool every_frame_at_strip_ppi, const ft_lens* lens,
-                      double scan_length_mm, ft_err* error);
+                      const ft_holder* holder, ft_err* error);
 
 int32_t ft_get_scan_window(const ft_job* job, int32_t scan,
                            const ft_scan_options* options, double* start_mm,

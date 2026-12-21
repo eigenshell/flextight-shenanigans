@@ -13,9 +13,10 @@
 #define FT_EXPOSURE_STOCK_X100 100
 #define FT_EXPOSURE_MAX_MEASURED_LINEAR_X100 225
 
-uint32_t ft_find_bins_for_ppi(double ppi, uint32_t bins_largest_first[6]);
+uint32_t ft_find_bins_for_ppi(double ppi, double scale_ceiling_ppi,
+                              uint32_t bins_largest_first[6]);
 
-bool ft_is_bin_usable(double ppi, uint32_t bin);
+bool ft_is_bin_usable(double ppi, uint32_t bin, double scale_ceiling_ppi);
 
 double ft_estimate_relative_light(const ft_lens* lens, double scale_ppi);
 

@@ -85,6 +85,7 @@ async function postPlan(frameNumbers, isRescan) {
       asked: frameNumbers,
     });
     if (!p) continue;
+    for (const cut of t.cut || []) logSay("engine", cut);
     let o;
     try {
       await redo(cur, p.record.name);

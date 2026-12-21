@@ -996,6 +996,39 @@ def test_engine_dmax_is_measured_never_modelled(tools, tmp_path):
     assert r.returncode == 1 and "dark" in r.stderr
 
 
+@needs_cc
+def test_engine_resolutions_on_3x6x6_are_the_five_it_can_scan(tools,
+                                                              tmp_path):
+    run = lambda a: subprocess.run([str(tools), *map(str, a)],
+                                   capture_output=True, text=True)
+    every = cli_json(run, "--resolutions", *LANDING_PAGE_PPIS)
+    wide = cli_json(run, "--resolutions", "--holder", "3x6x6",
+                    *LANDING_PAGE_PPIS)
+    assert [r["ppi"] for r in wide] == [1220, 1730, 2450, 3000, 3460]
+    assert [(r["px"], r["mp"]) for r in wide] == \
+        [(r["px"], r["mp"]) for r in every[:5]]
+    table = tmp_path / "dmax.txt"
+    table.write_text(DMAX_TXT)
+    wide = cli_json(run, "--resolutions", "--holder", "3x6x6", "--dmax",
+                    table, *LANDING_PAGE_PPIS)
+    for x in wide:
+        est = cli_json(run, "--dmax", table, x["ppi"])
+        assert x["dmax"] == float("%.1f" % est)
+    r = run(["--resolutions", "--holder", "nope", 1730])
+    assert r.returncode == 1 and "resolutions: no holder nope" in r.stderr
+
+
+@needs_cc
+def test_page_ppi_list_is_the_shared_list(tools):
+    listed = cli_json(lambda a: subprocess.run(
+        [str(tools), *map(str, a)], capture_output=True, text=True),
+        "--listed-ppis")
+    page = (ROOT / "quixote" / "www" / "index.html").read_text()
+    on_the_page = re.search(r"PPI=\[([0-9,]+)\]", page).group(1)
+    assert listed == list(LANDING_PAGE_PPIS)
+    assert [int(x) for x in on_the_page.split(",")] == listed
+
+
 PX_WHOSE_6_BYTES_WRAP_A_64_BIT_SIZE_T_TO_2048 = (2 ** 64 + 2048) // 6
 PX_WHOSE_6_BYTES_WRAP_A_32_BIT_SIZE_T_TO_2 = (2 ** 32 + 2) // 6
 FT_CCD_PIXELS_READ = 7992
@@ -3762,6 +3795,46 @@ def test_a_plan_past_every_bin_has_no_window(wasm, hdr_preview):
         preview=hdr_preview)[2:]
     assert tasks == {"error": "tasks: no bin for 7000 ppi"}
     assert estimate == {"seconds": None, "hdr": None}
+
+
+PLAN_AT_6300_HALF_A_MM_ACROSS = """[strip]
+holder = 24x217
+film = negative
+focus = per-frame
+target_px = 8929
+every_frame_at_strip_ppi = no
+
+[frame 1]
+type = full
+include = yes
+ppi = 6300
+bin = 1
+window = 10.000 0.500 36.000 24.000
+done = no
+scan = 1
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_a_frame_half_a_mm_across_at_6300_is_cut_to_the_ccd(wasm):
+    text = PLAN_AT_6300_HALF_A_MM_ACROSS
+    tasks = worker_ops(wasm, [
+        ["focusmapUse", ["24x217"]], ["job", [text]], ["planLoad", [text]],
+        ["tasks", ["webtest"]]])
+    assert isinstance(tasks[3], list), tasks
+    tasks = tasks[3]
+    [task] = tasks
+    window = task["task"]["window"]
+    assert (window["ppi"], window["bin"]) == (6300, 1)
+    assert window["x"] == pytest.approx(810, abs=5)
+    assert task["cut"] == ["scan: frame 1 at 0.5..24.5 mm: 0.30 mm at the "
+                           "near edge is past the CCD at 6300 ppi"]
+    moved = text.replace("10.000 0.500", "10.000 4.000")
+    [inside] = worker_ops(wasm, [
+        ["focusmapUse", ["24x217"]], ["job", [moved]],
+        ["planLoad", [moved]], ["tasks", ["webtest"]]])[3]
+    assert "cut" not in inside
 
 
 @needs_cc

@@ -193,9 +193,13 @@ def fake(binary, cwd, **kw):
     return Server(binary, cwd, **kw)
 
 
-def preview(name="pv", strip="a", then="home", holder="24x217"):
-    return {"strip": strip, "kind": "preview", "name": name, "then": then,
+def preview(name="pv", strip="a", then="home", holder="24x217",
+            frame_ppi=None):
+    task = {"strip": strip, "kind": "preview", "name": name, "then": then,
             "holder": holder}
+    if frame_ppi is not None:
+        task["frame_ppi"] = frame_ppi
+    return task
 
 
 def scan_task(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
@@ -1481,6 +1485,221 @@ def test_share_window_files_equal_ft(binary, tmp_path):
         s.close()
 
 
+SET_WINDOWS_OF_24X217_BEFORE_6CM_FRAMES = [
+    ("000000000000004c000000989680000000c5000000c50000004f00000027"
+     "0000000000000000000000000000000000000000000600e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000225510000000000000000000000000000000000"
+     "00000000000000000000000000000000000000000001000200010006b731"
+     "000da8e400005fb40000000200001e0001010000000000b4"),
+    ("000000000000004c000000989680000000c5000000c50000004f00000014"
+     "0000000000000000000000000000000000000000000600e600020004580f"
+     "000f3a9800005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e600020004580f"
+     "000f3a9800005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e600020004580f"
+     "000f3a9800005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c000000989680000000c5000000c50000004f00000014"
+     "00000000000000000000000000000000000000000006000a000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c000000989680000000c5000000c50000004f00000014"
+     "00000000000000000000000000000000000000000006000a000200045bf7"
+     "000f3e8000005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045bf7"
+     "000f3e8000005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045bf7"
+     "000f3e8000005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c000000989680000000c5000000c50000004f00000027"
+     "0000000000000000000000000000000000000000000600e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000225510000000000000000000000000000000000"
+     "00000000000000000000000000000000000000000001000200010006b731"
+     "000da8e400005fb40000000200001e0001010000000000b4"),
+    ("000000000000004c000000989680000000c5000000c50000004f00000027"
+     "0000000000000000000000000000000000000000000600e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000000000000000000000000000000000000000000"
+     "0000000000000000000000000000000000000000000000e6000200045a03"
+     "000f3c8c00005fb40000000200001e00ff010000000000b4"),
+    ("000000000000004c00000225510000000000000000000000000000000000"
+     "00000000000000000000000000000000000000000001000200010006b731"
+     "000da8e400005fb40000000200001e0001010000000000b4"),
+]
+
+
+def set_windows_of_the_24x217_scans(s):
+    share = json.loads((FIX / "share_window.json").read_text())["window"]
+    assert s.wait(s.add(scan_task(name="quick")))["state"] == "done"
+    tid = s.add(sweep(name="sweep"))
+    s.wait(tid, ("waiting",))
+    assert s.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": 0}) == \
+        (200, {"ok": True})
+    assert s.wait(tid)["state"] == "done"
+    assert s.wait(s.add(scan_task(name="share", window=share)))["state"] == \
+        "done"
+    return logged_set_window_data_hex(s)
+
+
+def test_24x217_set_windows_are_as_before(ctl):
+    assert set_windows_of_the_24x217_scans(ctl) == \
+        SET_WINDOWS_OF_24X217_BEFORE_6CM_FRAMES
+
+
+SET_WINDOW_FIRST_PIXEL_AT = 14
+SET_WINDOW_BIN_AT = 51
+DARK_MARK_COUNTS_BELOW = 2650
+MARKS_ACROSS_DRUM_MM = (-10.8, 17.2, 42.2)
+MARK_COLUMNS_AT_3000_PPI_ON_3X6X6 = (236, 3542, 6493)
+
+
+def scanned_set_windows(s):
+    return [w for w in logged_set_window_data_hex(s)
+            if set_window_field_hex(w, SET_WINDOW_PIXELS_AT) !=
+            "00000000"]
+
+
+def set_window_fields(w):
+    return {"resolution": int(set_window_field_hex(w, SET_WINDOW_RESOLUTION_AT),
+                              16),
+            "bin": int(w[SET_WINDOW_BIN_AT * 2:SET_WINDOW_BIN_AT * 2 + 2], 16),
+            "first_pixel": int(set_window_field_hex(
+                w, SET_WINDOW_FIRST_PIXEL_AT), 16),
+            "pixels": int(set_window_field_hex(
+                w, SET_WINDOW_PIXELS_AT), 16)}
+
+
+def scanned_fields_on_3x6x6(s, window):
+    t = s.wait(s.add(scan_task(window=window, holder="3x6x6")))
+    assert t["state"] == "done", t
+    return [set_window_fields(w) for w in scanned_set_windows(s)]
+
+
+def test_3x6x6_whole_width_at_3000_ppi_bin_1(ctl):
+    window = {"x": 0, "w": 57600, "y": 5000, "h": 1000, "ppi": 3000, "bin": 1}
+    assert scanned_fields_on_3x6x6(ctl, window) == [
+        {"resolution": 3000 * 10000, "bin": 1, "first_pixel": 478,
+         "pixels": 6803}]
+
+
+def test_3x6x6_fastest_bin_at_1730_is_2(ctl):
+    window = {"x": 800, "w": 56000, "y": 5000, "h": 1000, "ppi": 1730,
+              "bin": 0}
+    assert [f["bin"] for f in scanned_fields_on_3x6x6(ctl, window)] == [2]
+
+
+def window_column_of_holder_mm(window, across_mm):
+    return (across_mm * 1000 - window["x"]) * window["ppi"] / 25400
+
+
+def test_3x6x6_at_3460_covers_a_frame_from_0_8_mm(ctl):
+    window = {"x": 460, "w": 57130, "y": 5000, "h": 1000, "ppi": 3460,
+              "bin": 1}
+    [fields] = scanned_fields_on_3x6x6(ctl, window)
+    assert (fields["first_pixel"], fields["pixels"]) == (1, 7782)
+    for across_mm in (0.8, 56.8):
+        assert 0 <= window_column_of_holder_mm(window, across_mm) < \
+            fields["pixels"]
+
+
+def test_window_past_the_holder_width_is_refused_with_the_holder_named(ctl):
+    for holder, w, want in (
+            ("3x6x6", 57000, "window: x+w 58000 um past 3x6x6's 57600 um"),
+            ("24x217", 31001, "window: x+w 32001 um past 24x217's 32000 um")):
+        window = dict(QUICK_WINDOW, x=1000, w=w)
+        assert ctl.req("POST", "/api/tasks",
+                       scan_task(window=window, holder=holder)) == \
+            (422, {"error": want})
+    assert ctl.tasks()["tasks"] == []
+
+
+def test_window_over_the_holder_scale_ceiling_is_refused(ctl):
+    before = len(logged_set_window_data_hex(ctl))
+    for bin in (1, 0):
+        window = dict(QUICK_WINDOW, ppi=4000, bin=bin)
+        assert ctl.req("POST", "/api/tasks",
+                       scan_task(window=window, holder="3x6x6")) == \
+            (422, {"error": "window: optical scale 4000 over 3x6x6's 3524"})
+    assert ctl.tasks()["tasks"] == []
+    assert len(logged_set_window_data_hex(ctl)) == before
+
+
+def dark_run_centres(columns_mean):
+    centres = []
+    run = []
+    for column, mean in enumerate(columns_mean + [DARK_MARK_COUNTS_BELOW]):
+        if mean < DARK_MARK_COUNTS_BELOW:
+            run.append(column)
+        elif run:
+            centres.append(sum(run) / len(run))
+            run = []
+    return centres
+
+
+def test_3x6x6_marks_land_at_their_columns(binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path, env={
+        "FTIO_FAKE_FILM": "marks",
+        "FTIO_FAKE_FILM_MARKS_ACROSS_MM":
+            ",".join(str(mm) for mm in MARKS_ACROSS_DRUM_MM)})
+    try:
+        window = {"x": 0, "w": 57600, "y": 5000, "h": 2000, "ppi": 3000,
+                  "bin": 1}
+        tid = s.add(scan_task(window=window, holder="3x6x6"))
+        sc = records_per_scan(sock_all(s, tid, ack_every=1))[0]
+        assert s.wait(tid)["state"] == "done"
+        lines = [[sum(struct.unpack_from("<3H", line, at)) / 3
+                  for at in range(0, len(line) - 5, 6)]
+                 for line in sc["image"]]
+        columns_mean = [statistics.fmean(column) for column in zip(*lines)]
+        centres = dark_run_centres(columns_mean)
+        assert len(centres) == len(MARK_COLUMNS_AT_3000_PPI_ON_3X6X6), centres
+        for centre, want in zip(centres, MARK_COLUMNS_AT_3000_PPI_ON_3X6X6):
+            assert abs(centre - want) <= 3, centres
+    finally:
+        s.close()
+
+
+def sweep_on_3x6x6_with_crop_at(x):
+    task = sweep(holder="3x6x6")
+    task["focus"]["crop"] = dict(CROP, x=x, w=7000)
+    return task
+
+
+def test_3x6x6_sweep_crops_take_the_offset(ctl):
+    tid = ctl.add(sweep_on_3x6x6_with_crop_at(50000))
+    ctl.wait(tid, ("waiting",))
+    crops = [set_window_fields(w) for w in scanned_set_windows(ctl)]
+    assert len(crops) == 3
+    assert {(f["bin"], f["first_pixel"]) for f in crops} == {(3, 2127)}
+    code, e = ctl.req("POST", "/api/tasks",
+                      dict(sweep_on_3x6x6_with_crop_at(51000), name="w02"))
+    assert code == 422 and "3x6x6's 57600 um" in e["error"], e
+
+
 @pytest.mark.parametrize("body, reason", [
     ("{", "bad JSON at byte 1"),
     ('{"strip":"a","kind":"share","name":"x","then":"home"}',
@@ -2760,6 +2979,81 @@ def test_autodetect_logs_a_preview_that_reads_another_code(binary, tmp_path):
         s.close()
 
 
+NOT_SUPPORTED_BY_DETECTED_HOLDER = (
+    "resolution not supported by detected holder, select lower ppi and try "
+    "again")
+
+
+@pytest.mark.parametrize("then", ["home", "wait"])
+def test_autodetect_refuses_a_ppi_the_detected_holder_cannot_scan(
+        binary, tmp_path, then):
+    s = autodetect_server(binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+    try:
+        assert_refused_after_the_barcode_pass_and_parked(
+            s, preview(holder="auto", then=then, frame_ppi=4000),
+            NOT_SUPPORTED_BY_DETECTED_HOLDER)
+        assert ("3x6x6: 4000 ppi needs optical scale 4000, over 3524; "
+                "highest 3460 ppi") in s.output()
+    finally:
+        s.close()
+
+
+def test_autodetect_refuses_the_same_ppi_on_every_retry(binary, tmp_path):
+    s = autodetect_server(binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+    try:
+        for attempt in range(2):
+            t = s.wait(s.add(preview(name="pv%d" % attempt, holder="auto",
+                                     frame_ppi=4000)))
+            assert (t["state"], t["reason"]) == \
+                ("failed", NOT_SUPPORTED_BY_DETECTED_HOLDER), t
+            s.wait_for(lambda: logged_set_window_data_hex(s)[-1] ==
+                       PARK_SET_WINDOW)
+        assert resolution_and_lines(preview_set_windows(s)) == \
+            [BARCODE_PASS_WINDOW, BARCODE_PASS_WINDOW]
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("code, frame_ppi, set_windows", [
+    ("770B", 3460, [BARCODE_PASS_WINDOW, ("0028b0ab", 1979 + 334)]),
+    ("770C", 4000, [BARCODE_PASS_WINDOW, ("00501bd0", 4795 + 658)]),
+])
+def test_autodetect_previews_when_the_detected_holder_can_scan_the_ppi(
+        binary, tmp_path, code, frame_ppi, set_windows):
+    s = server_with_an_image_under_the_barcode(
+        binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": code})
+    try:
+        pv = s.add(preview(holder="auto", frame_ppi=frame_ppi))
+        sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        assert resolution_and_lines(preview_set_windows(s)) == set_windows
+    finally:
+        s.close()
+
+
+def test_hand_picked_preview_ignores_frame_ppi(binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(binary, tmp_path)
+    try:
+        pv = s.add(preview(holder="3x6x6", frame_ppi=4000))
+        sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        window = dict(QUICK_WINDOW, ppi=4000, bin=1)
+        assert s.req("POST", "/api/tasks",
+                     scan_task(window=window, holder="3x6x6")) == \
+            (422, {"error": "window: optical scale 4000 over 3x6x6's 3524"})
+    finally:
+        s.close()
+
+
+def test_frame_ppi_is_for_a_preview_only(ctl):
+    assert ctl.req("POST", "/api/tasks", dict(scan_task(), frame_ppi=3460)) == \
+        (422, {"error": "scan: no frame_ppi"})
+    assert ctl.req("POST", "/api/tasks", preview(frame_ppi=100)) == \
+        (422, {"error": "frame_ppi: 525..6300"})
+    assert ctl.req("POST", "/api/tasks", preview(frame_ppi=6301)) == \
+        (422, {"error": "frame_ppi: 525..6300"})
+
+
 def test_autodetect_refuses_a_broken_paired_definition(binary, tmp_path):
     folder = broken_3x6x6_holders(tmp_path)
     s = autodetect_server(binary, tmp_path, args=("--holders", folder),
@@ -2810,9 +3104,9 @@ def test_hand_pick_records_another_code_and_finishes(binary, tmp_path):
         s.close()
 
 
-def broken_3x6x6_holders(tmp_path):
+def broken_3x6x6_holders(tmp_path, **changes):
     broken = json.loads(read_holder_file("3x6x6.json"))
-    broken["end_mm"] = 1890
+    broken.update(changes or {"end_mm": 1890})
     return holders_dir_with(tmp_path, {
         "24x217.json": read_holder_file("24x217.json"),
         "3x6x6.json": json.dumps(broken).encode()})
@@ -2832,6 +3126,28 @@ def test_invalid_holder_definition_refuses_every_time(binary, tmp_path):
         assert set(logged_set_window_data_hex(s)) <= {
             FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED.split()[-1]}
         assert "holder definition 3x6x6: end_mm 1890 over 232" in s.output()
+
+
+def preview_ends_invalid_definition(binary, tmp_path, changes, logged):
+    folder = broken_3x6x6_holders(tmp_path, **changes)
+    with fake(binary, tmp_path, args=("--holders", folder),
+              alive_ms=5000) as s:
+        s.claim()
+        t = s.wait(s.add(preview(holder="3x6x6")))
+        assert (t["state"], t["reason"]) == \
+            ("failed", "invalid holder definition"), t
+        assert logged in s.output()
+
+
+def test_a_holder_too_wide_to_scan_is_an_invalid_definition(binary, tmp_path):
+    preview_ends_invalid_definition(binary, tmp_path, {"width_mm": 136},
+                                    "width_mm 136 over 135.3")
+
+
+def test_a_preview_scale_over_the_ceiling_is_an_invalid_definition(
+        binary, tmp_path):
+    preview_ends_invalid_definition(binary, tmp_path, {"ppi": 300},
+                                    "preview scale 3600 over 3524")
 
 
 def test_frame_scan_ending_inside_the_3x6x6_holder_end_is_done(ctl):

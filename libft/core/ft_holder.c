@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ft_holder.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -14,8 +15,12 @@
 #define FILE_NAME_SUFFIX_LENGTH 5
 #define PREVIEW_BIN 12
 #define ALONG_FLOOR_MM 32.0
-#define ALONG_CEILING_MM FT_CROP_ALONG_MAX_MM
+#define ALONG_CEILING_MM FT_DRUM_TRAVEL_MM
 #define NUMBER_DIGITS_MAX 15
+#define MM_PER_INCH 25.4
+#define UM_PER_MM 1000.0
+#define SCAN_MIN_SCALE_PPI 1500.0
+#define WIDTH_STEP_MM 0.1
 #define KEY_MAX 24
 
 typedef struct holder_entry {
@@ -240,6 +245,11 @@ static int32_t check_field_kinds(const char* id, const field_value* fields,
   return 0;
 }
 
+static double get_scale_ceiling_ppi(double width_mm) {
+  double fits_ccd_ppi = floor(FT_CCD_PIXELS_READ * MM_PER_INCH / width_mm);
+  return fits_ccd_ppi < FT_SCALE_MAX_PPI ? fits_ccd_ppi : FT_SCALE_MAX_PPI;
+}
+
 static int32_t check_ranges(const char* id, const field_value* fields,
                             char reason[FT_HOLDER_REASON_MAX]) {
   double ppi = fields[FIELD_PPI].number;
@@ -266,6 +276,19 @@ static int32_t check_ranges(const char* id, const field_value* fields,
   }
   if(!(width_mm > 0)) {
     refuse_value(reason, id, "width_mm", width_mm, "not over", 0);
+    return -1;
+  }
+  double widest_mm =
+    floor(
+      FT_CCD_PIXELS_READ * MM_PER_INCH / SCAN_MIN_SCALE_PPI / WIDTH_STEP_MM) *
+    WIDTH_STEP_MM;
+  if(width_mm > widest_mm) {
+    refuse_value(reason, id, "width_mm", width_mm, "over", widest_mm);
+    return -1;
+  }
+  double ceiling_ppi = get_scale_ceiling_ppi(width_mm);
+  if(scale > ceiling_ppi) {
+    refuse_value(reason, id, "preview scale", scale, "over", ceiling_ppi);
     return -1;
   }
   return 0;
@@ -385,4 +408,53 @@ const uint8_t* ft_get_holder_text(const char* id, size_t* length) {
   if(entry == NULL) return NULL;
   *length = entry->length;
   return entry->bytes;
+}
+
+double ft_get_holder_scale_ceiling_ppi(const ft_holder* holder) {
+  return get_scale_ceiling_ppi(holder->width_mm);
+}
+
+double ft_get_holder_across_offset_mm(const ft_holder* holder) {
+  return FT_HOLDER_CENTRE_LINE_ACROSS_MM - holder->width_mm / 2;
+}
+
+int32_t ft_get_holder_across_offset_um(const ft_holder* holder) {
+  return (int32_t)lround(ft_get_holder_across_offset_mm(holder) * UM_PER_MM);
+}
+
+int32_t ft_get_holder_width_um(const ft_holder* holder) {
+  return (int32_t)lround(holder->width_mm * UM_PER_MM);
+}
+
+double ft_get_ccd_pixel_from_holder_mm(const ft_holder* holder,
+                                       double across_mm, double scale_ppi) {
+  return ft_get_ccd_pixel_from_mm(
+    across_mm + ft_get_holder_across_offset_mm(holder), scale_ppi);
+}
+
+void ft_get_holder_ccd_reach_mm(const ft_holder* holder, double ppi,
+                                int32_t bin, double* first_across_mm,
+                                double* last_across_mm) {
+  double offset_mm = ft_get_holder_across_offset_mm(holder);
+  ft_get_ccd_reach_mm(ppi, bin, first_across_mm, last_across_mm);
+  *first_across_mm -= offset_mm;
+  *last_across_mm -= offset_mm;
+}
+
+bool ft_can_holder_scan_ppi(const ft_holder* holder, double ppi) {
+  return ft_is_ppi_supported(ppi, ft_get_holder_scale_ceiling_ppi(holder));
+}
+
+const int32_t ft_listed_ppis[] = {1220, 1730, 2450, 3000,
+                                  3460, 4000, 4800, 6300};
+const uint32_t ft_listed_ppi_count =
+  sizeof ft_listed_ppis / sizeof ft_listed_ppis[0];
+
+int32_t ft_get_holder_highest_listed_ppi(const ft_holder* holder) {
+  for(uint32_t index = ft_listed_ppi_count; index > 0; index--) {
+    if(ft_can_holder_scan_ppi(holder, ft_listed_ppis[index - 1])) {
+      return ft_listed_ppis[index - 1];
+    }
+  }
+  return 0;
 }

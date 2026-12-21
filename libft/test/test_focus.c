@@ -12,28 +12,28 @@
 #include "test/ftest.h"
 
 static void test_bin_is_the_largest_whose_scale_stays_at_most_6300(void) {
-  CHECK(ft_get_bin_for_ppi(525) == 12);
-  CHECK(ft_get_bin_for_ppi(1000) == 6);
-  CHECK(ft_get_bin_for_ppi(1075) == 4);
-  CHECK(ft_get_bin_for_ppi(1200) == 4);
-  CHECK(ft_get_bin_for_ppi(2000) == 3);
-  CHECK(ft_get_bin_for_ppi(2400) == 2);
-  CHECK(ft_get_bin_for_ppi(3150) == 2);
-  CHECK(ft_get_bin_for_ppi(4000) == 1);
-  CHECK(ft_get_bin_for_ppi(6300) == 1);
-  CHECK(ft_get_bin_for_ppi(6301) == -1);
+  CHECK(ft_get_bin_for_ppi(525, FT_SCALE_MAX_PPI) == 12);
+  CHECK(ft_get_bin_for_ppi(1000, FT_SCALE_MAX_PPI) == 6);
+  CHECK(ft_get_bin_for_ppi(1075, FT_SCALE_MAX_PPI) == 4);
+  CHECK(ft_get_bin_for_ppi(1200, FT_SCALE_MAX_PPI) == 4);
+  CHECK(ft_get_bin_for_ppi(2000, FT_SCALE_MAX_PPI) == 3);
+  CHECK(ft_get_bin_for_ppi(2400, FT_SCALE_MAX_PPI) == 2);
+  CHECK(ft_get_bin_for_ppi(3150, FT_SCALE_MAX_PPI) == 2);
+  CHECK(ft_get_bin_for_ppi(4000, FT_SCALE_MAX_PPI) == 1);
+  CHECK(ft_get_bin_for_ppi(6300, FT_SCALE_MAX_PPI) == 1);
+  CHECK(ft_get_bin_for_ppi(6301, FT_SCALE_MAX_PPI) == -1);
 }
 
 static void test_supported_ppi_is_525_to_6300(void) {
   CHECK(FT_CURVE_TRUSTED_MIN_SCALE_PPI == 1500.0);
-  CHECK(ft_is_ppi_supported(525));
-  CHECK(ft_is_ppi_supported(600));
-  CHECK(ft_is_ppi_supported(634));
-  CHECK(ft_is_ppi_supported(3150));
-  CHECK(ft_is_ppi_supported(3500));
-  CHECK(ft_is_ppi_supported(3800));
-  CHECK(!ft_is_ppi_supported(500));
-  CHECK(!ft_is_ppi_supported(6301));
+  CHECK(ft_is_ppi_supported(525, FT_SCALE_MAX_PPI));
+  CHECK(ft_is_ppi_supported(600, FT_SCALE_MAX_PPI));
+  CHECK(ft_is_ppi_supported(634, FT_SCALE_MAX_PPI));
+  CHECK(ft_is_ppi_supported(3150, FT_SCALE_MAX_PPI));
+  CHECK(ft_is_ppi_supported(3500, FT_SCALE_MAX_PPI));
+  CHECK(ft_is_ppi_supported(3800, FT_SCALE_MAX_PPI));
+  CHECK(!ft_is_ppi_supported(500, FT_SCALE_MAX_PPI));
+  CHECK(!ft_is_ppi_supported(6301, FT_SCALE_MAX_PPI));
 }
 
 static void test_optics_positions_match_the_2026_10_12_fit(void) {

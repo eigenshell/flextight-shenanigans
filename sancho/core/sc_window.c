@@ -89,10 +89,10 @@ typedef struct ccd_position {
   int64_t fraction_denominator;
 } ccd_position;
 
-static ccd_position get_ccd_position(int64_t x_um, int64_t scale_ppi) {
+static ccd_position get_ccd_position(int64_t drum_x_um, int64_t scale_ppi) {
   const optics_fraction* optics = find_optics(scale_ppi);
   int64_t ref_minus_axis =
-    optics->axis_f * (REFERENCE_PIXELS_PER_STEP * x_um +
+    optics->axis_f * (REFERENCE_PIXELS_PER_STEP * drum_x_um +
                       CCD_FIRST_PIXEL * UM_PER_REFERENCE_STEP) -
     UM_PER_REFERENCE_STEP * (optics->axis_d + optics->axis_e * scale_ppi);
   int64_t per = UM_PER_REFERENCE_STEP *
@@ -127,8 +127,9 @@ static int64_t get_first_pixel(const ccd_position* position, int64_t bin) {
   return quotient;
 }
 
-static bool is_window_on_ccd(int64_t x_um, int64_t w_um, int64_t scale_ppi) {
-  ccd_position position = get_ccd_position(x_um, scale_ppi);
+static bool is_window_on_ccd(int64_t drum_x_um, int64_t w_um,
+                             int64_t scale_ppi) {
+  ccd_position position = get_ccd_position(drum_x_um, scale_ppi);
   if(position.whole_pixels < 0) return false;
   int64_t width = w_um * scale_ppi;
   int64_t width_whole = width / SC_UM_PER_INCH;
@@ -146,13 +147,24 @@ static bool is_window_on_ccd(int64_t x_um, int64_t w_um, int64_t scale_ppi) {
   return true;
 }
 
-static int32_t get_window_bin(const sc_window* window) {
-  if(window->bin == 0) return ft_get_bin_for_ppi((double)window->ppi);
+static int32_t get_window_bin(const sc_window* window,
+                              double scale_ceiling_ppi) {
+  if(window->bin == 0)
+    return ft_get_bin_for_ppi((double)window->ppi, scale_ceiling_ppi);
   if(window->bin < 0) return -1;
-  if(ft_is_bin_usable((double)window->ppi, (uint32_t)window->bin)) {
+  if(ft_is_bin_usable((double)window->ppi, (uint32_t)window->bin,
+                      scale_ceiling_ppi)) {
     return window->bin;
   }
   return -1;
+}
+
+static bool is_window_over_the_scale_ceiling(const sc_window* window,
+                                             double scale_ceiling_ppi) {
+  if(window->bin == 0) return window->ppi > scale_ceiling_ppi;
+  return window->bin > 0 &&
+         sc_is_bin_dividing_12((uint32_t)window->bin) &&
+         (double)window->ppi * window->bin > scale_ceiling_ppi;
 }
 
 static int64_t add_widened(int32_t start, int32_t length) {
@@ -161,16 +173,6 @@ static int64_t add_widened(int32_t start, int32_t length) {
 
 static uint32_t field_checked_within_uint32(int64_t value_checked_above) {
   return (uint32_t)value_checked_above;
-}
-
-static int64_t get_end_lines(const ft_holder* holder_or_null_for_the_drum_end,
-                             uint32_t resolution_field) {
-  if(holder_or_null_for_the_drum_end != NULL) {
-    return ft_get_holder_end_lines(holder_or_null_for_the_drum_end,
-                                   resolution_field);
-  }
-  return ft_get_output_pixels_from_mm(
-    SC_CROP_Y_MAX_MM, resolution_field / (double)RESOLUTION_PER_PPI);
 }
 
 ft_line_period_setting sc_get_window_line_period_setting(
@@ -211,7 +213,7 @@ static int32_t place_the_drum(const sc_window_fields* fields,
 
 static int32_t refuse_a_window_the_slower_drum_would_cap(
   const sc_window_fields* fields, const drum_placement* placement,
-  const ft_holder* holder_or_null, const sc_message_target* message) {
+  const ft_holder* holder, const sc_message_target* message) {
   sc_drum_travel travel;
   travel.first_line = placement->first_line_field;
   travel.lines_the_drum_starts_before_line_0 = 0;
@@ -220,7 +222,7 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
   travel.resolution_field_ppi_x10000 = placement->resolution_field;
   travel.line_period_byte = fields->line_period_byte_or_0_to_leave_it;
   travel.holder_end_lines =
-    get_end_lines(holder_or_null, placement->resolution_field);
+    ft_get_holder_end_lines(holder, placement->resolution_field);
   uint32_t lines_that_fit = 0;
   if(sc_fit_window_in_holder(&travel, &lines_that_fit, NULL) == 0 &&
      lines_that_fit == fields->lines) {
@@ -237,8 +239,7 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
   return -1;
 }
 
-static int32_t plan_exposure(const sc_window* window,
-                             const ft_holder* holder_or_null,
+static int32_t plan_exposure(const sc_window* window, const ft_holder* holder,
                              sc_window_fields* fields,
                              const sc_message_target* message) {
   fields->line_period_byte_or_0_to_leave_it = 0;
@@ -266,13 +267,12 @@ static int32_t plan_exposure(const sc_window* window,
   fields->is_drum_slowed_to_the_line_period = true;
   drum_placement placement;
   if(place_the_drum(fields, &placement, message) != 0) return -1;
-  return refuse_a_window_the_slower_drum_would_cap(fields, &placement,
-                                                   holder_or_null, message);
+  return refuse_a_window_the_slower_drum_would_cap(fields, &placement, holder,
+                                                   message);
 }
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
-                       const ft_holder* holder_or_null,
-                       sc_window_fields* fields,
+                       const ft_holder* holder, sc_window_fields* fields,
                        const sc_message_target* message) {
   if(window->ppi < SC_WINDOW_PPI_MIN || window->ppi > SC_WINDOW_PPI_MAX) {
     sc_say(message, SC_MESSAGE_ERROR, "window: ppi %d..%d\n", SC_WINDOW_PPI_MIN,
@@ -281,25 +281,39 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   }
   int64_t x_end = add_widened(window->x_um, window->w_um);
   int64_t y_end = add_widened(window->y_um, window->h_um);
+  int32_t width_um = ft_get_holder_width_um(holder);
   if(window->x_um < 0 ||
      window->w_um <= 0 ||
-     x_end > SC_WINDOW_X_MAX_UM ||
      window->y_um < 0 ||
      window->h_um <= 0 ||
      y_end > SC_WINDOW_Y_MAX_UM) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: outside the holder area FlexColor scanned "
-           "(x+w <= %d um, y+h <= %d um)\n",
-           SC_WINDOW_X_MAX_UM, SC_WINDOW_Y_MAX_UM);
+           "(x+w <= %" PRId32 " um, y+h <= %d um)\n",
+           width_um, SC_WINDOW_Y_MAX_UM);
     return -1;
   }
-  int32_t bin = get_window_bin(window);
+  if(x_end > width_um) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "window: x+w %" PRId64 " um past %s's %" PRId32 " um\n", x_end,
+           holder->id, width_um);
+    return -1;
+  }
+  double scale_ceiling_ppi = ft_get_holder_scale_ceiling_ppi(holder);
+  int32_t bin = get_window_bin(window, scale_ceiling_ppi);
+  if(bin < 0 && is_window_over_the_scale_ceiling(window, scale_ceiling_ppi)) {
+    int64_t smallest_bin = window->bin == 0 ? 1 : window->bin;
+    sc_say(message, SC_MESSAGE_ERROR,
+           "window: optical scale %" PRId64 " over %s's %.0f\n",
+           window->ppi * smallest_bin, holder->id, scale_ceiling_ppi);
+    return -1;
+  }
   if(bin < 0) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: bin %" PRId32 " not usable at %" PRId32
            " ppi (the optics ppi x bin must be %.0f..%.0f)\n",
            window->bin, window->ppi, FT_CURVE_TRUSTED_MIN_SCALE_PPI,
-           FT_SCALE_MAX_PPI);
+           scale_ceiling_ppi);
     return -1;
   }
   int64_t ppi = window->ppi;
@@ -327,12 +341,13 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   ccd += window->focus_offset;
   lens_position += window->focus_offset;
   if(sc_are_positions_ok(ccd, lens_position, message) == false) return -1;
-  if(is_window_on_ccd(window->x_um, window->w_um, scale) == false) {
+  int64_t drum_x_um = window->x_um + ft_get_holder_across_offset_um(holder);
+  if(is_window_on_ccd(drum_x_um, window->w_um, scale) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: runs off the CCD at this scale\n");
     return -1;
   }
-  ccd_position position = get_ccd_position(window->x_um, scale);
+  ccd_position position = get_ccd_position(drum_x_um, scale);
   int64_t first_pixel = get_first_pixel(&position, bin);
   int64_t first_line = ft_get_window_pixels_from_um(window->y_um, ppi);
   int64_t lines = ft_get_window_pixels_from_um(window->h_um, ppi);
@@ -358,7 +373,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
     return -1;
   }
   uint32_t resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
-  int64_t holder_lines = get_end_lines(holder_or_null, resolution);
+  int64_t holder_lines = ft_get_holder_end_lines(holder, resolution);
   if(first_line + lines > holder_lines) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: lines %" PRId64 "..%" PRId64
@@ -374,7 +389,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   fields->lines = field_checked_within_uint32(lines);
   fields->ccd = ccd;
   fields->lens = lens_position;
-  return plan_exposure(window, holder_or_null, fields, message);
+  return plan_exposure(window, holder, fields, message);
 }
 
 static bool is_lamp_ok(const sc_task_context* context) {
@@ -698,6 +713,16 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   const ft_holder* holder =
     find_holder_saying_why_not(holder_id, context->message);
   if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
+  if(is_autodetect &&
+     context->frame_ppi_or_0 > 0 &&
+     ft_can_holder_scan_ppi(holder, context->frame_ppi_or_0) == false) {
+    sc_say(context->message, SC_MESSAGE_ERROR,
+           "%s: %d ppi needs optical scale %d, over %.0f; highest %d ppi\n",
+           holder->id, context->frame_ppi_or_0, context->frame_ppi_or_0,
+           ft_get_holder_scale_ceiling_ppi(holder),
+           ft_get_holder_highest_listed_ppi(holder));
+    return SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
+  }
   sc_copy_scan_template(SC_TEMPLATE_PREVIEW, template_scan, end);
   if(ft_build_holder_preview_descriptor(template_scan, context->lens, holder,
                                         descriptor, &ccd,

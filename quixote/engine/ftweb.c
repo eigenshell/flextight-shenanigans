@@ -368,14 +368,17 @@ int ftw_papers(ftw* w) {
   return rc ? rc : outf(w, "]");
 }
 
-int ftw_resolutions(ftw* w, const double* ppi, int n) {
-  const ft_optics_limits optics_limits = {FT_CURVE_TRUSTED_MIN_SCALE_PPI,
-                                          FT_SCALE_MAX_PPI, &w->lens,
-                                          &w->measured_dmax};
-  int i, rc;
+static int resolutions_for(ftw* w, const double* ppi, int n,
+                           const ft_holder* holder_or_null) {
+  double ceiling_ppi = holder_or_null != NULL
+                         ? ft_get_holder_scale_ceiling_ppi(holder_or_null)
+                         : FT_SCALE_MAX_PPI;
+  const ft_optics_limits optics_limits = {
+    FT_CURVE_TRUSTED_MIN_SCALE_PPI, ceiling_ppi, &w->lens, &w->measured_dmax};
+  int i, rc, shown = 0;
   uint32_t bins[6];
   for(i = 0; i < n; i++)
-    if(!ft_find_bins_for_ppi(ppi[i], bins)) {
+    if(!ft_find_bins_for_ppi(ppi[i], FT_SCALE_MAX_PPI, bins)) {
       snprintf(w->err, sizeof w->err, "%g ppi: out of the optics' range",
                ppi[i]);
       return -1;
@@ -387,9 +390,11 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
            mp = ppi[i] * in * ppi[i] * in * 24.0 / FT_FULL_FRAME_LONG_MM / 1e6;
     double dmax;
     const ft_dmax_measure* source = NULL;
-    rc =
-      outf(w, "%s{\"ppi\":%g,\"mp\":%.1f,\"px\":%.0f,\"dmax\":", i ? "," : "",
-           ppi[i], mp, ppi[i] * in);
+    if(holder_or_null != NULL &&
+       !ft_can_holder_scan_ppi(holder_or_null, ppi[i]))
+      continue;
+    rc = outf(w, "%s{\"ppi\":%g,\"mp\":%.1f,\"px\":%.0f,\"dmax\":",
+              shown++ ? "," : "", ppi[i], mp, ppi[i] * in);
     if(rc) break;
     if(ft_estimate_dmax(&optics_limits, ppi[i], &dmax, &source) == false) {
       rc = outf(w, "null}");
@@ -401,6 +406,23 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
     rc = rc ? rc : outf(w, "}");
   }
   return rc ? rc : outf(w, "]");
+}
+
+int ftw_resolutions(ftw* w, const double* ppi, int n,
+                    const char* holder_or_null, size_t holder_bytes) {
+  const ft_holder* holder = NULL;
+  if(holder_or_null != NULL && holder_bytes > 0) {
+    char id[FT_HOLDER_ID_MAX];
+    if(holder_bytes >= sizeof id) holder_bytes = sizeof id - 1;
+    memcpy(id, holder_or_null, holder_bytes);
+    id[holder_bytes] = '\0';
+    holder = ft_find_holder(id);
+    if(holder == NULL) {
+      snprintf(w->err, sizeof w->err, "resolutions: no holder %s", id);
+      return -1;
+    }
+  }
+  return resolutions_for(w, ppi, n, holder);
 }
 
 int ftw_holders(ftw* w) {
@@ -1877,6 +1899,21 @@ static int out_optics_at(ftw* w, double scale, int64_t offset_steps) {
               (long long)lens);
 }
 
+static int out_frames_cut_by_the_ccd(ftw* w, const ft_job* j,
+                                     const ft_holder* h, int scan) {
+  char said[160];
+  int rc = 0, cut_count = 0;
+  for(int i = 0; i < (int)j->frame_count && rc == 0; i++) {
+    const ft_job_frame* f = &j->frames[i];
+    ft_text_buffer say = {said, sizeof said, 0};
+    if(!f->is_included || f->scan_or_0 != scan) continue;
+    if(ft_say_frame_cut_by_the_ccd(f, h, &say) == false) continue;
+    rc = outf(w, cut_count++ ? "," : ",\"cut\":[");
+    rc = rc ? rc : out_json_string(w, said);
+  }
+  return rc || cut_count == 0 ? rc : outf(w, "]");
+}
+
 static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
                          const char* strip, int first) {
   static char keys[SCAN_KEYS_BYTES_WITH_NUL];
@@ -2007,6 +2044,7 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
             : outf(w, ",\"width\":%.3f,\"reference\":%.6f,\"lean\":%d",
                    probe->width, probe->reference, (int)focus->lean);
   }
+  rc = rc ? rc : out_frames_cut_by_the_ccd(w, j, h, scan);
   return rc ? rc : outf(w, "}");
 }
 
@@ -2061,7 +2099,7 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
     qx_focus_judge_scan(&w->focus, &w->lens, &strip_view, j, f->scan_or_0, &q,
                         qx_get_window_ppi(&q));
   qx_frame_estimate estimate =
-    qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q,
+    qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q, h,
                       judged.is_probe ? (uint32_t)judged.probe.crop_count : 0);
   int rc = estimate.is_seconds_known
              ? outf(w, "{\"seconds\":%.3f", estimate.seconds)
@@ -2629,9 +2667,10 @@ int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
 }
 
 int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
-                           size_t why_n) {
+                           size_t why_n, const char* holder_or_null,
+                           size_t holder_bytes) {
   (void)why_n;
-  if(ftw_resolutions(w, ppi, n) != 0) return -1;
+  if(ftw_resolutions(w, ppi, n, holder_or_null, holder_bytes) != 0) return -1;
   char* list = copy_out_as_text(w);
   if(list == NULL) return fail(w, "out of memory");
   char* text = NULL;

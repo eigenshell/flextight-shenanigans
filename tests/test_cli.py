@@ -1112,8 +1112,8 @@ def test_scan_window_refused_as_unsafe_says_why(tools, srv, tmp_path):
     r, out = scan_a_window(tools, srv, tmp_path,
                            WINDOW_PAST_THE_HOLDERS_WIDTH_UM)
     assert r.returncode == EXIT_FAILED
-    assert "qx: the scan server refused the window: window: outside the " \
-        "holder area" in r.stderr, r.stderr
+    assert "qx: the scan server refused the window: window: x+w 34000 um " \
+        "past 24x217's 32000 um" in r.stderr, r.stderr
     assert not list(out.iterdir())
     assert ledger_as_viewer(srv) == []
 

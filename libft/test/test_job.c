@@ -124,7 +124,7 @@ static void test_bin_0_scans_with_the_fastest_bin(void) {
   size_t n = ft_format_job(&g_job, buffer, sizeof buffer);
   CHECK(ft_parse_job(&g_back, buffer, n, &e) == 0);
   CHECK(g_back.frames[0].bin_or_0_fastest == 0 &&
-        ft_get_frame_bin(&g_back.frames[0]) == 2);
+        ft_get_frame_bin(&g_back.frames[0], FT_SCALE_MAX_PPI) == 2);
 }
 
 static void test_user_type_is_written_and_read_back_as_user(void) {
@@ -193,7 +193,7 @@ static void test_bin_is_written_read_back_and_its_options_listed(void) {
   CHECK(read_text(&g_back, buf, &e) == 0);
   CHECK(g_back.frames[0].bin_or_0_fastest == 0 &&
         g_back.frames[1].bin_or_0_fastest == 1 &&
-        ft_get_frame_bin(&g_back.frames[1]) == 1);
+        ft_get_frame_bin(&g_back.frames[1], FT_SCALE_MAX_PPI) == 1);
 }
 
 static void test_film_base_round_trips_and_absent_means_not_set(void) {
@@ -411,7 +411,7 @@ static void test_job_without_bin_keys_scans_with_the_fastest_bin(void) {
                   "window = 50 4 36 24\n",
                   &e) == 0);
   CHECK(b->frames[0].bin_or_0_fastest == 0 &&
-        ft_get_frame_bin(&b->frames[0]) == 3);
+        ft_get_frame_bin(&b->frames[0], FT_SCALE_MAX_PPI) == 3);
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == 0);
   b->frames[0].bin_or_0_fastest = 1;
   CHECK(ft_validate_job(b, &ft_lens_default, &e) == 0);
@@ -880,6 +880,25 @@ static void test_hdr_is_written_only_when_set_and_read_back(void) {
   CHECK(back.frames[0].wants_hdr == false && back.frames[1].wants_hdr == true);
 }
 
+static void test_56_mm_frame_fits_3x6x6_not_24x217(void) {
+  ft_err e;
+  make_two_frame_job(&g_job);
+  g_job.frames[0].along_start_mm = 4;
+  g_job.frames[0].along_length_mm = 56;
+  g_job.frames[0].across_start_mm = 0.8;
+  g_job.frames[0].across_width_mm = 56;
+  strcpy(g_job.holder_type, "3x6x6");
+  CHECK(ft_validate_job(&g_job, &ft_lens_default, &e) == 0);
+  strcpy(g_job.holder_type, "24x217");
+  CHECK(ft_validate_job(&g_job, &ft_lens_default, &e) == -1);
+  CHECK(strstr(e.message, "window outside the holder") != NULL);
+  strcpy(g_job.holder_type, "3x6x6");
+  g_job.frames[0].output_ppi = 4000;
+  CHECK(ft_validate_job(&g_job, &ft_lens_default, &e) == -1);
+  CHECK(strstr(e.message,
+               "ppi 4000 not supported on 3x6x6 (scale ceiling 3524)") != NULL);
+}
+
 int main(void) {
   load_repo_holders();
   test_job_round_trips_through_a_stream();
@@ -919,5 +938,6 @@ int main(void) {
   test_probe_is_written_only_when_set_and_read_back();
   test_fastest_is_written_only_when_set_and_read_back();
   test_hdr_is_written_only_when_set_and_read_back();
+  test_56_mm_frame_fits_3x6x6_not_24x217();
   return TEST_DONE();
 }

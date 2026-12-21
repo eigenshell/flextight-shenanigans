@@ -31,6 +31,7 @@
 #define STOCK_PREVIEW_LINES 4795
 #define PREVIEW_LINES_WITH_BARCODE_LEAD 5453
 #define EXACT_TIE_TOLERANCE 1e-6
+#define EDGE_WINDOW_UM 1000
 #define STANDARD_HOLDER "24x217"
 #define MEDIUM_HOLDER "3x6x6"
 #define MEDIUM_END_LINES_AT_525 3896
@@ -205,10 +206,11 @@ static sc_window_fields plan(sc_window window) {
   return fields;
 }
 
-static void expect_plan_refusal(sc_window window, const char* want) {
+static void expect_plan_refusal_on(const ft_holder* holder, sc_window window,
+                                   const char* want) {
   sc_window_fields fields;
   last_error[0] = 0;
-  CHECK(sc_plan_window(&window, &ft_lens_default, standard_holder(), &fields,
+  CHECK(sc_plan_window(&window, &ft_lens_default, holder, &fields,
                        &KEEP_MESSAGE) == -1);
   if(strcmp(last_error, want) != 0) {
     fprintf(stderr, "got: %swant: %s", last_error, want);
@@ -216,7 +218,12 @@ static void expect_plan_refusal(sc_window window, const char* want) {
   CHECK(strcmp(last_error, want) == 0);
 }
 
-static void check_first_pixel_matches_libft_but_ties_round_up(void) {
+static void expect_plan_refusal(sc_window window, const char* want) {
+  expect_plan_refusal_on(standard_holder(), window, want);
+}
+
+static uint32_t compare_first_pixels_with_libft(const ft_holder* holder,
+                                                int32_t x_um_most) {
   static const int32_t BINS[] = {1, 2, 3, 4, 6, 12};
   uint32_t compared = 0;
   for(uint32_t b = 0; b < sizeof BINS / sizeof BINS[0]; b++) {
@@ -224,14 +231,15 @@ static void check_first_pixel_matches_libft_but_ties_round_up(void) {
       if(scale % BINS[b] != 0) continue;
       int32_t ppi = scale / BINS[b];
       if(ppi < SC_WINDOW_PPI_MIN) continue;
-      for(int32_t x_um = 0; x_um <= 30000; x_um += 613) {
+      for(int32_t x_um = 0; x_um <= x_um_most; x_um += 613) {
         sc_window window = make_window(x_um, 0, 1000, 1000, ppi, BINS[b], 0);
         sc_window_fields fields;
-        if(sc_plan_window(&window, &ft_lens_default, standard_holder(), &fields,
-                          NULL) != 0) {
+        if(sc_plan_window(&window, &ft_lens_default, holder, &fields, NULL) !=
+           0) {
           continue;
         }
-        double cx = ft_get_ccd_pixel_from_mm(x_um / 1000.0, (double)scale);
+        double cx =
+          ft_get_ccd_pixel_from_holder_mm(holder, x_um / 1000.0, scale);
         double exact = (cx - FT_CCD_PIXEL_AT_WINDOW_X_0) / BINS[b];
         if(fabs(exact - floor(exact) - 0.5) < EXACT_TIE_TOLERANCE) continue;
         CHECK((int64_t)fields.first_pixel == (int64_t)(exact + 0.5));
@@ -239,7 +247,81 @@ static void check_first_pixel_matches_libft_but_ties_round_up(void) {
       }
     }
   }
-  CHECK(compared > 1000);
+  return compared;
+}
+
+static void check_first_pixel_matches_libft_but_ties_round_up(void) {
+  CHECK(compare_first_pixels_with_libft(standard_holder(), 30000) > 1000);
+  CHECK(compare_first_pixels_with_libft(ft_find_holder(MEDIUM_HOLDER), 56000) >
+        1000);
+}
+
+static double get_window_column_from_libft(const ft_holder* holder,
+                                           int32_t x_um, int32_t scale) {
+  return ft_get_ccd_pixel_from_holder_mm(holder, x_um / 1000.0, scale) -
+         FT_CCD_PIXEL_AT_WINDOW_X_0;
+}
+
+static int64_t plan_first_pixel(const ft_holder* holder, int32_t x_um,
+                                int32_t w_um, int32_t scale) {
+  sc_window window = make_window(x_um, 0, w_um, 1000, scale, 1, 0);
+  sc_window_fields fields;
+  CHECK(sc_plan_window(&window, &ft_lens_default, holder, &fields, NULL) == 0);
+  CHECK(fields.first_pixel + fields.pixels <= FT_CCD_PIXELS_READ);
+  return fields.first_pixel;
+}
+
+static void check_edges_agree_with_libft(const ft_holder* holder, int32_t scale,
+                                         int32_t x_um) {
+  double first_mm = 0;
+  double last_mm = 0;
+  ft_get_holder_ccd_reach_mm(holder, scale, 1, &first_mm, &last_mm);
+  int32_t reach_first_um = (int32_t)ceil(first_mm * 1000);
+  int32_t reach_last_um = (int32_t)floor(last_mm * 1000);
+  int32_t from_um = x_um > reach_first_um ? x_um : reach_first_um;
+  int32_t width_um = ft_get_holder_width_um(holder);
+  int32_t to_um = width_um < reach_last_um ? width_um : reach_last_um;
+  int32_t last_um = to_um - EDGE_WINDOW_UM;
+  plan_first_pixel(holder, from_um, to_um - from_um, scale);
+  CHECK(fabs(plan_first_pixel(holder, from_um, EDGE_WINDOW_UM, scale) -
+             get_window_column_from_libft(holder, from_um, scale)) <= 1);
+  CHECK(fabs(plan_first_pixel(holder, last_um, EDGE_WINDOW_UM, scale) -
+             get_window_column_from_libft(holder, last_um, scale)) <= 1);
+}
+
+static void check_both_mappings_agree_at_the_3x6x6_edges(void) {
+  const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
+  check_edges_agree_with_libft(medium, 1500, 0);
+  check_edges_agree_with_libft(medium, 2000, 0);
+  check_edges_agree_with_libft(medium, 3000, 0);
+  check_edges_agree_with_libft(medium, 3460, 460);
+  check_edges_agree_with_libft(standard_holder(), 1500, 0);
+  check_edges_agree_with_libft(standard_holder(), 2000, 0);
+  check_edges_agree_with_libft(standard_holder(), 3150, 0);
+  check_edges_agree_with_libft(standard_holder(), 6300, 0);
+}
+
+static void check_3x6x6_windows_are_refused_with_the_holder_named(void) {
+  const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
+  expect_plan_refusal_on(medium,
+                         make_window(1000, 5000, 57000, 1000, 1000, 0, 0),
+                         "window: x+w 58000 um past 3x6x6's 57600 um\n");
+  expect_plan_refusal_on(medium,
+                         make_window(5000, 5000, 2000, 1000, 4000, 1, 0),
+                         "window: optical scale 4000 over 3x6x6's 3524\n");
+  expect_plan_refusal_on(medium,
+                         make_window(5000, 5000, 2000, 1000, 4000, 0, 0),
+                         "window: optical scale 4000 over 3x6x6's 3524\n");
+  expect_plan_refusal_on(medium,
+                         make_window(5000, 5000, 2000, 1000, 2000, 2, 0),
+                         "window: optical scale 4000 over 3x6x6's 3524\n");
+  expect_plan_refusal_on(medium,
+                         make_window(5000, 5000, 2000, 1000, 1000, 5, 0),
+                         "window: bin 5 not usable at 1000 ppi (the optics ppi "
+                         "x bin must be 1500..3524)\n");
+  expect_plan_refusal_on(medium, make_window(5000, -1, 2000, 1000, 1000, 0, 0),
+                         "window: outside the holder area FlexColor scanned "
+                         "(x+w <= 57600 um, y+h <= 232000 um)\n");
 }
 
 static void check_refused_plan_leaves_fields_untouched(void) {
@@ -574,13 +656,14 @@ static void test_pins(void) {
   CHECK(fields.first_line == 410);
 
   check_first_pixel_matches_libft_but_ties_round_up();
+  check_both_mappings_agree_at_the_3x6x6_edges();
+  check_3x6x6_windows_are_refused_with_the_holder_named();
   check_refused_plan_leaves_fields_untouched();
 
   expect_plan_refusal(make_window(5000, 5000, 5000, 5000, 524, 0, 0),
                       "window: ppi 525..6300\n");
   expect_plan_refusal(make_window(0, 5000, 32001, 5000, 1000, 0, 0),
-                      "window: outside the holder area FlexColor scanned "
-                      "(x+w <= 32000 um, y+h <= 232000 um)\n");
+                      "window: x+w 32001 um past 24x217's 32000 um\n");
   expect_plan_refusal(make_window(5000, 231000, 5000, 1001, 1000, 0, 0),
                       "window: outside the holder area FlexColor scanned "
                       "(x+w <= 32000 um, y+h <= 232000 um)\n");
@@ -606,23 +689,32 @@ static void test_pins(void) {
   crop.ccd_steps_or_curve = -1;
   int64_t ccd = 0;
   int64_t lens = 0;
-  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, &KEEP_MESSAGE) ==
-        0);
+  CHECK(sc_check_crop(&crop, &ft_lens_default, standard_holder(), &ccd, &lens,
+                      &KEEP_MESSAGE) == 0);
   crop.w_mm = 0.001;
   last_error[0] = 0;
-  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, &KEEP_MESSAGE) ==
-        -1);
+  CHECK(sc_check_crop(&crop, &ft_lens_default, standard_holder(), &ccd, &lens,
+                      &KEEP_MESSAGE) == -1);
   CHECK(strcmp(last_error,
                "crop: w 0.001 mm rounds to 0 pixels at 1000 "
                "ppi\n") == 0);
   crop.w_mm = 5;
   crop.h_mm = 0.012;
   last_error[0] = 0;
-  CHECK(sc_check_crop(&crop, &ft_lens_default, &ccd, &lens, &KEEP_MESSAGE) ==
-        -1);
+  CHECK(sc_check_crop(&crop, &ft_lens_default, standard_holder(), &ccd, &lens,
+                      &KEEP_MESSAGE) == -1);
   CHECK(strcmp(last_error,
                "crop: h 0.012 mm rounds to 0 lines at 1000 "
                "ppi\n") == 0);
+  crop.h_mm = 5;
+  crop.x_across_mm = 50;
+  crop.w_mm = 7;
+  const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
+  CHECK(sc_check_crop(&crop, &ft_lens_default, medium, &ccd, &lens,
+                      &KEEP_MESSAGE) == 0);
+  crop.x_across_mm = 51;
+  CHECK(sc_check_crop(&crop, &ft_lens_default, medium, &ccd, &lens,
+                      &KEEP_MESSAGE) == -1);
 }
 
 static char* read_file(const char* path, long* length);

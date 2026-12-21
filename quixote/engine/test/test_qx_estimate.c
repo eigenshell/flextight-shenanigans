@@ -8,6 +8,7 @@
 #include "ft_scan_time.h"
 #include "qx_estimate.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define PIXELS 40
 #define LINES 40
@@ -67,7 +68,7 @@ static qx_frame_estimate estimate(const ft_job_frame* frame,
   qx_strip_view strip = {rows, LINES, PIXELS, &ONE_MM_A_PIXEL};
   ft_crop_request request = window_of(frame);
   return qx_estimate_frame(&strip, &table, &ft_lens_default, frame, &request,
-                           focus_crop_count);
+                           NULL, focus_crop_count);
 }
 
 static void test_a_solo_frame_is_timed_over_its_whole_window(void) {
@@ -80,7 +81,8 @@ static void test_a_solo_frame_is_timed_over_its_whole_window(void) {
                                  request.h_mm,
                                  qx_get_window_pixels_per_line(&request),
                                  FT_EXPOSURE_STOCK_X100,
-                                 0};
+                                 0,
+                                 NULL};
   double window_seconds = 0;
   ft_err error;
   CHECK(ft_estimate_frame_seconds(&window, &window_seconds, &error) == 0);
@@ -97,8 +99,8 @@ static void test_a_shared_frame_is_timed_as_if_on_its_own(void) {
   shared.y_mm -= frame.along_length_mm;
   shared.h_mm += 2 * frame.along_length_mm;
   qx_strip_view strip = {rows, LINES, PIXELS, &ONE_MM_A_PIXEL};
-  qx_frame_estimate in_the_group =
-    qx_estimate_frame(&strip, &table, &ft_lens_default, &frame, &shared, 0);
+  qx_frame_estimate in_the_group = qx_estimate_frame(
+    &strip, &table, &ft_lens_default, &frame, &shared, NULL, 0);
   qx_frame_estimate solo = estimate(&frame, 0);
   CHECK(in_the_group.is_seconds_known && solo.is_seconds_known);
   CHECK(fabs(in_the_group.seconds - solo.seconds) < 1e-9);
@@ -160,7 +162,27 @@ static void test_hdr_not_needed_keeps_the_stock_seconds(void) {
   CHECK(wanted.seconds == estimate(&stock, 0).seconds);
 }
 
+static bool is_timed_on(const char* holder_id, double ppi, int bin) {
+  qx_strip_view strip = {rows, LINES, PIXELS, &ONE_MM_A_PIXEL};
+  ft_job_frame frame = frame_at(10, false);
+  ft_crop_request request = window_of(&frame);
+  request.ppi = ppi;
+  request.bin_or_0_fastest = bin;
+  return qx_estimate_frame(&strip, &table, &ft_lens_default, &frame, &request,
+                           ft_find_holder(holder_id), 0)
+    .is_seconds_known;
+}
+
+static void test_a_3x6x6_estimate_stops_at_its_3524_ceiling(void) {
+  measure_one_row();
+  fill(CLEAR);
+  CHECK(is_timed_on("24x217", 2000, 2));
+  CHECK(is_timed_on("3x6x6", 1762, 2));
+  CHECK(is_timed_on("3x6x6", 2000, 2) == false);
+}
+
 int main(void) {
+  load_repo_holders();
   test_a_dense_frame_takes_longer_with_hdr();
   test_focus_crops_add_their_seconds();
   test_a_solo_frame_is_timed_over_its_whole_window();
@@ -168,5 +190,6 @@ int main(void) {
   test_a_frame_off_the_preview_has_no_seconds();
   test_hdr_without_its_exposure_has_no_seconds();
   test_hdr_not_needed_keeps_the_stock_seconds();
+  test_a_3x6x6_estimate_stops_at_its_3524_ceiling();
   return TEST_DONE();
 }
