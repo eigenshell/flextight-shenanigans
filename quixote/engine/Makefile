@@ -11,9 +11,15 @@ include qx_units.mk
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
-ftdev: ftdev.c ftweb.c ftweb.h $(QX_SRC) $(LIBFT)/libft.a
+HOLDER_FILES = $(sort $(wildcard ../../holders/*.json))
+FTDEV_HOLDERS = build/ftdev_holders.c
+$(FTDEV_HOLDERS): $(HOLDER_FILES)
+	@mkdir -p build
+	python3 -c 'import json, os, sys; print("const char FTDEV_HOLDERS[] = %s;" % json.dumps("{" + ",".join(json.dumps(os.path.basename(p)[:-5]) + ":" + open(p).read() for p in sys.argv[1:]) + "}"))' $(HOLDER_FILES) > $@
+
+ftdev: ftdev.c ftweb.c ftweb.h $(QX_SRC) $(FTDEV_HOLDERS) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftdev.c ftweb.c $(QX_SRC) \
-	    $(LIBFT)/libft.a -lm
+	    $(FTDEV_HOLDERS) $(LIBFT)/libft.a -lm
 
 WRITE_HEADER_DEPENDENCY_FILES = -MMD -MP
 ftweb.o: ftweb.c
@@ -29,9 +35,10 @@ purity-web: ftweb.o $(QX_OBJ)
 	@sh $(LIBFT)/test/purity_web.sh ftweb.o $(QX_OBJ)
 
 QX_TESTS = $(addprefix test/test_,$(QX_UNITS))
-test/test_%: test/test_%.c %.o $(QX_OBJ) $(LIBFT)/libft.a
+HOLDERS_FROM_REPO = $(LIBFT)/test/holders_from_repo.c
+test/test_%: test/test_%.c %.o $(QX_OBJ) $(HOLDERS_FROM_REPO) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
-	    $(LIBFT)/libft.a -lm
+	    $(HOLDERS_FROM_REPO) $(LIBFT)/libft.a -lm
 
 NO_GPU_FOR_NETWORKS = qx_net_gpu_none.o
 ON_A_FAKE_GPU = test/test_qx_dust test/test_qx_orient
@@ -90,7 +97,7 @@ WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
 WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNIT_NAMES_WITHOUT_DIRECTORY)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw_dng_head_bytes \
-	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holder_decide ftw_lens ftw_motor_positions_import ftw_motor_positions_export ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
+	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holders_load ftw_lens ftw_motor_positions_import ftw_motor_positions_export ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \
@@ -178,7 +185,7 @@ ftweb.wasm: wasm/ftweb.o $(PAGE_QX_OBJ) $(PAGE_OBJ)
 	$(WCC) -mexec-model=reactor $(WLDFLAGS) \
 	    $(addprefix -Wl$(comma)--export=,$(EXPORTS)) -o $@ $^ -lm
 
-ftdev.wasm: ftdev.c wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
+ftdev.wasm: ftdev.c $(FTDEV_HOLDERS) wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
 	$(WCC) $(WCFLAGS) $(WLDFLAGS) -o $@ $^ -lm
 
 ftweb_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ)
@@ -188,7 +195,7 @@ ftweb_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ
 comma = ,
 
 clean:
-	rm -rf ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
+	rm -rf build/ftdev_holders.c ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
 	    ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm \
 	    ../www/ftweb.wasm $(NETWORK_WGSL_JS)
 

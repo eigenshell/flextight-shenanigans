@@ -684,10 +684,8 @@ static bool is_window_inside(const ft_job_frame* frame,
          frame->across_width_mm > 0 &&
          frame->along_start_mm >= 0 &&
          frame->across_start_mm >= 0 &&
-         frame->along_start_mm + frame->along_length_mm <=
-           holder->crop_along_max_mm &&
-         frame->across_start_mm + frame->across_width_mm <=
-           holder->crop_across_max_mm;
+         frame->along_start_mm + frame->along_length_mm <= holder->end_mm &&
+         frame->across_start_mm + frame->across_width_mm <= holder->width_mm;
 }
 
 static int32_t check_frame(const ft_job* job, uint32_t frame_index,
@@ -711,8 +709,7 @@ static int32_t check_frame(const ft_job* job, uint32_t frame_index,
   }
   if(is_window_inside(frame, holder) == false) {
     return ft_fail(error, "%s: window outside the holder (%.0f x %.0f mm)",
-                   where, holder->crop_along_max_mm,
-                   holder->crop_across_max_mm);
+                   where, holder->end_mm, holder->width_mm);
   }
   if(!(fabs(frame->tilt_degrees) <= MAX_TILT_DEGREES)) {
     return ft_fail(error, "%s: tilt %g out of range (+-45 degrees)", where,

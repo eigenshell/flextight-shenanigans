@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ft_holder.h"
 #include "ft_holder_code.h"
 #include "ft_progress.h"
 #include "sancho.h"
@@ -44,6 +45,7 @@ typedef struct sc_scan_request {
   sc_atomic_flag* abort;
   sc_progress_function* progress;
   void* progress_context;
+  const ft_holder* holder;
 } sc_scan_request;
 
 typedef void sc_table_sink(void* context,
@@ -99,6 +101,7 @@ typedef struct sc_scan_result {
   bool is_calibration_reused;
   ft_holder_code_outcome holder_code_outcome;
   uint16_t holder_code_or_0;
+  const char* previewed_holder_id_or_null;
 } sc_scan_result;
 
 int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,

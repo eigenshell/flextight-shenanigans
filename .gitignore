@@ -104,6 +104,7 @@ sancho/test/test_*
 !sancho/test/test_*.c
 !sancho/test/test_*.sh
 sancho/setup/portal/sc_*_page.c
+sancho/holders/sc_holders_embedded.c
 sancho/core/test/window.log
 sancho/posix/sc_version.h
 sancho/posix/test/test_sgio

@@ -199,7 +199,9 @@ static void lose_the_scanner_if_failed_unaborted(sc_window_outcome outcome,
                                                  const sc_task_context* task) {
   bool is_aborted = task->abort_flag_or_null != NULL &&
                     sc_atomic_flag_is_set(task->abort_flag_or_null);
-  if(outcome == SC_WINDOW_FAILED && is_aborted == false) {
+  bool is_failed =
+    outcome == SC_WINDOW_FAILED || outcome == SC_WINDOW_BARCODE_PASS_FAILED;
+  if(is_failed && is_aborted == false) {
     g_executor.is_lost = true;
   }
 }

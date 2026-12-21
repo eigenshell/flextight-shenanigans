@@ -19,7 +19,7 @@ int ftw_papers(ftw* w);
 
 int ftw_resolutions(ftw* w, const double* ppi, int n);
 int ftw_holders(ftw* w);
-int ftw_holder_decide(ftw* w, const char* choice, const char* code);
+int ftw_holders_load(ftw* w, const char* holders_json, size_t bytes);
 
 int ftw_lens(ftw* w, const char* focus_txt, size_t focus_txt_bytes);
 int ftw_motor_positions_import(ftw* w, const char* motor_positions_file,
@@ -88,6 +88,7 @@ int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t dng_bytes);
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_bytes,
                      const char* faul_or_null, size_t faul_bytes,
                      const char* preview_txt, size_t preview_txt_bytes,
+                     const char* holder_or_null, size_t holder_bytes,
                      int is_slide);
 int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t raw_bytes);
 int ftw_stream_end(ftw* w);

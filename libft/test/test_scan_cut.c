@@ -6,6 +6,7 @@
 #include "ft_geom.h"
 #include "ft_scan_cut.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 static const char WINDOW_TXT[] =
   "preset=crop\nppi=1500\npx=1890\nx=12\nlines=2400\ny=5787\n"
@@ -223,6 +224,7 @@ static void test_locate_refuses_an_unlisted_frame_and_a_box_under_8_px(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_parse_reads_the_scanners_and_the_jobs_keys();
   test_scan_metadata_with_the_older_keys_still_loads();
   test_crlf_line_endings_parse_the_same();

@@ -158,12 +158,7 @@ function wire() {
       const old = (openScan && openScan.job) || "";
       jobBeforePreviewAgain = (await isStructural(old)) ? old : "";
       await redo(cur, "strip");
-      await post("/api/tasks", {
-        strip: cur,
-        kind: "preview",
-        name: "strip",
-        then: "wait",
-      });
+      await postPreview(cur, openScan.holder.choice);
       $("pb").style.width = "0";
       liveReset();
       await streamStart();

@@ -88,14 +88,14 @@ async function claim(force){const r=await fetch("/api/session"+(force?"?force=1"
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[],res=[],choice={};
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
-let booted=null;
-const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
+let booted=null,holdersRefused="";
+const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holdersFromTheScanServer().catch(e=>{holdersRefused=holdersRefusalSaid(e);st(holdersRefused,1)});if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
  const lensErr=e=>st(plainAfterLog("focus.txt",e,"the scanner's lens settings could not be read"),1);if(r.ok)await ft("lens",await r.text()).catch(lensErr);else if(r.status!==404)lensErr(r.status);
  const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st(plainAfterLog("dmax.txt",e,"the scanner's Dmax settings could not be read"),1))})();
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  const lastStrip=s||ls("last"),railLinks=document.querySelectorAll("nav a");railLinks[1].hidden=!lastStrip;if(lastStrip)railLinks[1].href="#s="+encodeURIComponent(lastStrip);railLinks.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
- if(s){cur=s;ls("last",s);try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await review(s)}else if(h==="lib"){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}
+ if(s){cur=s;ls("last",s);try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await review(s);if(holdersRefused)st(holdersRefused,1)}else if(h==="lib"){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
 (async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();
 </script></body></html>

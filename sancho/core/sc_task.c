@@ -84,6 +84,10 @@ const char* sc_end_reason_word(sc_end_reason reason) {
       return "could not save";
     case SC_END_PAGE_FELL_BEHIND:
       return "this computer fell behind the scanner";
+    case SC_END_INVALID_HOLDER_DEFINITION:
+      return "invalid holder definition";
+    case SC_END_UNRECOGNIZED_HOLDER:
+      return "unrecognized holder";
   }
   return "?";
 }

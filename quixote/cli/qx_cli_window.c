@@ -156,8 +156,11 @@ static int32_t write_window_task(const void* context, ft_text_buffer* out,
                    "\"ppi\":%d,\"bin\":%d}",
                    (int)options->x_um, (int)options->y_um, (int)options->w_um,
                    (int)options->h_um, (int)options->ppi, (int)options->bin);
-  ft_append_format(out, ",\"focus\":{\"offset\":%d},\"then\":\"home\"}",
+  ft_append_format(out, ",\"focus\":{\"offset\":%d},\"then\":\"home\"",
                    FOCUS_OFFSET_AT_THE_LENS_TABLES_FOCUS);
+  ft_append_text(out, ",\"holder\":");
+  qx_json_write_string(options->holder, out);
+  ft_append_text(out, "}");
   return 0;
 }
 

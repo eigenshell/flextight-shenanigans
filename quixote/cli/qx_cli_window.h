@@ -17,6 +17,7 @@ typedef struct qx_cli_window_options {
   int32_t h_um;
   int32_t ppi;
   int32_t bin;
+  const char* holder;
   bool is_spool_kept;
   bool is_json;
   bool is_take_over;

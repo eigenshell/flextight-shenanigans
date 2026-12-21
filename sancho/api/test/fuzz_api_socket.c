@@ -26,7 +26,7 @@
 #define TASK_JSON                                                            \
   "{\"strip\":\"a\",\"kind\":\"scan\",\"name\":\"w01\",\"window\":{\"x\":"   \
   "5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,\"bin\":0},\"focus\":" \
-  "{\"offset\":0},\"frames\":[3,4],\"then\":\"home\"}"
+  "{\"offset\":0},\"frames\":[3,4],\"then\":\"home\",\"holder\":\"24x217\"}"
 
 static uint32_t g_now_ms;
 static sc_api g_api;

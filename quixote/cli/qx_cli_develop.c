@@ -16,6 +16,7 @@
 #include "qx_cli_writer.h"
 #include "qx_json.h"
 
+#define HOLDERS_BESIDE_THE_SPOOLS "holders.json"
 #define PREVIEW_SPOOL_PREFIX "strip@"
 #define SPOOL_FILE_ENDING ".rec"
 #define PREVIEW_SPOOL_NAME "strip"
@@ -32,6 +33,7 @@ typedef struct develop_run {
   qx_cli_scan_file scan;
   bool has_scan;
   bool is_slide;
+  char holder[FT_HOLDER_ID_MAX];
   qx_cli_spool_named named;
   char strip_spool[QX_CLI_SPOOL_PATH_BYTES];
   qx_cli_posted_task task;
@@ -58,6 +60,49 @@ void qx_cli_develop_tell_written(bool is_json, const char* scan_id,
   qx_cli_print_json_line("written", &written, 1);
 }
 
+static int32_t holders_path_beside(const char* spool_path,
+                                   char path[QX_CLI_SPOOL_PATH_BYTES],
+                                   ft_err* error) {
+  const char* last_slash = strrchr(spool_path, '/');
+  int folder_length = last_slash != NULL ? (int)(last_slash - spool_path) : 1;
+  const char* folder = last_slash != NULL ? spool_path : ".";
+  int written = snprintf(path, QX_CLI_SPOOL_PATH_BYTES, "%.*s/%s",
+                         folder_length, folder, HOLDERS_BESIDE_THE_SPOOLS);
+  if(written < 0 || written >= QX_CLI_SPOOL_PATH_BYTES) {
+    return ft_fail(error, "the holders' path is too long");
+  }
+  return 0;
+}
+
+int32_t qx_cli_develop_keep_holders(const char* spool_path,
+                                    const char* holders_json, size_t length,
+                                    ft_err* error) {
+  char path[QX_CLI_SPOOL_PATH_BYTES];
+  if(holders_path_beside(spool_path, path, error) != 0) return -1;
+  FILE* file = fopen(path, "wb");
+  bool is_written =
+    file != NULL && fwrite(holders_json, 1, length, file) == length;
+  if(file != NULL && fclose(file) != 0) is_written = false;
+  if(is_written == false) return ft_fail(error, "%s: cannot be written", path);
+  return 0;
+}
+
+static bool is_only_the_holders_left(const char* folder_path) {
+  DIR* folder = opendir(folder_path);
+  if(folder == NULL) return false;
+  bool is_only_the_holders = true;
+  for(struct dirent* entry = readdir(folder); entry != NULL;
+      entry = readdir(folder)) {
+    if(strcmp(entry->d_name, ".") != 0 &&
+       strcmp(entry->d_name, "..") != 0 &&
+       strcmp(entry->d_name, HOLDERS_BESIDE_THE_SPOOLS) != 0) {
+      is_only_the_holders = false;
+    }
+  }
+  closedir(folder);
+  return is_only_the_holders;
+}
+
 void qx_cli_develop_remove_spool(const char* path, bool is_kept,
                                  bool is_whole) {
   if(is_kept || is_whole == false) {
@@ -70,7 +115,67 @@ void qx_cli_develop_remove_spool(const char* path, bool is_kept,
   char* last_slash = strrchr(folder, '/');
   if(last_slash == NULL) return;
   *last_slash = '\0';
+  char holders[QX_CLI_SPOOL_PATH_BYTES];
+  ft_err error = {""};
+  if(is_only_the_holders_left(folder) &&
+     holders_path_beside(path, holders, &error) == 0) {
+    remove(holders);
+  }
   rmdir(folder);
+}
+
+static void* read_whole_file_or_null(const char* path, size_t* length) {
+  FILE* file = fopen(path, "rb");
+  if(file == NULL) return NULL;
+  char* bytes = NULL;
+  size_t capacity = 0;
+  *length = 0;
+  for(;;) {
+    if(*length == capacity) {
+      capacity = capacity ? capacity * 2 : 4096;
+      char* grown = realloc(bytes, capacity);
+      if(grown == NULL) {
+        free(bytes);
+        fclose(file);
+        return NULL;
+      }
+      bytes = grown;
+    }
+    size_t got = fread(bytes + *length, 1, capacity - *length, file);
+    if(got == 0) break;
+    *length += got;
+  }
+  fclose(file);
+  return bytes;
+}
+
+static int32_t read_the_holder(develop_run* run, ft_err* error) {
+  qx_json* facts = qx_cli_scan_file_facts(&run->scan, error);
+  if(facts == NULL) return -1;
+  snprintf(run->holder, sizeof run->holder, "%s",
+           qx_cli_text_member_or_empty(facts, "holder"));
+  qx_json_free(facts);
+  return 0;
+}
+
+#define HOLDERS_BESIDE_THE_SPOOL_UNREAD                                    \
+  "the spool's holders.json cannot be read; for a spool kept before this " \
+  "qx, save the scan server's GET /api/holders beside it as holders.json"
+
+static int32_t load_the_holders_beside(develop_run* run, ft_err* error) {
+  char path[QX_CLI_SPOOL_PATH_BYTES];
+  if(holders_path_beside(run->options->spool_path, path, error) != 0) {
+    return -1;
+  }
+  size_t length = 0;
+  char* holders = read_whole_file_or_null(path, &length);
+  if(holders == NULL) {
+    return ft_fail(error, "%s", HOLDERS_BESIDE_THE_SPOOL_UNREAD);
+  }
+  int loaded = ftw_holders_load(run->engine, holders, length);
+  free(holders);
+  if(loaded < 0) return ft_fail(error, "%s: %s", path, ftw_error(run->engine));
+  return 0;
 }
 
 int32_t qx_cli_develop_read_film(qx_cli_scan_file* scan, bool* is_slide,
@@ -118,6 +223,7 @@ static int32_t find_the_preview_spool(develop_run* run, ft_err* error) {
 static int32_t restream_the_preview(develop_run* run, ft_err* error) {
   qx_cli_preview preview;
   qx_cli_preview_begin(&preview, run->engine, run->is_slide, NULL, NULL);
+  qx_cli_preview_set_holder(&preview, run->holder);
   qx_cli_replay_outcome outcome =
     qx_cli_preview_replay(&preview, NULL, run->strip_spool, NULL, error);
   int32_t result = 0;
@@ -273,6 +379,8 @@ static int32_t prepare(develop_run* run, ft_err* error) {
   }
   run->has_scan = true;
   if(qx_cli_develop_read_film(&run->scan, &run->is_slide, error) != 0 ||
+     read_the_holder(run, error) != 0 ||
+     load_the_holders_beside(run, error) != 0 ||
      find_the_preview_spool(run, error) != 0 ||
      restream_the_preview(run, error) != 0 ||
      own_the_job(run, error) != 0) {

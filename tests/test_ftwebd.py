@@ -42,6 +42,7 @@ PREVIEW_LINES_WITH_BARCODE_LEAD = 4795 + 658
 TASK_RING_EVENTS = 64
 QUEUE_SLOTS = 32
 STRIPS_WITH_TASKS_MOST = 8
+SET_WINDOW_RESOLUTION_AT = 10
 SET_WINDOW_LINES_AT = 26
 SET_WINDOW_DRUM_POSITION_AT = 64
 CALIBRATION_TOTAL_HEX_THAT_SKIPS_CALIBRATION = "000a"
@@ -174,6 +175,12 @@ class Server:
     def cdb(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        self.close()
+
     def close(self):
         if self.p.poll() is None:
             self.p.kill()
@@ -186,21 +193,23 @@ def fake(binary, cwd, **kw):
     return Server(binary, cwd, **kw)
 
 
-def preview(name="pv", strip="a", then="home"):
-    return {"strip": strip, "kind": "preview", "name": name, "then": then}
+def preview(name="pv", strip="a", then="home", holder="24x217"):
+    return {"strip": strip, "kind": "preview", "name": name, "then": then,
+            "holder": holder}
 
 
 def scan_task(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
-          window=QUICK_WINDOW):
+          window=QUICK_WINDOW, holder="24x217"):
     return {"strip": strip, "kind": "scan", "name": name, "window": window,
             "focus": {"offset": offset}, "frames": list(frames),
-            "then": then}
+            "then": then, "holder": holder}
 
 
-def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home"):
+def sweep(name="w01", strip="a", offsets=(-500, 0, 500), then="home",
+          holder="24x217"):
     return {"strip": strip, "kind": "scan", "name": name, "window": QUICK_WINDOW,
             "focus": {"sweep": list(offsets), "crop": CROP},
-            "frames": [2], "then": then}
+            "frames": [2], "then": then, "holder": holder}
 
 
 def has_the_first_open_sent_its_inquiry(s):
@@ -1481,8 +1490,10 @@ def test_share_window_files_equal_ft(binary, tmp_path):
     ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
     ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
      'unknown key "rm"'),
-    ('{"strip":"a","kind":"preview","name":".x","then":"home"}', "bad name"),
-    ('{"strip":"a","kind":"preview","name":"x y","then":"home"}', "bad name"),
+    ('{"strip":"a","kind":"preview","name":".x","then":"home",'
+     '"holder":"24x217"}', "bad name"),
+    ('{"strip":"a","kind":"preview","name":"x y","then":"home",'
+     '"holder":"24x217"}', "bad name"),
 ])
 def test_task_refused(ctl, body, reason):
     assert ctl.req("POST", "/api/tasks", body) == (422, {"error": reason})
@@ -2088,7 +2099,7 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code):
         assert len(set(sc["image"])) == 1
         assert recs[-1][0] == END
         assert recs[-1][2] == b"crop=0 kept=4795 wanted=4795 holder_code=" + \
-            (code or "770C").encode()
+            (code or "770C").encode() + b" holder=24x217"
         assert sc["end"]["holder_code"] == (code or "770C")
         sh = s.add(scan_task(strip="h"))
         assert records_per_scan(sock_all(s, sh))[0]["end"].keys() == \
@@ -2435,3 +2446,405 @@ def test_focusmap_flushed_on_stop(ctl):
     ctl.p.send_signal(signal.SIGTERM)
     assert ctl.p.wait(timeout=20) == 0
     assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
+
+
+HOLDERS = ROOT / "holders"
+HOLDER_IDS = ["24x217", "3x6x6"]
+
+
+def holders_dir_with(tmp_path, files):
+    folder = tmp_path / "holders"
+    folder.mkdir()
+    for name, content in files.items():
+        (folder / name).write_bytes(content)
+    return folder
+
+
+def read_holder_file(name):
+    return (HOLDERS / name).read_bytes()
+
+
+def test_holders_lists_the_embedded_definitions_as_written(binary, tmp_path):
+    with fake(binary, tmp_path) as s:
+        code, body = s.req("GET", "/api/holders", token="")
+        assert code == 200
+        assert list(body) == HOLDER_IDS
+        for holder_id in HOLDER_IDS:
+            assert body[holder_id] == json.loads(
+                read_holder_file(holder_id + ".json"))
+
+
+def test_holders_lists_a_broken_definition_too(binary, tmp_path):
+    broken = json.loads(read_holder_file("3x6x6.json"))
+    broken["end_mm"] = 1890
+    folder = holders_dir_with(tmp_path, {
+        "24x217.json": read_holder_file("24x217.json"),
+        "3x6x6.json": json.dumps(broken).encode()})
+    with fake(binary, tmp_path, args=("--holders", folder)) as s:
+        code, body = s.req("GET", "/api/holders", token="")
+        assert code == 200
+        assert list(body) == HOLDER_IDS
+        assert body["3x6x6"] == broken
+        assert body["24x217"] == json.loads(read_holder_file("24x217.json"))
+
+
+def test_holders_serves_bytes_that_are_not_one_object_as_a_string(
+        binary, tmp_path):
+    folder = holders_dir_with(tmp_path, {
+        "a.json": b'{"label": "x", "ppi": ',
+        "b.json": b'[1, 2]',
+        "c.json": b'{"label": "q\\"\n\xff"}',
+        "d.json": b'{"label": 1, "extra": [true, null, -1.5e3, {"k": "v"}]}',
+        "e.json": b''})
+    with fake(binary, tmp_path, args=("--holders", folder)) as s:
+        code, body = s.req("GET", "/api/holders", token="")
+        assert code == 200
+        assert list(body) == ["a", "b", "c", "d", "e"]
+        assert body["a"] == '{"label": "x", "ppi": '
+        assert body["b"] == "[1, 2]"
+        assert body["c"] == '{"label": "q\\"\n\xff"}'
+        assert body["d"] == {"label": 1, "extra": [True, None, -1500.0,
+                                                    {"k": "v"}]}
+        assert body["e"] == ""
+
+
+def test_holders_skips_files_that_are_not_holder_definitions(
+        binary, tmp_path):
+    good = read_holder_file("24x217.json")
+    folder = holders_dir_with(tmp_path, {
+        "24x217.json": good,
+        "3x6x6.json": read_holder_file("3x6x6.json"),
+        ".hidden.json": good,
+        "a b.json": good,
+        "notes.txt": good,
+        "x" * 32 + ".json": good})
+    with fake(binary, tmp_path, args=("--holders", folder)) as s:
+        code, body = s.req("GET", "/api/holders", token="")
+        assert code == 200
+        assert list(body) == HOLDER_IDS
+
+
+def test_holders_needs_no_session(binary, tmp_path):
+    with fake(binary, tmp_path) as s:
+        s.claim()
+        code, controller_body = s.req("GET", "/api/holders")
+        code_without, body = s.req("GET", "/api/holders", token="")
+        assert code == code_without == 200
+        assert body == controller_body
+
+
+def test_holders_a_definition_longer_than_one_reply_piece_comes_back_whole(
+        binary, tmp_path):
+    long_label = json.dumps({"label": "L" * 9000, "ppi": 525, "end_mm": 232,
+                             "width_mm": 32}).encode()
+    padded = read_holder_file("24x217.json") + b" \n" * 5000
+    not_an_object = b"[" + b"1, " * 4000 + b"1"
+    folder = holders_dir_with(tmp_path, {
+        "a.json": long_label, "b.json": padded, "c.json": not_an_object,
+        "d.json": read_holder_file("3x6x6.json")})
+    with fake(binary, tmp_path, args=("--holders", folder)) as s:
+        code, body = s.req("GET", "/api/holders", token="", raw=True)
+        assert code == 200
+        text = body.decode()
+        assert json.loads(text) == {
+            "a": json.loads(long_label),
+            "b": json.loads(read_holder_file("24x217.json")),
+            "c": not_an_object.decode(),
+            "d": json.loads(read_holder_file("3x6x6.json"))}
+        assert '"a":' + long_label.decode() in text
+        assert '"b":' + padded.decode() in text
+
+
+def test_holders_a_folder_that_cannot_be_opened_stops_the_start(
+        binary, tmp_path):
+    with pytest.raises(RuntimeError, match="cannot open the folder .*nope"):
+        fake(binary, tmp_path, args=("--holders", tmp_path / "nope"))
+
+
+def test_holders_more_than_sixteen_files_stop_the_start(binary, tmp_path):
+    folder = holders_dir_with(tmp_path, {
+        "h%02d.json" % n: read_holder_file("24x217.json")
+        for n in range(17)})
+    with pytest.raises(RuntimeError, match="more than 16 holder files"):
+        fake(binary, tmp_path, args=("--holders", folder))
+
+
+def test_holders_a_definition_that_cannot_be_read_stops_the_start(
+        binary, tmp_path):
+    folder = holders_dir_with(tmp_path, {
+        "24x217.json": read_holder_file("24x217.json")})
+    (folder / "x.json").mkdir()
+    with pytest.raises(RuntimeError, match="cannot read the file .*x.json"):
+        fake(binary, tmp_path, args=("--holders", folder))
+    (folder / "x.json").rmdir()
+    (folder / "y.json").write_bytes(b"{}")
+    (folder / "y.json").chmod(0)
+    if not os.access(folder / "y.json", os.R_OK):
+        with pytest.raises(RuntimeError,
+                           match="cannot read the file .*y.json"):
+            fake(binary, tmp_path, args=("--holders", folder))
+
+
+def server_with_an_image_under_the_barcode(binary, tmp_path, env=None):
+    image = tmp_path / "image.bin"
+    image.write_bytes(struct.pack("<H", 2000) * (666 * 3 * 5))
+    return server_keeping_data_until_acked(
+        binary, tmp_path, env=dict(env or {}, FTIO_FAKE_IMAGE=str(image)))
+
+
+def preview_set_windows(s):
+    return [w for w in logged_set_window_data_hex(s)
+            if set_window_field_hex(w, SET_WINDOW_DRUM_POSITION_AT) ==
+            "000030d4" and
+            set_window_field_hex(w, SET_WINDOW_LINES_AT) != "00000000"]
+
+
+def test_task_without_a_holder_is_refused(ctl):
+    no_holder = preview()
+    del no_holder["holder"]
+    assert ctl.req("POST", "/api/tasks", no_holder) == \
+        (422, {"error": "needs holder"})
+    no_holder = scan_task()
+    del no_holder["holder"]
+    assert ctl.req("POST", "/api/tasks", no_holder) == \
+        (422, {"error": "needs holder"})
+    assert ctl.req("POST", "/api/tasks", scan_task(holder="auto")) == \
+        (422, {"error": "scan: a holder id, not auto"})
+    assert ctl.tasks()["tasks"] == []
+
+
+def test_preview_on_24x217_is_as_before(binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(binary, tmp_path)
+    try:
+        pv = s.add(preview(holder="24x217"))
+        sc = records_per_scan(sock_all(s, pv))[0]
+        assert s.wait(pv)["state"] == "done"
+        assert (sc["header"]["ppi"], sc["header"]["lines"]) == ("525", "4795")
+        assert sc["header"]["holder"] == "24x217"
+        assert sc["end"]["holder_code"] == "770C"
+        windows = preview_set_windows(s)
+        assert [(set_window_field_hex(w, SET_WINDOW_RESOLUTION_AT),
+                 set_window_field_hex(w, SET_WINDOW_LINES_AT))
+                for w in windows] == [("00501bd0", "0000154d")], windows
+    finally:
+        s.close()
+
+
+BARCODE_PASS_WINDOW = ("00501bd0", 658)
+PARK_SET_WINDOW = FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED.split()[-1]
+
+
+def resolution_and_lines(windows):
+    return [(set_window_field_hex(w, SET_WINDOW_RESOLUTION_AT),
+             int(set_window_field_hex(w, SET_WINDOW_LINES_AT), 16))
+            for w in windows]
+
+
+def test_autodetect_770C_runs_the_barcode_pass_then_the_24x217_preview(
+        binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(binary, tmp_path)
+    try:
+        pv = s.add(preview(holder="auto"))
+        recs = sock_all(s, pv)
+        scans = records_per_scan(recs)
+        assert s.wait(pv)["state"] == "done"
+        assert list(scans) == [0]
+        assert [r[0] for r in recs].count(HEADER) == 1
+        assert (scans[0]["header"]["ppi"], scans[0]["header"]["lines"],
+                scans[0]["header"]["holder"]) == ("525", "4795", "24x217")
+        assert recs[-1][2] == (b"crop=0 kept=4795 wanted=4795 "
+                               b"holder_code=770C holder=24x217")
+        assert resolution_and_lines(preview_set_windows(s)) == [
+            BARCODE_PASS_WINDOW, ("00501bd0", 4795 + 658)]
+    finally:
+        s.close()
+
+
+def test_autodetect_770B_previews_3x6x6(binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(
+        binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+    try:
+        pv = s.add(preview(holder="auto"))
+        recs = sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        header = records_per_scan(recs)[0]["header"]
+        assert (header["ppi"], header["lines"], header["holder"]) == \
+            ("266.6667", "1979", "3x6x6")
+        assert recs[-1][2] == (b"crop=0 kept=1979 wanted=1979 "
+                               b"holder_code=770B holder=3x6x6")
+        assert resolution_and_lines(preview_set_windows(s)) == [
+            BARCODE_PASS_WINDOW, ("0028b0ab", 1979 + 334)]
+    finally:
+        s.close()
+
+
+def autodetect_server(binary, tmp_path, env=None, args=()):
+    image = tmp_path / "image.bin"
+    image.write_bytes(struct.pack("<H", 2000) * (666 * 3 * 5))
+    s = fake(binary, tmp_path, args=args, alive_ms=5000,
+             env=dict(env or {}, FTIO_FAKE_IMAGE=str(image)))
+    s.claim()
+    return s
+
+
+def assert_refused_after_the_barcode_pass_and_parked(s, task, reason):
+    t = s.wait(s.add(task))
+    assert (t["state"], t["reason"]) == ("failed", reason), t
+    s.wait_for(lambda: logged_set_window_data_hex(s)[-1] == PARK_SET_WINDOW)
+    assert resolution_and_lines(preview_set_windows(s)) == \
+        [BARCODE_PASS_WINDOW]
+
+
+@pytest.mark.parametrize("env, said", [
+    ({"FTIO_FAKE_HOLDER_CODE": "7706"}, "holder code: 7706 (36x24x5)"),
+    ({"FTIO_FAKE_HOLDER_CODE": "none"}, "holder code: none read"),
+    ({"FTIO_FAKE_HOLDER_CODE": "770C",
+      "FTIO_FAKE_HOLDER_CODE_SECOND": "770B"},
+     "holder code: lines disagree, none taken"),
+])
+@pytest.mark.parametrize("then", ["home", "wait"])
+def test_autodetect_refuses_an_unrecognized_holder(binary, tmp_path, env,
+                                                   said, then):
+    s = autodetect_server(binary, tmp_path, env=env)
+    try:
+        assert_refused_after_the_barcode_pass_and_parked(
+            s, preview(holder="auto", then=then), "unrecognized holder")
+        assert said in s.output()
+    finally:
+        s.close()
+
+
+def test_autodetect_parks_after_a_scanner_error_in_the_barcode_pass(
+        binary, tmp_path):
+    s = autodetect_server(
+        binary, tmp_path, env={"FTIO_FAKE_READ_ERROR_AT_LEAD_LINE": "100"})
+    try:
+        assert_refused_after_the_barcode_pass_and_parked(
+            s, preview(holder="auto", then="wait"), "scan failed")
+    finally:
+        s.close()
+
+
+def test_autodetect_parks_after_a_delete_during_the_barcode_pass(
+        binary, tmp_path):
+    s = autodetect_server(binary, tmp_path,
+                          env={"FTIO_FAKE_LEAD_LINE_MS": "5"})
+    try:
+        tid = s.add(preview(holder="auto", then="wait"))
+        s.wait_for(lambda: resolution_and_lines(preview_set_windows(s)) ==
+                   [BARCODE_PASS_WINDOW])
+        assert s.req("DELETE", "/api/tasks/%d" % tid)[1]["was"] == "stopping"
+        t = s.wait(tid)
+        assert (t["state"], t["reason"]) == ("stopped", "deleted"), t
+        s.wait_for(lambda: logged_set_window_data_hex(s)[-1] == PARK_SET_WINDOW)
+        assert resolution_and_lines(preview_set_windows(s)) == \
+            [BARCODE_PASS_WINDOW]
+    finally:
+        s.close()
+
+
+def test_autodetect_logs_a_preview_that_reads_another_code(binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(
+        binary, tmp_path,
+        env={"FTIO_FAKE_HOLDER_CODE_AFTER_THE_FIRST_PASS": "770B"})
+    try:
+        pv = s.add(preview(holder="auto"))
+        recs = sock_all(s, pv)
+        assert s.wait(pv)["state"] == "done"
+        assert recs[-1][2] == (b"crop=0 kept=4795 wanted=4795 "
+                               b"holder_code=770B holder=24x217")
+        assert s.output().count(
+            "holder code: the barcode pass read 770C, the preview read 770B"
+            "\n") == 1
+    finally:
+        s.close()
+
+
+def test_autodetect_refuses_a_broken_paired_definition(binary, tmp_path):
+    folder = broken_3x6x6_holders(tmp_path)
+    s = autodetect_server(binary, tmp_path, args=("--holders", folder),
+                          env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+    try:
+        for attempt in range(2):
+            t = s.wait(s.add(preview(name="pv%d" % attempt, holder="auto")))
+            assert (t["state"], t["reason"]) == \
+                ("failed", "invalid holder definition"), t
+            s.wait_for(lambda: logged_set_window_data_hex(s)[-1] ==
+                       PARK_SET_WINDOW)
+        assert resolution_and_lines(preview_set_windows(s)) == \
+            [BARCODE_PASS_WINDOW, BARCODE_PASS_WINDOW]
+        assert "holder definition 3x6x6: end_mm 1890 over 232" in s.output()
+    finally:
+        s.close()
+
+
+def test_preview_on_3x6x6_runs_its_ppi_and_length(binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(binary, tmp_path)
+    try:
+        pv = s.add(preview(holder="3x6x6"))
+        recs = sock_all(s, pv)
+        sc = records_per_scan(recs)[0]
+        assert s.wait(pv)["state"] == "done"
+        assert sc["header"]["ppi"] == "266.6667"
+        assert sc["header"]["lines"] == "1979"
+        assert len(sc["image"]) == 1979
+        assert recs[-1][2] == \
+            b"crop=0 kept=1979 wanted=1979 holder_code=770C holder=3x6x6"
+        windows = preview_set_windows(s)
+        assert [(set_window_field_hex(w, SET_WINDOW_RESOLUTION_AT),
+                 int(set_window_field_hex(w, SET_WINDOW_LINES_AT), 16))
+                for w in windows] == [("0028b0ab", 1979 + 334)], windows
+    finally:
+        s.close()
+
+
+def test_hand_pick_records_another_code_and_finishes(binary, tmp_path):
+    s = server_with_an_image_under_the_barcode(
+        binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": "7706"})
+    try:
+        pv = s.add(preview(holder="3x6x6"))
+        sc = records_per_scan(sock_all(s, pv))[0]
+        assert s.wait(pv)["state"] == "done"
+        assert sc["end"]["holder_code"] == "7706"
+    finally:
+        s.close()
+
+
+def broken_3x6x6_holders(tmp_path):
+    broken = json.loads(read_holder_file("3x6x6.json"))
+    broken["end_mm"] = 1890
+    return holders_dir_with(tmp_path, {
+        "24x217.json": read_holder_file("24x217.json"),
+        "3x6x6.json": json.dumps(broken).encode()})
+
+
+def test_invalid_holder_definition_refuses_every_time(binary, tmp_path):
+    folder = broken_3x6x6_holders(tmp_path)
+    with fake(binary, tmp_path, args=("--holders", folder),
+              alive_ms=5000) as s:
+        s.claim()
+        for attempt in range(2):
+            for task in (preview(name="pv%d" % attempt, holder="3x6x6"),
+                         scan_task(name="w%d" % attempt, holder="3x6x6")):
+                t = s.wait(s.add(task))
+                assert (t["state"], t["reason"]) == \
+                    ("failed", "invalid holder definition"), t
+        assert set(logged_set_window_data_hex(s)) <= {
+            FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED.split()[-1]}
+        assert "holder definition 3x6x6: end_mm 1890 over 232" in s.output()
+
+
+def test_frame_scan_ending_inside_the_3x6x6_holder_end_is_done(ctl):
+    inside_188_5_mm = dict(QUICK_WINDOW, y=187000, h=1000)
+    assert ctl.wait(ctl.add(scan_task(window=inside_188_5_mm,
+                                      holder="3x6x6")))["state"] == "done"
+
+
+def test_frame_scan_past_the_holder_end_is_refused(ctl):
+    past_188_5_mm = dict(QUICK_WINDOW, y=187000, h=2000)
+    code, e = ctl.req("POST", "/api/tasks",
+                      scan_task(window=past_188_5_mm, holder="3x6x6"))
+    assert code == 422 and "past the holder end" in e["error"], e
+    assert ctl.tasks()["tasks"] == []
+    assert ctl.wait(ctl.add(scan_task(window=past_188_5_mm,
+                                      holder="24x217")))["state"] == "done"

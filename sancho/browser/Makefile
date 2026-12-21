@@ -40,14 +40,16 @@ MBEDTLS_WASM_CONFIG = \
 	-DMBEDTLS_USER_CONFIG_FILE='"mbedtls_wasm_config.h"' -I. \
 	-I$(MBEDTLS_36_DIR)/include
 WASM_INC = $(LIBFT_INC) -I$(SANCHO)/core -I$(SANCHO)/api \
-	-I$(SANCHO)/setup -I$(SANCHO)/app $(MBEDTLS_WASM_CONFIG)
+	-I$(SANCHO)/setup -I$(SANCHO)/app -I$(SANCHO)/holders $(MBEDTLS_WASM_CONFIG)
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
+HOLDERS_EMBEDDED = $(SANCHO)/holders/sc_holders_embedded.c
 SANCHO_UNITS = $(addprefix $(SANCHO)/,$(sort $(SANCHO_APP_UNITS) \
 	$(SANCHO_APP_SETUP_UNITS)))
 SANCHO_CORE_AND_API = $(wildcard $(SANCHO)/core/*.c $(SANCHO)/api/*.c)
 SIMULATED_SCANNER = $(SANCHO)/$(SANCHO_SIMULATED_SCANNER)
 SERVER_C = $(PLATFORM_UNITS) $(FIBER_UNITS) $(SANCHO_UNITS) \
-	$(SANCHO_CORE_AND_API) $(SIMULATED_SCANNER) $(PORTAL_PAGE)
+	$(SANCHO_CORE_AND_API) $(SIMULATED_SCANNER) $(PORTAL_PAGE) \
+	$(HOLDERS_EMBEDDED)
 SERVER_OBJ = $(addprefix $(WASM_BUILD)/,$(notdir $(SERVER_C:.c=.o)) \
 	sc_fiber_stack.o)
 LIBFT_WASM_OBJ = $(addprefix $(WASM_BUILD)/libft/,$(CORE:.c=.o) \
@@ -115,6 +117,9 @@ $(MBEDTLS_WASM_A): $(MBEDTLS_WASM_OBJ)
 
 $(PORTAL_PAGE): FORCE
 	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
+
+$(HOLDERS_EMBEDDED): FORCE
+	$(MAKE) -C $(SANCHO) holders/sc_holders_embedded.c
 
 $(SERVER_OBJ) $(MBEDTLS_WASM_OBJ): | mbedtls-3.6-tree
 

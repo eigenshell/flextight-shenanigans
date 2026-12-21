@@ -19,6 +19,11 @@ from tests.test_ftwebd import fake as sancho_fake
 
 LIBFT = ROOT / "libft"
 FTWEB = ROOT / "quixote" / "engine"
+SCAN_SERVER_HOLDERS = json.dumps({
+    p.stem: json.loads(p.read_text())
+    for p in sorted((ROOT / "holders").glob("*.json"))})
+LOAD_THE_SCAN_SERVERS_HOLDERS_JS = (
+    'ft("holdersLoad", %s);\n' % json.dumps(SCAN_SERVER_HOLDERS))
 
 PRINT_FRAME2_TURNED = ("emulsion = generic-neg\n\n[frame 2]\ncmyd = 3 -2 0 1\n"
                        "rotate = 90\n\n[frame 9]\ncmyd = 0 0 0 2\n")
@@ -116,7 +121,7 @@ def write_synthetic_preview(d, frames=PREVIEW_FRAMES_START_LENGTH_MM,
     d.mkdir(parents=True, exist_ok=True)
     (d / "strip.raw").write_bytes(raw.round().astype("<u2").tobytes())
     (d / "strip.raw.cal").write_bytes(cal.astype("<u2").tobytes())
-    (d / "strip.raw.txt").write_text("px=%d\nx=2\nbin=12\n" % px)
+    (d / "strip.raw.txt").write_text("px=%d\nx=2\nbin=12\nholder=24x217\n" % px)
     return d / "strip"
 
 
@@ -173,7 +178,7 @@ def test_engine_stream_is_develop_then_detect(tools, tmp_path):
     base = write_synthetic_preview(tmp_path / "pv")
     make("-C", LIBFT, "test/stream_dump")
     r = subprocess.run([str(LIBFT / "test" / "stream_dump"), str(base)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, cwd=LIBFT / "test")
     assert r.returncode == 0, r.stderr
     want = [list(map(float, l.split()[3:7])) for l in r.stdout.splitlines()
             if l.startswith("frame ")]
@@ -1254,7 +1259,7 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_proxy_load", "ftw_render_begin", "ftw_render_measure",
                  "ftw_render_rows",
                  "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
-                 "ftw_sha256_update", "ftw_sha256_end", "ftw_holder_decide",
+                 "ftw_sha256_update", "ftw_sha256_end", "ftw_holders_load",
                  "ftw_scan_state", "ftw_scan_check", "memory"):
         assert name in exports
 
@@ -1378,10 +1383,10 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
     waits.set(id, [ok, no]);
     self.onmessage({ data: { id, op, a } });
   });
-  const version = await ft("version");
+  ''' + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r'''  const version = await ft("version");
   await ft("printLoad", read(print));
   await ft("streamBegin", bytes(pv + ".raw.cal"), read(pv + ".raw.txt"),
-           null, 0);
+           null, 0, "24x217");
   await ft("streamFeed", bytes(pv + ".raw"));
   await ft("streamEnd");
   const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -1487,7 +1492,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     waits.set(id, [ok, no]);
     self.onmessage({ data: { id, op, a } });
   });
-  const said = p => p.then(() => "ok", e => e.message);
+  """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  const said = p => p.then(() => "ok", e => e.message);
   const newTheReviewsPrintOnTheMainEngine = () => ft("printNew", "generic-neg");
   await newTheReviewsPrintOnTheMainEngine();
   const b = bytes(raw);
@@ -1649,7 +1654,7 @@ LOST_GPU_IN_NODE_JS = r"""
     waits.set(id, [ok, no]);
     self.onmessage({ data: { id, op, a } });
   });
-  const said = p => p.then(() => "ok", e => e.message);
+  """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  const said = p => p.then(() => "ok", e => e.message);
   const b = bytes(raw);
   const head = b.subarray(0, Math.min(b.length, 262144));
   const develop = async () => {
@@ -1667,7 +1672,7 @@ LOST_GPU_IN_NODE_JS = r"""
   const end = await develop();
   const renderEnds = Array.from(end.jpg.subarray(end.jpg.length - 2));
   await ft("printLoad", read(print));
-  await ft("streamBegin", bytes(pv + ".raw.cal"), read(pv + ".raw.txt"), null, 0);
+  await ft("streamBegin", bytes(pv + ".raw.cal"), read(pv + ".raw.txt"), null, 0, "24x217");
   await ft("streamFeed", bytes(pv + ".raw"));
   await ft("streamEnd");
   const cal = bytes(win + ".cal"), meta = read(win + ".txt");
@@ -1832,7 +1837,7 @@ const pageWorkerOnAGpuThatCanBeLost = () => {
     waits.set(id, [done, refused]);
     self.onmessage({ data: { id, op, a } });
   });
-  return { devices, lose, lossHandlersOf,
+  """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  return { devices, lose, lossHandlersOf,
            adapterRequests: () => adapterRequests,
            refuseAdapters: n => { adaptersToRefuse = n; },
            offerSoftwareAdapters: n => { softwareAdaptersToOffer = n; },
@@ -2121,73 +2126,6 @@ def test_dust_removal_loads_its_network_again_on_a_reopened_gpu(wasm):
         said["bytesWrittenToTheFirstDevice"] > 0
 
 
-HOLDER_DECIDE_OP_IN_NODE_JS = r"""
-(async () => {
-  const fs = require("fs"), vm = require("vm");
-  const [jsPath, wasmPath, cases] = process.argv.slice(1);
-  globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
-    { headers: { "content-type": "application/wasm" } });
-  const waits = new Map();
-  let next = 1;
-  globalThis.importScripts = () => {};
-  globalThis.self = {
-    postMessage(m) {
-      const [ok, no] = waits.get(m.id);
-      waits.delete(m.id);
-      if (m.err) no(new Error(m.err));
-      else ok(m.r);
-    },
-  };
-  vm.runInThisContext(fs.readFileSync(jsPath, "utf8"), { filename: jsPath });
-  const ft = (op, ...a) => new Promise((ok, no) => {
-    const id = next++;
-    waits.set(id, [ok, no]);
-    self.onmessage({ data: { id, op, a } });
-  });
-  const out = [];
-  for (const [choice, code] of JSON.parse(cases))
-    out.push(await ft("holderDecide", choice, code).catch(e => e.message));
-  console.log(JSON.stringify(out));
-})().then(() => process.stdout.write("", () => process.exit(0)), e => {
-  console.error(e.stack || e.message);
-  process.exit(1);
-});
-"""
-
-
-@needs_cc
-@needs_wasm
-def test_wasm_holder_decide(wasm):
-    cases = [["auto", "770C"], ["auto", "7709"], ["auto", "1234"],
-             ["auto", "none"], ["auto", "unclear"], ["auto", ""],
-             ["24x217", "770C"], ["24x217", "7709"], ["24x217", "none"],
-             ["24x217", None], ["auto", "770c"], ["auto", "bogus"]]
-    r = subprocess.run([NODE, "-e", HOLDER_DECIDE_OP_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page), json.dumps(cases)],
-                       capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    bad = "holder_code: 4 hex digits, none or unclear"
-    assert json.loads(r.stdout) == [
-        {"type": "24x217", "code": "770C", "note": ""},
-        {"type": None, "code": "7709",
-         "note": "barcode 7709: FlexColor 60x120, not supported yet"},
-        {"type": None, "code": "1234", "note": "barcode 1234 unknown"},
-        {"type": None, "code": "none",
-         "note": "no barcode read off the holder: pick the holder and scan "
-                 "again"},
-        {"type": None, "code": "unclear",
-         "note": "the barcode read differently on its lines: pick the "
-                 "holder and scan again"},
-        {"type": None, "code": None, "note": ""},
-        {"type": "24x217", "code": "770C", "note": ""},
-        {"type": "24x217", "code": "7709",
-         "note": "barcode 7709: FlexColor 60x120, not the 24x217 picked"},
-        {"type": "24x217", "code": "none", "note": ""},
-        {"type": "24x217", "code": None, "note": ""},
-        bad, bad]
-
-
 PREVIEW_JOB = ROOT / "tests" / "fixtures" / "ftwebd" / "preview.job"
 PX_4MP, PX_6MP, SKIPPED = 2450, 3000, 0
 REVIEW_SIZES_BY_FRAME = (PX_4MP, PX_4MP, PX_6MP, SKIPPED, PX_4MP, SKIPPED)
@@ -2249,9 +2187,9 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
                    "bin": 1},
         "focus": {"sweep": [-2150, 2150],
                   "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}},
-        "frames": [1], "then": "wait"}
+        "frames": [1], "then": "wait", "holder": "24x217"}
     assert list(got[0]["task"]) == ["strip", "kind", "name", "window",
-                                    "focus", "frames", "then"]
+                                    "focus", "frames", "then", "holder"]
     assert (got[0]["step"], got[0]["n"], got[0]["source"], got[0]["scan"],
             got[0]["frame"], got[0]["band"]) == \
         (2150, 2, "probe", 0, 1, 22.0)
@@ -2940,6 +2878,7 @@ const wasi = {
   const out = () => dec.decode(
     new Uint8Array(X.memory.buffer, X.ftw_out(w), X.ftw_out_len(w)));
   const w = X.ftw_new();
+  X.ftw_holders_load(w, ...put(''' + json.dumps(SCAN_SERVER_HOLDERS) + r'''));
   const [jp, jn] = put(fs.readFileSync(jobPath, "utf8"));
   const [op, on] = put(fs.readFileSync(oldPath, "utf8"));
   if (X.ftw_job_load(w, jp, jn) < 0) throw new Error(cstr(X.ftw_error(w)));
@@ -3131,10 +3070,10 @@ PAGE_WORKER_CALLS_IN_NODE_JS = r"""
     waits.set(id, [ok, no]);
     self.onmessage({ data: { id, op, a } });
   });
-  if (pv) {
+  """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  if (pv) {
     const bytes = f => new Uint8Array(fs.readFileSync(f));
     await ft("streamBegin", bytes(pv + ".raw.cal"),
-             fs.readFileSync(pv + ".raw.txt", "utf8"), null, 0);
+             fs.readFileSync(pv + ".raw.txt", "utf8"), null, 0, "24x217");
     await ft("streamFeed", bytes(pv + ".raw"));
     await ft("streamEnd");
   }
@@ -3343,7 +3282,7 @@ async function cleanTheCases(dustCleaner) {
     waits.set(id, [done, refused]);
     self.onmessage({ data: { id, op, a } });
   });
-  globalThis.logSay = () => {};
+  """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  globalThis.logSay = () => {};
   vm.runInThisContext(fs.readFileSync(path.join(www, "dust.js"), "utf8"));
   const said = await cleanTheCases(vm.runInThisContext("dustCleaner"));
   said.adapter = vm.runInThisContext("dustGpuAdapterName");
@@ -3641,7 +3580,7 @@ def test_hdr_task_carries_the_advised_exposure(wasm, hdr_preview):
     assert task["name"] != task_of_frame(off, n)["name"]
     assert "exposure" not in task_of_frame(off, n)
     assert list(task) == ["strip", "kind", "name", "window", "focus",
-                          "frames", "then", "exposure"]
+                          "frames", "then", "holder", "exposure"]
 
 
 @needs_cc
@@ -4206,7 +4145,7 @@ def test_wasm_library_and_print_rules_the_cli_shares(wasm):
 ENGINE_EXPORTS_IN_NODE_JS = r"""
 (async () => {
   const fs = require("fs");
-  const [wasmPath, body, data] = process.argv.slice(1);
+  const [wasmPath, body, data, holders] = process.argv.slice(1);
   let M;
   const enc = new TextEncoder(), dec = new TextDecoder();
   const wasi = {
@@ -4253,6 +4192,8 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
     return dec.decode(m.subarray(p, e));
   };
   const err = () => cstr(X.ftw_error(w));
+  if (holders && X.ftw_holders_load(w, ...s(holders)) < 0)
+    throw new Error(err());
   const out = () => u8().slice(X.ftw_out(w),
                                X.ftw_out(w) + X.ftw_out_len(w));
   const text = () => dec.decode(out());
@@ -4274,10 +4215,10 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
 """
 
 
-def engine_exports(wasm, body_js, data=None):
+def engine_exports(wasm, body_js, data=None, holders=SCAN_SERVER_HOLDERS):
     r = subprocess.run([NODE, "-e", ENGINE_EXPORTS_IN_NODE_JS,
                         str(wasm.page_with_cpu_noise_reduction_for_node),
-                        body_js, json.dumps(data)],
+                        body_js, json.dumps(data), holders],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -4393,8 +4334,65 @@ def test_engine_resolution_no_bin_reaches_is_refused(wasm):
 @needs_cc
 @needs_wasm
 def test_engine_holders_json_keys(wasm):
-    holders = engine_exports(wasm, "X.ftw_holders(w); return json();")
-    assert [list(h) for h in holders] == [["name", "label", "frames"]]
+    holders = engine_exports(wasm, """
+        X.ftw_holders_load(w, ...s(data));
+        X.ftw_holders(w);
+        return json();""", SCAN_SERVER_HOLDERS, holders="")
+    assert [list(h) for h in holders] == [["name", "label"], ["name", "label"]]
+    assert [h["name"] for h in holders] == ["24x217", "3x6x6"]
+    assert all(h["label"] for h in holders), holders
+
+
+def holders_after_a_load_of(wasm, refused_text):
+    return engine_exports(wasm, """
+        const answer = [X.ftw_holders_load(w, ...s(data)), err()];
+        X.ftw_holders(w);
+        return [answer, json().map(h => h.name)];""", refused_text)
+
+
+SERVED_24X217 = json.loads(SCAN_SERVER_HOLDERS)["24x217"]
+
+
+@needs_cc
+@needs_wasm
+@pytest.mark.parametrize("text, reason", [
+    ('{"24x217": %s, "24x217": %s}' % (json.dumps(SERVED_24X217),
+                                       json.dumps(SERVED_24X217)),
+     "holders: a holder named twice"),
+    (json.dumps({"h%d" % n: SERVED_24X217 for n in range(17)}),
+     "holders: 17 holders, 16 at most"),
+    ("[]", "holders: not the scan server's holder list"),
+    ('{"24x217": 7}', "holders: a holder is neither its file nor a text"),
+    (json.dumps({"no such holder!": SERVED_24X217}),
+     'holders: "no such holder!" is not a holder id'),
+    (json.dumps({"h" * 40: SERVED_24X217}),
+     'holders: "%s" is not a holder id' % ("h" * 40)),
+], ids=["an-id-twice", "seventeen", "not-an-object", "a-number",
+        "not-an-id", "an-id-too-long"])
+def test_engine_holders_load_refused_keeps_the_holders_it_had(
+        wasm, text, reason):
+    answer, names = holders_after_a_load_of(wasm, text)
+    assert answer == [REFUSED, reason]
+    assert names == ["24x217", "3x6x6"]
+
+
+@needs_cc
+@needs_wasm
+@pytest.mark.parametrize("text", ["{}", "{ }", "{\n}"])
+def test_engine_holders_load_of_no_holders_leaves_none(wasm, text):
+    answer, names = holders_after_a_load_of(wasm, text)
+    assert (answer, names) == ([0, ""], [])
+
+
+@needs_cc
+@needs_wasm
+def test_engine_holders_load_takes_a_holder_written_as_a_text(wasm):
+    holders = engine_exports(wasm, """
+        X.ftw_holders_load(w, ...s(data));
+        X.ftw_holders(w);
+        return json();""", json.dumps({"24x217": json.dumps(SERVED_24X217)}),
+        holders="")
+    assert holders == [{"name": "24x217", "label": SERVED_24X217["label"]}]
 
 
 @needs_cc
@@ -5052,7 +5050,7 @@ OPEN_THE_PREVIEW_JS = """
     const printedSize = () =>
         Array.from(new Int32Array(X.memory.buffer, size, 2));
     X.ftw_print_new(w, s("generic-neg")[0]);
-    X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+    X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
 """
 STREAM_THE_PREVIEW_JS = OPEN_THE_PREVIEW_JS + """
     X.ftw_stream_feed(w, raw, rawBytes);
@@ -5099,7 +5097,7 @@ def test_engine_balance_is_keyed_on_the_emulsion_and_never_on_the_paper(
             const e = X.ftw_new();
             X.ftw_print_new(e, s(emulsion)[0]);
             X.ftw_print_paper(e, s(paper)[0]);
-            X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+            X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
             X.ftw_stream_feed(e, raw, rawBytes);
             X.ftw_stream_end(e);
             const made = prints(e);
@@ -5146,7 +5144,7 @@ def test_engine_a_new_film_base_measures_the_balance_again(
         const after = digest(w);
         const e = X.ftw_new();
         X.ftw_print_new(e, s("generic-neg")[0]);
-        X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+        X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
         X.ftw_stream_feed(e, raw, rawBytes);
         X.ftw_stream_end(e);
         X.ftw_job_load(e, ...s(job));
@@ -5396,7 +5394,7 @@ def test_engine_stream_begin_drops_the_proxy_and_job_load_keeps_it(
     kept, dropped = engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
         X.ftw_job_load(w, ...s(data.job));
         const kept = X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
         return [kept, [X.ftw_strip_proxy(w, 0, 0, 0, 0), err()]];""",
         dict(three_frame_preview, job=PREVIEW_JOB.read_text()))
     assert kept == 0
@@ -5423,16 +5421,39 @@ def test_engine_stream_begin_starts_an_empty_24x217_job_drops_the_preview(
         wasm, three_frame_preview):
     job, frame_1, negative, slide = engine_exports(
         wasm, STREAM_THE_PREVIEW_JS + """
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
         X.ftw_job_json(w, 0, 0);
         const job = json();
         const frame1 = X.ftw_preview_dusted(w, 1);
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], 1);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 1);
         X.ftw_job_json(w, 0, 0);
         return [job, frame1, job.film, json().film];""", three_frame_preview)
     assert (job["holder"], job["frames"]) == ("24x217", [])
     assert frame_1 == REFUSED
     assert (negative, slide) == ("neg", "slide")
+
+
+@needs_cc
+@needs_wasm
+def test_engine_stream_on_3x6x6_finds_no_frames_at_the_headers_ppi(
+        wasm, three_frame_preview):
+    job, proxy = engine_exports(wasm, """
+        const [cal, calBytes] = file(data.base + ".raw.cal");
+        const [raw, rawBytes] = file(data.base + ".raw");
+        const meta = s(data.meta + "ppi=266.6667\\nholder=3x6x6\\n");
+        X.ftw_print_new(w, s("generic-neg")[0]);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1],
+                           ...s("24x217"), 0);
+        X.ftw_stream_feed(w, raw, rawBytes);
+        X.ftw_stream_end(w);
+        X.ftw_job_json(w, 0, 0);
+        const job = json();
+        X.ftw_strip_proxy(w, 0, 0, 0, 0);
+        return [job, ftwText()];""", three_frame_preview)
+    assert (job["holder"], job["frames"]) == ("3x6x6", [])
+    height, ppi = map(int, re.fullmatch(
+        r"proxy=\d+ (\d+)\nppi=(\d+)\n", proxy).groups())
+    assert ppi == round(266.6667 * height / (2480 - 2))
 
 
 @needs_cc
@@ -5445,7 +5466,7 @@ def test_engine_stream_is_not_begun_then_open_then_ended(
         const meta = s(data.meta);
         const notBegun = [[X.ftw_stream_feed(w, raw, 0), err()],
                           [X.ftw_stream_end(w), err()]];
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], 0);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
         X.ftw_job_text(w);
         const job = s(text());
         const whileOpen = [X.ftw_frames_set(w, ...job), err()];

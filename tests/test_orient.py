@@ -8,8 +8,8 @@ import subprocess
 import pytest
 
 from tests.conftest import ROOT, needs_cc
-from tests.test_ftweb import (FTWEB, NODE, make, needs_wasm,
-                              write_synthetic_preview)
+from tests.test_ftweb import (FTWEB, LOAD_THE_SCAN_SERVERS_HOLDERS_JS, NODE,
+                              make, needs_wasm, write_synthetic_preview)
 
 WWW = ROOT / "quixote" / "www"
 INPUT_SIDE = 256
@@ -250,11 +250,11 @@ WORKER_WITH_OR_WITHOUT_A_FAKE_GPU_IN_NODE_JS = r"""
     waits.set(id, [done, refused]);
     self.onmessage({ data: { id, op, a } });
   });
-  const bytes = f => new Uint8Array(fs.readFileSync(f));
+  """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  const bytes = f => new Uint8Array(fs.readFileSync(f));
   const said = [];
   for (const [op, args] of JSON.parse(calls)) {
     if (op === "STREAM") {
-      await ft("streamBegin", bytes(pv + ".raw.cal"), fs.readFileSync(pv + ".raw.txt", "utf8"), null, 0);
+      await ft("streamBegin", bytes(pv + ".raw.cal"), fs.readFileSync(pv + ".raw.txt", "utf8"), null, 0, "24x217");
       const fed = await ft("streamFeed", bytes(pv + ".raw"));
       said.push([...fed.frames, ...(await ft("streamEnd")).frames].map(f => f.n));
       continue;

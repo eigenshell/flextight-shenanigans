@@ -28,6 +28,7 @@
 #include "flash_file.h"
 #include "ft_microcode.h"
 #include "ft_version.h"
+#include "holders_dir.h"
 #include "io_host.h"
 #include "io_scsi.h"
 #include "net_posix.h"
@@ -77,6 +78,8 @@ static flash_file g_microcode_flash_file;
 static sc_flash g_microcode_flash;
 static const char* g_microcode_to_import_or_null;
 static sc_app_config g_app;
+static const holders_dir_files* g_holders_from_the_folder;
+static const char* g_holders_folder_or_null;
 static bool g_has_said_the_microcode_sync_failed;
 static bool g_is_tls;
 static net_posix g_net_posix;
@@ -271,7 +274,7 @@ static void usage(void) {
     "              [--microcode file]"
     " [--session-alive-ms 30000]\n"
     "              [--tls-dir .] [--tls | --no-tls] [--socket-ping-ms 15000]\n"
-    "              [--state-dir /var/lib/ftwebd]\n"
+    "              [--state-dir /var/lib/ftwebd] [--holders DIR]\n"
     "       ftwebd --version\n");
 }
 
@@ -404,6 +407,11 @@ static int32_t make_the_app_config(const ftwebd_options* options) {
   g_app.microcode_data_mapped_or_null = NULL;
   g_app.known_microcode = ft_microcode_tested;
   g_app.known_microcode_count = ft_microcode_tested_count;
+  if(g_holders_from_the_folder != NULL) {
+    g_app.holder_files_or_null_for_the_embedded =
+      g_holders_from_the_folder->files;
+    g_app.holder_file_count = g_holders_from_the_folder->count;
+  }
   g_app.run_id = random_run_id_for_the_page;
   g_app.version = FT_VERSION;
   g_app.controller_alive_ms = options->alive_ms;
@@ -482,6 +490,8 @@ int ftwebd_main(int argc, char** argv, const ftwebd_variant* variant) {
       ping_ms = atol(argv[++i]);
     else if(strcmp(argv[i], "--state-dir") == 0)
       g_state_dir = argv[++i];
+    else if(strcmp(argv[i], "--holders") == 0)
+      g_holders_folder_or_null = argv[++i];
     else if(variant->takes_option_with_value_or_null != NULL &&
             variant->takes_option_with_value_or_null(argv[i], argv[i + 1]))
       i++;
@@ -508,6 +518,15 @@ int ftwebd_main(int argc, char** argv, const ftwebd_variant* variant) {
       return 1;
     }
     fclose(f);
+  }
+  if(g_holders_folder_or_null != NULL) {
+    char error[HOLDERS_DIR_ERROR_BYTES];
+    g_holders_from_the_folder =
+      holders_dir_read(g_holders_folder_or_null, error);
+    if(g_holders_from_the_folder == NULL) {
+      fprintf(stderr, "ftwebd: %s (--holders)\n", error);
+      return 1;
+    }
   }
   ftwebd_options options;
   memset(&options, 0, sizeof options);

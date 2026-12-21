@@ -6,6 +6,7 @@
 #include "ft_plan.h"
 #include "ft_scan_plan.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define ONE_BRACKET_SECONDS \
   (FT_SCAN_FOCUS_BRACKET_CROPS * FT_SCAN_FOCUS_CROP_SECONDS)
@@ -552,6 +553,7 @@ static void test_full_partial_and_merged_frame_share_ppi_own_pixels(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_default_options();
   test_long_side_full_along_half_across_rounded_up();
   test_every_type_at_the_strips_ppi_prices_alike();

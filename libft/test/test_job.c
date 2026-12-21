@@ -9,6 +9,7 @@
 #include "ft_job.h"
 #include "ft_stream_io.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 static int32_t write_job(const ft_job* job, FILE* f) {
   size_t length = ft_format_job(job, NULL, 0);
@@ -880,6 +881,7 @@ static void test_hdr_is_written_only_when_set_and_read_back(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_job_round_trips_through_a_stream();
   test_bin_0_scans_with_the_fastest_bin();
   test_user_type_is_written_and_read_back_as_user();

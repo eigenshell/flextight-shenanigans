@@ -9,6 +9,7 @@ The scan server runs the scanner and serves the scan client. It sends the comman
 | `core/` | the SCSI conversation, the task queue, the data path; `io_scsi.h`, what the scan server needs of a SCSI driver, and `io_host.h`, the host side the Linux driver and the simulated scanner share | every platform |
 | `api/` | HTTP, the routes, events, WebSocket | every platform |
 | `setup/` | the Wi-Fi setup steps and the setup page, the microcode store, records on flash | every platform |
+| `holders/` | the holder definitions in `holders/` at the repository root, embedded into the scan server as raw bytes (`embed_holders.py`) | every platform |
 | `app/` | the scan server itself: start-up, the tick, routing, stop, the scanner, microcode, outputs, TLS, the connection table, the setup portal | every platform |
 | `posix/` | the Linux platform: `main` (`ftwebd`), sockets, files, threads, the SG_IO SCSI driver | Linux |
 | `windows/` | the Windows platform: `main` (`ftwebd.exe`), Winsock, files, Win32 threads, the scsiscan.sys SCSI driver FlexColor uses | Windows (32-bit build) |
@@ -17,7 +18,7 @@ The scan server runs the scanner and serves the scan client. It sends the comman
 | `simulated/` | the simulated scanner: answers like the real one, for the tests, `ftwebd_simulated` and the browser | Linux, Windows, browser |
 | `emulated/` | the emulated scanner: each SCSI command, and the clock, go over the Unix socket in `FTIO_EMU_SOCKET` to a scanner emulator, for `ftwebd_emulated` | Linux |
 
-`core` may include only itself; `api` and `setup` include `core`; `app` includes `core`, `api` and `setup`.
+`core` may include only itself; `api` and `setup` include `core`; `app` includes `core`, `api`, `setup` and `holders`.
 
 A platform holds only the bare minimum the scan server needs on that machine and never decides anything about tasks, scans or the page. It starts the scan server with `sc_app_start`, calls `sc_app_poll` from its loop and serves its connections through `sc_server` with `sc_app_conn_config()`. It supplies:
 

@@ -38,7 +38,13 @@ void ft_count_holder_code_line(ft_holder_code_votes* votes, bool line_has_code,
 ft_holder_code_outcome ft_get_holder_code_outcome(
   const ft_holder_code_votes* votes, uint16_t* code);
 
+const char* ft_find_holder_id_by_code(uint16_t code);
+
+const char* ft_get_holder_code_pair_at(uint32_t index, uint16_t* code);
+
 const char* ft_find_flexcolor_holder_name(uint16_t code);
+
+int64_t ft_get_holder_code_lead_lines(double ppi);
 
 int32_t ft_extend_preview_for_holder_code(uint8_t* scan_descriptor,
                                           uint8_t* end_descriptor);

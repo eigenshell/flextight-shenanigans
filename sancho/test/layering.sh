@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 root=${1:-.}
-components="core posix api setup app pico browser windows simulated emulated"
+components="core posix api setup app pico browser windows simulated emulated holders"
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
@@ -21,9 +21,9 @@ components_includable_by() {
   case $1 in
     core) echo core ;;
     api | setup) echo "$1 core" ;;
-    app) echo "app core api setup" ;;
+    app) echo "app core api setup holders" ;;
     posix | pico | browser | windows) echo "$1 core api setup app" ;;
-    simulated | emulated) echo "$1 core" ;;
+    simulated | emulated | holders) echo "$1 core" ;;
   esac
 }
 is_platform() { case $1 in posix | pico | browser | windows) return 0 ;; *) return 1 ;; esac; }

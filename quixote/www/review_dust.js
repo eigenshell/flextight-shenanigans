@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const PREVIEW_DUST_PPI = 525,
+const PPI_OF_A_PREVIEW_HEADER_WITHOUT_ONE = 525,
+  A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX = 4096,
   pvDusting = new Map(),
   pvDustErr = new Map();
+function previewHeaderPpi() {
+  const header = (streamedPreview.p && streamedPreview.p.head) || meta || "",
+    said = header.match(/^ppi=([\d.]+)$/m);
+  return said ? +said[1] : PPI_OF_A_PREVIEW_HEADER_WITHOUT_ONE;
+}
+const isDustMeasuredAt = (ppi) =>
+  ft("dustBegin", A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX, A_FRAME_BIG_ENOUGH_FOR_DUST_REMOVAL_PX, ppi, true).then(
+    () => true,
+    () => false,
+  );
 async function pvDust(n) {
   while (pvDusting.has(n)) await pvDusting.get(n).catch(() => {});
-  const want = dustOf(n) && !pvDustErr.has(n) && !reviewSlim(),
+  const ppi = previewHeaderPpi(),
+    want = dustOf(n) && !pvDustErr.has(n) && !reviewSlim() && (await isDustMeasuredAt(ppi)),
     has = await ft("previewDusted", n).catch(() => -1);
   if (has < 0 || has === (want ? 1 : 0)) return;
   const job = (async () => {
     if (!want) return ft("previewDust", n, null);
     const fr = await ft("previewFrame", n),
-      c = await dustCleaner(fr.columns, fr.count, PREVIEW_DUST_PPI);
+      c = await dustCleaner(fr.columns, fr.count, ppi);
     try {
       const rows = await c.pushCopyOf(fr.rows);
       await c.end();

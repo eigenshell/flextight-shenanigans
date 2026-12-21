@@ -10,10 +10,12 @@
 #include <time.h>
 
 #include "ft_focus.h"
+#include "ft_holder.h"
 #include "ft_label.h"
 #include "sc_ledger.h"
 #include "sc_queue.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define LEDGER_BOOT_ID 0x5eed
 #define FAKE_WINDOW_LINES 100
@@ -90,6 +92,8 @@ static bool g_is_calibration_reused_per_scan[16];
 static int32_t g_exposure_x100_per_scan[16];
 static uint32_t g_window_scan_count;
 static double g_film_steps_of_the_last_scan;
+static char g_holder_of_the_last_scan[FT_HOLDER_ID_MAX];
+static sc_window_outcome g_next_preview_outcome = SC_WINDOW_SCANNED;
 
 static sc_window_outcome scan_window(void* context, const sc_window* window,
                                      int64_t keep_lines, uint32_t hold_ms,
@@ -107,6 +111,8 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   CHECK(hold_ms == SC_QUEUE_SCAN_HOLD_MS);
   CHECK(task->lamp_level_or_keep == 255);
   g_film_steps_of_the_last_scan = task->lens->film_steps;
+  snprintf(g_holder_of_the_last_scan, sizeof g_holder_of_the_last_scan, "%s",
+           task->holder_id);
   trace("scan x=%" PRId32 " y=%" PRId32 " w=%" PRId32 " h=%" PRId32
         " ppi=%" PRId32 " bin=%" PRId32 " offset=%" PRId64 "\n",
         window->x_um, window->y_um, window->w_um, window->h_um, window->ppi,
@@ -129,10 +135,13 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
   (void)context;
   (void)keep_lines;
   (void)hold_ms;
-  (void)task;
+  snprintf(g_holder_of_the_last_scan, sizeof g_holder_of_the_last_scan, "%s",
+           task->holder_id);
   trace("scan preview\n");
-  result->kept_lines = FAKE_PREVIEW_LINES;
-  return SC_WINDOW_SCANNED;
+  sc_window_outcome outcome = g_next_preview_outcome;
+  g_next_preview_outcome = SC_WINDOW_SCANNED;
+  if(outcome == SC_WINDOW_SCANNED) result->kept_lines = FAKE_PREVIEW_LINES;
+  return outcome;
 }
 
 static uint32_t g_parks_left_to_fail;
@@ -270,6 +279,8 @@ static void start_queue(void) {
   g_trace[0] = 0;
   g_now_ms = 1000;
   g_next_window_outcome = SC_WINDOW_SCANNED;
+  g_next_preview_outcome = SC_WINDOW_SCANNED;
+  g_holder_of_the_last_scan[0] = 0;
   g_run_once_during_next_scan = NULL;
   g_parks_left_to_fail = 0;
   g_opens_left_to_fail = 0;
@@ -298,6 +309,7 @@ static sc_task make_offset_task(const char* strip, const char* name,
   task.focus.form = SC_FOCUS_OFFSET;
   task.focus.offset_from_curve_steps = -1180;
   snprintf(task.frames, sizeof task.frames, "3,4");
+  snprintf(task.holder, sizeof task.holder, "24x217");
   task.then = then;
   return task;
 }
@@ -628,6 +640,147 @@ static void test_refused_scan_fails_the_task_refused(void) {
   g_next_window_outcome = SC_WINDOW_REFUSED;
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_state(1, SC_TASK_FAILED, "the scanner refused the scan");
+  finish_queue();
+}
+
+static sc_task make_preview_task(const char* name, const char* holder) {
+  sc_task task = make_offset_task("s1", name, SC_THEN_WAIT);
+  task.kind = SC_TASK_PREVIEW;
+  memset(&task.focus, 0, sizeof task.focus);
+  snprintf(task.holder, sizeof task.holder, "%s", holder);
+  return task;
+}
+
+static void test_the_task_names_its_holder_to_the_scanner(void) {
+  start_queue();
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  snprintf(task.holder, sizeof task.holder, "3x6x6");
+  add(&task);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(strcmp(g_holder_of_the_last_scan, "3x6x6") == 0);
+  sc_task preview = make_preview_task("p", "auto");
+  add(&preview);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  CHECK(strcmp(g_holder_of_the_last_scan, "auto") == 0);
+  finish_queue();
+}
+
+static void test_a_holder_is_needed_and_auto_only_for_a_preview(void) {
+  start_queue();
+  char reason[SC_REASON_TEXT_BYTES];
+  uint32_t id = SC_NO_TASK;
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  task.holder[0] = 0;
+  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_MALFORMED_FIELD);
+  CHECK(strcmp(reason, "bad holder") == 0);
+  snprintf(task.holder, sizeof task.holder, "auto");
+  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_MALFORMED_FIELD);
+  CHECK(strcmp(reason, "bad holder") == 0);
+  memset(task.holder, 'a', sizeof task.holder);
+  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_MALFORMED_FIELD);
+  CHECK(strcmp(reason, "bad holder") == 0);
+  sc_task preview = make_preview_task("p", "auto");
+  CHECK(sc_queue_add(&g_queue, &preview, &id, reason) == SC_ADD_QUEUED);
+  finish_queue();
+}
+
+static void test_a_window_past_the_holder_end_is_refused_when_added(void) {
+  start_queue();
+  char reason[SC_REASON_TEXT_BYTES];
+  uint32_t id = SC_NO_TASK;
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  task.window.y_um = 150000;
+  task.window.h_um = 39000;
+  snprintf(task.holder, sizeof task.holder, "3x6x6");
+  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_UNSAFE_WINDOW);
+  CHECK(strcmp(reason,
+               "window: lines 18898..23811 past the holder end (23748 lines "
+               "at 3200 ppi)") == 0);
+  snprintf(task.holder, sizeof task.holder, "24x217");
+  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_QUEUED);
+  finish_queue();
+}
+
+static void test_an_invalid_holder_fails_the_task_invalid_holder_definition(
+  void) {
+  start_queue();
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  add(&task);
+  g_next_window_outcome = SC_WINDOW_INVALID_HOLDER;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(1, SC_TASK_FAILED, "invalid holder definition");
+  sc_task preview = make_preview_task("p", "3x6x6");
+  add(&preview);
+  g_next_preview_outcome = SC_WINDOW_INVALID_HOLDER;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(2, SC_TASK_FAILED, "invalid holder definition");
+  CHECK(strcmp(sc_end_reason_word(SC_END_INVALID_HOLDER_DEFINITION),
+               "invalid holder definition") == 0);
+  finish_queue();
+}
+
+static void test_a_holder_refusal_parks_even_when_then_is_wait(void) {
+  start_queue();
+  sc_task preview = make_preview_task("p", "auto");
+  add(&preview);
+  g_next_preview_outcome = SC_WINDOW_UNRECOGNIZED_HOLDER;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(1, SC_TASK_FAILED, "unrecognized holder");
+  expect_trace_then_clear(
+    "open 1 crop 0\nscan preview\nclose 1 crop 0 drop\npark\n");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  add(&task);
+  g_next_window_outcome = SC_WINDOW_INVALID_HOLDER;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(2, SC_TASK_FAILED, "invalid holder definition");
+  expect_trace_then_clear("open 2 crop 0\n" OFFSET_SCAN
+                          "close 2 crop 0 drop\npark\n");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
+  CHECK(strcmp(sc_end_reason_word(SC_END_UNRECOGNIZED_HOLDER),
+               "unrecognized holder") == 0);
+  finish_queue();
+}
+
+static void test_a_failed_barcode_pass_parks_even_when_then_is_wait(void) {
+  start_queue();
+  sc_task preview = make_preview_task("p", "auto");
+  add(&preview);
+  g_next_preview_outcome = SC_WINDOW_BARCODE_PASS_FAILED;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(1, SC_TASK_FAILED, "scan failed");
+  expect_trace_then_clear(
+    "open 1 crop 0\nscan preview\nclose 1 crop 0 drop\npark\n");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  add(&task);
+  g_next_window_outcome = SC_WINDOW_FAILED;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(2, SC_TASK_FAILED, "scan failed");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_HOLDING);
+  finish_queue();
+}
+
+static void
+test_a_refused_preview_after_the_barcode_pass_parks_even_when_then_is_wait(
+  void) {
+  start_queue();
+  sc_task preview = make_preview_task("p", "auto");
+  preview.then = SC_THEN_WAIT;
+  add(&preview);
+  g_next_preview_outcome = SC_WINDOW_REFUSED_AFTER_BARCODE_PASS;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(1, SC_TASK_FAILED, "the scanner refused the scan");
+  expect_trace_then_clear(
+    "open 1 crop 0\nscan preview\nclose 1 crop 0 drop\npark\n");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
+  preview = make_preview_task("p", "24x217");
+  preview.then = SC_THEN_WAIT;
+  add(&preview);
+  g_next_preview_outcome = SC_WINDOW_REFUSED;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(2, SC_TASK_FAILED, "the scanner refused the scan");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_HOLDING);
   finish_queue();
 }
 
@@ -1571,10 +1724,11 @@ static void test_checks_from_two_threads_are_all_counted(void) {
 static void test_kind_state_and_reason_fit_a_ledger_byte(void) {
   CHECK(SC_TASK_SCAN <= UINT8_MAX);
   CHECK(SC_TASK_STOPPED <= UINT8_MAX);
-  CHECK(SC_END_PAGE_FELL_BEHIND <= UINT8_MAX);
+  CHECK(SC_END_UNRECOGNIZED_HOLDER <= UINT8_MAX);
 }
 
 int main(void) {
+  load_repo_holders();
   test_name_is_1_to_63_letters_digits_dot_dash_underscore();
   test_state_words_and_which_states_are_ended();
   test_kind_state_and_reason_fit_a_ledger_byte();
@@ -1590,6 +1744,13 @@ int main(void) {
   test_failed_task_frees_its_name();
   test_output_that_does_not_open_fails_the_task();
   test_refused_scan_fails_the_task_refused();
+  test_the_task_names_its_holder_to_the_scanner();
+  test_a_holder_is_needed_and_auto_only_for_a_preview();
+  test_a_window_past_the_holder_end_is_refused_when_added();
+  test_an_invalid_holder_fails_the_task_invalid_holder_definition();
+  test_a_holder_refusal_parks_even_when_then_is_wait();
+  test_a_failed_barcode_pass_parks_even_when_then_is_wait();
+  test_a_refused_preview_after_the_barcode_pass_parks_even_when_then_is_wait();
   test_a_dropped_output_fails_the_task_page_fell_behind();
   test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind();
   test_a_dropped_output_of_a_deleted_task_still_stops_it();

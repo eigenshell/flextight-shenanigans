@@ -11,6 +11,8 @@
 #include "ft_endian.h"
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_holder.h"
+#include "ft_preview.h"
 #include "ft_upload.h"
 #include "sancho.h"
 #include "sc_commands.h"
@@ -20,6 +22,7 @@
 #include "sc_safety.h"
 #include "sc_window.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define JOB_LAMP 255
 #define JOB_HOLD_MS 3000
@@ -28,6 +31,13 @@
 #define STOCK_PREVIEW_LINES 4795
 #define PREVIEW_LINES_WITH_BARCODE_LEAD 5453
 #define EXACT_TIE_TOLERANCE 1e-6
+#define STANDARD_HOLDER "24x217"
+#define MEDIUM_HOLDER "3x6x6"
+#define MEDIUM_END_LINES_AT_525 3896
+#define MEDIUM_PREVIEW_LINES 1979
+#define MEDIUM_PREVIEW_LEAD_LINES 334
+#define MEDIUM_PREVIEW_RESOLUTION_FIELD 0x0028b0ab
+#define PREVIEW_DRUM_STEPS_WITH_THE_LEAD 12500
 
 static char last_error[MESSAGE_MAX];
 static char last_hold_said[MESSAGE_MAX];
@@ -159,7 +169,12 @@ static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   context.lens = &ft_lens_default;
   context.sinks = &g_sinks;
   context.message = &KEEP_MESSAGE;
+  context.holder_id = STANDARD_HOLDER;
   return context;
+}
+
+static const ft_holder* standard_holder(void) {
+  return ft_find_holder(STANDARD_HOLDER);
 }
 
 static sc_window make_window(int32_t x_um, int32_t y_um, int32_t w_um,
@@ -185,15 +200,16 @@ static sc_window with_exposure(sc_window window, int32_t exposure_x100) {
 static sc_window_fields plan(sc_window window) {
   sc_window_fields fields;
   memset(&fields, 0, sizeof fields);
-  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, &KEEP_MESSAGE) == 0);
+  CHECK(sc_plan_window(&window, &ft_lens_default, standard_holder(), &fields,
+                       &KEEP_MESSAGE) == 0);
   return fields;
 }
 
 static void expect_plan_refusal(sc_window window, const char* want) {
   sc_window_fields fields;
   last_error[0] = 0;
-  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, &KEEP_MESSAGE) ==
-        -1);
+  CHECK(sc_plan_window(&window, &ft_lens_default, standard_holder(), &fields,
+                       &KEEP_MESSAGE) == -1);
   if(strcmp(last_error, want) != 0) {
     fprintf(stderr, "got: %swant: %s", last_error, want);
   }
@@ -211,7 +227,8 @@ static void check_first_pixel_matches_libft_but_ties_round_up(void) {
       for(int32_t x_um = 0; x_um <= 30000; x_um += 613) {
         sc_window window = make_window(x_um, 0, 1000, 1000, ppi, BINS[b], 0);
         sc_window_fields fields;
-        if(sc_plan_window(&window, &ft_lens_default, &fields, NULL) != 0) {
+        if(sc_plan_window(&window, &ft_lens_default, standard_holder(), &fields,
+                          NULL) != 0) {
           continue;
         }
         double cx = ft_get_ccd_pixel_from_mm(x_um / 1000.0, (double)scale);
@@ -230,7 +247,8 @@ static void check_refused_plan_leaves_fields_untouched(void) {
   memset(&fields, 0xAB, sizeof fields);
   sc_window_fields before = fields;
   sc_window window = make_window(0, 5000, 31900, 5000, 6300, 0, 0);
-  CHECK(sc_plan_window(&window, &ft_lens_default, &fields, NULL) == -1);
+  CHECK(sc_plan_window(&window, &ft_lens_default, standard_holder(), &fields,
+                       NULL) == -1);
   CHECK(memcmp(&fields, &before, sizeof fields) == 0);
 }
 
@@ -398,7 +416,36 @@ static sc_drum_travel preview_travel(uint8_t line_period_byte) {
   travel.line_period_setting = preview(PREVIEW_PIXELS);
   travel.resolution_field_ppi_x10000 = 5250000;
   travel.line_period_byte = line_period_byte;
+  travel.holder_end_lines = STOCK_PREVIEW_LINES;
   return travel;
+}
+
+static void check_holder_fit_stops_at_the_3x6x6_end(void) {
+  uint32_t lines = 0;
+  sc_drum_travel travel = preview_travel(2);
+  travel.lines_the_drum_starts_before_line_0 = 0;
+  travel.holder_end_lines =
+    ft_get_holder_end_lines(ft_find_holder(MEDIUM_HOLDER), 5250000);
+  CHECK(travel.holder_end_lines == MEDIUM_END_LINES_AT_525);
+  travel.window_lines = MEDIUM_END_LINES_AT_525;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
+  CHECK(lines == MEDIUM_END_LINES_AT_525);
+  travel.window_lines = MEDIUM_END_LINES_AT_525 + 1;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == -1);
+}
+
+static void check_window_past_the_3x6x6_end_is_refused(void) {
+  const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
+  sc_window past = make_window(5000, 150000, 5000, 39000, 1000, 0, 0);
+  sc_window_fields fields;
+  last_error[0] = 0;
+  CHECK(sc_plan_window(&past, &ft_lens_default, medium, &fields,
+                       &KEEP_MESSAGE) == -1);
+  CHECK(strcmp(last_error,
+               "window: lines 5906..7441 past the holder end (7421 lines at "
+               "1000 ppi)\n") == 0);
+  CHECK(sc_plan_window(&past, &ft_lens_default, standard_holder(), &fields,
+                       &KEEP_MESSAGE) == 0);
 }
 
 static void check_holder_fit_caps_a_stretched_window(void) {
@@ -476,8 +523,8 @@ static void check_exposure_refuses_a_window_the_slower_drum_runs_past(void) {
   sc_window_fields fields;
   last_error[0] = 0;
   sc_window slowed = with_exposure(at_the_holder_end, 222);
-  CHECK(sc_plan_window(&slowed, &ft_lens_default, &fields, &KEEP_MESSAGE) ==
-        -1);
+  CHECK(sc_plan_window(&slowed, &ft_lens_default, standard_holder(), &fields,
+                       &KEEP_MESSAGE) == -1);
   CHECK(strstr(last_error, "past the holder end") != NULL);
 }
 
@@ -496,6 +543,8 @@ static void test_pins(void) {
   check_exposure_plans_a_slower_drum();
   check_exposure_refuses_a_window_the_slower_drum_runs_past();
   check_holder_fit_caps_a_stretched_window();
+  check_holder_fit_stops_at_the_3x6x6_end();
+  check_window_past_the_3x6x6_end_is_refused();
   check_bin_rule_takes_only_divisors_of_12();
 
   sc_window_fields fields =
@@ -531,10 +580,10 @@ static void test_pins(void) {
                       "window: ppi 525..6300\n");
   expect_plan_refusal(make_window(0, 5000, 32001, 5000, 1000, 0, 0),
                       "window: outside the holder area FlexColor scanned "
-                      "(x+w <= 32000 um, y+h <= 231000 um)\n");
-  expect_plan_refusal(make_window(5000, 230000, 5000, 1001, 1000, 0, 0),
+                      "(x+w <= 32000 um, y+h <= 232000 um)\n");
+  expect_plan_refusal(make_window(5000, 231000, 5000, 1001, 1000, 0, 0),
                       "window: outside the holder area FlexColor scanned "
-                      "(x+w <= 32000 um, y+h <= 231000 um)\n");
+                      "(x+w <= 32000 um, y+h <= 232000 um)\n");
   expect_plan_refusal(make_window(5000, 5000, 5000, 5000, 1000, 5, 0),
                       "window: bin 5 not usable at 1000 ppi (the optics ppi x "
                       "bin must be 1500..6300)\n");
@@ -623,7 +672,7 @@ static void expect_fields_refused_unsent(sc_window_fields fields,
 
 #define HOLDER_REFUSAL                                 \
   "window: outside the holder area FlexColor scanned " \
-  "(x+w <= 32000 um, y+h <= 231000 um)\n"
+  "(x+w <= 32000 um, y+h <= 232000 um)\n"
 #define SAFE_RANGE                               \
   " outside the safe range (CCD 56674..466453, " \
   "lens 217000..1010000, lens - CCD >= 150000)\n"
@@ -715,10 +764,50 @@ static void expect_raw_bin_byte_refused_unsent(uint8_t bin, const char* want) {
   check_only_the_inquiry_was_sent();
 }
 
+static void load_holders_with_a_broken_3x6x6(void) {
+  static const char BROKEN[] =
+    "{\"label\": \"3x6x6\", \"ppi\": 266.6667, \"end_mm\": 1890, "
+    "\"width_mm\": 57.6}";
+  ft_holder_file files[2];
+  files[0].name = STANDARD_HOLDER ".json";
+  files[0].bytes = ft_get_holder_text(STANDARD_HOLDER, &files[0].length);
+  files[1].name = MEDIUM_HOLDER ".json";
+  files[1].bytes = (const uint8_t*)BROKEN;
+  files[1].length = sizeof BROKEN - 1;
+  CHECK(files[0].bytes != NULL);
+  CHECK(ft_load_holders(files, 2) == 0);
+}
+
+static void check_invalid_holder_definition_sends_nothing(void) {
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  context.holder_id = MEDIUM_HOLDER;
+  sc_scan_result result;
+  sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
+  load_holders_with_a_broken_3x6x6();
+  last_error[0] = 0;
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_INVALID_HOLDER);
+  check_said("holder definition 3x6x6: end_mm 1890 over 232\n");
+  check_only_the_inquiry_was_sent();
+  last_error[0] = 0;
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
+        SC_WINDOW_INVALID_HOLDER);
+  check_said("holder definition 3x6x6: end_mm 1890 over 232\n");
+  check_only_the_inquiry_was_sent();
+  context.holder_id = "nope";
+  last_error[0] = 0;
+  CHECK(sc_scan_window(g_scanner, &window, 0, JOB_HOLD_MS, &context, &result) ==
+        SC_WINDOW_INVALID_HOLDER);
+  check_said("holder definition nope: unknown\n");
+  check_only_the_inquiry_was_sent();
+  load_repo_holders();
+}
+
 static void test_refused_window_sends_nothing(void) {
   expect_window_refused_unsent(
     make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
     "CCD/lens 478336/719301" SAFE_RANGE);
+  check_invalid_holder_definition_sends_nothing();
   expect_window_refused_unsent(make_window(0, 5000, 31900, 5000, 6300, 0, 0),
                                "window: runs off the CCD at this scale\n");
 
@@ -1201,8 +1290,33 @@ static void test_exposure_slows_the_drum_in_the_descriptor(void) {
   free(log);
 }
 
+static void test_preview_on_3x6x6_runs_its_ppi_and_length(void) {
+  const char* log_path = getenv("FTIO_FAKE_LOG");
+  CHECK(log_path != NULL);
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  context.holder_id = MEDIUM_HOLDER;
+  sc_scan_result result;
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  CHECK(result.window_lines == MEDIUM_PREVIEW_LINES);
+  CHECK(result.kept_lines == MEDIUM_PREVIEW_LINES);
+  CHECK(result.resolution_ppi_x10000 == MEDIUM_PREVIEW_RESOLUTION_FIELD);
+  long length = 0;
+  char* log = read_file(log_path, &length);
+  CHECK(log != NULL);
+  const char* set_window = strstr(log, "0 80 84 24000000000000540000 ");
+  CHECK(set_window != NULL);
+  CHECK(descriptor_field(set_window, 10) == MEDIUM_PREVIEW_RESOLUTION_FIELD);
+  CHECK(descriptor_field(set_window, 26) ==
+        MEDIUM_PREVIEW_LINES + MEDIUM_PREVIEW_LEAD_LINES);
+  CHECK(descriptor_field(set_window, 64) == PREVIEW_DRUM_STEPS_WITH_THE_LEAD);
+  free(log);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc >= 2);
+  load_repo_holders();
   test_mode mode = classify_mode(argv[1]);
   bool has_fixture_path = argc == 3;
   switch(mode) {
@@ -1221,6 +1335,7 @@ int main(int argc, char** argv) {
       test_set_window_sends_a_read_only_template_as_it_stands();
       test_first_scan_after_a_microcode_upload_holds_the_first_hold_again();
       test_preview_when_the_move_ends_before_the_first_poll();
+      test_preview_on_3x6x6_runs_its_ppi_and_length();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       test_exposure_slows_the_drum_in_the_descriptor();
       break;

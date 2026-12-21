@@ -53,8 +53,7 @@ int32_t sc_find_line_period_byte_for_exposure(uint32_t exposure_x100,
 int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,
                                 uint32_t* lines_out,
                                 const sc_message_target* message) {
-  int64_t holder_lines =
-    ft_get_holder_end_line(travel->resolution_field_ppi_x10000);
+  int64_t holder_lines = travel->holder_end_lines;
   int64_t first_drum_line =
     travel->first_line - travel->lines_the_drum_starts_before_line_0;
   int64_t lines_left = holder_lines - first_drum_line;
@@ -159,7 +158,8 @@ int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
   if(is_inside_crop_area_and_not_nan(r) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "crop: window outside the holder area FlexColor "
-           "scanned (x+w <= 32 mm, y+h <= 231 mm)\n");
+           "scanned (x+w <= %g mm, y+h <= %g mm)\n",
+           SC_CROP_X_MAX_MM, SC_CROP_Y_MAX_MM);
     return -1;
   }
   int32_t bin = sc_get_crop_bin(r);

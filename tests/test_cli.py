@@ -145,7 +145,11 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--sancho", "https://127.0.0.1:1", "focusmap", "get", "f"],
     ["--sancho", "https://127.0.0.1:1", "--probe-focus", "status"],
     ["--sancho", "https://127.0.0.1:1", "scan", "--window", "1,2,3",
+     "--ppi", "1000", "--holder", "24x217"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--window", "1,2,3,4",
      "--ppi", "1000"],
+    ["--sancho", "https://127.0.0.1:1", "scan", "--window", "1,2,3,4",
+     "--ppi", "1000", "--holder", "auto"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
         "unknown", "frames-of-a-preview", "fastest-and-most-dmax",
@@ -154,7 +158,8 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
         "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
         "nr-maybe", "reset-for-print",
         "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
-        "probe-for-status", "window-of-three-numbers"])
+        "probe-for-status", "window-of-three-numbers",
+        "window-without-a-holder", "window-on-autodetect"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
                        timeout=30, env=environment(tmp_path))
@@ -166,7 +171,8 @@ UNTESTED_ON_A_SCANNER = [
     ("probe-focus", "--probe-focus", ["scan", "--emulsion", "generic-neg",
                                       "--ppi", "1000", "--library", "x",
                                       "--probe-focus"]),
-    ("window", "--window", ["scan", "--window", "1,2,3,4", "--ppi", "1000"]),
+    ("window", "--window", ["scan", "--window", "1,2,3,4", "--ppi", "1000",
+                            "--holder", "24x217"]),
     ("microcode-send", "microcode send", ["microcode", "send", "f"]),
     ("setup-wifi", "setup wifi", ["setup", "wifi"]),
     ("focusmap-put", "focusmap put", ["focusmap", "put", "f"]),
@@ -601,6 +607,24 @@ def without_the_date(dng):
     return re.sub(DNG_DATE, b"", dng)
 
 
+def test_develop_without_the_holders_beside_the_spool_says_how_to_fix_it(
+        tools, scanned, tmp_path):
+    _, at, _, spools, _ = scanned
+    beside = tmp_path / "spool" / at.name
+    beside.mkdir(parents=True)
+    [window] = spools.glob("w*@*.rec")
+    shutil.copy(window, beside)
+    shutil.copy(next(spools.glob("strip@*.rec")), beside)
+    r = subprocess.run([str(tools[1]), "--library", str(at.parent.parent),
+                        "--keep-spool", "develop", str(beside / window.name)],
+                       capture_output=True, text=True, timeout=120,
+                       env=environment(tmp_path))
+    assert r.returncode != 0
+    assert "the spool's holders.json cannot be read; for a spool kept " \
+        "before this qx, save the scan server's GET /api/holders beside it " \
+        "as holders.json\n" in r.stderr, r.stderr
+
+
 def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     _, at, _, spools, _ = scanned
     folder = tmp_path / "library"
@@ -624,6 +648,7 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     shutil.copy(window, renamed)
     [strip] = spools.glob("strip@*.rec")
     shutil.copy(strip, renamed.parent)
+    shutil.copy(spools / "holders.json", renamed.parent)
     r = subprocess.run([str(tools[1]), "--json", "--library", str(folder),
                         "--keep-spool", "develop", str(renamed)],
                        capture_output=True, text=True, timeout=120,
@@ -1043,7 +1068,7 @@ def scan_a_window(tools, s, tmp_path, window, *args):
     out.mkdir(exist_ok=True)
     r = subprocess.run(
         [str(tools[1]), *address_options(s), "--json", "scan", "--window",
-         window, "--ppi", "1000", *args],
+         window, "--ppi", "1000", "--holder", "24x217", *args],
         capture_output=True, text=True, timeout=30, cwd=out,
         env=dict(environment(tmp_path), QX_UNTESTED="window",
                  XDG_CACHE_HOME=str(tmp_path / "cache")))

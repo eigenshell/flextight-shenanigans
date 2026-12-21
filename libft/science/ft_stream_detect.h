@@ -30,6 +30,13 @@ typedef struct ft_stream_frame {
   double across_end_mm;
 } ft_stream_frame;
 
+typedef struct ft_frame_bands {
+  double classify_start_mm;
+  double classify_end_mm;
+  double image_start_mm;
+  double image_end_mm;
+} ft_frame_bands;
+
 typedef struct ft_stream_detector {
   ft_axes axes;
   int32_t pixels;
@@ -72,7 +79,10 @@ typedef struct ft_stream_detector {
 int32_t ft_init_stream_detector(ft_stream_detector* detector,
                                 const ft_axes* preview_axes,
                                 uint32_t pixels_per_line, ft_film film,
-                                const ft_holder* holder, ft_err* error);
+                                const ft_holder* holder,
+                                const ft_frame_bands* bands, ft_err* error);
+
+bool ft_find_frame_bands(const char* holder_id, ft_frame_bands* bands);
 
 void ft_free_stream_detector(ft_stream_detector* detector);
 

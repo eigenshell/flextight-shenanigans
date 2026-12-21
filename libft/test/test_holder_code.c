@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -7,6 +8,7 @@
 #include "ft_holder_code.h"
 #include "ft_preview.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define PIXELS 666
 #define PPI 525.0
@@ -16,6 +18,9 @@
 #define MEASURED_CELL_MM 0.786
 #define STANDARD_PREVIEW_DRUM_STEPS 24500
 #define STANDARD_PREVIEW_LINES 4795
+#define STANDARD_PREVIEW_RESOLUTION_FIELD 5250000
+#define MEDIUM_PREVIEW_RESOLUTION_FIELD 2666667
+#define MEDIUM_PREVIEW_LINES 1979
 
 static uint16_t g_green[PIXELS], g_dark[PIXELS], g_white[PIXELS];
 static uint32_t g_noise_state = 1;
@@ -211,10 +216,10 @@ static void test_older_codes_read_backwards_give_the_same_name(void) {
 }
 
 static void test_our_holders_by_code(void) {
-  const ft_holder* holder = ft_find_holder_by_code(0x770C);
-  CHECK(holder != NULL && strcmp(holder->type_id, "24x217") == 0);
-  CHECK(ft_find_holder_by_code(0x7709) == NULL);
-  CHECK(ft_find_holder_by_code(0) == NULL);
+  CHECK(strcmp(ft_find_holder_id_by_code(0x770C), "24x217") == 0);
+  CHECK(strcmp(ft_find_holder_id_by_code(0x770B), "3x6x6") == 0);
+  CHECK(ft_find_holder_id_by_code(0x7709) == NULL);
+  CHECK(ft_find_holder_id_by_code(0) == NULL);
 }
 
 static void make_standard_preview(uint8_t scan[FT_SET_WINDOW_DESCRIPTOR_BYTES],
@@ -227,6 +232,8 @@ static void make_standard_preview(uint8_t scan[FT_SET_WINDOW_DESCRIPTOR_BYTES],
                         STANDARD_PREVIEW_LINES);
   ft_write_big_endian32(end, FT_SET_WINDOW_DRUM_BE32_OFFSET,
                         STANDARD_PREVIEW_DRUM_STEPS);
+  ft_write_big_endian32(scan, FT_SET_WINDOW_RESOLUTION_BE32_OFFSET,
+                        STANDARD_PREVIEW_RESOLUTION_FIELD);
 }
 
 static void test_standard_preview_starts_12000_steps_and_658_lines_early(void) {
@@ -240,6 +247,44 @@ static void test_standard_preview_starts_12000_steps_and_658_lines_early(void) {
   CHECK(ft_read_big_endian32(end, FT_SET_WINDOW_LINES_BE32_OFFSET) == 0);
   CHECK(FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS == 12000);
   CHECK(FT_HOLDER_CODE_PREVIEW_EXTRA_LINES == 658);
+}
+
+static void test_lead_lines_follow_the_ppi(void) {
+  CHECK(ft_get_holder_code_lead_lines(525.0) == 658);
+  CHECK(ft_get_holder_code_lead_lines(266.6667) == 334);
+}
+
+static void test_lead_and_body_never_pass_the_holder_end_from_the_real_start(
+  void) {
+  const char* ids[] = {"24x217", "3x6x6"};
+  for(size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+    const ft_holder* holder = ft_find_holder(ids[i]);
+    for(uint32_t resolution = 2000000; resolution <= 63000000;
+        resolution += 1111) {
+      double ppi = resolution / 10000.0;
+      double exact = FT_HOLDER_CODE_PREVIEW_EXTRA_LINES * ppi / 525.0 +
+                     holder->end_mm / 25.4 * ppi;
+      CHECK(ft_get_holder_code_lead_lines(ppi) +
+              ft_get_holder_end_lines(holder, resolution) <=
+            (int64_t)floor(exact + 1e-9));
+    }
+  }
+}
+
+static void test_a_266_ppi_preview_starts_12000_steps_and_334_lines_early(
+  void) {
+  uint8_t scan[FT_SET_WINDOW_DESCRIPTOR_BYTES],
+    end[FT_SET_WINDOW_DESCRIPTOR_BYTES];
+  make_standard_preview(scan, end);
+  ft_write_big_endian32(scan, FT_SET_WINDOW_RESOLUTION_BE32_OFFSET,
+                        MEDIUM_PREVIEW_RESOLUTION_FIELD);
+  ft_write_big_endian32(scan, FT_SET_WINDOW_LINES_BE32_OFFSET,
+                        MEDIUM_PREVIEW_LINES);
+  CHECK(ft_extend_preview_for_holder_code(scan, end) == 0);
+  CHECK(ft_read_big_endian32(scan, FT_SET_WINDOW_DRUM_BE32_OFFSET) == 12500);
+  CHECK(ft_read_big_endian32(scan, FT_SET_WINDOW_LINES_BE32_OFFSET) ==
+        MEDIUM_PREVIEW_LINES + 334);
+  CHECK(ft_read_big_endian32(end, FT_SET_WINDOW_DRUM_BE32_OFFSET) == 12500);
 }
 
 static void test_drum_position_too_low_touches_neither_descriptor(void) {
@@ -320,6 +365,26 @@ static void test_auto_notes_a_code_flexcolor_does_not_know_either(void) {
   CHECK(strcmp(g_decision.note, "barcode 1234 unknown") == 0);
 }
 
+static void test_a_paired_code_whose_definition_is_invalid_says_so(void) {
+  static const char BROKEN_24X217[] =
+    "{\"label\": \"x\", \"ppi\": 525, \"end_mm\": 1890, \"width_mm\": 32}";
+  ft_holder_file broken = {.name = "24x217.json",
+                           .bytes = (const uint8_t*)BROKEN_24X217,
+                           .length = sizeof BROKEN_24X217 - 1};
+  CHECK(ft_load_holders(&broken, 1) == 0);
+  decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_FOUND, 0x770C);
+  CHECK(strcmp(g_decision.type_or_empty_until_picked, "") == 0);
+  CHECK(strcmp(g_decision.note,
+               "barcode 770C is holder 24x217, but its definition is "
+               "invalid") == 0);
+  decide("3x6x6", FT_HOLDER_CODE_FOUND, 0x770C);
+  CHECK(strcmp(g_decision.note,
+               "the barcode reads 24x217, not the 3x6x6 picked") == 0);
+  decide("24x217", FT_HOLDER_CODE_FOUND, 0x770C);
+  CHECK(strcmp(g_decision.note, "") == 0);
+  load_repo_holders();
+}
+
 static void test_auto_asks_for_a_pick_when_no_code_or_lines_disagree(void) {
   decide(FT_HOLDER_AUTO, FT_HOLDER_CODE_TOO_FEW_LINES, 0);
   CHECK(strcmp(g_decision.type_or_empty_until_picked, "") == 0);
@@ -382,12 +447,14 @@ static void test_pick_too_long_for_the_type_is_cut_and_terminated(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_code_text_round_trips();
   test_code_text_keeps_leading_zeros();
   test_other_code_text_is_refused_and_untouched();
   test_auto_takes_the_holder_the_barcode_names();
   test_auto_notes_a_flexcolor_holder_we_do_not_support();
   test_auto_notes_a_code_flexcolor_does_not_know_either();
+  test_a_paired_code_whose_definition_is_invalid_says_so();
   test_auto_asks_for_a_pick_when_no_code_or_lines_disagree();
   test_auto_not_read_has_no_type_code_or_note();
   test_picked_holder_stands_with_a_note_when_the_code_differs();
@@ -412,5 +479,8 @@ int main(void) {
   test_our_holders_by_code();
   test_standard_preview_starts_12000_steps_and_658_lines_early();
   test_drum_position_too_low_touches_neither_descriptor();
+  test_lead_lines_follow_the_ppi();
+  test_lead_and_body_never_pass_the_holder_end_from_the_real_start();
+  test_a_266_ppi_preview_starts_12000_steps_and_334_lines_early();
   return TEST_DONE();
 }

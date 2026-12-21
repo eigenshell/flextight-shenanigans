@@ -60,12 +60,22 @@ static sc_window crop_at_stock_exposure_at_offset(const sc_task* task,
   return window;
 }
 
-static bool is_window_safe_on(const ft_lens* lens, const sc_window* window,
+static bool is_holder_ok(const sc_task* task) {
+  const char* holder = task->holder;
+  if(memchr(holder, 0, sizeof task->holder) == NULL || holder[0] == 0) {
+    return false;
+  }
+  return task->kind == SC_TASK_PREVIEW || strcmp(holder, FT_HOLDER_AUTO) != 0;
+}
+
+static bool is_window_safe_on(const ft_lens* lens, const sc_task* task,
+                              const sc_window* window,
                               char reason[SC_REASON_TEXT_BYTES]) {
   sc_window_fields fields;
   sc_message_target refusal = {keep_refusal, reason};
   reason[0] = 0;
-  if(sc_plan_window(window, lens, &fields, &refusal) == 0) {
+  if(sc_plan_window(window, lens, ft_find_holder(task->holder), &fields,
+                    &refusal) == 0) {
     reason[0] = 0;
     return true;
   }
@@ -78,6 +88,7 @@ static sc_add_result check_fields(const sc_task* task,
   if(sc_is_name_ok(task->strip_label) == false) bad = "bad strip";
   if(bad == NULL && sc_is_name_ok(task->name) == false) bad = "bad name";
   if(bad == NULL && is_frames_ok(task->frames) == false) bad = "bad frames";
+  if(bad == NULL && is_holder_ok(task) == false) bad = "bad holder";
   if(bad == NULL && task->then != SC_THEN_WAIT && task->then != SC_THEN_HOME) {
     bad = "bad then";
   }
@@ -113,14 +124,14 @@ static bool is_task_safe_on(const ft_lens* lens, const sc_task* task,
   const sc_focus* focus = &task->focus;
   if(focus->form == SC_FOCUS_OFFSET) {
     sc_window window = window_at_offset(task, focus->offset_from_curve_steps);
-    return is_window_safe_on(lens, &window, reason);
+    return is_window_safe_on(lens, task, &window, reason);
   }
   sc_window window = window_at_offset(task, 0);
-  if(is_window_safe_on(lens, &window, reason) == false) return false;
+  if(is_window_safe_on(lens, task, &window, reason) == false) return false;
   for(uint32_t index = 0; index < focus->sweep_count; index++) {
     sc_window crop =
       crop_at_stock_exposure_at_offset(task, focus->sweep[index]);
-    if(is_window_safe_on(lens, &crop, reason) == false) return false;
+    if(is_window_safe_on(lens, task, &crop, reason) == false) return false;
   }
   return true;
 }
@@ -390,7 +401,8 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
   } else if(answer->form == SC_FOCUS_OFFSET) {
     sc_window window =
       window_at_offset(&slot->task, answer->offset_from_curve_steps);
-    if(is_window_safe_on(&queue->lens_of_the_running_task, &window, reason)) {
+    if(is_window_safe_on(&queue->lens_of_the_running_task, &slot->task, &window,
+                         reason)) {
       slot->window_focus_offset = answer->offset_from_curve_steps;
       slot->phase = SC_PHASE_WINDOW;
       slot->state = SC_TASK_RUNNING;
@@ -407,8 +419,8 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
         index < answer->sweep_count && result == SC_ANSWER_ACCEPTED; index++) {
       sc_window crop =
         crop_at_stock_exposure_at_offset(&slot->task, answer->sweep[index]);
-      if(is_window_safe_on(&queue->lens_of_the_running_task, &crop, reason) ==
-         false) {
+      if(is_window_safe_on(&queue->lens_of_the_running_task, &slot->task, &crop,
+                           reason) == false) {
         result = SC_ANSWER_UNSAFE_OFFSET;
       }
     }
@@ -573,7 +585,11 @@ typedef enum {
   SCAN_FAILED,
   SCAN_REFUSED,
   SCAN_NO_OUTPUT,
-  SCAN_DROPPED_THE_PAGE_FELL_BEHIND
+  SCAN_DROPPED_THE_PAGE_FELL_BEHIND,
+  SCAN_INVALID_HOLDER,
+  SCAN_UNRECOGNIZED_HOLDER,
+  SCAN_BARCODE_PASS_FAILED,
+  SCAN_REFUSED_AFTER_BARCODE_PASS
 } scan_outcome;
 
 static scan_outcome classify_scan(sc_window_outcome outcome,
@@ -588,6 +604,14 @@ static scan_outcome classify_scan(sc_window_outcome outcome,
       return SCAN_FAILED;
     case SC_WINDOW_REFUSED:
       return SCAN_REFUSED;
+    case SC_WINDOW_INVALID_HOLDER:
+      return SCAN_INVALID_HOLDER;
+    case SC_WINDOW_UNRECOGNIZED_HOLDER:
+      return SCAN_UNRECOGNIZED_HOLDER;
+    case SC_WINDOW_BARCODE_PASS_FAILED:
+      return SCAN_BARCODE_PASS_FAILED;
+    case SC_WINDOW_REFUSED_AFTER_BARCODE_PASS:
+      return SCAN_REFUSED_AFTER_BARCODE_PASS;
   }
   return SCAN_FAILED;
 }
@@ -617,6 +641,7 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.progress = report_progress;
   context.progress_context = &target;
   context.message = &queue->config.message;
+  context.holder_id = task->holder;
 
   sc_lock_take(&queue->lock);
   queue->needs_park = true;
@@ -640,19 +665,33 @@ static sc_end_reason failure_reason(scan_outcome outcome) {
   switch(outcome) {
     case SCAN_DONE:
     case SCAN_FAILED:
+    case SCAN_BARCODE_PASS_FAILED:
       return SC_END_SCAN_FAILED;
     case SCAN_REFUSED:
+    case SCAN_REFUSED_AFTER_BARCODE_PASS:
       return SC_END_REFUSED;
     case SCAN_NO_OUTPUT:
       return SC_END_OUTPUT;
     case SCAN_DROPPED_THE_PAGE_FELL_BEHIND:
       return SC_END_PAGE_FELL_BEHIND;
+    case SCAN_INVALID_HOLDER:
+      return SC_END_INVALID_HOLDER_DEFINITION;
+    case SCAN_UNRECOGNIZED_HOLDER:
+      return SC_END_UNRECOGNIZED_HOLDER;
   }
   return SC_END_SCAN_FAILED;
 }
 
+static bool leaves_the_holder_unsettled(scan_outcome outcome) {
+  return outcome == SCAN_INVALID_HOLDER ||
+         outcome == SCAN_UNRECOGNIZED_HOLDER ||
+         outcome == SCAN_BARCODE_PASS_FAILED ||
+         outcome == SCAN_REFUSED_AFTER_BARCODE_PASS;
+}
+
 static void fail_slot_locked(sc_queue* queue, sc_queue_slot* slot,
                              scan_outcome outcome) {
+  slot->is_parked_whatever_then = leaves_the_holder_unsettled(outcome);
   end_slot_locked(queue, slot, SC_TASK_FAILED, failure_reason(outcome));
 }
 
@@ -661,7 +700,8 @@ static sc_step_result finish_task_and_unlock(sc_queue* queue,
   untold_hooks hooks;
   clear_hooks(&hooks);
   note_ledger_record_locked(queue, slot, &hooks);
-  bool is_home = slot->task.then == SC_THEN_HOME;
+  bool is_home =
+    slot->task.then == SC_THEN_HOME || slot->is_parked_whatever_then;
   forget_job_if_empty_locked(queue);
   if(is_home == false) {
     queue->is_holding = true;

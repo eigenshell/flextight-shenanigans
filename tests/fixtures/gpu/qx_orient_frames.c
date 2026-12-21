@@ -40,20 +40,24 @@ static uint8_t* read_preview_file(const char* base, const char* ending,
   return read_whole_or_null(path, length_bytes);
 }
 
-static int32_t stream_the_preview(ftw* engine, const char* base) {
-  size_t raw_bytes = 0, cal_bytes = 0, meta_bytes = 0;
+static int32_t stream_the_preview(ftw* engine, const char* base,
+                                  const char* holders_json_path) {
+  size_t raw_bytes = 0, cal_bytes = 0, meta_bytes = 0, holders_bytes = 0;
   uint8_t* raw = read_preview_file(base, ".raw", &raw_bytes);
   uint8_t* cal = read_preview_file(base, ".raw.cal", &cal_bytes);
   uint8_t* meta = read_preview_file(base, ".raw.txt", &meta_bytes);
+  uint8_t* holders = read_whole_or_null(holders_json_path, &holders_bytes);
   int32_t result = -1;
   if(raw != NULL &&
+     holders != NULL &&
+     ftw_holders_load(engine, (const char*)holders, holders_bytes) >= 0 &&
      cal != NULL &&
      meta != NULL &&
      ftw_print_load(engine, PRINT_WITH_A_FILM, strlen(PRINT_WITH_A_FILM)) ==
        0 &&
      ftw_stream_begin(engine, (const unsigned short*)(const void*)cal,
-                      cal_bytes, NULL, 0, (const char*)meta, meta_bytes,
-                      0) == 0 &&
+                      cal_bytes, NULL, 0, (const char*)meta, meta_bytes, NULL,
+                      0, 0) == 0 &&
      ftw_stream_feed(engine, (const unsigned short*)(const void*)raw,
                      raw_bytes) >= 0 &&
      ftw_stream_end(engine) >= 0) {
@@ -62,12 +66,14 @@ static int32_t stream_the_preview(ftw* engine, const char* base) {
   free(raw);
   free(cal);
   free(meta);
+  free(holders);
   return result;
 }
 
 int main(int argc, char** argv) {
-  if(argc != 3) {
-    fprintf(stderr, "usage: qx_orient_frames PREVIEW_BASE STAND_IN\n");
+  if(argc != 4) {
+    fprintf(stderr,
+            "usage: qx_orient_frames PREVIEW_BASE STAND_IN HOLDERS_JSON\n");
     return 2;
   }
   char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES];
@@ -83,7 +89,7 @@ int main(int argc, char** argv) {
   for(int n = 0; n < FT_MAX_FRAMES_PER_STRIP; n++) frames[n] = n + 1;
   int32_t result = -1;
   if(stand_in != NULL &&
-     stream_the_preview(engine, argv[1]) == 0 &&
+     stream_the_preview(engine, argv[1], argv[3]) == 0 &&
      ftw_orient_open_stand_in(engine, stand_in, stand_in_bytes) == 0) {
     qx_cli_orient_turn_new_frames(engine, frames, FT_MAX_FRAMES_PER_STRIP);
     printf("%s\n%.*s\n", adapter_name, (int)ftw_out_len(engine),

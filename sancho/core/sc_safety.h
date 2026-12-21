@@ -37,6 +37,7 @@ typedef struct sc_drum_travel {
   ft_line_period_setting line_period_setting;
   uint32_t resolution_field_ppi_x10000;
   uint8_t line_period_byte;
+  int64_t holder_end_lines;
 } sc_drum_travel;
 
 int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,

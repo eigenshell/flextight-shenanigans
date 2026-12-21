@@ -4,6 +4,7 @@
 #include "ft_geom.h"
 #include "ft_holder.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 static void test_mm_map_straight_onto_ccd_pixels_from_144_at_scale_6000(void) {
   CHECK_NEAR(ft_get_ccd_pixel_from_mm(10.0, 6000), 10.0 / 25.4 * 6000 + 144,
@@ -80,38 +81,15 @@ static void test_correction_is_continuous_at_2000_and_3150(void) {
              ft_get_across_mm_from_ccd_pixel(3000, 2000.001), 1e-4);
 }
 
-static void test_holder_24x217_grid_is_flexcolor_3f_autoframe_at_630_ppi(void) {
-  const ft_holder* h = ft_find_holder("24x217");
-  CHECK(h != NULL);
-  CHECK_NEAR(h->crop_along_max_mm, 231.0, 1e-9);
-  CHECK_NEAR(h->crop_across_max_mm, 32.0, 1e-9);
-  CHECK(h->fallback_grid_frame_count == 6);
-  CHECK(strcmp(h->type_id, "24x217") == 0);
-  CHECK_NEAR(h->fallback_grid_first_frame_mm, 50 / 630.0 * 25.4, 0.01);
-  CHECK_NEAR(h->fallback_grid_pitch_mm, 943 / 630.0 * 25.4, 0.01);
-  CHECK_NEAR(h->fallback_grid_frame_length_mm, 992 / 630.0 * 25.4, 0.01);
-}
-
-static void test_last_grid_frame_overshoots_the_scan_length(void) {
-  const ft_holder* h = ft_find_holder("24x217");
-  CHECK_NEAR(h->fallback_grid_first_frame_mm +
-               (h->fallback_grid_frame_count - 1) * h->fallback_grid_pitch_mm +
-               h->fallback_grid_frame_length_mm,
-             232.12, 1e-9);
-  CHECK(h->fallback_grid_first_frame_mm +
-          (h->fallback_grid_frame_count - 1) * h->fallback_grid_pitch_mm +
-          h->fallback_grid_frame_length_mm >
-        h->crop_along_max_mm);
-}
-
 static void test_unknown_holders_are_null(void) {
   CHECK(ft_find_holder("60x180") == NULL);
   CHECK(ft_find_holder(NULL) == NULL);
 }
 
 static void test_holder_list_ends_with_null(void) {
-  CHECK(ft_get_holder_at(0) != NULL);
-  CHECK(ft_get_holder_at(1) == NULL);
+  CHECK(strcmp(ft_get_holder_id_at(0), "24x217") == 0);
+  CHECK(strcmp(ft_get_holder_id_at(1), "3x6x6") == 0);
+  CHECK(ft_get_holder_id_at(2) == NULL);
 }
 
 static void test_index_from_mm_is_clamped_to_minus_1_and_last_plus_1(void) {
@@ -130,8 +108,8 @@ static void test_ccd_reach_across_at_3150_bin_1(void) {
   CHECK_NEAR(hi, 49.22238, 1e-4);
 }
 
-static void test_crop_window_limits_are_32_by_231_mm(void) {
-  CHECK(FT_CROP_ACROSS_MAX_MM == 32.0 && FT_CROP_ALONG_MAX_MM == 231.0);
+static void test_crop_window_limits_are_32_mm_across_and_the_232_mm_drum(void) {
+  CHECK(FT_CROP_ACROSS_MAX_MM == 32.0 && FT_CROP_ALONG_MAX_MM == 232.0);
 }
 
 static void test_window_pixels_from_um_count_in_integers(void) {
@@ -150,6 +128,7 @@ static void test_window_pixels_from_um_count_in_integers(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_output_pixels_from_mm_round_half_up_at_the_ppi();
   test_window_pixels_from_um_count_in_integers();
   test_mm_map_straight_onto_ccd_pixels_from_144_at_scale_6000();
@@ -160,12 +139,10 @@ int main(void) {
   test_optics_correction_is_held_flat_below_1500();
   test_model_is_unchanged_at_3150_and_above();
   test_correction_is_continuous_at_2000_and_3150();
-  test_holder_24x217_grid_is_flexcolor_3f_autoframe_at_630_ppi();
-  test_last_grid_frame_overshoots_the_scan_length();
   test_unknown_holders_are_null();
   test_holder_list_ends_with_null();
   test_index_from_mm_is_clamped_to_minus_1_and_last_plus_1();
   test_ccd_reach_across_at_3150_bin_1();
-  test_crop_window_limits_are_32_by_231_mm();
+  test_crop_window_limits_are_32_mm_across_and_the_232_mm_drum();
   return TEST_DONE();
 }

@@ -43,10 +43,10 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
 | `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job, frames and focus |
-| `scan --window x,y,w,h --ppi N` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
+| `scan --window x,y,w,h --ppi N --holder H` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
 | `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
 | `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
-| `develop SPOOL` | none | a kept window spool's frames written into its scan again |
+| `develop SPOOL` | none | a kept window spool's frames written into its scan again, on the holders in `holders.json` beside the spool (`scan` keeps the scan server's `GET /api/holders` there; for a spool kept before that, save it there by hand) |
 | `ls` | none | the library's scans, newest first, each frame as the page's Library tiles it |
 | `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
 | `rm SCAN` | `GET /api/tasks` when a scanner is named | the scan's folder, as the page's Delete scan removes it |
@@ -131,10 +131,11 @@ focus (`PUT /api/tasks/ID/focus`, kept in `scan.json`) or to drop the
 window, as the page's answer does, and posts the next windows once it
 is answered.
 
-`scan --window x,y,w,h --ppi N [--bin B]` (bench use, what `ft crop`
-was) scans one raw window with no preview, no library and no frames: x,
-y, w and h are the API's `window` field, in micrometres on the holder (x
-across the film, y along it), at `--ppi` and `--bin` (0 by default: the
+`scan --window x,y,w,h --ppi N --holder H [--bin B]` (bench use, what
+`ft crop` was) scans one raw window with no preview, no library and no
+frames: x, y, w and h are the API's `window` field, in micrometres on
+holder H (x across the film, y along it; H is one of the scan server's
+holder ids, not `auto`), at `--ppi` and `--bin` (0 by default: the
 scan server picks the bin for the ppi), at the lens table's focus
 (offset 0), parking after. `qx` checks only that they are whole
 numbers; the scan server checks the window when it is posted and a 422

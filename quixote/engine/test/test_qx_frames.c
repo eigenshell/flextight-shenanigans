@@ -4,6 +4,7 @@
 
 #include "qx_frames.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define FRAME_ALONG_MM 36.0
 #define FRAME_ACROSS_MM 20.0
@@ -116,7 +117,23 @@ static void test_a_detected_frame_brings_the_film_base(void) {
   free(frames);
 }
 
+static void test_preview_axes_follow_the_header_ppi(void) {
+  static const char AT_266[] = "px=666\nppi=266.6667\nx=2\nbin=12\n";
+  static const char AT_525[] = "px=666\nppi=525\nx=2\nbin=12\n";
+  ft_axes standard, at_525, at_266;
+  qx_frames_preview_axes("", 0, &standard);
+  qx_frames_preview_axes(AT_525, strlen(AT_525), &at_525);
+  qx_frames_preview_axes(AT_266, strlen(AT_266), &at_266);
+  CHECK_NEAR(standard.mm_per_line, 25.4 / 525, 1e-12);
+  CHECK_NEAR(at_525.mm_per_line, standard.mm_per_line, 1e-12);
+  CHECK_NEAR(at_525.mm_per_pixel, standard.mm_per_pixel, 1e-12);
+  CHECK_NEAR(at_266.mm_per_line, 25.4 / 266.6667, 1e-12);
+  CHECK_NEAR(at_266.mm_per_pixel, standard.mm_per_pixel * 525 / 266.6667, 1e-9);
+}
+
 int main(void) {
+  test_preview_axes_follow_the_header_ppi();
+  load_repo_holders();
   test_every_edit_wants_a_job_first();
   test_an_added_frame_asks_for_its_preview();
   test_a_merge_keeps_the_lower_number_and_drops_the_other();

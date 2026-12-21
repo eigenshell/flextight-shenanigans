@@ -19,6 +19,8 @@
 #define DESCRIPTOR_LAMP_OFFSET 76
 #define MESSAGE_LINE_CAPACITY_BYTES SC_EVENTS_LINE_MAX
 #define RECORD_TEXT_CAPACITY_BYTES 512
+#define PPI_TEXT_BYTES 24
+#define RESOLUTION_FIELD_PER_PPI ((uint32_t)FT_RESOLUTION_FIELD_PER_PPI)
 #define RECORDS_BEFORE_CALIBRATION 2
 #define RECORDS_BEFORE_IMAGE \
   (RECORDS_BEFORE_CALIBRATION + SC_RUN_CALIBRATION_LINES)
@@ -196,6 +198,17 @@ static int32_t push_text(scan_stream* stream, sc_data_type type,
                                  (uint32_t)length);
 }
 
+static void write_ppi(uint32_t resolution_field_ppi_x10000,
+                      char text[PPI_TEXT_BYTES]) {
+  uint32_t whole = resolution_field_ppi_x10000 / RESOLUTION_FIELD_PER_PPI;
+  if(resolution_field_ppi_x10000 % RESOLUTION_FIELD_PER_PPI == 0) {
+    snprintf(text, PPI_TEXT_BYTES, "%" PRIu32, whole);
+    return;
+  }
+  snprintf(text, PPI_TEXT_BYTES, "%" PRIu32 ".%04" PRIu32, whole,
+           resolution_field_ppi_x10000 % RESOLUTION_FIELD_PER_PPI);
+}
+
 static int32_t push_header_record(void* context, const uint8_t* descriptor,
                                   const sc_scan_result* r) {
   scan_stream* stream = context;
@@ -207,16 +220,19 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
   bool is_calibration_reused = r->is_calibration_reused;
   int64_t before_image =
     is_calibration_reused ? RECORDS_BEFORE_CALIBRATION : RECORDS_BEFORE_IMAGE;
+  char ppi[PPI_TEXT_BYTES];
+  write_ppi(r->resolution_ppi_x10000, ppi);
+  const char* holder = r->previewed_holder_id_or_null;
   char text[RECORD_TEXT_CAPACITY_BYTES];
   snprintf(text, sizeof text,
-           "crop=%" PRIu32 "\npreset=%s\nppi=%" PRIu32 "\npx=%" PRIu32
-           "\nx=%" PRIu32 "\nlines=%" PRId64 "\ny=%" PRIu32
+           "crop=%" PRIu32 "\npreset=%s\nppi=%s\npx=%" PRIu32 "\nx=%" PRIu32
+           "\nlines=%" PRId64 "\ny=%" PRIu32
            "\nbin=%u\nblklen=%u\ncal_lines=%d%s\nccd=%" PRIu32
            "\noptic=%" PRIu32 "\nlamp=%u\nbits=%" PRIu32
            "\nencoding=%s"
-           "\nimage_base=%" PRId64 "\n",
-           stream->focus_crop_or_zero_for_the_window, stream->preset,
-           r->resolution_ppi_x10000 / 10000, r->pixels_per_line,
+           "\nimage_base=%" PRId64 "\n%s%s%s",
+           stream->focus_crop_or_zero_for_the_window, stream->preset, ppi,
+           r->pixels_per_line,
            ft_read_big_endian32(descriptor, DESCRIPTOR_X_OFFSET),
            r->wanted_lines_after_cap,
            ft_read_big_endian32(descriptor, DESCRIPTOR_Y_OFFSET),
@@ -226,7 +242,8 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
            ft_read_big_endian32(descriptor, FT_SET_WINDOW_CCD_BE32_OFFSET),
            ft_read_big_endian32(descriptor, FT_SET_WINDOW_LENS_BE32_OFFSET),
            descriptor[DESCRIPTOR_LAMP_OFFSET], bits, encoding,
-           at + before_image);
+           at + before_image, holder != NULL ? "holder=" : "",
+           holder != NULL ? holder : "", holder != NULL ? "\n" : "");
   stream->first_image_record_index = at + before_image;
   return push_text(stream, SC_DATA_HEADER, text);
 }
@@ -382,10 +399,12 @@ static void write_end_or_failure(uint32_t id, uint32_t crop,
     char code[FT_HOLDER_CODE_TEXT_BYTES];
     ft_format_holder_code(result->holder_code_outcome, result->holder_code_or_0,
                           code);
+    const char* holder = result->previewed_holder_id_or_null;
     snprintf(text, sizeof text,
-             "crop=%" PRIu32 " kept=%" PRId64 " wanted=%" PRId64 "%s%s", crop,
-             result->kept_lines, result->wanted_lines_after_cap,
-             code[0] != 0 ? " holder_code=" : "", code);
+             "crop=%" PRIu32 " kept=%" PRId64 " wanted=%" PRId64 "%s%s%s%s",
+             crop, result->kept_lines, result->wanted_lines_after_cap,
+             code[0] != 0 ? " holder_code=" : "", code,
+             holder != NULL ? " holder=" : "", holder != NULL ? holder : "");
     push_text(&g_stream, SC_DATA_END, text);
   } else {
     snprintf(text, sizeof text, "crop %" PRIu32 ": the scan failed", crop);

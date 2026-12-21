@@ -51,7 +51,23 @@ static void test_a_number_past_a_whole_int64_is_minus_one(void) {
   CHECK(qx_meta_whole_number_or_minus1(PAST, strlen(PAST), "d") == -1);
 }
 
+static void test_a_key_gives_its_text(void) {
+  static const char WITH_TEXT[] = "holder=3x6x6\nppi=1\nholder=24x217\nx=\n";
+  char text[8];
+  CHECK(
+    qx_meta_text(WITH_TEXT, strlen(WITH_TEXT), "holder", text, sizeof text));
+  CHECK(strcmp(text, "24x217") == 0);
+  CHECK(!qx_meta_text(WITH_TEXT, strlen(WITH_TEXT), "x", text, sizeof text));
+  CHECK(text[0] == 0);
+  CHECK(
+    !qx_meta_text(WITH_TEXT, strlen(WITH_TEXT), "lines", text, sizeof text));
+  CHECK(qx_meta_text(WITH_TEXT, strlen(WITH_TEXT), "holder", text, 6));
+  CHECK(strcmp(text, "3x6x6") == 0);
+  CHECK(!qx_meta_text(NULL, 0, "holder", text, sizeof text));
+}
+
 int main(void) {
+  test_a_key_gives_its_text();
   test_a_key_gives_its_number();
   test_a_missing_key_is_minus_one();
   test_a_key_only_matches_the_whole_name();

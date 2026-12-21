@@ -6,6 +6,7 @@
 #include "ft_preview.h"
 #include "qx_stream.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define PIXELS FT_PREVIEW_PIXEL_COUNT
 #define LINE_VALUES (PIXELS * 3)
@@ -42,10 +43,15 @@ static void make_preview(int32_t bin) {
            FT_PREVIEW_FIRST_PIXEL, (int)bin);
 }
 
-static int32_t begin(qx_stream* stream, ft_err* error) {
+static int32_t begin_on(qx_stream* stream, const char* holder_id,
+                        ft_err* error) {
   return qx_stream_begin(stream, calibration, sizeof calibration, NULL, 0, meta,
                          strlen(meta), FT_FILM_NEGATIVE,
-                         ft_find_holder("24x217"), error);
+                         ft_find_holder(holder_id), error);
+}
+
+static int32_t begin(qx_stream* stream, ft_err* error) {
+  return begin_on(stream, "24x217", error);
 }
 
 static void test_only_a_standard_preview_streams(void) {
@@ -90,8 +96,34 @@ static void test_lines_go_in_only_while_open(void) {
   free(stream);
 }
 
+static void test_a_holder_without_frame_bands_streams_without_frames(void) {
+  qx_stream* stream = calloc(1, sizeof *stream);
+  ft_err error = {""};
+  int frames_taken = 0;
+  make_preview(12);
+  snprintf(meta, sizeof meta, "px=%d\nppi=266.6667\nx=%d\nbin=12\n", PIXELS,
+           FT_PREVIEW_FIRST_PIXEL);
+  CHECK(begin(stream, &error) == 0);
+  qx_stream_free(stream);
+  CHECK(begin_on(stream, "3x6x6", &error) == 0);
+  CHECK_NEAR(stream->axes.mm_per_line, 25.4 / 266.6667, 1e-12);
+  CHECK(qx_stream_feed(stream, lines, sizeof lines, count_frames_taken,
+                       &frames_taken, &error) == 0);
+  CHECK(stream->row_count == FED_LINES - LINES_THE_REALIGN_HOLDS_BACK);
+  CHECK(qx_stream_end(stream, count_frames_taken, &frames_taken, &error) == 0);
+  CHECK(frames_taken == 0);
+  qx_stream_free(stream);
+  CHECK(begin_on(stream, "no-such-holder", &error) == 0);
+  CHECK(qx_stream_end(stream, count_frames_taken, &frames_taken, &error) == 0);
+  CHECK(frames_taken == 0);
+  qx_stream_free(stream);
+  free(stream);
+}
+
 int main(void) {
+  load_repo_holders();
   test_only_a_standard_preview_streams();
   test_lines_go_in_only_while_open();
+  test_a_holder_without_frame_bands_streams_without_frames();
   return TEST_DONE();
 }

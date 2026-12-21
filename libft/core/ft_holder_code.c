@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ft_holder_code.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -221,6 +222,34 @@ static const flexcolor_holder FLEXCOLOR_4_8_STD_HOLDER_TABLE[] = {
   (sizeof FLEXCOLOR_4_8_STD_HOLDER_TABLE / \
    sizeof FLEXCOLOR_4_8_STD_HOLDER_TABLE[0])
 
+typedef struct holder_code_pair {
+  uint16_t code;
+  const char* id;
+} holder_code_pair;
+
+static const holder_code_pair HOLDER_CODE_PAIRS[] = {
+  {0x770C, "24x217"},
+  {0x770B, "3x6x6"},
+};
+
+#define HOLDER_CODE_PAIR_COUNT \
+  (sizeof HOLDER_CODE_PAIRS / sizeof HOLDER_CODE_PAIRS[0])
+
+const char* ft_get_holder_code_pair_at(uint32_t index, uint16_t* code) {
+  if(index >= HOLDER_CODE_PAIR_COUNT) return NULL;
+  *code = HOLDER_CODE_PAIRS[index].code;
+  return HOLDER_CODE_PAIRS[index].id;
+}
+
+const char* ft_find_holder_id_by_code(uint16_t code) {
+  if(code == 0) return NULL;
+  for(uint32_t index = 0; index < HOLDER_CODE_PAIR_COUNT; index++) {
+    if(HOLDER_CODE_PAIRS[index].code == code)
+      return HOLDER_CODE_PAIRS[index].id;
+  }
+  return NULL;
+}
+
 const char* ft_find_flexcolor_holder_name(uint16_t code) {
   for(uint32_t index = 0; index < FLEXCOLOR_4_8_STD_HOLDER_COUNT; index++) {
     if(FLEXCOLOR_4_8_STD_HOLDER_TABLE[index].code == code) {
@@ -228,6 +257,13 @@ const char* ft_find_flexcolor_holder_name(uint16_t code) {
     }
   }
   return NULL;
+}
+
+#define HOLDER_CODE_LEAD_PPI 525.0
+
+int64_t ft_get_holder_code_lead_lines(double ppi) {
+  return (int64_t)floor(
+    FT_HOLDER_CODE_PREVIEW_EXTRA_LINES * ppi / HOLDER_CODE_LEAD_PPI + 1e-9);
 }
 
 int32_t ft_extend_preview_for_holder_code(uint8_t* scan_descriptor,
@@ -242,10 +278,14 @@ int32_t ft_extend_preview_for_holder_code(uint8_t* scan_descriptor,
   }
   uint32_t lines =
     ft_read_big_endian32(scan_descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET);
+  double ppi = ft_read_big_endian32(scan_descriptor,
+                                    FT_SET_WINDOW_RESOLUTION_BE32_OFFSET) /
+               (double)FT_RESOLUTION_FIELD_PER_PPI;
+  uint32_t lead_lines = (uint32_t)ft_get_holder_code_lead_lines(ppi);
   ft_write_big_endian32(scan_descriptor, FT_SET_WINDOW_DRUM_BE32_OFFSET,
                         scan_drum_steps - FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS);
   ft_write_big_endian32(scan_descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET,
-                        lines + FT_HOLDER_CODE_PREVIEW_EXTRA_LINES);
+                        lines + lead_lines);
   ft_write_big_endian32(end_descriptor, FT_SET_WINDOW_DRUM_BE32_OFFSET,
                         end_drum_steps - FT_HOLDER_CODE_PREVIEW_EARLIER_STEPS);
   return 0;
@@ -329,23 +369,28 @@ static void decide_found(const char* choice, bool is_auto, uint16_t code,
                          ft_holder_decision* decision) {
   ft_text_buffer note = {
     .text = decision->note, .capacity = sizeof decision->note, .length = 0};
-  const ft_holder* ours = ft_find_holder_by_code(code);
+  const char* paired_id = ft_find_holder_id_by_code(code);
+  bool is_paired_definition_valid = ft_find_holder(paired_id) != NULL;
   const char* flexcolor_name = ft_find_flexcolor_holder_name(code);
-  if(ours != NULL && is_auto) {
+  if(paired_id != NULL && is_auto && is_paired_definition_valid) {
     copy_cut_to_fit(decision->type_or_empty_until_picked,
-                    sizeof decision->type_or_empty_until_picked, ours->type_id);
-  } else if(ours != NULL && strcmp(ours->type_id, choice) != 0) {
+                    sizeof decision->type_or_empty_until_picked, paired_id);
+  } else if(paired_id != NULL && is_auto) {
+    ft_append_format(&note,
+                     "barcode %s is holder %s, but its definition is invalid",
+                     decision->code, paired_id);
+  } else if(paired_id != NULL && strcmp(paired_id, choice) != 0) {
     ft_append_format(&note, "the barcode reads %s, not the %s picked",
-                     ours->type_id, choice);
-  } else if(ours == NULL && flexcolor_name != NULL && is_auto) {
+                     paired_id, choice);
+  } else if(paired_id == NULL && flexcolor_name != NULL && is_auto) {
     ft_append_format(&note, "barcode %s: FlexColor %s, not supported yet",
                      decision->code, flexcolor_name);
-  } else if(ours == NULL && is_auto) {
+  } else if(paired_id == NULL && is_auto) {
     ft_append_format(&note, "barcode %s unknown", decision->code);
-  } else if(ours == NULL && flexcolor_name != NULL) {
+  } else if(paired_id == NULL && flexcolor_name != NULL) {
     ft_append_format(&note, "barcode %s: FlexColor %s, not the %s picked",
                      decision->code, flexcolor_name, choice);
-  } else if(ours == NULL) {
+  } else if(paired_id == NULL) {
     ft_append_format(&note, "barcode %s unknown, not the %s picked",
                      decision->code, choice);
   }

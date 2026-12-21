@@ -6,7 +6,10 @@
 #include "ft_holder.h"
 #include "ft_stream_detect.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 #include "test/synth.h"
+
+static ft_frame_bands bands_24x217;
 
 static ft_stream_frame frames[FT_MAX_FRAMES_PER_STRIP];
 static int frame_count, used_grid, sealed_at_end_count;
@@ -31,7 +34,8 @@ static void feed_one_line_a_call(const synth_spec* s, const float* t,
   int got = 0, before;
   axes(s, &ax);
   CHECK(ft_init_stream_detector(&d, &ax, s->px, s->film,
-                                ft_find_holder("24x217"), &e) == 0);
+                                ft_find_holder("24x217"), &bands_24x217,
+                                &e) == 0);
   for(l = 0; l < s->lines; l++) {
     got += ft_detect_stream_line(&d, t + l * row);
     CHECK(got == (int)d.frame_count);
@@ -77,13 +81,15 @@ static void expect_padded_box(int i, double y0, double len, const synth_spec* s,
              s->image_across_end_mm + FT_STREAM_DETECT_PAD_MM, tol);
 }
 
-static void test_holder_knows_where_the_image_may_lie_across(void) {
-  const ft_holder* h = ft_find_holder("24x217");
-  CHECK(h &&
-        h->classify_band_across_start_mm > 0 &&
-        h->classify_band_across_end_mm > h->classify_band_across_start_mm + 15);
-  CHECK(h->image_zone_across_start_mm < h->classify_band_across_start_mm &&
-        h->image_zone_across_end_mm > h->classify_band_across_end_mm);
+static void test_only_24x217_has_frame_bands_and_they_nest(void) {
+  const ft_frame_bands* b = &bands_24x217;
+  ft_frame_bands other;
+  CHECK(!ft_find_frame_bands("3x6x6", &other));
+  CHECK(!ft_find_frame_bands(NULL, &other));
+  CHECK(b->classify_start_mm > 0 &&
+        b->classify_end_mm > b->classify_start_mm + 15);
+  CHECK(b->image_start_mm < b->classify_start_mm &&
+        b->image_end_mm > b->classify_end_mm);
 }
 
 static void test_six_full_colour_negative_frames(void) {
@@ -148,7 +154,8 @@ static void test_twelve_half_frames_with_1_mm_gaps_stay_in_the_holder(void) {
   run_whole_strip(&s, default_negative_scene);
   expect_types("HHHHHHHHHHHH");
   for(i = 0; i < 11; i++) expect_padded_box(i, 4 + 19.0 * i, 18, &s, 0.15);
-  CHECK(frames[11].along_end_mm == h->crop_along_max_mm);
+  CHECK(frames[11].along_end_mm <= h->end_mm);
+  CHECK_NEAR(frames[11].along_end_mm, 231.319, 1e-3);
 }
 
 static void test_full_and_half_frames_mixed_on_one_strip(void) {
@@ -306,11 +313,13 @@ static void test_no_pixels_no_holder_or_band_off_the_line_is_refused(void) {
   ft_err e;
   synth_default(&s, FT_FILM_NEGATIVE);
   axes(&s, &ax);
-  CHECK(ft_init_stream_detector(&d, &ax, 0, FT_FILM_NEGATIVE, h, &e) == -1);
-  CHECK(ft_init_stream_detector(&d, &ax, 666, FT_FILM_NEGATIVE, NULL, &e) ==
-        -1);
+  CHECK(ft_init_stream_detector(&d, &ax, 0, FT_FILM_NEGATIVE, h, &bands_24x217,
+                                &e) == -1);
+  CHECK(ft_init_stream_detector(&d, &ax, 666, FT_FILM_NEGATIVE, NULL,
+                                &bands_24x217, &e) == -1);
   ax.pixel_0_centre_across_mm = 100;
-  CHECK(ft_init_stream_detector(&d, &ax, 666, FT_FILM_NEGATIVE, h, &e) == -1);
+  CHECK(ft_init_stream_detector(&d, &ax, 666, FT_FILM_NEGATIVE, h,
+                                &bands_24x217, &e) == -1);
 }
 
 static void test_no_base_before_any_film_line_leaves_the_base_untouched(void) {
@@ -322,7 +331,8 @@ static void test_no_base_before_any_film_line_leaves_the_base_untouched(void) {
   float untouched[3] = {7, 8, 9};
   synth_default(&s, FT_FILM_NEGATIVE);
   axes(&s, &ax);
-  CHECK(ft_init_stream_detector(&d, &ax, s.px, FT_FILM_NEGATIVE, h, &e) == 0);
+  CHECK(ft_init_stream_detector(&d, &ax, s.px, FT_FILM_NEGATIVE, h,
+                                &bands_24x217, &e) == 0);
   CHECK(ft_get_stream_base(&d, untouched) == false);
   CHECK(untouched[0] == 7 && untouched[1] == 8 && untouched[2] == 9);
   ft_free_stream_detector(&d);
@@ -340,10 +350,10 @@ static void test_layout_to_job_clamps_windows_and_base_into_the_job_range(
   layout.frame_count = 1;
   layout.frames[0].index = 4;
   layout.frames[0].type = FT_FRAME_PARTIAL;
-  layout.frames[0].along_start_mm = h->crop_along_max_mm - 10;
-  layout.frames[0].along_end_mm = h->crop_along_max_mm + 5;
+  layout.frames[0].along_start_mm = h->end_mm - 10;
+  layout.frames[0].along_end_mm = h->end_mm + 5;
   layout.frames[0].across_start_mm = -1;
-  layout.frames[0].across_end_mm = h->crop_across_max_mm + 1;
+  layout.frames[0].across_end_mm = h->width_mm + 1;
   layout.frames[0].is_detection_unsure = true;
   ft_convert_layout_to_job(&layout, h, FT_FILM_NEGATIVE, 2000, &job);
   CHECK(job.has_film_base);
@@ -353,18 +363,20 @@ static void test_layout_to_job_clamps_windows_and_base_into_the_job_range(
   CHECK(job.frame_count == 1);
   CHECK(job.frames[0].number == 4 && job.frames[0].is_included);
   CHECK(job.frames[0].is_detection_unsure && job.frames[0].output_ppi == 2000);
-  CHECK_NEAR(job.frames[0].along_start_mm, h->crop_along_max_mm - 10, 1e-9);
+  CHECK_NEAR(job.frames[0].along_start_mm, h->end_mm - 10, 1e-9);
   CHECK_NEAR(job.frames[0].along_length_mm, 10, 1e-9);
   CHECK(job.frames[0].across_start_mm == 0);
-  CHECK_NEAR(job.frames[0].across_width_mm, h->crop_across_max_mm, 1e-9);
+  CHECK_NEAR(job.frames[0].across_width_mm, h->width_mm, 1e-9);
 }
 
 int main(void) {
+  load_repo_holders();
+  CHECK(ft_find_frame_bands("24x217", &bands_24x217));
   synth_spec default_negative;
   synth_default(&default_negative, FT_FILM_NEGATIVE);
   default_negative_scene = synth_new_scene(&default_negative);
   CHECK(default_negative_scene != NULL);
-  test_holder_knows_where_the_image_may_lie_across();
+  test_only_24x217_has_frame_bands_and_they_nest();
   test_six_full_colour_negative_frames();
   test_frames_with_grain_noise_blur_and_tilt_where_real_strips_lie();
   test_twelve_half_frames_with_1_mm_gaps_stay_in_the_holder();

@@ -6,6 +6,7 @@
 #include "ft_develop.h"
 #include "ft_preview.h"
 #include "ft_stream_detect.h"
+#include "test/holders_from_repo.h"
 
 static void* load_file_nul_terminated(const char* path, long* n) {
   FILE* f = fopen(path, "rb");
@@ -53,10 +54,13 @@ int main(int argc, char** argv) {
   char* txt;
   ft_develop_options o;
   ft_axes ax;
+  ft_frame_bands bands;
   ft_err e;
   float *t, base[3];
   uint32_t nl, i, done = 0;
   int l;
+  load_repo_holders();
+  ft_find_frame_bands("24x217", &bands);
   ft_film film = argc > 2 && strcmp(argv[2], "slide") == 0 ? FT_FILM_SLIDE
                                                            : FT_FILM_NEGATIVE;
 
@@ -88,7 +92,7 @@ int main(int argc, char** argv) {
                                            &o, &nl, &e);
   ft_get_preview_axes(ft_find_preview("standard"), x, &ax);
   if(!t || ft_init_stream_detector(&d, &ax, (int)px, film,
-                                   ft_find_holder("24x217"), &e)) {
+                                   ft_find_holder("24x217"), &bands, &e)) {
     fprintf(stderr, "stream_dump: %s\n", e.message);
     return 1;
   }

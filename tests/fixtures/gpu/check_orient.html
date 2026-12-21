@@ -25,6 +25,7 @@ const base64Of = (bytes) => {
   const said = {};
   try {
     await ft("printLoad", "emulsion = generic-neg\n");
+    await ft("holdersLoad", await (await fetch("holders.json")).text());
     await ft("streamBegin", await bytesOf("pv.raw.cal"), await (await fetch("pv.raw.txt")).text(), null, 0);
     const fed = await ft("streamFeed", await bytesOf("pv.raw"));
     const numbers = [...fed.frames, ...(await ft("streamEnd")).frames].map((f) => f.n);

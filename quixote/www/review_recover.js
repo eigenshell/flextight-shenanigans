@@ -71,7 +71,7 @@ async function recover(s, job) {
   await libReady();
   if (s !== cur) return true;
   await redo(cur, "strip");
-  await post("/api/tasks", { strip: cur, kind: "preview", name: "strip", then: "wait" });
+  await postPreview(cur, openScan.holder.choice);
   liveReset();
   await streamStart(job);
   st("going on from the frames not written: the preview first");

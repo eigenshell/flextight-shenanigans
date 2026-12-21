@@ -16,7 +16,8 @@ from tests.test_cli import (ALIVE_MS_LONGER_THAN_A_PREVIEW, SCAN_OPTIONS,
                             Server, address_options, environment,
                             has_the_first_open_sent_its_inquiry, json_lines,
                             library, tools)
-from tests.test_ftweb import WASI_SDK, write_synthetic_preview
+from tests.test_ftweb import (SCAN_SERVER_HOLDERS, WASI_SDK,
+                              write_synthetic_preview)
 from tests.test_orient import (CLASSES, network_bytes, stand_in_layers,
                                reference_probabilities,
                                write_eight_bit_stand_in_and_its_float_twin,
@@ -390,7 +391,9 @@ def page_orients_on_the_gpu(tmp_path, stand_in, preview):
                  "WASI_SDK=%s" % WASI_SDK)
     assert r.returncode == 0, r.stdout + r.stderr
     served = {name: WWW / name for name in PAGE_FILES_THE_ORIENT_CHECK_LOADS}
-    served.update({"stand_in.bin": stand_in,
+    holders = tmp_path / "holders.json"
+    holders.write_text(SCAN_SERVER_HOLDERS)
+    served.update({"stand_in.bin": stand_in, "holders.json": holders,
                    "pv.raw": Path(str(preview) + ".raw"),
                    "pv.raw.cal": Path(str(preview) + ".raw.cal"),
                    "pv.raw.txt": Path(str(preview) + ".raw.txt")})
@@ -431,7 +434,10 @@ def test_qx_turns_preview_frames_as_the_page_does_on_the_same_gpu(tmp_path):
     stand_in, preview = stand_in_and_preview(tmp_path)
     harness = build_harness_on_wgpu_native(tmp_path, "qx_orient_frames",
                                            ["qx_cli_orient", "qx_cli_engine"])
-    r = subprocess.run([str(harness), str(preview), str(stand_in)],
+    holders = tmp_path / "harness_holders.json"
+    holders.write_text(SCAN_SERVER_HOLDERS)
+    r = subprocess.run([str(harness), str(preview), str(stand_in),
+                        str(holders)],
                        capture_output=True, text=True, timeout=120)
     if r.returncode == THE_GPU_DID_NOT_OPEN and \
             r.stderr.startswith(QX_FOUND_NO_HARDWARE_ADAPTER):

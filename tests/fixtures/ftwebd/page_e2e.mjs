@@ -250,29 +250,10 @@ const MODES_WITHOUT_PROBE = ["probeoff", "slowfolder", "short", "recover", "cutn
 const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
   'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
   'howHref:h.href,stored:ls("skipDevelopment")}})()');
+const HOLDER_PICKED = '(()=>{const h=document.getElementById("holder");return [h.value,h.selectedOptions[0].textContent]})()';
+const pickHolder = id => ev('(()=>{const h=document.getElementById("holder");h.value=' + JSON.stringify(id) + ';h.dispatchEvent(new Event("change"))})()');
 async function scan(out) {
-  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
-  await cdp("Page.navigate", { url: R().url }, R().sid);
-  await until('document.querySelectorAll("#res .res").length === 8 && document.getElementById("em").options.length > 0', "landing");
-  await ev(STUB_WAKE_LOCK);
-  await until('!!document.getElementById("oq-choose")', "library rows");
-  await ev('document.getElementById("oq-choose").click()');
-  await until('!document.getElementById("oq-create").hidden || outReady()', "library chosen");
-  if (!(await ev("outReady()"))) await ev('document.getElementById("oq-create").click()');
-  await until('outReady() && !document.getElementById("scan").disabled', "library created");
-  out.res = await ev('[...document.querySelectorAll("#res .res")].map(b=>b.textContent)');
-  out.holder = await ev('document.getElementById("holder").selectedOptions[0].textContent');
-  await until('/no scans yet/.test(document.getElementById("recent").textContent)', "recent scans", 30000);
-  out.recent = await ev('document.getElementById("recent").textContent');
-  out.token = await ev("sessionToken");
-  await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
-  out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
-  await ev("pickRes(525)");
-  await ev('(()=>{const h=document.getElementById("holder");h.value="24x217";h.dispatchEvent(new Event("change"))})()');
-  if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
-  if (R().mode !== "nogpu" && R().mode !== "softgpu") await until('!document.getElementById("skipdev").disabled', "skip development enabled");
-  if (R().mode === "nogpu") out.landingSkip = await landingSkip();
-  await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
+  await landAndPick(out);
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
@@ -280,6 +261,34 @@ async function scan(out) {
   await until('frames.length >= 1 && sel === 1 && document.getElementById("big").width > 0', "first frame", 30000);
   out.mid = await ev('({open: !!pvOpen(), frames: frames.length})');
   out.f1Mid = await ev("JSON.stringify(frame(1))");
+}
+const KEEP_THE_TASKS_POSTED = '(()=>{window.tasksPosted=[];const f0=window.fetch;window.fetch=(u,o)=>{' +
+  'if(String(u)==="/api/tasks"&&o&&o.method==="POST")tasksPosted.push(JSON.parse(o.body));return f0(u,o)}})()';
+async function landAndPick(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('document.querySelectorAll("#res .res").length === 8 && document.getElementById("em").options.length > 0', "landing");
+  await ev(KEEP_THE_TASKS_POSTED);
+  await ev(STUB_WAKE_LOCK);
+  await until('!!document.getElementById("oq-choose")', "library rows");
+  await ev('document.getElementById("oq-choose").click()');
+  await until('!document.getElementById("oq-create").hidden || outReady()', "library chosen");
+  if (!(await ev("outReady()"))) await ev('document.getElementById("oq-create").click()');
+  await until('outReady() && !document.getElementById("scan").disabled', "library created");
+  out.res = await ev('[...document.querySelectorAll("#res .res")].map(b=>b.textContent)');
+  await until('document.getElementById("holder").options.length > 1', "holders");
+  out.holder = await ev('document.getElementById("holder").selectedOptions[0].textContent');
+  await until('/no scans yet/.test(document.getElementById("recent").textContent)', "recent scans", 30000);
+  out.recent = await ev('document.getElementById("recent").textContent');
+  out.token = await ev("sessionToken");
+  await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
+  out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
+  await ev("pickRes(525)");
+  await pickHolder(R().holder);
+  if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
+  if (R().mode !== "nogpu" && R().mode !== "softgpu") await until('!document.getElementById("skipdev").disabled', "skip development enabled");
+  if (R().mode === "nogpu") out.landingSkip = await landingSkip();
+  await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
 }
 const previewEnd = () => until('!pvOpen() && scanHasPageJob && frames.length === 6 && drawnFrameMarks.length === 6', "preview end", 90000);
 
@@ -379,6 +388,7 @@ async function full(out) {
   out.win1 = await opfsSave(out.strip, out.tasks[0].name, "win1");
   await until("!__wake.held", "wake lock released", 10000).catch(() => {});
   out.wakeEnd = await ev("({...__wake})");
+  out.tasksPosted = await ev("tasksPosted");
 }
 
 async function replay(out) {
@@ -443,7 +453,7 @@ async function missing(out, strip) {
 }
 
 const HOLD_QUEUE_HEAD_WAITING_FOR_A_FOCUS_ANSWER = '(async()=>{return (await post("/api/tasks",{strip:"zz-block",kind:"scan",name:"blk",' +
-  'window:{x:5000,y:5000,w:2000,h:1000,ppi:1000,bin:0},focus:{sweep:[-500,0,500],crop:{x:5000,y:5000,w:200,h:500}},frames:[],then:"wait"})).id})()';
+  'window:{x:5000,y:5000,w:2000,h:1000,ppi:1000,bin:0},focus:{sweep:[-500,0,500],crop:{x:5000,y:5000,w:200,h:500}},frames:[],then:"wait",holder:"24x217"})).id})()';
 
 const BLOCKER_HELD = (id) => '(async()=>{const t=(await api("/api/tasks")).tasks.find(t=>t.id===' + id + ');return t?t.state:"gone"})()';
 async function holdQueueHead(out) {
@@ -2126,9 +2136,74 @@ async function softgpu(out) {
   out.landingSkip = await landingSkip();
 }
 
-const MODES = { orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+async function holderland(out) {
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('document.getElementById("holder").options.length > 2', "holders");
+  out.first = await ev(HOLDER_PICKED);
+  out.options = await ev('[...document.getElementById("holder").options].map(o=>[o.value,o.textContent])');
+  await pickHolder("24x217");
+  out.picked = await ev(HOLDER_PICKED);
+  await reload();
+  await until('document.getElementById("holder").options.length > 2', "holders again");
+  out.reloaded = await ev(HOLDER_PICKED);
+  out.stored = await ev('Object.keys(localStorage).filter(k=>/holder/i.test(k))');
+}
+async function oldserver(out) {
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('/older/.test(document.getElementById("st").textContent) && document.getElementById("holder").disabled', "too old said");
+  await sleep(1000);
+  out.said = await ev('document.getElementById("st").textContent');
+  out.err = await ev('document.getElementById("st").classList.contains("err")');
+  out.holder = await ev(HOLDER_PICKED);
+}
+async function oldserverreview(out) {
+  await cdp("Page.navigate", { url: R().url + "#s=2026-12-21_001" }, R().sid);
+  await until('/older/.test(document.getElementById("rst").textContent)', "too old said in the review");
+  await sleep(1500);
+  out.said = await ev('document.getElementById("rst").textContent');
+  out.err = await ev('document.getElementById("rst").classList.contains("err")');
+}
+async function oldpreview(out) {
+  await landAndPick(out);
+  await ev('document.getElementById("scan").click()');
+  await until('/older/.test(document.getElementById("st").textContent)', "too old said");
+  out.said = await ev('document.getElementById("st").textContent');
+  out.err = await ev('document.getElementById("st").classList.contains("err")');
+}
+async function holderrefused(out) {
+  await landAndPick(out);
+  await ev('document.getElementById("scan").click()');
+  await until('location.hash.startsWith("#s=")', "review");
+  await until('[...stripTasksById.values()].some(j=>j.kind==="preview"&&j.srv==="failed")', "preview refused", 60000);
+  await sleep(1500);
+  out.said = await ev('document.getElementById("rst").textContent');
+  out.err = await ev('document.getElementById("rst").classList.contains("err")');
+  out.log = await ev('logLines.join("\\n")');
+}
+async function againMode(out) {
+  releaseGatedStream();
+  await again(out);
+  out.scanFile = await ev(SCAN_JSON);
+  out.tasksPosted = await ev("tasksPosted");
+}
+async function oldscan(out) {
+  await previewEnd();
+  await ev('(()=>{const w0=SD.whole;SD.whole=async(...a)=>{const r=await w0(...a);if(r.p)r.p.head=r.p.head.replace(/^holder=.*\\n/m,"");return r}})()');
+  await ev('(async()=>{openScan.holder={choice:"24x217",type:null,code:null,note:""};await scanSave()})()');
+  await until(scanHas('s.holder.type===null'), "the scan made old");
+  await ev('location.hash=""');
+  await until('!document.getElementById("landing").hidden', "landing");
+  await ev('location.hash="s="+encodeURIComponent(' + JSON.stringify(out.strip) + ')');
+  await until('frames.length === 6 && pvImg && drawnFrameMarks.length === 6', "reopened", 30000);
+  out.holderGiven = await ev("holderOf()");
+  out.nf = await ev("frames.length");
+  out.planned = await ev("frames.filter(f=>f.ppi>0).length");
+  out.said = await ev('document.getElementById("rst").textContent');
+  out.err = await ev('document.getElementById("rst").classList.contains("err")');
+}
+const MODES = { holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
-  if (!["landing", "library", "libviewer", "softgpu"].includes(R().mode))
+  if (!["landing", "library", "libviewer", "softgpu", "holderland", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }
