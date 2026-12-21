@@ -65,27 +65,6 @@ static void test_every_task_names_its_holder_and_only_a_preview_auto(void) {
   CHECK(strcmp(task.holder, "auto") == 0);
 }
 
-static void test_frame_ppi_is_a_preview_key_from_525_to_6300(void) {
-  sc_task task;
-  const char* const head =
-    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
-    "\"then\":\"home\",\"holder\":\"auto\",\"frame_ppi\":";
-  char text[256];
-  snprintf(text, sizeof text, "%s4000}", head);
-  CHECK(parse(text, &task) == 0);
-  CHECK(task.window.ppi == 4000);
-  snprintf(text, sizeof text, "%s524}", head);
-  expect_refused(text, "frame_ppi: 525..6300");
-  snprintf(text, sizeof text, "%s6301}", head);
-  expect_refused(text, "frame_ppi: 525..6300");
-  expect_refused(
-    "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
-    "\"then\":\"home\",\"holder\":\"24x217\",\"frame_ppi\":4000,"
-    "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,"
-    "\"bin\":0},\"focus\":{\"offset\":0}}",
-    "scan: no frame_ppi");
-}
-
 static void test_exposure_reaches_the_window(void) {
   sc_task task;
   CHECK(parse(SCAN_TASK, &task) == 0);
@@ -364,7 +343,6 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
 int main(void) {
   test_scan_task_every_field();
   test_every_task_names_its_holder_and_only_a_preview_auto();
-  test_frame_ppi_is_a_preview_key_from_525_to_6300();
   test_exposure_reaches_the_window();
   test_sweep_preview();
   test_quote_and_backslash_escapes_are_read();

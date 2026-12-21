@@ -155,6 +155,7 @@ function pvFollow(td) {
     if (e.ev === "head") {
       streamedPreview.p = e.p;
       meta = await partHeaderOrStandard(e.p.head);
+      await frameResolutionsReadForThePreview(e.p.head || "");
     } else if (e.ev === "lines") await liveFeed(e.p, e.b);
   });
 }

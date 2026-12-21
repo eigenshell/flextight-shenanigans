@@ -25,8 +25,7 @@ typedef enum {
   SC_WINDOW_INVALID_HOLDER = 3,
   SC_WINDOW_UNRECOGNIZED_HOLDER = 4,
   SC_WINDOW_BARCODE_PASS_FAILED = 5,
-  SC_WINDOW_REFUSED_AFTER_BARCODE_PASS = 6,
-  SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER = 7
+  SC_WINDOW_REFUSED_AFTER_BARCODE_PASS = 6
 } sc_window_outcome;
 
 typedef struct sc_task_context {
@@ -40,7 +39,6 @@ typedef struct sc_task_context {
   void* progress_context;
   const sc_message_target* message;
   const char* holder_id;
-  int32_t frame_ppi_or_0;
 } sc_task_context;
 
 typedef struct sc_window {

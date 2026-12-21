@@ -2,7 +2,7 @@
   "features": [
     {
       "name": "scan-screen",
-      "user": "opens the page and sets up a strip: holder, emulsion, resolution; SCAN waits for a library",
+      "user": "opens the page and sets up a strip: holder and emulsion; SCAN waits for a library",
       "reach": [
         {
           "open": "#"
@@ -28,40 +28,10 @@
           ]
         },
         {
-          "atLeast": [
-            "#res button",
-            8
-          ]
-        },
-        {
           "disabled": "#scan"
         }
       ],
       "withinMs": 2000
-    },
-    {
-      "name": "pick-a-resolution",
-      "user": "taps a resolution; it becomes the strip's one ppi",
-      "reach": [
-        {
-          "open": "#"
-        },
-        {
-          "click": "2450ppi"
-        }
-      ],
-      "proves": [
-        {
-          "atLeast": [
-            "#res button[aria-pressed=true]",
-            1
-          ]
-        },
-        {
-          "text": "2450"
-        }
-      ],
-      "withinMs": 2500
     },
     {
       "name": "library-screen",
@@ -232,12 +202,6 @@
           "shown": "#landing"
         },
         {
-          "atLeast": [
-            "#res button",
-            8
-          ]
-        },
-        {
           "fitsScreen": true
         },
         {
@@ -260,12 +224,6 @@
       "proves": [
         {
           "shown": "#landing"
-        },
-        {
-          "atLeast": [
-            "#res button",
-            8
-          ]
         },
         {
           "fitsScreen": true

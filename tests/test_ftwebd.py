@@ -194,13 +194,9 @@ def fake(binary, cwd, **kw):
     return Server(binary, cwd, **kw)
 
 
-def preview(name="pv", strip="a", then="home", holder="24x217",
-            frame_ppi=None):
-    task = {"strip": strip, "kind": "preview", "name": name, "then": then,
+def preview(name="pv", strip="a", then="home", holder="24x217"):
+    return {"strip": strip, "kind": "preview", "name": name, "then": then,
             "holder": holder}
-    if frame_ppi is not None:
-        task["frame_ppi"] = frame_ppi
-    return task
 
 
 def scan_task(name="w01", strip="a", offset=0, then="home", frames=(3, 4),
@@ -2978,81 +2974,6 @@ def test_autodetect_logs_a_preview_that_reads_another_code(binary, tmp_path):
             "\n") == 1
     finally:
         s.close()
-
-
-NOT_SUPPORTED_BY_DETECTED_HOLDER = (
-    "resolution not supported by detected holder, select lower ppi and try "
-    "again")
-
-
-@pytest.mark.parametrize("then", ["home", "wait"])
-def test_autodetect_refuses_a_ppi_the_detected_holder_cannot_scan(
-        binary, tmp_path, then):
-    s = autodetect_server(binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": "770B"})
-    try:
-        assert_refused_after_the_barcode_pass_and_parked(
-            s, preview(holder="auto", then=then, frame_ppi=4000),
-            NOT_SUPPORTED_BY_DETECTED_HOLDER)
-        assert ("3x6x6: 4000 ppi needs optical scale 4000, over 3524; "
-                "highest 3460 ppi") in s.output()
-    finally:
-        s.close()
-
-
-def test_autodetect_refuses_the_same_ppi_on_every_retry(binary, tmp_path):
-    s = autodetect_server(binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": "770B"})
-    try:
-        for attempt in range(2):
-            t = s.wait(s.add(preview(name="pv%d" % attempt, holder="auto",
-                                     frame_ppi=4000)))
-            assert (t["state"], t["reason"]) == \
-                ("failed", NOT_SUPPORTED_BY_DETECTED_HOLDER), t
-            s.wait_for(lambda: logged_set_window_data_hex(s)[-1] ==
-                       PARK_SET_WINDOW)
-        assert resolution_and_lines(preview_set_windows(s)) == \
-            [BARCODE_PASS_WINDOW, BARCODE_PASS_WINDOW]
-    finally:
-        s.close()
-
-
-@pytest.mark.parametrize("code, frame_ppi, set_windows", [
-    ("770B", 3460, [BARCODE_PASS_WINDOW, ("0028b0ab", 1979 + 334)]),
-    ("770C", 4000, [BARCODE_PASS_WINDOW, ("00501bd0", 4795 + 658)]),
-])
-def test_autodetect_previews_when_the_detected_holder_can_scan_the_ppi(
-        binary, tmp_path, code, frame_ppi, set_windows):
-    s = server_with_an_image_under_the_barcode(
-        binary, tmp_path, env={"FTIO_FAKE_HOLDER_CODE": code})
-    try:
-        pv = s.add(preview(holder="auto", frame_ppi=frame_ppi))
-        sock_all(s, pv)
-        assert s.wait(pv)["state"] == "done"
-        assert resolution_and_lines(preview_set_windows(s)) == set_windows
-    finally:
-        s.close()
-
-
-def test_hand_picked_preview_ignores_frame_ppi(binary, tmp_path):
-    s = server_with_an_image_under_the_barcode(binary, tmp_path)
-    try:
-        pv = s.add(preview(holder="3x6x6", frame_ppi=4000))
-        sock_all(s, pv)
-        assert s.wait(pv)["state"] == "done"
-        window = dict(QUICK_WINDOW, ppi=4000, bin=1)
-        assert s.req("POST", "/api/tasks",
-                     scan_task(window=window, holder="3x6x6")) == \
-            (422, {"error": "window: optical scale 4000 over 3x6x6's 3524"})
-    finally:
-        s.close()
-
-
-def test_frame_ppi_is_for_a_preview_only(ctl):
-    assert ctl.req("POST", "/api/tasks", dict(scan_task(), frame_ppi=3460)) == \
-        (422, {"error": "scan: no frame_ppi"})
-    assert ctl.req("POST", "/api/tasks", preview(frame_ppi=100)) == \
-        (422, {"error": "frame_ppi: 525..6300"})
-    assert ctl.req("POST", "/api/tasks", preview(frame_ppi=6301)) == \
-        (422, {"error": "frame_ppi: 525..6300"})
 
 
 def test_autodetect_refuses_a_broken_paired_definition(binary, tmp_path):

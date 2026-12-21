@@ -728,16 +728,6 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   const ft_holder* holder =
     find_holder_saying_why_not(holder_id, context->message);
   if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
-  if(is_autodetect &&
-     context->frame_ppi_or_0 > 0 &&
-     ft_can_holder_scan_ppi(holder, context->frame_ppi_or_0) == false) {
-    sc_say(context->message, SC_MESSAGE_ERROR,
-           "%s: %d ppi needs optical scale %d, over %.0f; highest %d ppi\n",
-           holder->id, context->frame_ppi_or_0, context->frame_ppi_or_0,
-           ft_get_holder_scale_ceiling_ppi(holder),
-           ft_get_holder_highest_listed_ppi(holder));
-    return SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
-  }
   sc_copy_scan_template(SC_TEMPLATE_PREVIEW, template_scan, end);
   if(ft_build_holder_preview_descriptor(template_scan, context->lens, holder,
                                         descriptor, &ccd,

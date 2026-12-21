@@ -590,8 +590,7 @@ typedef enum {
   SCAN_INVALID_HOLDER,
   SCAN_UNRECOGNIZED_HOLDER,
   SCAN_BARCODE_PASS_FAILED,
-  SCAN_REFUSED_AFTER_BARCODE_PASS,
-  SCAN_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER
+  SCAN_REFUSED_AFTER_BARCODE_PASS
 } scan_outcome;
 
 static scan_outcome classify_scan(sc_window_outcome outcome,
@@ -614,8 +613,6 @@ static scan_outcome classify_scan(sc_window_outcome outcome,
       return SCAN_BARCODE_PASS_FAILED;
     case SC_WINDOW_REFUSED_AFTER_BARCODE_PASS:
       return SCAN_REFUSED_AFTER_BARCODE_PASS;
-    case SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER:
-      return SCAN_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
   }
   return SCAN_FAILED;
 }
@@ -646,7 +643,6 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.progress_context = &target;
   context.message = &queue->config.message;
   context.holder_id = task->holder;
-  if(task->kind == SC_TASK_PREVIEW) context.frame_ppi_or_0 = task->window.ppi;
 
   sc_lock_take(&queue->lock);
   queue->needs_park = true;
@@ -683,8 +679,6 @@ static sc_end_reason failure_reason(scan_outcome outcome) {
       return SC_END_INVALID_HOLDER_DEFINITION;
     case SCAN_UNRECOGNIZED_HOLDER:
       return SC_END_UNRECOGNIZED_HOLDER;
-    case SCAN_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER:
-      return SC_END_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
   }
   return SC_END_SCAN_FAILED;
 }
@@ -693,8 +687,7 @@ static bool leaves_the_holder_unsettled(scan_outcome outcome) {
   return outcome == SCAN_INVALID_HOLDER ||
          outcome == SCAN_UNRECOGNIZED_HOLDER ||
          outcome == SCAN_BARCODE_PASS_FAILED ||
-         outcome == SCAN_REFUSED_AFTER_BARCODE_PASS ||
-         outcome == SCAN_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
+         outcome == SCAN_REFUSED_AFTER_BARCODE_PASS;
 }
 
 static void fail_slot_locked(sc_queue* queue, sc_queue_slot* slot,

@@ -13,18 +13,15 @@ nav i{display:block;font:900 26px var(--d)}[aria-current=page]{background:var(--
 header{display:flex;flex-wrap:wrap;gap:12px;border-bottom:var(--b);margin-bottom:22px;font-weight:700}#crumb{flex:1}
 section,aside{position:relative;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:34px 14px 16px;margin-bottom:26px}
 h2{position:absolute;top:-4px;left:-4px;margin:0;background:var(--ink);color:var(--paper);font:900 17px var(--d);letter-spacing:.06em;padding:3px 12px}h2 em{font-style:normal;color:var(--yel);margin-right:8px}
-.land{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr);grid-template-areas:"film lib recent" "res res recent" "go go recent" "st st recent";gap:0 22px;align-items:start}.land>section{margin-bottom:20px}
-.film{grid-area:film}.film .row{flex-direction:column;align-items:stretch}.film select{flex:none;width:100%}#output{grid-area:lib}.resc{grid-area:res}.goes{grid-area:go;display:flex;gap:18px;margin-bottom:14px}.stc{grid-area:st}.recent{grid-area:recent}
+.land{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr);grid-template-areas:"film lib recent" "go go recent" "st st recent";gap:0 22px;align-items:start}.land>section{margin-bottom:20px}
+.film{grid-area:film}.film .row{flex-direction:column;align-items:stretch}.film select{flex:none;width:100%}#output{grid-area:lib}.goes{grid-area:go;display:flex;gap:18px;margin-bottom:14px}.stc{grid-area:st}.recent{grid-area:recent}
 .togs{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:12px}#skipdev:disabled{padding-right:52px}#webgpuhow{position:absolute;right:14px;bottom:9px;font-size:10px}.tog{text-align:left;font-size:10px}.tog::before{content:"\25a1";margin-right:8px}.tog[aria-pressed=true]::before{content:"\2713"}
 button,select{font:700 13px var(--m);color:var(--ink);background:var(--plate);border:var(--b);min-height:44px;padding:6px 12px}select{flex:1;min-width:0}
-button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}nav,h2,header,button,th{text-transform:uppercase}.res,th{text-align:left}
+button{box-shadow:4px 4px 0 var(--ink);cursor:pointer;transition:translate .05s}nav,h2,header,button,th{text-transform:uppercase}th{text-align:left}
 .go{flex:1;min-height:96px;background:var(--red);color:#fff;font:900 60px var(--d);letter-spacing:.1em;box-shadow:10px 10px 0 var(--ink)}
 button:active,[aria-pressed=true]{translate:4px 4px;box-shadow:none}[aria-pressed=true]{background:var(--blue);color:#fff}
 :disabled,.greyed{color:var(--dim);background:repeating-linear-gradient(-45deg,#e2dac6 0 8px,var(--paper) 8px 16px);box-shadow:none;cursor:not-allowed}
 :focus-visible{outline:4px solid var(--blue);outline-offset:2px}.row,label{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
-#res{display:grid;grid-template-columns:repeat(4,1fr);border:var(--b);box-shadow:var(--s)}
-.res{border:0;border-right:3px dashed var(--ink);box-shadow:none;padding:8px;translate:0!important;text-transform:none}.res:last-child{border:0}.res:nth-child(4n){border-right:0}.res:nth-child(-n+4){border-bottom:3px dashed var(--ink)}
-.res *{display:block}.res b{font:900 32px/1 var(--d)}.res small{font-size:10px}
 #name,#oq-path{font:700 22px var(--m);letter-spacing:.12em;border:var(--b);background:var(--ink);color:var(--yel);padding:8px;min-height:48px;width:100%}#oq-path{font-size:16px;letter-spacing:.04em;flex:1;min-width:0}
 .rvon>div{max-width:none}.rvon header{margin-bottom:12px}
 #oq-path{overflow-wrap:anywhere;text-transform:none}#outrows{display:flex;flex-direction:column;gap:10px}#outrows .row{gap:10px}#outrows p{margin:0}.okp{font-size:24px}#oq-path.none{color:var(--paper);font-size:15px;letter-spacing:0}#oq-allow,#vw-allow{background:var(--red);color:#fff}
@@ -34,7 +31,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 .note{color:var(--dim)}.note{font-size:12px}#st,.err{min-height:1.4em;font-weight:700}.err:not(:empty){border-left:4px solid var(--red);padding-left:8px}
 @media(max-width:1000px){.land{display:block}}
 @media(max-width:700px){body{grid-template-columns:minmax(0,1fr)}nav{position:static;height:auto;flex-direction:row}nav b{writing-mode:initial;rotate:none;margin:auto 4px}nav a{flex:1;min-height:52px}nav i{font-size:18px}
-#res{grid-template-columns:1fr 1fr}.res:nth-child(odd){border-right:3px dashed var(--ink)}.res:nth-child(even){border-right:0}.res:nth-child(-n+6){border-bottom:3px dashed var(--ink)}.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
+.go{font-size:52px}:is(th,td):nth-child(4){display:none}}
 #vlog{font-size:12px;margin-top:12px}#vlog pre{font:11px/1.35 var(--m);white-space:pre-wrap;word-break:break-all;background:var(--bed);color:#eee;border:var(--b);padding:8px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
@@ -43,7 +40,6 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="landing"><div class="land">
 <section class="film"><h2>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2>Library</h2></section>
-<section class="resc"><h2>Resolution</h2><div id="res"></div></section>
 <div class="goes"><div class="togs"><button class="tog" id="probe" aria-pressed="false">Probe focus</button><button class="tog" id="skipdev" aria-pressed="false" disabled>Skip development</button><a id="webgpuhow" target="_blank" rel="noopener" hidden>how?</a></div><button id="scan" class="go" disabled>SCAN</button></div>
 <div class="stc"><div id="st"></div><div id="cont" class="note"></div></div>
 <section class="recent"><h2>Recent scans</h2><table><thead><tr><th>Date / time</th><th>Holder</th><th>Emulsion</th></tr></thead><tbody id="recent"></tbody></table><p class="note"><a href="#lib">Every scan in the library</a></p></section>
@@ -54,7 +50,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="rv"></main><details id="vlog" hidden><summary>Log</summary><pre></pre></details></div>
 <script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="log.js" defer></script><script src="develop.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
 <script src="landing.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
-<script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_proxy.js" defer></script>
+<script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_resolution.js" defer></script><script src="review_proxy.js" defer></script>
 <script src="review_dmax.js" defer></script><script src="review_reopen.js" defer></script><script src="review_recover.js" defer></script><script src="review_job.js" defer></script>
 <script src="review_strip.js" defer></script><script src="review_invert.js" defer></script><script src="review_marks.js" defer></script><script src="review_big.js" defer></script>
 <script src="review_prints.js" defer></script><script src="review_dust.js" defer></script><script src="review_jpeg.js" defer></script><script src="review_panel.js" defer></script>
@@ -86,7 +82,7 @@ async function redo(strip,name){const{tasks}=await api("/api/tasks");for(const i
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
  if(r.ok){sessionToken=j.token;epoch=j.epoch}else sessionToken="";ss("tok",sessionToken);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
-let cur="",ems=[],res=[],choice={};
+let cur="",ems=[];
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
 let booted=null,holdersRefused="";
 const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holdersFromTheScanServer().catch(e=>{holdersRefused=holdersRefusalSaid(e);st(holdersRefused,1)});if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});

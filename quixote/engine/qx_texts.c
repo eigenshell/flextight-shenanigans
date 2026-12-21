@@ -1,19 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qx_texts.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "ft_text.h"
 #include "qx_json.h"
 #include "qx_text.h"
-
-#define JS_EXPONENT_AND_NO_TO_FIXED_FROM 1e21
-#define FRACTION_DIGITS_OF_SMALLEST_DOUBLE_2_TO_MINUS_1074 1074
-#define JS_PLAIN_MOST_INTEGER_DIGITS 21
-#define MIDDLE_DOT "\xc2\xb7"
-#define EM_DASH "\xe2\x80\x94"
 
 static int32_t write_as_json_string(qx_write_function* write,
                                     const void* context, ft_text_buffer* buffer,
@@ -25,51 +18,10 @@ static int32_t write_as_json_string(qx_write_function* write,
   return 0;
 }
 
-static void write_js_to_fixed(double number, int32_t places,
-                              ft_text_buffer* buffer) {
-  if(isnan(number) || fabs(number) >= JS_EXPONENT_AND_NO_TO_FIXED_FROM) {
-    qx_json_write_js_number(number, buffer);
-    return;
-  }
-  if(number < 0) {
-    ft_append_text(buffer, "-");
-    number = -number;
-  }
-  char exact_digits[JS_PLAIN_MOST_INTEGER_DIGITS +
-                    FRACTION_DIGITS_OF_SMALLEST_DOUBLE_2_TO_MINUS_1074 +
-                    8];
-  ft_text_buffer whole = {exact_digits, sizeof exact_digits, 0};
-  ft_append_format(&whole, "%.*f",
-                   FRACTION_DIGITS_OF_SMALLEST_DOUBLE_2_TO_MINUS_1074, number);
-  size_t point = 0;
-  while(exact_digits[point] != '.') point++;
-  size_t first_cut_digit_at = point + 1 + (size_t)places;
-  bool is_rounded_up = exact_digits[first_cut_digit_at] >= '5';
-  exact_digits[first_cut_digit_at] = 0;
-  if(places == 0) exact_digits[point] = 0;
-  bool is_carried = is_rounded_up;
-  for(size_t at = first_cut_digit_at; is_carried && at > 0; at--) {
-    char* digit = &exact_digits[at - 1];
-    if(*digit == '.' || *digit == 0) continue;
-    if(*digit == '9') {
-      *digit = '0';
-    } else {
-      (*digit)++;
-      is_carried = false;
-    }
-  }
-  if(is_carried) ft_append_text(buffer, "1");
-  ft_append_text(buffer, exact_digits);
-}
-
 static void write_js_join(const qx_json* list, const char* separator,
                           ft_text_buffer* buffer);
 
 static void write_js_value(const qx_json* value, ft_text_buffer* buffer) {
-  if(value == NULL) {
-    ft_append_text(buffer, "undefined");
-    return;
-  }
   switch(value->type) {
     case QX_JSON_NULL:
       ft_append_text(buffer, "null");
@@ -99,16 +51,6 @@ static void write_js_join(const qx_json* list, const char* separator,
     if(member != list->first) ft_append_text(buffer, separator);
     if(member->type != QX_JSON_NULL) write_js_value(member, buffer);
   }
-}
-
-static int32_t write_to_fixed_of_number(const qx_json* number_value,
-                                        int32_t places, ft_text_buffer* buffer,
-                                        ft_err* error) {
-  if(number_value == NULL || number_value->type != QX_JSON_NUMBER) {
-    return ft_fail(error, "a number missing in the engine's result");
-  }
-  write_js_to_fixed(number_value->number, places, buffer);
-  return 0;
 }
 
 static int32_t check_is_list(const qx_json* value, ft_err* error) {
@@ -411,99 +353,4 @@ bool qx_texts_find_holder_code(const char* end, size_t length, size_t* start,
 bool qx_texts_find_holder(const char* end, size_t length, size_t* start,
                           size_t* id_length) {
   return find_end_word(end, length, "holder=", start, id_length);
-}
-
-typedef struct resolution {
-  const qx_json* value;
-  const char* why_dmax_unmeasured_or_empty;
-} resolution;
-
-static bool is_js_nullish(const qx_json* value) {
-  return value == NULL || value->type == QX_JSON_NULL;
-}
-
-static int32_t write_button(const void* context, ft_text_buffer* buffer,
-                            ft_err* error) {
-  const qx_json* r = ((const resolution*)context)->value;
-  ft_append_text(buffer, "<b>");
-  write_js_value(qx_json_get(r, "ppi"), buffer);
-  ft_append_text(buffer, "</b><small>ppi " MIDDLE_DOT " ");
-  if(write_to_fixed_of_number(qx_json_get(r, "mp"), 1, buffer, error) != 0)
-    return -1;
-  ft_append_text(buffer, " MP</small><small>Dmax");
-  const qx_json* dmax = qx_json_get(r, "dmax");
-  if(is_js_nullish(dmax)) {
-    ft_append_text(buffer, ": " EM_DASH);
-  } else {
-    ft_append_text(buffer, " ");
-    if(write_to_fixed_of_number(dmax, 1, buffer, error) != 0) return -1;
-  }
-  ft_append_text(buffer, "</small>");
-  return 0;
-}
-
-static int32_t write_title(const void* context, ft_text_buffer* buffer,
-                           ft_err* error) {
-  (void)error;
-  const resolution* r = context;
-  if(is_js_nullish(qx_json_get(r->value, "dmax")) == false) {
-    ft_append_text(buffer, "Dmax measured ");
-    write_js_value(qx_json_get(r->value, "dmax_taken"), buffer);
-    ft_append_text(buffer, " at ");
-    write_js_value(qx_json_get(r->value, "dmax_scale"), buffer);
-    ft_append_text(buffer, " optics");
-  } else if(r->why_dmax_unmeasured_or_empty[0] != 0) {
-    ft_append_text(buffer, "Dmax: not measured yet");
-  } else {
-    ft_append_text(buffer, "Dmax: not measured yet (a preview measures it)");
-  }
-  return 0;
-}
-
-typedef struct resolution_list_context {
-  const qx_json* list;
-  const char* why_dmax_unmeasured_or_empty;
-} resolution_list_context;
-
-static int32_t write_resolutions(const void* context, ft_text_buffer* buffer,
-                                 ft_err* error) {
-  const resolution_list_context* all = context;
-  ft_append_text(buffer, "[");
-  for(const qx_json* r = all->list->first; r != NULL; r = r->next) {
-    if(r != all->list->first) ft_append_text(buffer, ",");
-    if(qx_json_is_object(r) == false) {
-      return ft_fail(error, "resolutions: an entry is no object");
-    }
-    ft_append_text(buffer, "{");
-    for(const qx_json* member = r->first; member != NULL;
-        member = member->next) {
-      qx_json_write_string(member->key, buffer);
-      ft_append_text(buffer, ":");
-      qx_json_write(member, buffer);
-      ft_append_text(buffer, ",");
-    }
-    resolution one = {r, all->why_dmax_unmeasured_or_empty};
-    ft_append_text(buffer, "\"html\":");
-    if(write_as_json_string(write_button, &one, buffer, error) != 0) return -1;
-    ft_append_text(buffer, ",\"title\":");
-    if(write_as_json_string(write_title, &one, buffer, error) != 0) return -1;
-    ft_append_text(buffer, "}");
-  }
-  ft_append_text(buffer, "]");
-  return 0;
-}
-
-int32_t qx_texts_resolutions(const char* resolutions, size_t length,
-                             const char* why_dmax_unmeasured_or_empty,
-                             char** text, ft_err* error) {
-  qx_json* parsed = NULL;
-  if(parse(resolutions, length, &parsed, error) != 0) return -1;
-  if(check_is_list(parsed, error) != 0) {
-    qx_json_free(parsed);
-    return -1;
-  }
-  resolution_list_context all = {parsed, why_dmax_unmeasured_or_empty != NULL
-                                           ? why_dmax_unmeasured_or_empty
-                                           : ""};
-  return write_new_text_and_free(write_resolutions, &all, parsed, text, error);
 }

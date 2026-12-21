@@ -797,24 +797,6 @@ test_a_refused_preview_after_the_barcode_pass_parks_even_when_then_is_wait(
   finish_queue();
 }
 
-static void test_an_unsupported_ppi_after_the_barcode_pass_parks_with_wait(
-  void) {
-  start_queue();
-  sc_task preview = make_preview_task("p", "auto");
-  preview.then = SC_THEN_WAIT;
-  add(&preview);
-  g_next_preview_outcome =
-    SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
-  expect_state(1, SC_TASK_FAILED,
-               "resolution not supported by detected holder, select lower "
-               "ppi and try again");
-  expect_trace_then_clear(
-    "open 1 crop 0\nscan preview\nclose 1 crop 0 drop\npark\n");
-  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
-  finish_queue();
-}
-
 static void test_a_dropped_output_fails_the_task_page_fell_behind(void) {
   start_queue();
   sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
@@ -1783,7 +1765,6 @@ int main(void) {
   test_a_holder_refusal_parks_even_when_then_is_wait();
   test_a_failed_barcode_pass_parks_even_when_then_is_wait();
   test_a_refused_preview_after_the_barcode_pass_parks_even_when_then_is_wait();
-  test_an_unsupported_ppi_after_the_barcode_pass_parks_with_wait();
   test_a_dropped_output_fails_the_task_page_fell_behind();
   test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind();
   test_a_dropped_output_of_a_deleted_task_still_stops_it();

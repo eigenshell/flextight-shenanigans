@@ -10,14 +10,8 @@ function stateCtrls(n) {
 }
 function frameCtrls(n) {
   const f = frame(n),
-    s = $("fppi"),
-    ps = [...longSidePxByPpi.keys()].sort((a, b) => a - b),
     locked = !f || started(f);
-  s.innerHTML = "";
-  for (const p of ps) s.append(new Option(p + " ppi", p));
-  s.value = String(ppiOf(n));
-  s.disabled = locked;
-  s.title = "resolution of this frame (" + keyFor("res-") + " / " + keyFor("res+") + ")";
+  framePpiCtrl(n, locked);
   toggleSet($("fprobe"), !!probeOf(n));
   $("fprobe").disabled = locked;
   $("fprobe").title = "a focus probe before its window (" + keyFor("probe-focus") + ")";
@@ -67,6 +61,7 @@ async function frameSet(n, ppi, probe) {
   scanSave();
   frameCtrls(n);
   await putJob();
+  return true;
 }
 async function fastestSet(n, on) {
   while (qStale()) await qSync();
@@ -78,11 +73,6 @@ async function fastestSet(n, on) {
   frameCtrls(n);
   await putJob();
 }
-const resStep = (d) => {
-  const ps = [...longSidePxByPpi.keys()].sort((a, b) => a - b),
-    i = ps.indexOf(ppiOf(sel)) + d;
-  if (sel && i >= 0 && i < ps.length) frameSet(sel, ps[i], probeOf(sel));
-};
 async function pick(n) {
   preDrop();
   const f = frame(n);

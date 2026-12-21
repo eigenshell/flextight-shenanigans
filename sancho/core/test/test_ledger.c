@@ -104,10 +104,6 @@ static void test_end_reason_words_the_json_spells(void) {
   CHECK(strcmp(sc_end_reason_word(SC_END_OUTPUT), "could not save") == 0);
   CHECK(strcmp(sc_end_reason_word(SC_END_PAGE_FELL_BEHIND),
                "this computer fell behind the scanner") == 0);
-  CHECK(strcmp(sc_end_reason_word(
-                 SC_END_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER),
-               "resolution not supported by detected holder, select lower "
-               "ppi and try again") == 0);
 }
 
 int main(void) {
