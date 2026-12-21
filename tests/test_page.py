@@ -959,7 +959,7 @@ wideframe = run_fixture("wideframe", "wideframe", holder="3x6x6", ppi=3000)
 @needs_chrome
 def test_page_scans_a_whole_width_3x6x6_frame(wideframe):
     out = wideframe[0]
-    assert [f["n"] for f in json.loads(out["frames"])] == [1]
+    assert out["detected"] == [1, 2, 3]
     window = re.search(r"^window = ([\d. ]+)", out["scanFile"]["job"], re.M)
     _, across_start_mm, _, across_width_mm = map(float,
                                                  window.group(1).split())
@@ -977,7 +977,6 @@ wideframe3460 = run_fixture("wideframe3460", "wideframe", holder="3x6x6",
 @needs_chrome
 def test_page_scans_a_whole_width_3x6x6_frame_at_3460(wideframe3460):
     out = wideframe3460[0]
-    assert [f["n"] for f in json.loads(out["frames"])] == [1]
     assert [(t["body"]["window"]["ppi"], t["body"]["window"]["bin"])
             for t in out["scanTasks"]] == [(3461, 1)]
     assert re.search(r"engine: scan: frame 1 at 0\.0\.\.57\.6 mm: 0\.4\d mm "

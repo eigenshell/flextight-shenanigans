@@ -5509,7 +5509,7 @@ def test_engine_stream_begin_starts_an_empty_24x217_job_drops_the_preview(
 
 @needs_cc
 @needs_wasm
-def test_engine_stream_on_3x6x6_finds_no_frames_at_the_headers_ppi(
+def test_engine_stream_on_3x6x6_finds_frames_at_the_headers_ppi(
         wasm, three_frame_preview):
     job, proxy = engine_exports(wasm, """
         const [cal, calBytes] = file(data.base + ".raw.cal");
@@ -5524,7 +5524,8 @@ def test_engine_stream_on_3x6x6_finds_no_frames_at_the_headers_ppi(
         const job = json();
         X.ftw_strip_proxy(w, 0, 0, 0, 0);
         return [job, ftwText()];""", three_frame_preview)
-    assert (job["holder"], job["frames"]) == ("3x6x6", [])
+    assert job["holder"] == "3x6x6"
+    assert [f["n"] for f in job["frames"]] == [1, 2, 3]
     height, ppi = map(int, re.fullmatch(
         r"proxy=\d+ (\d+)\nppi=(\d+)\n", proxy).groups())
     assert ppi == round(266.6667 * height / (2480 - 2))

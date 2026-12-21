@@ -30,18 +30,32 @@ typedef struct ft_stream_frame {
   double across_end_mm;
 } ft_stream_frame;
 
-typedef struct ft_frame_bands {
+#define FT_FRAME_LENGTHS_MAX 4
+
+typedef struct ft_frame_length {
+  ft_frame_type type;
+  double nominal_mm;
+  double min_between_gaps_mm;
+  double max_between_gaps_mm;
+} ft_frame_length;
+
+typedef struct ft_frame_rules {
   double classify_start_mm;
   double classify_end_mm;
   double image_start_mm;
   double image_end_mm;
-} ft_frame_bands;
+  uint32_t length_count;
+  ft_frame_length lengths[FT_FRAME_LENGTHS_MAX];
+  double grid_cut_after_mm;
+  double grid_cut_at_mm;
+} ft_frame_rules;
 
 typedef struct ft_stream_detector {
   ft_axes axes;
   int32_t pixels;
   ft_film film;
   const ft_holder* holder;
+  ft_frame_rules rules;
   int32_t band_start_column;
   int32_t band_end_column_exclusive;
   int32_t image_search_start_column;
@@ -80,9 +94,9 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
                                 const ft_axes* preview_axes,
                                 uint32_t pixels_per_line, ft_film film,
                                 const ft_holder* holder,
-                                const ft_frame_bands* bands, ft_err* error);
+                                const ft_frame_rules* rules, ft_err* error);
 
-bool ft_find_frame_bands(const char* holder_id, ft_frame_bands* bands);
+bool ft_find_frame_rules(const char* holder_id, ft_frame_rules* rules);
 
 void ft_free_stream_detector(ft_stream_detector* detector);
 
