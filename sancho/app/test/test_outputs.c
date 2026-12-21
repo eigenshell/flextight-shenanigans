@@ -211,10 +211,10 @@ static void test_the_line_being_read_lies_in_the_data_ring(void) {
   const sc_data* ring = sc_outputs_data_ring();
   const uint16_t widest_3x6x6_line_bytes = 47952;
   start_outputs();
-  uint8_t* line = io_borrow_line_or_null(widest_3x6x6_line_bytes);
+  uint8_t* line = sc_borrow_line_or_null(widest_3x6x6_line_bytes);
   CHECK(line >= ring->bytes &&
         line + widest_3x6x6_line_bytes <= ring->bytes + SC_DATA_RING_BYTES);
-  io_give_back_line();
+  sc_give_back_line();
 }
 
 static void test_a_page_that_falls_behind_fails_the_scan_everywhere(void) {

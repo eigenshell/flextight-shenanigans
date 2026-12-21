@@ -119,13 +119,13 @@ typedef char the_ring_holds_the_widest_line_beside_the_one_being_read
      ? 1
      : -1];
 
-uint8_t* io_borrow_line_or_null(uint16_t bytes) {
+uint8_t* sc_borrow_line_or_null(uint16_t bytes) {
   return sc_data_borrow_tail_or_null(
     &g_data, bytes, g_config.running_scan_abort_flag,
     SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST);
 }
 
-void io_give_back_line(void) { sc_data_give_back_tail(&g_data); }
+void sc_give_back_line(void) { sc_data_give_back_tail(&g_data); }
 
 static void fake_auto_ack(uint32_t id) {
   if(g_config.test_knobs.is_every_record_acked_at_once) {
