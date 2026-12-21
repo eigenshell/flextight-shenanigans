@@ -6,10 +6,9 @@
 
 #include "ft.h"
 
-#define QX_LIBRARY_VIEW_NO_API                                               \
-  "this browser cannot keep a library: it has no folder write API (the "     \
-  "browser feature that lets a page read and write a folder you pick). Use " \
-  "Chrome, Edge, or Chrome on Android"
+#define QX_LIBRARY_VIEW_NO_API          \
+  "This browser is not supported. Use " \
+  "a Chrome based browser."
 
 char* qx_library_view_words(const char* page_json, size_t page_json_bytes,
                             ft_err* error);

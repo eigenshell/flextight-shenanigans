@@ -2,8 +2,7 @@
 "use strict";
 
 const LIB_NO_API =
-  "this browser cannot keep a library: it has no folder write API (the browser feature " +
-  "that lets a page read and write a folder you pick). Use Chrome, Edge, or Chrome on Android";
+  "This browser is not supported. Use a Chrome based browser.";
 
 const LIB_DB = "scans",
   LIB_STORE = "folders",
