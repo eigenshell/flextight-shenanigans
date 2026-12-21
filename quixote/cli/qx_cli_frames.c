@@ -265,8 +265,8 @@ static int32_t read_frame_numbers(ftw* engine, const char* meta,
 
 static int32_t read_scan_px(ftw* engine, qx_cli_frames* frames, ft_err* error) {
   qx_json* sizes = qx_cli_engine_json_answer(
-    engine, ftw_resolutions(engine, &frames->scan_ppi, 1), "resolutions",
-    error);
+    engine, ftw_resolutions(engine, &frames->scan_ppi, 1, NULL, 0),
+    "resolutions", error);
   if(sizes == NULL) return -1;
   const qx_json* px = qx_json_get(sizes->first, "px");
   frames->scan_px = px != NULL && px->type == QX_JSON_NUMBER ? px->number : 0;

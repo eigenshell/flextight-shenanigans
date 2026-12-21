@@ -30,12 +30,10 @@ static double get_own_window_length_mm(const ft_job_frame* frame,
   return end - start;
 }
 
-qx_frame_estimate qx_estimate_frame(const qx_strip_view* strip,
-                                    const ft_dmax_table* dmax,
-                                    const ft_lens* lens,
-                                    const ft_job_frame* frame,
-                                    const ft_crop_request* request,
-                                    uint32_t focus_crop_count) {
+qx_frame_estimate qx_estimate_frame(
+  const qx_strip_view* strip, const ft_dmax_table* dmax, const ft_lens* lens,
+  const ft_job_frame* frame, const ft_crop_request* request,
+  const ft_holder* holder_or_null, uint32_t focus_crop_count) {
   qx_frame_estimate estimate = {false, 0, {QX_HDR_NOT_NEEDED, 0}};
   estimate.exposure =
     qx_advise_frame_in_its_window(strip, dmax, lens, frame, request);
@@ -49,7 +47,8 @@ qx_frame_estimate qx_estimate_frame(const qx_strip_view* strip,
     get_own_window_length_mm(frame, request),
     qx_get_window_pixels_per_line(request),
     is_hdr_used ? estimate.exposure.exposure_x100 : FT_EXPOSURE_STOCK_X100,
-    focus_crop_count};
+    focus_crop_count,
+    holder_or_null};
   ft_err error;
   estimate.is_seconds_known =
     ft_estimate_frame_seconds(&inputs, &estimate.seconds, &error) == 0;

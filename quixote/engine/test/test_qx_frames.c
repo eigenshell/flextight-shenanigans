@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_preview.h"
 #include "qx_frames.h"
 #include "test/ftest.h"
 #include "test/holders_from_repo.h"
@@ -12,6 +13,7 @@
 #define GAP_MM 4.0
 #define ACROSS_AT_MM 1.0
 #define DETECTOR_INDEX 5
+#define SLIVER_ACROSS_MM 3.5
 
 static qx_frames* new_strip(void) {
   qx_frames* frames = calloc(1, sizeof *frames);
@@ -131,6 +133,116 @@ static void test_preview_axes_follow_the_header_ppi(void) {
   CHECK_NEAR(at_266.mm_per_pixel, standard.mm_per_pixel * 525 / 266.6667, 1e-9);
 }
 
+static const char PREVIEW_ON_3X6X6[] =
+  "px=666\nppi=266.6667\nx=2\nbin=12\nholder=3x6x6\n";
+
+static void box_on_3x6x6(double along_mm, double across_mm,
+                         double across_width_mm, double box[4]) {
+  ft_axes axes;
+  qx_frames_preview_axes(PREVIEW_ON_3X6X6, strlen(PREVIEW_ON_3X6X6), &axes);
+  box[0] = (along_mm - axes.line_0_centre_along_mm) / axes.mm_per_line;
+  box[1] = (across_mm - axes.pixel_0_centre_across_mm) / axes.mm_per_pixel;
+  box[2] = FRAME_ALONG_MM / axes.mm_per_line;
+  box[3] = across_width_mm / axes.mm_per_pixel;
+}
+
+static void test_frame_dragged_past_3x6x6_width_moves_back_inside(void) {
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_edit edit;
+  ft_err error = {""};
+  double box[4];
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, ACROSS_AT_MM, FRAME_ACROSS_MM, box);
+  CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_ON_3X6X6,
+                      strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 50, FRAME_ACROSS_MM, box);
+  CHECK(qx_frames_move_box(frames, &ft_lens_default, 1, box, PREVIEW_ON_3X6X6,
+                           strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 37.6, 1e-6);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm +
+               frames->base.frames[0].across_width_mm,
+             57.6, 1e-6);
+  free(frames);
+}
+
+static void test_box_over_the_whole_3x6x6_preview_is_clipped_to_the_holder(
+  void) {
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_edit edit;
+  ft_err error = {""};
+  double box[4];
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 0, 0, box);
+  box[1] = 0;
+  box[3] = FT_PREVIEW_PIXEL_COUNT;
+  CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_ON_3X6X6,
+                      strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  CHECK(frames->base.frame_count == 1);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 0, 1e-6);
+  CHECK_NEAR(frames->base.frames[0].across_width_mm, 57.6, 1e-6);
+  free(frames);
+}
+
+static void test_preview_meta_without_a_holder_reads_as_offset_0(void) {
+  static const char WITHOUT_HOLDER[] = "px=666\nppi=525\nx=2\nbin=12\n";
+  static const char ON_24X217[] =
+    "px=666\nppi=525\nx=2\nbin=12\nholder=24x217\n";
+  ft_axes without_holder, on_24x217;
+  qx_frames_preview_axes(WITHOUT_HOLDER, strlen(WITHOUT_HOLDER),
+                         &without_holder);
+  qx_frames_preview_axes(ON_24X217, strlen(ON_24X217), &on_24x217);
+  CHECK(memcmp(&without_holder, &on_24x217, sizeof on_24x217) == 0);
+}
+
+static void test_box_dragged_wholly_past_3x6x6_width_moves_back_across(void) {
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_edit edit;
+  ft_err error = {""};
+  double box[4];
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 58, SLIVER_ACROSS_MM, box);
+  CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_ON_3X6X6,
+                      strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 54.1, 1e-6);
+  CHECK_NEAR(frames->base.frames[0].across_width_mm, SLIVER_ACROSS_MM, 1e-6);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 20, FRAME_ACROSS_MM, box);
+  CHECK(qx_frames_move_box(frames, &ft_lens_default, 1, box, PREVIEW_ON_3X6X6,
+                           strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 58, SLIVER_ACROSS_MM, box);
+  CHECK(qx_frames_move_box(frames, &ft_lens_default, 1, box, PREVIEW_ON_3X6X6,
+                           strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 54.1, 1e-6);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm +
+               frames->base.frames[0].across_width_mm,
+             57.6, 1e-6);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, -10, SLIVER_ACROSS_MM, box);
+  CHECK(qx_frames_move_box(frames, &ft_lens_default, 1, box, PREVIEW_ON_3X6X6,
+                           strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 0, 1e-6);
+  CHECK_NEAR(frames->base.frames[0].across_width_mm, SLIVER_ACROSS_MM, 1e-6);
+  free(frames);
+}
+
+static void test_3x6x6_edit_on_a_meta_without_holder_uses_the_strips(void) {
+  static const char PREVIEW_WITHOUT_HOLDER[] =
+    "px=666\nppi=266.6667\nx=2\nbin=12\n";
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_edit edit;
+  ft_err error = {""};
+  double box[4];
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 20, FRAME_ACROSS_MM, box);
+  CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_WITHOUT_HOLDER,
+                      strlen(PREVIEW_WITHOUT_HOLDER), &edit, &error) == 0);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 20, 0.05);
+  box_on_3x6x6(FIRST_FRAME_AT_MM, 30, FRAME_ACROSS_MM, box);
+  CHECK(qx_frames_move_box(frames, &ft_lens_default, 1, box,
+                           PREVIEW_WITHOUT_HOLDER,
+                           strlen(PREVIEW_WITHOUT_HOLDER), &edit, &error) == 0);
+  CHECK_NEAR(frames->base.frames[0].across_start_mm, 30, 0.05);
+  free(frames);
+}
+
 int main(void) {
   test_preview_axes_follow_the_header_ppi();
   load_repo_holders();
@@ -139,5 +251,10 @@ int main(void) {
   test_a_merge_keeps_the_lower_number_and_drops_the_other();
   test_the_edit_reply_carries_the_numbers_and_the_job();
   test_a_detected_frame_brings_the_film_base();
+  test_frame_dragged_past_3x6x6_width_moves_back_inside();
+  test_box_over_the_whole_3x6x6_preview_is_clipped_to_the_holder();
+  test_preview_meta_without_a_holder_reads_as_offset_0();
+  test_box_dragged_wholly_past_3x6x6_width_moves_back_across();
+  test_3x6x6_edit_on_a_meta_without_holder_uses_the_strips();
   return TEST_DONE();
 }

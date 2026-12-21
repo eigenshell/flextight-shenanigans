@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include "ft_holder.h"
+#include "ft_scan_plan.h"
+#include "ft_scan_request.h"
 #include "qx_focus.h"
 #include "test/ftest.h"
 #include "test/holders_from_repo.h"
@@ -358,6 +360,39 @@ static void test_the_edge_check_needs_a_holder_and_a_begin(void) {
   free(focus);
 }
 
+static void test_3x6x6_focus_crop_lies_inside_the_frame(void) {
+  static ft_job job;
+  const ft_holder* holder = ft_find_holder("3x6x6");
+  double target_pixels[1] = {FT_6MP_LONG_SIDE_PIXELS};
+  ft_crop_request request;
+  qx_strip_view no_strip;
+  ft_err error = {""};
+  qx_focus* focus = new_focus();
+  memset(&job, 0, sizeof job);
+  memset(&no_strip, 0, sizeof no_strip);
+  strcpy(job.holder_type, "3x6x6");
+  job.frame_count = 1;
+  job.frames[0].number = 1;
+  job.frames[0].type = FT_FRAME_USER_EDITED;
+  job.frames[0].along_start_mm = 10;
+  job.frames[0].along_length_mm = 56;
+  job.frames[0].across_start_mm = 0.8;
+  job.frames[0].across_width_mm = 56;
+  CHECK(ft_plan_scans(&job, target_pixels, false, &ft_lens_default, holder,
+                      &error) == 1);
+  CHECK(ft_validate_job(&job, &ft_lens_default, &error) == 0);
+  CHECK(ft_make_scan_request(&job, holder, 1, &request) == 0);
+  qx_focus_scan_verdict judged =
+    qx_focus_judge_scan(focus, &ft_lens_default, &no_strip, &job, 1, &request,
+                        (int64_t)request.ppi);
+  CHECK(judged.window.has_band);
+  double low = judged.window.crop_mm[0];
+  double high = low + judged.window.crop_mm[2];
+  CHECK(low >= 0.8 && high <= 56.8);
+  CHECK(low >= request.x_mm && high <= request.x_mm + request.w_mm);
+  free(focus);
+}
+
 int main(void) {
   load_repo_holders();
   test_the_probe_keeps_its_crops_in_ascending_order();
@@ -379,5 +414,6 @@ int main(void) {
   test_the_focus_map_needs_a_holder_before_it_records();
   test_an_empty_map_knows_no_unknown_holders();
   test_the_edge_check_needs_a_holder_and_a_begin();
+  test_3x6x6_focus_crop_lies_inside_the_frame();
   return TEST_DONE();
 }

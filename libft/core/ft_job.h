@@ -61,7 +61,7 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
 
 int32_t ft_validate_job(const ft_job* job, const ft_lens* lens, ft_err* error);
 
-int32_t ft_get_frame_bin(const ft_job_frame* frame);
+int32_t ft_get_frame_bin(const ft_job_frame* frame, double scale_ceiling_ppi);
 
 double ft_get_frame_target_long_side_pixels(const ft_job* job,
                                             const ft_job_frame* frame);

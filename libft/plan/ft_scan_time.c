@@ -10,7 +10,12 @@
 
 int32_t ft_estimate_frame_seconds(const ft_frame_time_inputs* inputs,
                                   double* seconds, ft_err* error) {
-  if(ft_is_bin_usable(inputs->output_ppi, inputs->bin) == false)
+  double scale_ceiling_ppi =
+    inputs->holder_or_null != NULL
+      ? ft_get_holder_scale_ceiling_ppi(inputs->holder_or_null)
+      : FT_SCALE_MAX_PPI;
+  if(ft_is_bin_usable(inputs->output_ppi, inputs->bin, scale_ceiling_ppi) ==
+     false)
     return ft_fail(error, "scan time: bin %u is not usable at %g ppi",
                    (unsigned)inputs->bin, inputs->output_ppi);
   if(ft_is_positive_and_finite(inputs->along_length_mm) == false)

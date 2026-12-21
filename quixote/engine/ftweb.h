@@ -17,7 +17,8 @@ int ftw_version(ftw* w);
 int ftw_emulsions(ftw* w);
 int ftw_papers(ftw* w);
 
-int ftw_resolutions(ftw* w, const double* ppi, int n);
+int ftw_resolutions(ftw* w, const double* ppi, int n,
+                    const char* holder_or_null, size_t holder_bytes);
 int ftw_holders(ftw* w);
 int ftw_holders_load(ftw* w, const char* holders_json, size_t bytes);
 
@@ -231,7 +232,8 @@ int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
 int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
                           const char* end, size_t n);
 int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
-                           size_t why_n);
+                           size_t why_n, const char* holder_or_null,
+                           size_t holder_bytes);
 
 int ftw_microcode_status(ftw* w, const char* status, size_t n);
 int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n);

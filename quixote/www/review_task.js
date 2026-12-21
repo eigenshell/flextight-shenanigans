@@ -60,7 +60,11 @@ function onLine(t, id) {
   }
 }
 const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : ""),
-  HOLDER_REFUSALS_SAID_ALONE = ["unrecognized holder", "invalid holder definition"],
+  HOLDER_REFUSALS_SAID_ALONE = [
+    "unrecognized holder",
+    "invalid holder definition",
+    "resolution not supported by detected holder, select lower ppi and try again",
+  ],
   failureSaid = (j) => {
     const why = whyTheServerFailed(j);
     return HOLDER_REFUSALS_SAID_ALONE.includes(why) ? why : what(j) + ": " + why;

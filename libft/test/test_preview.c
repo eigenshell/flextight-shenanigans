@@ -69,7 +69,7 @@ static void test_rgb_row_offset_divides_by_the_detection_box(void) {
 
 static void test_standard_axes_centre_12_ccd_pixels_per_output_pixel(void) {
   ft_axes ax;
-  ft_get_preview_axes(ft_find_preview("standard"), 2, &ax);
+  ft_get_preview_axes(ft_find_preview("standard"), NULL, 2, &ax);
   CHECK_NEAR(ax.mm_per_line, 25.4 / 525, 1e-12);
   CHECK_NEAR(ax.line_0_centre_along_mm, 25.4 / 525, 1e-12);
   CHECK_NEAR(
@@ -93,7 +93,7 @@ static void test_1500_preview_detects_on_3x3_boxes_at_500_ppi(void) {
     lround((ft_get_ccd_pixel_from_mm(x0, 6000) - FT_CCD_PIXEL_AT_WINDOW_X_0) /
            n->bin) == 53);
   CHECK((53 + 1903) * n->bin <= FT_CCD_PIXELS_READ);
-  ft_get_preview_axes(n, 53, &ax);
+  ft_get_preview_axes(n, NULL, 53, &ax);
   CHECK_NEAR(ax.mm_per_line, 25.4 / 500, 1e-12);
   CHECK_NEAR(ax.line_0_centre_along_mm, 25.4 / 500, 1e-12);
   CHECK_NEAR(ax.mm_per_pixel, 25.4 / 500, 1e-9);
@@ -109,7 +109,7 @@ static void test_1000_preview_detects_on_2x2_boxes_at_500_ppi(void) {
     lround((ft_get_ccd_pixel_from_mm(x0, 6000) - FT_CCD_PIXEL_AT_WINDOW_X_0) /
            h->bin) == 35);
   CHECK((35 + 1269) * h->bin <= FT_CCD_PIXELS_READ);
-  ft_get_preview_axes(h, 35, &ax);
+  ft_get_preview_axes(h, NULL, 35, &ax);
   CHECK_NEAR(ax.mm_per_line, 25.4 / 500, 1e-12);
   CHECK_NEAR(ax.line_0_centre_along_mm, 25.4 / 500, 1e-12);
   CHECK_NEAR(ax.mm_per_pixel, 25.4 / 500, 1e-9);
@@ -222,6 +222,25 @@ static void test_holder_end_is_its_end_mm_in_lines_at_the_resolution(void) {
   }
 }
 
+static void test_holder_axes_put_pixel_0_in_holder_millimetres(void) {
+  ft_preview at_266 = *ft_find_preview("standard");
+  ft_axes six, standard, without_holder;
+  at_266.ppi_along_and_across = 266.6667;
+  ft_get_preview_axes(&at_266, ft_find_holder("3x6x6"), FT_PREVIEW_FIRST_PIXEL,
+                      &six);
+  CHECK_NEAR(six.pixel_0_centre_across_mm, -1.686, 0.01);
+  double ccd_first_mm, ccd_last_mm;
+  ft_get_holder_ccd_reach_mm(ft_find_holder("3x6x6"), 266.6667, 12,
+                             &ccd_first_mm, &ccd_last_mm);
+  CHECK_NEAR(ccd_first_mm, -1.92, 0.01);
+  ft_get_preview_axes(ft_find_preview("standard"), ft_find_holder("24x217"),
+                      FT_PREVIEW_FIRST_PIXEL, &standard);
+  CHECK_NEAR(standard.pixel_0_centre_across_mm, 0.920, 0.001);
+  ft_get_preview_axes(ft_find_preview("standard"), NULL, FT_PREVIEW_FIRST_PIXEL,
+                      &without_holder);
+  CHECK(memcmp(&standard, &without_holder, sizeof standard) == 0);
+}
+
 int main(void) {
   load_repo_holders();
   test_holder_end_is_its_end_mm_in_lines_at_the_resolution();
@@ -238,5 +257,6 @@ int main(void) {
   test_3x6x6_descriptor_runs_its_ppi_and_length();
   test_unusable_focus_curve_leaves_descriptor_untouched();
   test_ccd_pixels_read_are_the_standard_previews_666_at_bin_12();
+  test_holder_axes_put_pixel_0_in_holder_millimetres();
   return TEST_DONE();
 }

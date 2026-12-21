@@ -54,8 +54,9 @@ int32_t ft_get_preview_rgb_row_offset_lines(const ft_preview* preview) {
   return FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / preview->bin;
 }
 
-void ft_get_preview_axes(const ft_preview* preview, int64_t first_output_pixel,
-                         ft_axes* detection_axes) {
+void ft_get_preview_axes(const ft_preview* preview,
+                         const ft_holder* holder_or_null_for_offset_0,
+                         int64_t first_output_pixel, ft_axes* detection_axes) {
   int32_t factor = preview->detection_box_factor;
   double scale_ppi = preview->ppi_along_and_across * preview->bin;
   double detection_pixel_centre_ccd_pixels = (factor * preview->bin - 1) / 2.0;
@@ -71,11 +72,15 @@ void ft_get_preview_axes(const ft_preview* preview, int64_t first_output_pixel,
   double next_ccd_pixel =
     ft_get_ccd_pixel_from_output(first_output_pixel, factor, preview->bin) +
     detection_pixel_centre_ccd_pixels;
-  detection_axes->pixel_0_centre_across_mm =
+  double across_offset_mm =
+    holder_or_null_for_offset_0 != NULL
+      ? ft_get_holder_across_offset_mm(holder_or_null_for_offset_0)
+      : 0;
+  double first_drum_mm =
     ft_get_across_mm_from_ccd_pixel(first_ccd_pixel, scale_ppi);
+  detection_axes->pixel_0_centre_across_mm = first_drum_mm - across_offset_mm;
   detection_axes->mm_per_pixel =
-    ft_get_across_mm_from_ccd_pixel(next_ccd_pixel, scale_ppi) -
-    detection_axes->pixel_0_centre_across_mm;
+    ft_get_across_mm_from_ccd_pixel(next_ccd_pixel, scale_ppi) - first_drum_mm;
 }
 
 int32_t ft_build_holder_preview_descriptor(

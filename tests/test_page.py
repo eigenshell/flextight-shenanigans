@@ -768,7 +768,7 @@ def fake_scanner_preview_raw(tmp):
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
              make_library_in=None, is_orientation_served=False,
-             holder="24x217"):
+             holder="24x217", ppi=0):
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
@@ -786,7 +786,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
                                    is_orientation_served))
     cmd = {"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
            "mode": mode, "hold": str(hold), "gate": str(gf),
-           "holder": holder}
+           "holder": holder, "ppi": ppi}
     drv = pages.live_driver()
     try:
         if make_library_in:
@@ -936,6 +936,70 @@ def test_page_says_only_invalid_holder_definition(invalid):
         out["log"][-3000:]
 
 
+FRAME_PPI_REFUSAL = ("resolution not supported by detected holder, "
+                     "select lower ppi and try again")
+refusedppi = run_fixture("refusedppi", "holderrefused", holder="auto", ppi=4000,
+                         env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+
+
+@needs_chrome
+def test_page_says_only_the_resolution_refusal(refusedppi):
+    out = refusedppi[0]
+    assert (out["said"], out["err"]) == (FRAME_PPI_REFUSAL, True), \
+        out["log"][-3000:]
+    assert "3x6x6: 4000 ppi needs optical scale 4000, over 3524; " \
+        "highest 3460 ppi" in out["log"], out["log"][-3000:]
+    assert [t["frame_ppi"] for t in out["tasksPosted"]
+            if t["kind"] == "preview"] == [4000]
+
+
+wideframe = run_fixture("wideframe", "wideframe", holder="3x6x6", ppi=3000)
+
+
+@needs_chrome
+def test_page_scans_a_whole_width_3x6x6_frame(wideframe):
+    out = wideframe[0]
+    assert [f["n"] for f in json.loads(out["frames"])] == [1]
+    window = re.search(r"^window = ([\d. ]+)", out["scanFile"]["job"], re.M)
+    _, across_start_mm, _, across_width_mm = map(float,
+                                                 window.group(1).split())
+    assert across_start_mm == pytest.approx(0, abs=0.1)
+    assert across_width_mm == pytest.approx(57.6, abs=0.1)
+    assert [(t["body"]["window"]["ppi"], t["body"]["window"]["bin"])
+            for t in out["scanTasks"]] == [(3001, 1)]
+    assert "past the CCD" not in out["log"]
+
+
+wideframe3460 = run_fixture("wideframe3460", "wideframe", holder="3x6x6",
+                            ppi=3460)
+
+
+@needs_chrome
+def test_page_scans_a_whole_width_3x6x6_frame_at_3460(wideframe3460):
+    out = wideframe3460[0]
+    assert [f["n"] for f in json.loads(out["frames"])] == [1]
+    assert [(t["body"]["window"]["ppi"], t["body"]["window"]["bin"])
+            for t in out["scanTasks"]] == [(3461, 1)]
+    assert re.search(r"engine: scan: frame 1 at 0\.0\.\.57\.6 mm: 0\.4\d mm "
+                     r"at the near edge is past the CCD at 346\d ppi",
+                     out["log"]), out["log"][-3000:]
+
+
+wideland = run_fixture("wideland", "wideland")
+
+
+@needs_chrome
+def test_page_hand_picked_3x6x6_lists_its_five_resolutions(wideland):
+    out = wideland[0]
+    assert len(out["auto"]) == 8 and out["autoPressed"] == 4000
+    assert list(out["wide"]) == ["1220", "1730", "2450", "3000", "3460"]
+    assert all(out["wide"][p] == out["auto"][p] for p in out["wide"])
+    assert out["widePressed"] == 3460 and out["wideStored"] == "4000"
+    assert out["backPressed"] == 4000
+    assert out["returned"] == {"tiles": 8, "pressed": 4000, "stored": "4000",
+                               "holder": "auto"}
+
+
 def barcode_passes(out):
     return out["previewSetWindows"].count(BARCODE_PASS_WINDOW)
 
@@ -984,19 +1048,30 @@ def refuse_the_holder_key_of_the_preview(px, head):
     return None
 
 
+def refuse_the_frame_ppi_key_of_the_preview(px, head):
+    if head.startswith("POST /api/tasks "):
+        return [("reply", (HTTP_UNPROCESSABLE,
+                           b'{"error":"unknown key \\"frame_ppi\\""}'))]
+    return None
+
+
 oldserver = run_fixture("oldserver", "oldserver",
                         rule=answer_the_holders_with_not_found)
 oldserverreview = run_fixture("oldserverreview", "oldserverreview",
                               rule=answer_the_holders_with_not_found)
 oldpreview = run_fixture("oldpreview", "oldpreview",
                          rule=refuse_the_holder_key_of_the_preview)
+oldframeppi = run_fixture("oldframeppi", "oldpreview",
+                          rule=refuse_the_frame_ppi_key_of_the_preview)
 SCAN_SERVER_TOO_OLD = "the scan server is older than this page: update it"
 
 
 @needs_chrome
 def test_page_says_the_scan_server_is_too_old(oldserver, oldserverreview,
-                                             oldpreview):
+                                             oldpreview, oldframeppi):
     landed, posted = oldserver[0], oldpreview[0]
+    assert (oldframeppi[0]["said"], oldframeppi[0]["err"]) == \
+        (SCAN_SERVER_TOO_OLD, True)
     reviewed = oldserverreview[0]
     assert (reviewed["said"], reviewed["err"]) == (SCAN_SERVER_TOO_OLD, True)
     assert (landed["said"], landed["err"]) == (SCAN_SERVER_TOO_OLD, True)

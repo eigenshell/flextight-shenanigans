@@ -108,8 +108,8 @@ static void test_ccd_reach_across_at_3150_bin_1(void) {
   CHECK_NEAR(hi, 49.22238, 1e-4);
 }
 
-static void test_crop_window_limits_are_32_mm_across_and_the_232_mm_drum(void) {
-  CHECK(FT_CROP_ACROSS_MAX_MM == 32.0 && FT_CROP_ALONG_MAX_MM == 232.0);
+static void test_crop_window_along_limit_is_the_232_mm_drum(void) {
+  CHECK(FT_DRUM_TRAVEL_MM == 232.0);
 }
 
 static void test_window_pixels_from_um_count_in_integers(void) {
@@ -143,6 +143,6 @@ int main(void) {
   test_holder_list_ends_with_null();
   test_index_from_mm_is_clamped_to_minus_1_and_last_plus_1();
   test_ccd_reach_across_at_3150_bin_1();
-  test_crop_window_limits_are_32_mm_across_and_the_232_mm_drum();
+  test_crop_window_along_limit_is_the_232_mm_drum();
   return TEST_DONE();
 }

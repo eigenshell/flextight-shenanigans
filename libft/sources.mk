@@ -35,7 +35,7 @@ PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        science/ft_dmax_cal.o core/ft_companding.o core/ft_sha256.o \
        core/ft_microcode.o plan/ft_focus_probe.o core/ft_label.o \
        core/ft_bus_watchdog.o core/ft_line_period.o plan/ft_scan_time.o \
-       core/ft_focus.o
+       core/ft_focus.o core/ft_holder.o
 
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_plan.o core/ft_preview.o core/ft_upload.o \
@@ -46,7 +46,7 @@ SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_line_period.o
 
 WEB = $(PURE) core/ft_image.o core/ft_job.o \
-      core/ft_focus_text.o core/ft_holder.o core/ft_progress.o \
+      core/ft_focus_text.o core/ft_progress.o \
       codec/ft_jpeg.o plan/ft_scan_cut.o codec/ft_dng.o \
       science/ft_calib.o science/ft_develop.o \
       core/ft_preview.o plan/ft_frame_print.o science/ft_stream_detect.o \

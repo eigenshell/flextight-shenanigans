@@ -701,6 +701,19 @@ static void test_a_window_past_the_holder_end_is_refused_when_added(void) {
   finish_queue();
 }
 
+static void test_a_scan_on_an_unknown_holder_is_queued_and_fails_its_holder(
+  void) {
+  start_queue();
+  sc_task task = make_offset_task("s1", "w01", SC_THEN_WAIT);
+  snprintf(task.holder, sizeof task.holder, "nope");
+  task.window.w_um = 60000;
+  add(&task);
+  g_next_window_outcome = SC_WINDOW_INVALID_HOLDER;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(1, SC_TASK_FAILED, "invalid holder definition");
+  finish_queue();
+}
+
 static void test_an_invalid_holder_fails_the_task_invalid_holder_definition(
   void) {
   start_queue();
@@ -781,6 +794,24 @@ test_a_refused_preview_after_the_barcode_pass_parks_even_when_then_is_wait(
   CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
   expect_state(2, SC_TASK_FAILED, "the scanner refused the scan");
   CHECK(sc_queue_step(&g_queue) == SC_STEP_HOLDING);
+  finish_queue();
+}
+
+static void test_an_unsupported_ppi_after_the_barcode_pass_parks_with_wait(
+  void) {
+  start_queue();
+  sc_task preview = make_preview_task("p", "auto");
+  preview.then = SC_THEN_WAIT;
+  add(&preview);
+  g_next_preview_outcome =
+    SC_WINDOW_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(1, SC_TASK_FAILED,
+               "resolution not supported by detected holder, select lower "
+               "ppi and try again");
+  expect_trace_then_clear(
+    "open 1 crop 0\nscan preview\nclose 1 crop 0 drop\npark\n");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
   finish_queue();
 }
 
@@ -1747,10 +1778,12 @@ int main(void) {
   test_the_task_names_its_holder_to_the_scanner();
   test_a_holder_is_needed_and_auto_only_for_a_preview();
   test_a_window_past_the_holder_end_is_refused_when_added();
+  test_a_scan_on_an_unknown_holder_is_queued_and_fails_its_holder();
   test_an_invalid_holder_fails_the_task_invalid_holder_definition();
   test_a_holder_refusal_parks_even_when_then_is_wait();
   test_a_failed_barcode_pass_parks_even_when_then_is_wait();
   test_a_refused_preview_after_the_barcode_pass_parks_even_when_then_is_wait();
+  test_an_unsupported_ppi_after_the_barcode_pass_parks_with_wait();
   test_a_dropped_output_fails_the_task_page_fell_behind();
   test_a_scan_failing_after_its_output_dropped_fails_page_fell_behind();
   test_a_dropped_output_of_a_deleted_task_still_stops_it();

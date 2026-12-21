@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   ft_axes axes;
-  ft_get_preview_axes(ft_find_preview("standard"), FT_PREVIEW_FIRST_PIXEL,
+  ft_get_preview_axes(ft_find_preview("standard"), NULL, FT_PREVIEW_FIRST_PIXEL,
                       &axes);
   synth_spec spec;
   synth_default(&spec, FT_FILM_NEGATIVE);

@@ -160,8 +160,9 @@ static key_step next_key(reader* r, bool* is_first, char key[KEY_MAX]) {
   return KEY_READ;
 }
 
-static int32_t find_key(reader* r, const char* key, const char* const* names,
-                        int32_t count, bool* seen) {
+static int32_t find_key(reader* r, const char* key,
+                        const char (*names)[KEY_MAX], int32_t count,
+                        bool* seen) {
   for(int32_t index = 0; index < count; index++) {
     if(strcmp(key, names[index]) != 0) continue;
     if(seen[index]) return refuse(r, "key \"%s\" twice", key);
@@ -188,7 +189,7 @@ static void start_reader(reader* r, const char* text, size_t length,
 }
 
 typedef enum { RECT_X, RECT_Y, RECT_W, RECT_H, RECT_PPI, RECT_BIN } rect_key;
-static const char* const RECT_KEYS[] = {"x", "y", "w", "h", "ppi", "bin"};
+static const char RECT_KEYS[][KEY_MAX] = {"x", "y", "w", "h", "ppi", "bin"};
 #define RECT_KEYS_CROP 4
 #define RECT_KEYS_WINDOW 6
 
@@ -214,7 +215,7 @@ static int32_t read_rect(reader* r, int32_t key_count, int32_t values[6],
 }
 
 typedef enum { FOCUS_OFFSET, FOCUS_SWEEP, FOCUS_CROP } focus_key;
-static const char* const FOCUS_KEYS[] = {"offset", "sweep", "crop"};
+static const char FOCUS_KEYS[][KEY_MAX] = {"offset", "sweep", "crop"};
 #define FOCUS_KEY_COUNT 3
 
 static int32_t read_focus(reader* r, bool is_answer_reusing_task_crop,
@@ -304,12 +305,13 @@ typedef enum {
   TASK_FRAMES,
   TASK_THEN,
   TASK_EXPOSURE,
-  TASK_HOLDER
+  TASK_HOLDER,
+  TASK_FRAME_PPI
 } task_key;
-static const char* const TASK_KEYS[] = {"strip",  "kind",     "name",
-                                        "window", "focus",    "frames",
-                                        "then",   "exposure", "holder"};
-#define TASK_KEY_COUNT 9
+static const char TASK_KEYS[][KEY_MAX] = {
+  "strip",  "kind", "name",     "window", "focus",
+  "frames", "then", "exposure", "holder", "frame_ppi"};
+#define TASK_KEY_COUNT 10
 #define TASK_NEEDED_KEY_COUNT 5
 
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -330,6 +332,7 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
     case SC_TASK_SCAN:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
+      if(seen[TASK_FRAME_PPI]) return refuse(r, "scan: no frame_ppi");
       if(strcmp(task->holder, FT_HOLDER_AUTO) == 0) {
         return refuse(r, "scan: a holder id, not auto");
       }
@@ -409,6 +412,15 @@ int32_t sc_body_parse_task(const char* body_text, size_t body_length,
       case TASK_HOLDER:
         answer = read_string(&r, task->holder, sizeof task->holder, "holder");
         break;
+      case TASK_FRAME_PPI:
+        answer = read_int32(&r, &task->window.ppi, "frame_ppi");
+        if(answer != 0) break;
+        if(task->window.ppi < SC_WINDOW_PPI_MIN ||
+           task->window.ppi > SC_WINDOW_PPI_MAX) {
+          answer = refuse(&r, "frame_ppi: %d..%d", SC_WINDOW_PPI_MIN,
+                          SC_WINDOW_PPI_MAX);
+        }
+        break;
     }
     if(answer != 0) return -1;
   }
@@ -433,7 +445,7 @@ int32_t sc_body_parse_channel(const char* text, size_t length,
   if(skip_spaces_and_take(&r, '{') == false) return refuse_syntax(&r);
   bool is_first = true;
   bool seen[1] = {false};
-  const char* const keys[] = {"channel"};
+  const char keys[][KEY_MAX] = {"channel"};
   char key[KEY_MAX];
   key_step got;
   while((got = next_key(&r, &is_first, key)) == KEY_READ) {

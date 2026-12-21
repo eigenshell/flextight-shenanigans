@@ -246,7 +246,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PROBE = ["probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
+const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
 const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
   'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
   'howHref:h.href,stored:ls("skipDevelopment")}})()');
@@ -283,7 +283,7 @@ async function landAndPick(out) {
   out.token = await ev("sessionToken");
   await ev('document.querySelector("#res .res[data-ppi=\\"1220\\"]").click()');
   out.picked = await ev('[choice.ppi, document.querySelector("#res [aria-pressed=true]").dataset.ppi]');
-  await ev("pickRes(525)");
+  await ev("pickRes(" + (R().ppi || 525) + ")");
   await pickHolder(R().holder);
   if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
   if (R().mode !== "nogpu" && R().mode !== "softgpu") await until('!document.getElementById("skipdev").disabled', "skip development enabled");
@@ -2148,6 +2148,55 @@ async function holderland(out) {
   out.reloaded = await ev(HOLDER_PICKED);
   out.stored = await ev('Object.keys(localStorage).filter(k=>/holder/i.test(k))');
 }
+const RES_TILES = 'Object.fromEntries([...document.querySelectorAll("#res .res")].map(b=>[b.dataset.ppi,b.textContent]))';
+const RES_PRESSED = '(()=>{const b=document.querySelector("#res [aria-pressed=true]");return b?+b.dataset.ppi:null})()';
+async function wideland(out) {
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('document.querySelectorAll("#res .res").length === 8 && document.getElementById("holder").options.length > 2', "landing");
+  await ev('ls("ppi","4000")');
+  await reload();
+  await until('document.querySelectorAll("#res .res").length === 8 && document.getElementById("holder").options.length > 2', "landing again");
+  out.auto = await ev(RES_TILES);
+  out.autoPressed = await ev(RES_PRESSED);
+  await pickHolder("3x6x6");
+  await until('document.querySelectorAll("#res .res").length === 5', "five tiles");
+  out.wide = await ev(RES_TILES);
+  out.widePressed = await ev(RES_PRESSED);
+  out.wideStored = await ev('ls("ppi")');
+  await pickHolder("auto");
+  await until('document.querySelectorAll("#res .res").length === 8', "eight tiles again");
+  out.backPressed = await ev(RES_PRESSED);
+  await pickHolder("3x6x6");
+  await until('document.querySelectorAll("#res .res").length === 5', "five tiles before leaving");
+  await ev('location.hash="settings"');
+  await until('!document.getElementById("settings").hidden', "away from the landing");
+  await ev('location.hash=""');
+  await until('!document.getElementById("landing").hidden && document.getElementById("holder").value === "auto"', "back on the landing");
+  await sleep(1000);
+  out.returned = { tiles: await ev('document.querySelectorAll("#res .res").length'), pressed: await ev(RES_PRESSED), stored: await ev('ls("ppi")'), holder: await ev('document.getElementById("holder").value') };
+}
+async function wideframe(out) {
+  await landAndPick(out);
+  await ev('document.getElementById("scan").click()');
+  await until('location.hash.startsWith("#s=")', "review");
+  out.strip = await ev("cur");
+  await until('typeof liveBar === "object" && liveBar.line > 0 && !pvOpen()', "preview end", 90000);
+  const [width, height] = await ev('(()=>{const c=document.getElementById("live");return [c.width,c.height]})()');
+  await dragLive(2, 2, Math.round(width * 0.1), height - 2);
+  await until("frames.length === 1 && frame(1)", "one frame drawn");
+  await editSettled();
+  out.frames = await ev("JSON.stringify(frames)");
+  await pick(1);
+  await ev("countdownMs=300");
+  await key("Enter");
+  await until(decIs(1, "confirmed"), "frame 1 confirmed");
+  await until('[...stripTasksById.values()].some(j=>j.kind==="scan"&&j.srv==="done")', "scanned", 120000);
+  out.scanTasks = await ev('[...stripTasksById.values()].filter(j=>j.kind==="scan").map(j=>({body:j.body,srv:j.srv}))');
+  out.scanFile = await ev(SCAN_NOW);
+  out.said = await ev('document.getElementById("rst").textContent');
+  out.tasksPosted = await ev("tasksPosted");
+  out.log = await ev('logLines.join("\\n")');
+}
 async function oldserver(out) {
   await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('/older/.test(document.getElementById("st").textContent) && document.getElementById("holder").disabled', "too old said");
@@ -2179,6 +2228,7 @@ async function holderrefused(out) {
   out.said = await ev('document.getElementById("rst").textContent');
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
   out.log = await ev('logLines.join("\\n")');
+  out.tasksPosted = await ev("tasksPosted");
 }
 async function againMode(out) {
   releaseGatedStream();
@@ -2201,9 +2251,9 @@ async function oldscan(out) {
   out.said = await ev('document.getElementById("rst").textContent');
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
 }
-const MODES = { holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { wideframe, wideland, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
-  if (!["landing", "library", "libviewer", "softgpu", "holderland", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
+  if (!["landing", "library", "libviewer", "softgpu", "holderland", "wideland", "wideframe", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

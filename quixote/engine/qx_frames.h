@@ -99,6 +99,11 @@ int32_t qx_frames_find_slot_or_minus1(const ft_job* job, int32_t frame);
 void qx_frames_preview_axes(const char* preview_meta, size_t meta_length,
                             ft_axes* axes);
 
+void qx_frames_preview_axes_else_on(const char* preview_meta,
+                                    size_t meta_length,
+                                    const ft_holder* strip_holder_or_null,
+                                    ft_axes* axes);
+
 int32_t qx_frames_edit_json(const qx_frames* frames, const qx_frames_edit* edit,
                             qx_out* reply, ft_err* error_or_null);
 

@@ -68,6 +68,14 @@ _Avoid_: out, scratch, reply buffer
 The carrier that holds film strips in the scanner.
 _Avoid_: tray, slide
 
+**Holder scale ceiling**:
+The highest optical scale at which a holder's whole width fits on the CCD.
+_Avoid_: max scale, holder ppi limit
+
+**Across range**:
+0 to `width_mm` from a holder's near edge, the across positions every frame and window use.
+_Avoid_: holder width area, crop area
+
 **Strip**:
 A physical piece of film holding one or more frames.
 _Avoid_: roll
