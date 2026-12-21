@@ -66,13 +66,13 @@ int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
   stream->has_noise_profile = qx_flat_has_noise_profile(
     calibration, calibration_lines, pixels, stream->noise_profile);
   qx_frames_preview_axes_else_on(meta, meta_length, holder, &stream->axes);
-  ft_frame_bands bands = {0};
+  ft_frame_rules rules = {0};
   memset(&stream->detector, 0, sizeof stream->detector);
   stream->is_detecting_frames =
-    holder != NULL && ft_find_frame_bands(holder->id, &bands);
+    holder != NULL && ft_find_frame_rules(holder->id, &rules);
   if(stream->is_detecting_frames &&
      ft_init_stream_detector(&stream->detector, &stream->axes, (int)pixels,
-                             film, holder, &bands, error_or_null)) {
+                             film, holder, &rules, error_or_null)) {
     qx_stream_free(stream);
     return -1;
   }

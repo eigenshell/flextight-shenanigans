@@ -96,26 +96,69 @@ static void test_lines_go_in_only_while_open(void) {
   free(stream);
 }
 
-static void test_a_holder_without_frame_bands_streams_without_frames(void) {
-  qx_stream* stream = calloc(1, sizeof *stream);
-  ft_err error = {""};
-  int frames_taken = 0;
+static void set_meta_at_266_ppi(void) {
   make_preview(12);
   snprintf(meta, sizeof meta, "px=%d\nppi=266.6667\nx=%d\nbin=12\n", PIXELS,
            FT_PREVIEW_FIRST_PIXEL);
-  CHECK(begin(stream, &error) == 0);
-  qx_stream_free(stream);
-  CHECK(begin_on(stream, "3x6x6", &error) == 0);
-  CHECK_NEAR(stream->axes.mm_per_line, 25.4 / 266.6667, 1e-12);
+}
+
+static void test_an_unknown_holder_streams_without_frames(void) {
+  qx_stream* stream = calloc(1, sizeof *stream);
+  ft_err error = {""};
+  int frames_taken = 0;
+  set_meta_at_266_ppi();
+  CHECK(begin_on(stream, "no-such-holder", &error) == 0);
   CHECK(qx_stream_feed(stream, lines, sizeof lines, count_frames_taken,
                        &frames_taken, &error) == 0);
   CHECK(stream->row_count == FED_LINES - LINES_THE_REALIGN_HOLDS_BACK);
   CHECK(qx_stream_end(stream, count_frames_taken, &frames_taken, &error) == 0);
   CHECK(frames_taken == 0);
   qx_stream_free(stream);
-  CHECK(begin_on(stream, "no-such-holder", &error) == 0);
-  CHECK(qx_stream_end(stream, count_frames_taken, &frames_taken, &error) == 0);
-  CHECK(frames_taken == 0);
+  free(stream);
+}
+
+static int32_t keep_the_frame(void* taker, const ft_stream_frame* detected,
+                              const float base_transmittance[3],
+                              bool has_film_base, ft_err* error) {
+  (void)base_transmittance;
+  (void)has_film_base;
+  (void)error;
+  *(ft_stream_frame*)taker = *detected;
+  return 0;
+}
+
+static void feed_flat_or_image_lines(qx_stream* stream, int32_t line_count,
+                                     bool is_image, ft_stream_frame* last) {
+  ft_err error = {""};
+  for(size_t i = 0; i < LINE_VALUES; i++) {
+    bool is_dense = is_image && (i / 3 / 40) % 2 == 0;
+    lines[i] =
+      (uint16_t)(DARK_LEVEL + (WHITE_LEVEL - DARK_LEVEL) / (is_dense   ? 40
+                                                            : is_image ? 10
+                                                                       : 2));
+  }
+  for(int32_t line = 0; line < line_count; line++)
+    CHECK(qx_stream_feed(stream, lines, LINE_VALUES * sizeof lines[0],
+                         keep_the_frame, last, &error) == 0);
+}
+
+static void test_a_3x6x6_preview_hands_over_its_6x6_frame(void) {
+  qx_stream* stream = calloc(1, sizeof *stream);
+  ft_err error = {""};
+  ft_stream_frame last = {0};
+  const int32_t lines_in_56_mm = 588;
+  set_meta_at_266_ppi();
+  CHECK(begin_on(stream, "3x6x6", &error) == 0);
+  CHECK_NEAR(stream->axes.mm_per_line, 25.4 / 266.6667, 1e-12);
+  feed_flat_or_image_lines(stream, 40, false, &last);
+  feed_flat_or_image_lines(stream, lines_in_56_mm, true, &last);
+  CHECK(last.index == 0);
+  feed_flat_or_image_lines(stream, 40, false, &last);
+  CHECK(last.index == 1 && last.type == FT_FRAME_FULL);
+  CHECK_NEAR(last.along_end_mm - last.along_start_mm,
+             56 + 2 * FT_STREAM_DETECT_PAD_MM, 0.4);
+  CHECK(qx_stream_end(stream, keep_the_frame, &last, &error) == 0);
+  CHECK(last.index == 1);
   qx_stream_free(stream);
   free(stream);
 }
@@ -124,6 +167,7 @@ int main(void) {
   load_repo_holders();
   test_only_a_standard_preview_streams();
   test_lines_go_in_only_while_open();
-  test_a_holder_without_frame_bands_streams_without_frames();
+  test_an_unknown_holder_streams_without_frames();
+  test_a_3x6x6_preview_hands_over_its_6x6_frame();
   return TEST_DONE();
 }

@@ -2182,11 +2182,11 @@ async function wideframe(out) {
   out.strip = await ev("cur");
   await until('typeof liveBar === "object" && liveBar.line > 0 && !pvOpen()', "preview end", 90000);
   const [width, height] = await ev('(()=>{const c=document.getElementById("live");return [c.width,c.height]})()');
-  await dragLive(2, 2, Math.round(width * 0.1), height - 2);
-  await until("frames.length === 1 && frame(1)", "one frame drawn");
-  await editSettled();
-  out.frames = await ev("JSON.stringify(frames)");
+  out.detected = await ev("frames.map(f=>f.n)");
   await pick(1);
+  await ev("crop(frame(1),{x:frame(1).x,y:0,w:" + Math.round(width * 0.1) + ",h:" + height + "})");
+  await until("frame(1).h === " + height, "frame 1 as wide as the holder");
+  await editSettled();
   await ev("countdownMs=300");
   await key("Enter");
   await until(decIs(1, "confirmed"), "frame 1 confirmed");

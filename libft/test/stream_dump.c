@@ -54,13 +54,13 @@ int main(int argc, char** argv) {
   char* txt;
   ft_develop_options o;
   ft_axes ax;
-  ft_frame_bands bands;
+  ft_frame_rules rules;
   ft_err e;
   float *t, base[3];
   uint32_t nl, i, done = 0;
   int l;
   load_repo_holders();
-  ft_find_frame_bands("24x217", &bands);
+  ft_find_frame_rules("24x217", &rules);
   ft_film film = argc > 2 && strcmp(argv[2], "slide") == 0 ? FT_FILM_SLIDE
                                                            : FT_FILM_NEGATIVE;
 
@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
                                            &o, &nl, &e);
   ft_get_preview_axes(ft_find_preview("standard"), NULL, x, &ax);
   if(!t || ft_init_stream_detector(&d, &ax, (int)px, film,
-                                   ft_find_holder("24x217"), &bands, &e)) {
+                                   ft_find_holder("24x217"), &rules, &e)) {
     fprintf(stderr, "stream_dump: %s\n", e.message);
     return 1;
   }

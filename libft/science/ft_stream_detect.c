@@ -16,14 +16,7 @@
 #define SLIDE_GAP_MIN_DENSITY 2.0
 #define BASE_SAMPLES_SPAN_MM 10.0
 #define SLIVER_LENGTH_MM 3.0
-#define FULL_MIN_MM 33.0
-#define FULL_MAX_MM 39.5
-#define HALF_MIN_MM 15.5
-#define HALF_MAX_MM 21.0
-#define FULL_LENGTH_MM 36.0
-#define HALF_LENGTH_MM 18.0
 #define FILM_END_LENGTH_TOLERANCE_MM 1.5
-#define GRID_CUT_MM 36.0
 #define EXPOSED_COLUMN_MIN_LINE_SHARE 0.30
 #define GROW_MAX_UNEXPOSED_MM 0.4
 #define HISTOGRAM_BINS 80
@@ -71,31 +64,60 @@ static void widen_image_search_to_cover_the_band(ft_stream_detector* d) {
   }
 }
 
-#define FRAME_BANDS_HOLDER_ID "24x217"
+typedef struct holder_frame_rules {
+  const char* holder_id;
+  ft_frame_rules rules;
+} holder_frame_rules;
 
-bool ft_find_frame_bands(const char* holder_id, ft_frame_bands* bands) {
-  if(holder_id == NULL || strcmp(holder_id, FRAME_BANDS_HOLDER_ID) != 0) {
-    return false;
+static const holder_frame_rules HOLDER_FRAME_RULES[] = {
+  {"24x217",
+   {.classify_start_mm = 5.5,
+    .classify_end_mm = 25.5,
+    .image_start_mm = 1.5,
+    .image_end_mm = 29.5,
+    .length_count = 2,
+    .lengths = {{FT_FRAME_FULL, 36.0, 33.0, 39.5},
+                {FT_FRAME_HALF, 18.0, 15.5, 21.0}},
+    .grid_cut_after_mm = 39.5,
+    .grid_cut_at_mm = 36.0}},
+  {"3x6x6",
+   {.classify_start_mm = 5.0,
+    .classify_end_mm = 53.0,
+    .image_start_mm = 1.2,
+    .image_end_mm = 57.3,
+    .length_count = 4,
+    .lengths = {{FT_FRAME_FULL, 41.5, 39.5, 44.0},
+                {FT_FRAME_FULL, 56.0, 53.0, 58.5},
+                {FT_FRAME_FULL, 69.5, 66.5, 72.5},
+                {FT_FRAME_FULL, 84.0, 81.0, 87.0}},
+    .grid_cut_after_mm = 87.0,
+    .grid_cut_at_mm = 56.0}},
+};
+
+bool ft_find_frame_rules(const char* holder_id, ft_frame_rules* rules) {
+  if(holder_id == NULL) return false;
+  size_t count = sizeof HOLDER_FRAME_RULES / sizeof HOLDER_FRAME_RULES[0];
+  for(size_t index = 0; index < count; index++) {
+    if(strcmp(holder_id, HOLDER_FRAME_RULES[index].holder_id) == 0) {
+      *rules = HOLDER_FRAME_RULES[index].rules;
+      return true;
+    }
   }
-  bands->classify_start_mm = 5.5;
-  bands->classify_end_mm = 25.5;
-  bands->image_start_mm = 1.5;
-  bands->image_end_mm = 29.5;
-  return true;
+  return false;
 }
 
 int32_t ft_init_stream_detector(ft_stream_detector* detector,
                                 const ft_axes* preview_axes,
                                 uint32_t pixels_per_line, ft_film film,
                                 const ft_holder* holder,
-                                const ft_frame_bands* bands, ft_err* error) {
+                                const ft_frame_rules* rules, ft_err* error) {
   ft_stream_detector* d = detector;
   const ft_axes* axes = preview_axes;
   uint32_t pixels = pixels_per_line;
   memset(d, 0, sizeof *d);
   double mm_per_line = axes != NULL ? axes->mm_per_line : 0;
   if(holder == NULL ||
-     bands == NULL ||
+     rules == NULL ||
      axes == NULL ||
      pixels < 1 ||
      pixels > INT32_MAX ||
@@ -107,14 +129,15 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
   d->pixels = (int32_t)pixels;
   d->film = film;
   d->holder = holder;
+  d->rules = *rules;
   d->band_start_column =
-    get_column_at_across_mm(bands->classify_start_mm, axes, true);
+    get_column_at_across_mm(rules->classify_start_mm, axes, true);
   d->band_end_column_exclusive =
-    get_column_at_across_mm(bands->classify_end_mm, axes, false);
+    get_column_at_across_mm(rules->classify_end_mm, axes, false);
   d->image_search_start_column =
-    get_column_at_across_mm(bands->image_start_mm, axes, false);
+    get_column_at_across_mm(rules->image_start_mm, axes, false);
   d->image_search_end_column_exclusive =
-    get_column_at_across_mm(bands->image_end_mm, axes, true);
+    get_column_at_across_mm(rules->image_end_mm, axes, true);
   if(d->band_start_column < 0) d->band_start_column = 0;
   if(d->band_end_column_exclusive > d->pixels) {
     d->band_end_column_exclusive = d->pixels;
@@ -133,9 +156,10 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
     (int32_t)ceil(FT_STREAM_DETECT_RUN_ENDING_GAP_MM / mm_per_line - 1e-9);
   d->short_gap_lines =
     d->run_ending_gap_lines / 2 < 3 ? 3 : d->run_ending_gap_lines / 2;
-  d->grid_cut_after_lines = (int32_t)floor(FULL_MAX_MM / mm_per_line + 1e-9);
+  d->grid_cut_after_lines =
+    (int32_t)floor(rules->grid_cut_after_mm / mm_per_line + 1e-9);
   d->grid_cut_at_lines_from_run_start =
-    (int32_t)floor(GRID_CUT_MM / mm_per_line + 0.5);
+    (int32_t)floor(rules->grid_cut_at_mm / mm_per_line + 0.5);
   d->base_samples_kept_max =
     (int32_t)floor(BASE_SAMPLES_SPAN_MM / mm_per_line + 0.5);
   if(d->base_samples_kept_max < BASE_SAMPLES_MIN) {
@@ -266,22 +290,16 @@ static bool is_column_exposed(const ft_stream_detector* d, int32_t column) {
   return false;
 }
 
-static ft_frame_type classify_run(double length_mm,
+static ft_frame_type classify_run(const ft_frame_rules* rules, double length_mm,
                                   bool is_gap_or_grid_at_both_ends) {
-  if(is_gap_or_grid_at_both_ends) {
-    if(length_mm >= FULL_MIN_MM && length_mm <= FULL_MAX_MM) {
-      return FT_FRAME_FULL;
-    }
-    if(length_mm >= HALF_MIN_MM && length_mm <= HALF_MAX_MM) {
-      return FT_FRAME_HALF;
-    }
-    return FT_FRAME_PARTIAL;
-  }
-  if(fabs(length_mm - FULL_LENGTH_MM) <= FILM_END_LENGTH_TOLERANCE_MM) {
-    return FT_FRAME_FULL;
-  }
-  if(fabs(length_mm - HALF_LENGTH_MM) <= FILM_END_LENGTH_TOLERANCE_MM) {
-    return FT_FRAME_HALF;
+  for(uint32_t index = 0; index < rules->length_count; index++) {
+    const ft_frame_length* length = &rules->lengths[index];
+    bool is_this_length =
+      is_gap_or_grid_at_both_ends
+        ? length_mm >= length->min_between_gaps_mm &&
+            length_mm <= length->max_between_gaps_mm
+        : fabs(length_mm - length->nominal_mm) <= FILM_END_LENGTH_TOLERANCE_MM;
+    if(is_this_length) return length->type;
   }
   return FT_FRAME_PARTIAL;
 }
@@ -345,8 +363,8 @@ static uint32_t seal_run(ft_stream_detector* d, int64_t start, int64_t end,
 
   ft_frame_type type = FT_FRAME_FULL;
   if(is_cut_by_grid == false) {
-    type =
-      classify_run(length_mm, starts_at_gap_or_grid && ends_at_gap_or_grid);
+    type = classify_run(&d->rules, length_mm,
+                        starts_at_gap_or_grid && ends_at_gap_or_grid);
   }
 
   int32_t max_unexposed_columns =
