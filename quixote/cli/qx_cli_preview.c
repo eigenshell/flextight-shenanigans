@@ -3,6 +3,7 @@
 #include "qx_cli_preview.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -80,8 +81,8 @@ static int32_t begin_stream(qx_cli_preview* preview, ft_err* error) {
        preview->engine, (const unsigned short*)(const void*)calibrated->cal,
        calibrated->cal_length,
        window->has_faul ? (const char*)window->faul : NULL, window->faul_length,
-       preview->header, strlen(preview->header),
-       preview->is_slide ? 1 : 0) != 0) {
+       preview->header, strlen(preview->header), preview->holder,
+       strlen(preview->holder), preview->is_slide ? 1 : 0) != 0) {
     return engine_failure(preview->engine, "preview frames", error);
   }
   preview->is_stream_begun = true;
@@ -125,6 +126,10 @@ void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
   qx_cli_parts_begin(&preview->parts, engine);
   preview->on_frames = on_frames;
   preview->frames_context = frames_context;
+}
+
+void qx_cli_preview_set_holder(qx_cli_preview* preview, const char* holder) {
+  snprintf(preview->holder, sizeof preview->holder, "%s", holder);
 }
 
 void qx_cli_preview_on_first_image(qx_cli_preview* preview,

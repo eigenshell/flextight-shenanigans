@@ -289,6 +289,23 @@ static void test_holder_code_is_not_after_a_word_character_and_not_empty(void) {
   CHECK(finds_holder_code("END", ""));
 }
 
+static bool finds_holder(const char* end, const char* want_or_empty) {
+  size_t start = 0;
+  size_t length = 0;
+  if(qx_texts_find_holder(end, strlen(end), &start, &length) == false)
+    return want_or_empty[0] == 0;
+  return strlen(want_or_empty) == length &&
+         memcmp(end + start, want_or_empty, length) == 0;
+}
+
+static void test_the_holder_is_its_own_word_not_the_holder_code(void) {
+  CHECK(finds_holder("crop=0 kept=9 wanted=9 holder_code=770B holder=3x6x6",
+                     "3x6x6"));
+  CHECK(finds_holder("crop=0 kept=9 wanted=9 holder_code=770C", ""));
+  CHECK(finds_holder("END xholder=1 holder=2", "2"));
+  CHECK(finds_holder("END holder=", ""));
+}
+
 static void test_js_white_space_ends_the_holder_code_a_non_ascii_letter_not(
   void) {
   CHECK(finds_holder_code("holder_code=ab\xc2\xa0x", "ab"));
@@ -359,6 +376,7 @@ int main(void) {
   test_redetect_without_user_frames_says_nothing();
   test_focusmap_warning_the_last_that_applies_wins();
   test_holder_code_is_not_after_a_word_character_and_not_empty();
+  test_the_holder_is_its_own_word_not_the_holder_code();
   test_js_white_space_ends_the_holder_code_a_non_ascii_letter_not();
   test_js_white_space_is_ascii_and_the_unicode_space_list();
   test_resolutions_get_their_button_html_and_title();

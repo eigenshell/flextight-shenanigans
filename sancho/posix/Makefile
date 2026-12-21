@@ -9,16 +9,17 @@ include $(SANCHO)/sources.mk
 include ../../mk/mbedtls.mk
 include ../../mk/archive.mk
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
+HOLDERS_EMBEDDED = $(SANCHO)/holders/sc_holders_embedded.c
 SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c \
-	flash_file.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
-	$(SANCHO_APP_SETUP_UNITS)) $(PORTAL_PAGE)
+	flash_file.c holders_dir.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
+	$(SANCHO_APP_SETUP_UNITS)) $(PORTAL_PAGE) $(HOLDERS_EMBEDDED)
 SCSI_DRIVER = io_scsi_posix.c io_host_posix.c sgio.c
 SIMULATED_SCANNER = $(SANCHO)/$(SANCHO_SIMULATED_SCANNER)
 EMULATED_SCANNER = $(addprefix $(SANCHO)/,$(SANCHO_EMULATED_SCANNER))
 LIBSANCHO = $(SANCHO)/libsancho.a
 CHECKED_THREAD = $(SANCHO)/posix/sc_thread_checked.o
 SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
-	-I$(SANCHO)/app
+	-I$(SANCHO)/app -I$(SANCHO)/holders
 INC = $(LIBFT_INC) $(SANCHO_INC)
 LIBS = $(LIBSANCHO) $(LIBFT)/libft.a $(TLS_LIBS) -lm -pthread
 HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP = \
@@ -59,6 +60,9 @@ ftwebd_pico_emulated: $(DEPS) main.c $(PICO_SCSI_ON_THE_EMULATED_BUS) \
 $(PORTAL_PAGE): FORCE
 	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
 
+$(HOLDERS_EMBEDDED): FORCE
+	$(MAKE) -C $(SANCHO) holders/sc_holders_embedded.c
+
 sc_version.h: FORCE
 	python3 ../../tools/release/release.py stamp $@
 
@@ -71,7 +75,7 @@ test/test_http: test/test_http.c http.c http.h $(CHECKED_THREAD) $(LIBSANCHO)
 	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c \
 		$(CHECKED_THREAD) $(LIBSANCHO) -pthread
 
-PICO_STATIC_RAM_BUDGET_BYTES = 216184
+PICO_STATIC_RAM_BUDGET_BYTES = 222632
 ram-budget: ftwebd
 	python3 ../../tools/ram_budget.py ftwebd \
 		--budget $(PICO_STATIC_RAM_BUDGET_BYTES) \

@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "ft_focus.h"
+#include "ft_holder.h"
 #include "ft_line_period.h"
 #include "ft_progress.h"
 #include "sancho.h"
@@ -13,7 +14,7 @@
 
 #define SC_UM_PER_INCH 25400
 #define SC_WINDOW_X_MAX_UM 32000
-#define SC_WINDOW_Y_MAX_UM 231000
+#define SC_WINDOW_Y_MAX_UM 232000
 #define SC_WINDOW_PPI_MIN 525
 #define SC_WINDOW_PPI_MAX FT_FIRMWARE_PPI_MAX
 #define SC_WINDOW_ALL_LINES 0
@@ -21,7 +22,11 @@
 typedef enum {
   SC_WINDOW_SCANNED = 0,
   SC_WINDOW_FAILED = 1,
-  SC_WINDOW_REFUSED = 2
+  SC_WINDOW_REFUSED = 2,
+  SC_WINDOW_INVALID_HOLDER = 3,
+  SC_WINDOW_UNRECOGNIZED_HOLDER = 4,
+  SC_WINDOW_BARCODE_PASS_FAILED = 5,
+  SC_WINDOW_REFUSED_AFTER_BARCODE_PASS = 6
 } sc_window_outcome;
 
 typedef struct sc_task_context {
@@ -34,6 +39,7 @@ typedef struct sc_task_context {
   sc_progress_function* progress;
   void* progress_context;
   const sc_message_target* message;
+  const char* holder_id;
 } sc_task_context;
 
 typedef struct sc_window {
@@ -67,6 +73,7 @@ ft_line_period_setting sc_get_window_line_period_setting(
   const sc_window_fields* fields);
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
+                       const ft_holder* holder_or_null_for_the_drum_end,
                        sc_window_fields* fields,
                        const sc_message_target* message);
 

@@ -8,6 +8,7 @@
 
 #include "ft.h"
 #include "ft_focus.h"
+#include "ft_holder.h"
 
 typedef struct ft_job_frame {
   uint32_t number;
@@ -34,7 +35,7 @@ typedef struct ft_job_frame {
 } ft_job_frame;
 
 typedef struct ft_job {
-  char holder_type[16];
+  char holder_type[FT_HOLDER_ID_MAX];
   ft_film film;
   ft_focus_mode focus_mode;
   int64_t shifted_focus_offset_steps;

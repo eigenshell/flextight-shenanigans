@@ -11,8 +11,10 @@
 
 typedef struct sc_holder_code_filter {
   const sc_scan_sinks* stock_preview_sinks;
+  const char* previewed_holder_id_or_null;
   sc_scan_sinks sinks;
   double output_ppi_across;
+  uint32_t lead_lines;
   uint32_t dark_green_sums[FT_PREVIEW_PIXEL_COUNT];
   uint32_t white_green_sums[FT_PREVIEW_PIXEL_COUNT];
   uint16_t dark_green_means[FT_PREVIEW_PIXEL_COUNT];
@@ -27,6 +29,9 @@ typedef struct sc_holder_code_filter {
 void sc_start_holder_code_filter(sc_holder_code_filter* filter,
                                  const sc_scan_sinks* downstream_outliving_scan,
                                  double ppi);
+
+void sc_start_lead_only_holder_code_filter(sc_holder_code_filter* filter,
+                                           double ppi);
 
 void sc_finish_holder_code_filter(
   const sc_holder_code_filter* filter,

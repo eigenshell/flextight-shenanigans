@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ft_preview.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -42,32 +43,11 @@ const ft_preview* ft_find_preview(const char* name_or_null) {
   return NULL;
 }
 
-void ft_get_preview_window(double* across_start_mm, double* across_width_mm,
-                           double* along_length_from_0_mm) {
-  double first_ccd_pixel =
-    ft_get_ccd_pixel_from_output(FT_PREVIEW_FIRST_PIXEL, 0, STANDARD_BIN);
-  double end_ccd_pixel = ft_get_ccd_pixel_from_output(
-    FT_PREVIEW_FIRST_PIXEL, FT_PREVIEW_PIXEL_COUNT, STANDARD_BIN);
-  double start_mm =
-    ft_get_across_mm_from_ccd_pixel(first_ccd_pixel, STANDARD_SCALE_PPI);
-  double end_mm =
-    ft_get_across_mm_from_ccd_pixel(end_ccd_pixel, STANDARD_SCALE_PPI);
-  *across_start_mm = start_mm;
-  *across_width_mm = end_mm - start_mm;
-  *along_length_from_0_mm =
-    FT_PREVIEW_LINES_AT_525 * MM_PER_INCH / STANDARD_PPI;
-}
-
-int64_t ft_get_holder_end_line(uint32_t resolution_field_ppi_x10000) {
-  return (int64_t)((double)FT_PREVIEW_LINES_AT_525 *
-                   resolution_field_ppi_x10000 /
-                   (STANDARD_PPI * FT_RESOLUTION_FIELD_PER_PPI));
-}
-
-int64_t ft_get_preview_line_count(const ft_preview* preview) {
-  return ft_get_holder_end_line(
-    (uint32_t)(preview->ppi_along_and_across * FT_RESOLUTION_FIELD_PER_PPI +
-               0.5));
+int64_t ft_get_holder_end_lines(const ft_holder* holder,
+                                uint32_t resolution_field_ppi_x10000) {
+  double ppi =
+    resolution_field_ppi_x10000 / (double)FT_RESOLUTION_FIELD_PER_PPI;
+  return (int64_t)floor(holder->end_mm / MM_PER_INCH * ppi + 1e-9);
 }
 
 int32_t ft_get_preview_rgb_row_offset_lines(const ft_preview* preview) {
@@ -98,27 +78,34 @@ void ft_get_preview_axes(const ft_preview* preview, int64_t first_output_pixel,
     detection_axes->pixel_0_centre_across_mm;
 }
 
-int32_t ft_build_standard_preview_descriptor(
+int32_t ft_build_holder_preview_descriptor(
   const uint8_t* flexcolor_525_window_template, const ft_lens* lens,
-  uint8_t* descriptor_untouched_on_failure, int64_t* unchecked_ccd_steps,
-  int64_t* unchecked_lens_steps) {
-  const ft_preview* standard = &MODES[0];
+  const ft_holder* holder, uint8_t* descriptor_untouched_on_failure,
+  int64_t* unchecked_ccd_steps, int64_t* unchecked_lens_steps) {
   uint8_t* descriptor = descriptor_untouched_on_failure;
   int64_t ccd;
   int64_t lens_position;
-  if(ft_find_optics_positions(lens,
-                              standard->ppi_along_and_across * standard->bin,
-                              &ccd, &lens_position) != 0) {
+  if(ft_find_optics_positions(lens, holder->ppi * STANDARD_BIN, &ccd,
+                              &lens_position) != 0) {
     return -1;
   }
+  uint32_t resolution =
+    (uint32_t)(holder->ppi * FT_RESOLUTION_FIELD_PER_PPI + 0.5);
+  int64_t lines = ft_get_holder_end_lines(holder, resolution);
   if(ccd < 0 ||
      ccd > UINT32_MAX ||
      lens_position < 0 ||
-     lens_position > UINT32_MAX) {
+     lens_position > UINT32_MAX ||
+     lines <= 0 ||
+     lines > UINT32_MAX) {
     return -1;
   }
   memcpy(descriptor, flexcolor_525_window_template,
          FT_SET_WINDOW_DESCRIPTOR_BYTES);
+  ft_write_big_endian32(descriptor, FT_SET_WINDOW_RESOLUTION_BE32_OFFSET,
+                        resolution);
+  ft_write_big_endian32(descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET,
+                        (uint32_t)lines);
   ft_write_big_endian32(descriptor, FT_SET_WINDOW_CCD_BE32_OFFSET,
                         (uint32_t)ccd);
   ft_write_big_endian32(descriptor, FT_SET_WINDOW_LENS_BE32_OFFSET,

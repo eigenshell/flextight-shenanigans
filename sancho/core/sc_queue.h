@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ft_focus.h"
+#include "ft_holder.h"
 #include "ft_progress.h"
 #include "sancho.h"
 #include "sc_ledger.h"
@@ -47,6 +48,7 @@ typedef struct sc_task {
   sc_window window;
   sc_focus focus;
   char frames[SC_TASK_FRAMES_TEXT_BYTES];
+  char holder[FT_HOLDER_ID_MAX];
   sc_task_then then;
 } sc_task;
 
@@ -170,6 +172,7 @@ typedef struct sc_queue_slot {
   uint32_t waiting_since_ms;
   bool is_delete_asked;
   bool has_run;
+  bool is_parked_whatever_then;
   uint64_t ended_order;
 } sc_queue_slot;
 

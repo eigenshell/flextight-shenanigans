@@ -311,7 +311,7 @@ async function stream_test_strip(mode) {
     state.film = await read_film_frames();
   }
   say("Making the " + MODE_TITLES[mode].toLowerCase() + " strip and reading it…");
-  state.strip = make_strip(mode, state.film.photos);
+  state.strip = make_strip(mode, state.film.photos, state.film.holder);
   state.cleaned_rows_by_frame.clear();
   await ft("streamBegin", state.strip.calibration, state.strip.meta, null, mode === "slide");
   const found = [];
@@ -512,6 +512,7 @@ function bind_controls() {
 async function start() {
   try {
     await open_engine();
+    await ft("holdersLoad", await (await fetch("holders.json")).text());
     state.emulsions = await ft("emulsions");
     state.papers = await ft("papers");
     if (!emulsion_by_id(state.emulsion)) state.emulsion = state.emulsions[0].id;

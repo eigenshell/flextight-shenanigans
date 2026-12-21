@@ -303,16 +303,20 @@ typedef enum {
   TASK_FOCUS,
   TASK_FRAMES,
   TASK_THEN,
-  TASK_EXPOSURE
+  TASK_EXPOSURE,
+  TASK_HOLDER
 } task_key;
-static const char* const TASK_KEYS[] = {"strip", "kind",   "name", "window",
-                                        "focus", "frames", "then", "exposure"};
-#define TASK_KEY_COUNT 8
+static const char* const TASK_KEYS[] = {"strip",  "kind",     "name",
+                                        "window", "focus",    "frames",
+                                        "then",   "exposure", "holder"};
+#define TASK_KEY_COUNT 9
+#define TASK_NEEDED_KEY_COUNT 5
 
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
-  const char* const needed[] = {"strip", "kind", "name", "then"};
-  const task_key needed_keys[] = {TASK_STRIP, TASK_KIND, TASK_NAME, TASK_THEN};
-  for(uint32_t index = 0; index < 4; index++) {
+  const char* const needed[] = {"strip", "kind", "name", "then", "holder"};
+  const task_key needed_keys[] = {TASK_STRIP, TASK_KIND, TASK_NAME, TASK_THEN,
+                                  TASK_HOLDER};
+  for(uint32_t index = 0; index < TASK_NEEDED_KEY_COUNT; index++) {
     if(seen[needed_keys[index]] == false) {
       return refuse(r, "needs %s", needed[index]);
     }
@@ -326,6 +330,9 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
     case SC_TASK_SCAN:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
+      if(strcmp(task->holder, FT_HOLDER_AUTO) == 0) {
+        return refuse(r, "scan: a holder id, not auto");
+      }
       break;
   }
   return 0;
@@ -398,6 +405,9 @@ int32_t sc_body_parse_task(const char* body_text, size_t body_length,
       case TASK_EXPOSURE:
         answer = read_int32(&r, &task->window.exposure_x100_or_0_for_stock,
                             "exposure");
+        break;
+      case TASK_HOLDER:
+        answer = read_string(&r, task->holder, sizeof task->holder, "holder");
         break;
     }
     if(answer != 0) return -1;

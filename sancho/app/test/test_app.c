@@ -56,10 +56,12 @@
   "# holder scale offset offset conf date\n"                    \
   "# holder scale edge strips blocks mean_nm m2_nm2\n"
 #define FOCUSMAP_LINE "24x217 4000 offset -350 3 20261114\n"
-#define PREVIEW_THEN_HOME \
-  "{\"strip\":\"a\",\"kind\":\"preview\",\"name\":\"pv\",\"then\":\"home\"}"
-#define PREVIEW_THEN_WAIT \
-  "{\"strip\":\"a\",\"kind\":\"preview\",\"name\":\"pv\",\"then\":\"wait\"}"
+#define PREVIEW_THEN_HOME                                                    \
+  "{\"strip\":\"a\",\"kind\":\"preview\",\"name\":\"pv\",\"then\":\"home\"," \
+  "\"holder\":\"24x217\"}"
+#define PREVIEW_THEN_WAIT                                                    \
+  "{\"strip\":\"a\",\"kind\":\"preview\",\"name\":\"pv\",\"then\":\"wait\"," \
+  "\"holder\":\"24x217\"}"
 #define PARK_SET_WINDOW_AS_LOGGED                                \
   " 80 84 24000000000000540000 "                                 \
   "000000000000004c00000225510000000000000000000000000000000000" \

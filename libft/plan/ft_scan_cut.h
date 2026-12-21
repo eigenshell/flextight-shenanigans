@@ -18,7 +18,7 @@ typedef struct ft_scan_metadata {
   int64_t first_line_along;
   int64_t planned_lines_or_0;
   ft_film film;
-  char holder[16];
+  char holder[FT_HOLDER_ID_MAX];
   double target_long_side_pixels;
   bool every_frame_at_strip_ppi;
   bool has_film_base;

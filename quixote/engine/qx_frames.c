@@ -124,8 +124,10 @@ static void copy_base_in_strip_order(const qx_frames* frames, ft_job* job) {
 void qx_frames_preview_axes(const char* preview_meta, size_t meta_length,
                             ft_axes* axes) {
   long x = qx_meta_whole_number_or_minus1(preview_meta, meta_length, "x");
-  ft_get_preview_axes(ft_find_preview("standard"),
-                      x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, axes);
+  double ppi = qx_meta_number_or_minus1(preview_meta, meta_length, "ppi");
+  ft_preview preview = *ft_find_preview("standard");
+  if(ppi > 0) preview.ppi_along_and_across = ppi;
+  ft_get_preview_axes(&preview, x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, axes);
 }
 
 static double round_to_job_text_grid_mm(double mm) {
@@ -301,7 +303,7 @@ int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
   holder = ft_find_holder(job.holder_type);
   if(holder == NULL) return ft_fail(error_or_null, "plan: unknown holder");
   scans = ft_plan_scans(&job, target_pixels, job.every_frame_at_strip_ppi, lens,
-                        holder->crop_along_max_mm, error_or_null);
+                        holder->end_mm, error_or_null);
   if(scans < 0 || ft_validate_job(&job, lens, error_or_null)) return -1;
   frames->plan = job;
   frames->has_plan = true;
@@ -638,12 +640,10 @@ static void shift_into_holder(ft_job_frame* frame, double along_mm,
   frame->across_start_mm += across_mm;
   if(frame->along_start_mm < 0) frame->along_start_mm = 0;
   if(frame->across_start_mm < 0) frame->across_start_mm = 0;
-  if(frame->along_start_mm + frame->along_length_mm > holder->crop_along_max_mm)
-    frame->along_start_mm = holder->crop_along_max_mm - frame->along_length_mm;
-  if(frame->across_start_mm + frame->across_width_mm >
-     holder->crop_across_max_mm)
-    frame->across_start_mm =
-      holder->crop_across_max_mm - frame->across_width_mm;
+  if(frame->along_start_mm + frame->along_length_mm > holder->end_mm)
+    frame->along_start_mm = holder->end_mm - frame->along_length_mm;
+  if(frame->across_start_mm + frame->across_width_mm > holder->width_mm)
+    frame->across_start_mm = holder->width_mm - frame->across_width_mm;
 }
 
 int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,

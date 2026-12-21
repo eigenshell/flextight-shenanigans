@@ -26,12 +26,13 @@ PLATFORM_UNITS = main_windows.c platform_windows.c net_windows.c \
 	flash_file_windows.c sc_thread_windows.c
 SCSI_DRIVER = io_scsi_windows.c
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
+HOLDERS_EMBEDDED = $(SANCHO)/holders/sc_holders_embedded.c
 SANCHO_UNITS = $(addprefix $(SANCHO)/,$(sort $(SANCHO_APP_UNITS) \
 	$(SANCHO_APP_SETUP_UNITS)))
 SANCHO_CORE_AND_API = $(wildcard $(SANCHO)/core/*.c $(SANCHO)/api/*.c)
 SIMULATED_SCANNER = $(SANCHO)/$(SANCHO_SIMULATED_SCANNER)
 SHARED_C = $(PLATFORM_UNITS) $(SANCHO_UNITS) $(SANCHO_CORE_AND_API) \
-	$(PORTAL_PAGE)
+	$(PORTAL_PAGE) $(HOLDERS_EMBEDDED)
 objects_of = $(addprefix $(BUILD)/,$(notdir $(1:.c=.o)))
 SHARED_OBJ = $(call objects_of,$(SHARED_C))
 SCSI_DRIVER_OBJ = $(call objects_of,$(SCSI_DRIVER))
@@ -44,7 +45,7 @@ MBEDTLS_OBJ = $(addprefix $(MBEDTLS_BUILD)/,$(notdir \
 	$(patsubst %.c,%.o,$(wildcard $(MBEDTLS_36_DIR)/library/*.c))))
 MBEDTLS_A = $(BUILD)/libmbedtls_windows.a
 INC = $(LIBFT_INC) -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
-	-I$(SANCHO)/app -I. -I$(MBEDTLS_36_DIR)/include
+	-I$(SANCHO)/app -I$(SANCHO)/holders -I. -I$(MBEDTLS_36_DIR)/include
 vpath %.c $(sort $(dir $(SHARED_C) $(SCSI_DRIVER) $(SIMULATED_SCANNER)))
 
 SERVER = ftwebd.exe
@@ -88,6 +89,9 @@ $(MBEDTLS_A): $(MBEDTLS_OBJ)
 
 $(PORTAL_PAGE): FORCE
 	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
+
+$(HOLDERS_EMBEDDED): FORCE
+	$(MAKE) -C $(SANCHO) holders/sc_holders_embedded.c
 
 $(SHARED_OBJ) $(SCSI_DRIVER_OBJ) $(SIMULATED_SCANNER_OBJ) $(MBEDTLS_OBJ): \
 	| mbedtls-3.6-tree

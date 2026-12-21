@@ -375,6 +375,7 @@ static sc_task make_task(const char* name) {
   task.focus.form = SC_FOCUS_OFFSET;
   task.focus.offset_from_curve_steps = -1180;
   snprintf(task.frames, sizeof task.frames, "3,4");
+  snprintf(task.holder, sizeof task.holder, "24x217");
   return task;
 }
 
@@ -584,7 +585,8 @@ static const char* body(void) { return strstr(g_got, "\r\n\r\n") + 4; }
 static const char TASK_JSON[] =
   "{\"strip\":\"a\",\"kind\":\"scan\",\"name\":\"w01\","
   "\"window\":{\"x\":5000,\"y\":5000,\"w\":2000,\"h\":1000,\"ppi\":1000,"
-  "\"bin\":0},\"focus\":{\"offset\":0},\"frames\":[3,4],\"then\":\"home\"}";
+  "\"bin\":0},\"focus\":{\"offset\":0},\"frames\":[3,4],\"then\":\"home\","
+  "\"holder\":\"24x217\"}";
 
 static void test_routes(void) {
   sc_queue_config config;

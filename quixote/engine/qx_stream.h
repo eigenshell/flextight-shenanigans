@@ -36,6 +36,7 @@ typedef struct qx_stream {
   int64_t row_count;
   int64_t row_capacity;
   ft_stream_detector detector;
+  bool is_detecting_frames;
   bool has_grid_frame;
 } qx_stream;
 

@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_holder.h"
 #include "ftweb.h"
 #include "qx_cli_part.h"
 #include "qx_cli_record.h"
@@ -26,6 +27,7 @@ typedef struct qx_cli_preview {
   qx_cli_parts parts;
   bool is_stream_begun;
   char* header;
+  char holder[FT_HOLDER_ID_MAX];
   uint32_t frames_found;
   qx_cli_preview_frames_function* on_frames;
   void* frames_context;
@@ -37,6 +39,8 @@ typedef struct qx_cli_preview {
 void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
                           qx_cli_preview_frames_function* on_frames,
                           void* frames_context);
+
+void qx_cli_preview_set_holder(qx_cli_preview* preview, const char* holder);
 
 void qx_cli_preview_on_first_image(qx_cli_preview* preview,
                                    qx_cli_preview_part_function* on_part,

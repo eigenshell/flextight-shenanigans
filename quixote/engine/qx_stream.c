@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ft_preview.h"
+#include "qx_frames.h"
 
 #define RGB_SAMPLES_PER_PIXEL 3
 #define RAW_BYTES_PER_SAMPLE 2
@@ -64,9 +65,14 @@ int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
   }
   stream->has_noise_profile = qx_flat_has_noise_profile(
     calibration, calibration_lines, pixels, stream->noise_profile);
-  ft_get_preview_axes(standard, flat->first_pixel, &stream->axes);
-  if(ft_init_stream_detector(&stream->detector, &stream->axes, (int)pixels,
-                             film, holder, error_or_null)) {
+  qx_frames_preview_axes(meta, meta_length, &stream->axes);
+  ft_frame_bands bands = {0};
+  memset(&stream->detector, 0, sizeof stream->detector);
+  stream->is_detecting_frames =
+    holder != NULL && ft_find_frame_bands(holder->id, &bands);
+  if(stream->is_detecting_frames &&
+     ft_init_stream_detector(&stream->detector, &stream->axes, (int)pixels,
+                             film, holder, &bands, error_or_null)) {
     qx_stream_free(stream);
     return -1;
   }
@@ -166,7 +172,8 @@ int32_t qx_stream_feed(qx_stream* stream, const uint16_t* raw, size_t raw_bytes,
       float* row = stream->rows + (size_t)stream->row_count * samples_per_row;
       realign_into_row(stream, line, samples_per_row, row);
       stream->row_count++;
-      ft_detect_stream_line(&stream->detector, row);
+      if(stream->is_detecting_frames)
+        ft_detect_stream_line(&stream->detector, row);
       if(hand_over_new_frames(stream, take_frame, taker, error_or_null)) {
         free(flat_lines);
         return -1;
@@ -185,7 +192,7 @@ int32_t qx_stream_feed(qx_stream* stream, const uint16_t* raw, size_t raw_bytes,
 int32_t qx_stream_end(qx_stream* stream, qx_stream_take_frame* take_frame,
                       void* taker, ft_err* error_or_null) {
   if(refuse_unless_open(stream, error_or_null)) return -1;
-  ft_end_stream_detection(&stream->detector);
+  if(stream->is_detecting_frames) ft_end_stream_detection(&stream->detector);
   if(hand_over_new_frames(stream, take_frame, taker, error_or_null)) return -1;
   stream->state = QX_STREAM_ENDED;
   return 0;

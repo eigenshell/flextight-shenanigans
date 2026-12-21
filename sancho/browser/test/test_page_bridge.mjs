@@ -339,7 +339,7 @@ const native_checks = (bridge, port, box, state) => {
     const response = await scope.fetch("/api/tasks", {
       method: "POST",
       headers: { ...token_headers(), "Content-Type": "application/json" },
-      body: JSON.stringify({ strip, kind: "preview", name: "strip", then: "wait" }),
+      body: JSON.stringify({ strip, kind: "preview", name: "strip", then: "wait", holder: "24x217" }),
     });
     const answer = await response.text();
     expect(response.status === 202, "adding a preview answers 202, not " + response.status + " " + answer);

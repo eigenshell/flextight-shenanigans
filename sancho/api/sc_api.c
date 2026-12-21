@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sancho.h"
+#include "sc_api_holders.h"
 #include "sc_api_reply.h"
 #include "sc_body.h"
 #include "sc_caps.h"
@@ -430,6 +431,7 @@ static bool is_viewer_route(int n, char** seg, method m) {
       strcmp(seg[1], "tasks") == 0 ||
       strcmp(seg[1], "ledger") == 0 ||
       strcmp(seg[1], "data") == 0 ||
+      strcmp(seg[1], "holders") == 0 ||
       strcmp(seg[1], SC_API_WEDGE_RECORD_NAME) == 0))
     return true;
   if(n == 3 &&
@@ -519,6 +521,10 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
   }
   if(strcmp(name, "focusmap") == 0) {
     route_focusmap(api, request, n, seg, m, reply);
+    return SC_API_REPLIED;
+  }
+  if(n == 2 && strcmp(name, "holders") == 0 && m.is_get) {
+    sc_api_reply_holders(reply);
     return SC_API_REPLIED;
   }
   if(n == 2 && strcmp(name, "ledger") == 0 && m.is_get) {

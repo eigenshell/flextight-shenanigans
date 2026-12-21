@@ -31,7 +31,7 @@ async function streamGrow(p, b) {
       const cal = p.cal();
       if (!cal) throw new Error("the scanner sent no calibration: scan again");
       dmaxFromFreshScan(cal, p.head);
-      await ft("streamBegin", cal, await partHeaderOrStandard(p.head), p.faul, slideOf());
+      await ft("streamBegin", cal, await partHeaderOrStandard(p.head), p.faul, slideOf(), holderOf());
       streamedPreview.begun = 1;
       pvOk = 1;
     }
@@ -82,6 +82,7 @@ async function previewDone(ok, j) {
       pvSay("the scan's preview was not scanned again");
       return ($("again").hidden = false), st("preview: not scanned again", 1);
     }
+    if (j.srv === "failed") st(failureSaid(j), 1);
     return load();
   }
   end();

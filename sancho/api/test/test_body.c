@@ -25,7 +25,8 @@ static const char* const SCAN_TASK =
   "{\"strip\":\"webtest\",\"kind\":\"scan\",\"name\":\"w03\",\n"
   " \"window\":{\"x\":1200,\"y\":38500,\"w\":24600,\"h\":37000,\"ppi\":3200,"
   "\"bin\":1},\n"
-  " \"focus\":{\"offset\":-1180},\"frames\":[3,4],\"then\":\"wait\"}";
+  " \"focus\":{\"offset\":-1180},\"frames\":[3,4],\"then\":\"wait\",\"holder\":"
+  "\"24x217\"}";
 
 static void test_scan_task_every_field(void) {
   sc_task task;
@@ -41,6 +42,27 @@ static void test_scan_task_every_field(void) {
         task.focus.offset_from_curve_steps == -1180);
   CHECK(strcmp(task.frames, "3,4") == 0);
   CHECK(task.then == SC_THEN_WAIT);
+  CHECK(strcmp(task.holder, "24x217") == 0);
+}
+
+static void test_every_task_names_its_holder_and_only_a_preview_auto(void) {
+  sc_task task;
+  expect_refused(
+    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
+    "\"then\":\"home\"}",
+    "needs holder");
+  expect_refused(
+    "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
+    "\"then\":\"home\",\"holder\":\"auto\",\"window\":{\"x\":0,"
+    "\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
+    "\"focus\":{\"offset\":0}}",
+    "scan: a holder id, not auto");
+  expect_refused("{\"holder\":\"0123456789012345678901234567890123\"}",
+                 "holder: too long");
+  CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
+              "\"then\":\"home\",\"holder\":\"auto\"}",
+              &task) == 0);
+  CHECK(strcmp(task.holder, "auto") == 0);
 }
 
 static void test_exposure_reaches_the_window(void) {
@@ -48,7 +70,8 @@ static void test_exposure_reaches_the_window(void) {
   CHECK(parse(SCAN_TASK, &task) == 0);
   CHECK(task.window.exposure_x100_or_0_for_stock == 0);
   CHECK(parse("{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
-              "\"then\":\"home\",\"exposure\":200,\"window\":{\"x\":0,"
+              "\"then\":\"home\",\"holder\":\"24x217\",\"exposure\":200,"
+              "\"window\":{\"x\":0,"
               "\"y\":0,\"w\":1,\"h\":1,\"ppi\":1000,\"bin\":0},"
               "\"focus\":{\"offset\":0}}",
               &task) == 0);
@@ -58,7 +81,8 @@ static void test_exposure_reaches_the_window(void) {
 
 static void test_sweep_preview(void) {
   sc_task task;
-  CHECK(parse("{\"then\":\"home\",\"focus\":{\"crop\":{\"h\":1000,\"w\":2000,"
+  CHECK(parse("{\"then\":\"home\",\"holder\":\"24x217\",\"focus\":{\"crop\":{"
+              "\"h\":1000,\"w\":2000,"
               "\"y\":5000,\"x\":5000},\"sweep\":[-500,0,500]},\"name\":\"a\","
               "\"window\":{\"bin\":0,\"ppi\":1000,\"h\":1000,\"w\":2000,"
               "\"y\":5000,\"x\":5000},\"kind\":\"scan\",\"strip\":\"s\"}",
@@ -69,7 +93,7 @@ static void test_sweep_preview(void) {
   CHECK(task.frames[0] == 0);
 
   CHECK(parse("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"strip\","
-              "\"then\":\"home\"}",
+              "\"then\":\"home\",\"holder\":\"24x217\"}",
               &task) == 0);
   CHECK(task.kind == SC_TASK_PREVIEW && task.focus.form == SC_FOCUS_NONE);
 }
@@ -77,7 +101,7 @@ static void test_sweep_preview(void) {
 static void test_quote_and_backslash_escapes_are_read(void) {
   sc_task task;
   CHECK(parse("{\"strip\":\"s\\\"q\",\"kind\":\"preview\",\"name\":\"a\\\\b\","
-              "\"then\":\"home\"}",
+              "\"then\":\"home\",\"holder\":\"24x217\"}",
               &task) == 0);
   CHECK(strcmp(task.strip_label, "s\"q") == 0 &&
         strcmp(task.name, "a\\b") == 0);
@@ -87,7 +111,8 @@ static void test_archive_is_no_kind_and_dir_note_out_are_no_keys(void) {
   expect_refused(
     "{\"strip\":\"a\",\"kind\":\"archive\",\"name\":\"01\","
     "\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":3150,"
-    "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\"}",
+    "\"bin\":2},\"focus\":{\"offset\":0},\"then\":\"home\",\"holder\":"
+    "\"24x217\"}",
     "kind: preview or scan");
   expect_refused("{\"out\":\"local\"}", "unknown key \"out\"");
   expect_refused("{\"note\":\"frame=1\"}", "unknown key \"note\"");
@@ -115,24 +140,27 @@ static void test_every_refusal_text(void) {
   expect_refused("{\"then\":\"later\"}", "then: wait or home");
   expect_refused("{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\"}",
                  "needs then");
-  expect_refused("{\"kind\":\"preview\",\"name\":\"a\",\"then\":\"home\"}",
-                 "needs strip");
+  expect_refused(
+    "{\"kind\":\"preview\",\"name\":\"a\",\"then\":\"home\",\"holder\":"
+    "\"24x217\"}",
+    "needs strip");
   expect_refused(
     "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
-    "\"then\":\"home\",\"focus\":{\"offset\":0}}",
+    "\"then\":\"home\",\"holder\":\"24x217\",\"focus\":{\"offset\":0}}",
     "needs window");
   expect_refused(
     "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"a\","
-    "\"then\":\"home\",\"window\":{\"x\":0,\"y\":0,\"w\":1,"
+    "\"then\":\"home\",\"holder\":\"24x217\",\"window\":{\"x\":0,\"y\":0,\"w\":"
+    "1,"
     "\"h\":1,\"ppi\":1000,\"bin\":0}}",
     "needs focus");
   expect_refused(
     "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
-    "\"then\":\"home\",\"focus\":{\"offset\":0}}",
+    "\"then\":\"home\",\"holder\":\"24x217\",\"focus\":{\"offset\":0}}",
     "preview: no window, focus or exposure");
   expect_refused(
     "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"a\","
-    "\"then\":\"home\",\"exposure\":200}",
+    "\"then\":\"home\",\"holder\":\"24x217\",\"exposure\":200}",
     "preview: no window, focus or exposure");
   expect_refused("{\"window\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"ppi\":1}}",
                  "window: needs bin");
@@ -314,6 +342,7 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
 
 int main(void) {
   test_scan_task_every_field();
+  test_every_task_names_its_holder_and_only_a_preview_auto();
   test_exposure_reaches_the_window();
   test_sweep_preview();
   test_quote_and_backslash_escapes_are_read();

@@ -59,7 +59,12 @@ function onLine(t, id) {
     st(what(j) + " · finding focus");
   }
 }
-const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : "");
+const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : ""),
+  HOLDER_REFUSALS_SAID_ALONE = ["unrecognized holder", "invalid holder definition"],
+  failureSaid = (j) => {
+    const why = whyTheServerFailed(j);
+    return HOLDER_REFUSALS_SAID_ALONE.includes(why) ? why : what(j) + ": " + why;
+  };
 function endTheDataStreamAsTheServerEndedItsTask(j) {
   const td = j.td,
     why = whyTheServerFailed(j);
@@ -78,7 +83,7 @@ async function done(j) {
   if (mine) busy(false);
   if (j.srv === "done") $("pb").style.width = "100%";
   if (mine && j.srv === "failed")
-    st(what(j) + ": " + whyTheServerFailed(j), 1);
+    st(failureSaid(j), 1);
   else if (mine && j.srv === "done" && j.kind !== "preview")
     st(what(j) + ": scanned");
   endTheDataStreamAsTheServerEndedItsTask(j);

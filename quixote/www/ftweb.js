@@ -271,8 +271,7 @@ const ops = {
   resolutions: (ppis, dmaxNotMeasuredWhy) => withF64(ppis, (p, n) =>
     withPut([dmaxNotMeasuredWhy || ""], (q, k) => (ok(X.ftw_resolution_buttons(w, p, n, q, k)), JSON.parse(text())))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
-  holderDecide: (pickedAutoOrType, holderCodeOrNull) =>
-    withPut([pickedAutoOrType, holderCodeOrNull || ""], (c, cn, k) => (ok(X.ftw_holder_decide(w, c, k)), JSON.parse(text()))),
+  holdersLoad: (scanServerHoldersJson) => load(X.ftw_holders_load)(scanServerHoldersJson),
   lens: t => load(X.ftw_lens)(t),
   motorPositionsImport: t => withPut([t], (...a) => (ok(X.ftw_motor_positions_import(w, ...a)), JSON.parse(text()))),
   motorPositionsExport: (focusTxt, focusmap, scannerId) =>
@@ -337,8 +336,8 @@ const ops = {
       X.ftw_release(p);
     }
   },
-  streamBegin: (cal, meta, faul, slide) =>
-    withPut([cal, faul, meta], (...a) => (ok(X.ftw_stream_begin(w, ...a, slide ? 1 : 0)), null)),
+  streamBegin: (cal, meta, faul, slide, scanHolder) =>
+    withPut([cal, faul, meta, scanHolder || ""], (...a) => (ok(X.ftw_stream_begin(w, ...a, slide ? 1 : 0)), null)),
   streamFeed: raw => withPut([raw], (...a) => (ok(X.ftw_stream_feed(w, ...a)), JSON.parse(text()))),
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
   decodeTable: name => withPut([name], p => (ok(X.ftw_decode_table(w, p)), out())),

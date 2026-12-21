@@ -11,6 +11,50 @@ async function scanNew(ppi, holder, emulsion, jpeg) {
     created = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
   return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, emulsion });
 }
+const SCAN_SERVER_OLDER_THAN_THIS_PAGE = "the scan server is older than this page: update it";
+const isRefusedForTheHolderKey = (e) => !!e && e.message === 'unknown key "holder"';
+async function postPreview(strip, holder) {
+  try {
+    return await post("/api/tasks", { strip, kind: "preview", name: "strip", then: "wait", holder });
+  } catch (e) {
+    throw isRefusedForTheHolderKey(e) ? new Error(SCAN_SERVER_OLDER_THAN_THIS_PAGE) : e;
+  }
+}
+async function holdersFetchedAndLoaded() {
+  const response = await fetch("/api/holders", { headers: H() });
+  if (response.status === 404) throw new Error(SCAN_SERVER_OLDER_THAN_THIS_PAGE);
+  if (!response.ok) throw new Error("the scan server's holders: " + response.status + " " + response.statusText);
+  await ft("holdersLoad", await response.text());
+  return ft("holders");
+}
+let holdersLoaded = null;
+const holdersFromTheScanServer = () =>
+  (holdersLoaded =
+    holdersLoaded ||
+    holdersFetchedAndLoaded().catch((e) => {
+      holdersLoaded = null;
+      throw e;
+    }));
+const holdersRefusalSaid = (e) =>
+  e.message === SCAN_SERVER_OLDER_THAN_THIS_PAGE
+    ? e.message
+    : plainAfterLog("holders", e, "the scan server's holders could not be read: reload the page");
+async function holdersShow() {
+  const select = $("holder");
+  select.innerHTML = "";
+  select.disabled = false;
+  try {
+    const hs = await holdersFromTheScanServer();
+    select.append(new Option("Autodetect", "auto"));
+    for (const h of hs) select.append(new Option(h.label || h.name, h.name));
+    return "";
+  } catch (e) {
+    const said = holdersRefusalSaid(e);
+    select.append(new Option(said, ""));
+    select.disabled = true;
+    return said;
+  }
+}
 const RECENT_SCANS_MAX = 8;
 function sortScanIdsNewestFirst(scanIdsStartingWithDate) {
   return scanIdsStartingWithDate.sort().reverse();
@@ -73,12 +117,8 @@ async function landing() {
       $("webgpuhow").hidden = false;
     }
     res = await ft("resolutions", PPI, dmaxNotMeasuredWhy);
-    const hs = await ft("holders");
     $("em").innerHTML = "";
     for (const e of ems) $("em").append(new Option(e.name, e.id));
-    $("holder").innerHTML = "";
-    $("holder").append(new Option("Autodetect", "auto"));
-    for (const h of hs) $("holder").append(new Option(h.label, h.name));
     $("res").innerHTML = "";
     for (const r of res) {
       const b = document.createElement("button");
@@ -92,10 +132,11 @@ async function landing() {
     pickRes(+ls("ppi") || 1730);
     const startFilm = ls("em") || new URLSearchParams(location.search).get("film");
     if (startFilm && ems.some((e) => e.id === startFilm)) $("em").value = startFilm;
-    if (ls("holder")) $("holder").value = ls("holder");
   } catch (e) {
     st(plainAfterLog("engine", e, "the page could not start: reload it"), 1);
   }
+  const holdersRefusal = await holdersShow();
+  if (holdersRefusal) st(holdersRefusal, 1);
   try {
     await mapBoot();
     if (fm.warn) st(fm.warn, 1);
@@ -114,6 +155,7 @@ async function landing() {
   } catch (e) {
     runningStrip = "";
   }
+  if (holdersRefusal) st(holdersRefusal, 1);
   const continueStrip = runningStrip || (ids.includes(ls("last")) ? ls("last") : ids[0]);
   $("cont").innerHTML = continueStrip
     ? (runningStrip ? "scanning" : "continue") + ' <a href="#s=' + encodeURIComponent(continueStrip) + '">' +
@@ -121,12 +163,12 @@ async function landing() {
     : "";
 }
 $("em").onchange = () => ls("em", $("em").value);
-$("holder").onchange = () => ls("holder", $("holder").value);
 $("scan").onclick = async () => {
   $("scan").disabled = true;
   try {
     await developAsk();
     if (!ctl()) throw new Error("another device controls the scanner (Take over)");
+    if (!$("holder").value) throw new Error($("holder").selectedOptions[0].textContent);
     const busyTask = (await api("/api/tasks")).tasks.find((x) => /running|waiting/.test(x.state));
     if (busyTask) throw new Error("the scanner is busy with " + busyTask.strip);
     const name = await scanName(today()),
@@ -134,7 +176,7 @@ $("scan").onclick = async () => {
     await scanWrite(name, await scanNew(choice.ppi, $("holder").value, $("em").value, wantsJpeg), true);
     cur = name;
     await redo(name, "strip");
-    await post("/api/tasks", { strip: name, kind: "preview", name: "strip", then: "wait" });
+    await postPreview(name, $("holder").value);
     location.hash = "s=" + encodeURIComponent(name);
   } catch (e) {
     st(textForUser(e, "the scan could not be started: try again"), 1);

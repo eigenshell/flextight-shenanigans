@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "ft_endian.h"
+#include "ft_preview.h"
 #include "io_scsi.h"
 #include "sc_commands.h"
 #include "sc_internal.h"
@@ -532,6 +533,13 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   travel.line_period_setting.pixels_per_line = pixels;
   travel.resolution_field_ppi_x10000 = resolution;
   travel.line_period_byte = line_period_byte_for(request);
+  if(request->holder == NULL) {
+    sc_say(message, SC_MESSAGE_ERROR, "%s: no holder to end the scan at\n",
+           request->name);
+    return -1;
+  }
+  travel.holder_end_lines =
+    ft_get_holder_end_lines(request->holder, resolution);
   if(sc_fit_window_in_holder(&travel, &lines, message) != 0) return -1;
   ft_write_big_endian32(descriptor, LINES_BE32_OFFSET, lines);
   if(request->start_line_or_keep >= 0) {

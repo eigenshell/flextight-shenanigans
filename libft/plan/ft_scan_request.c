@@ -21,12 +21,12 @@ int ft_make_scan_request(const ft_job* j, const ft_holder* h, int scan,
   for(i = 0; i < (int)j->frame_count && !fr; i++)
     if(j->frames[i].is_included && j->frames[i].scan_or_0 == scan)
       fr = &j->frames[i];
-  ft_init_scan_options(&o, h->crop_along_max_mm);
+  ft_init_scan_options(&o, h->end_mm);
   if(!fr || ft_get_scan_window(j, scan, &o, &y0, &len)) return -1;
   ft_get_ccd_reach_mm(fr->output_ppi, ft_get_frame_bin(fr), &lo, &hi);
   if(!(lo > 0)) lo = 0;
   if(!(hi < FT_CROP_ACROSS_MAX_MM)) hi = FT_CROP_ACROSS_MAX_MM;
-  if(hi > h->crop_across_max_mm) hi = h->crop_across_max_mm;
+  if(hi > h->width_mm) hi = h->width_mm;
   memset(q, 0, sizeof *q);
   q->ppi = fr->output_ppi;
   q->bin_or_0_fastest = ft_get_frame_bin(fr);

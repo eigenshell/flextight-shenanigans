@@ -71,16 +71,31 @@ static void widen_image_search_to_cover_the_band(ft_stream_detector* d) {
   }
 }
 
+#define FRAME_BANDS_HOLDER_ID "24x217"
+
+bool ft_find_frame_bands(const char* holder_id, ft_frame_bands* bands) {
+  if(holder_id == NULL || strcmp(holder_id, FRAME_BANDS_HOLDER_ID) != 0) {
+    return false;
+  }
+  bands->classify_start_mm = 5.5;
+  bands->classify_end_mm = 25.5;
+  bands->image_start_mm = 1.5;
+  bands->image_end_mm = 29.5;
+  return true;
+}
+
 int32_t ft_init_stream_detector(ft_stream_detector* detector,
                                 const ft_axes* preview_axes,
                                 uint32_t pixels_per_line, ft_film film,
-                                const ft_holder* holder, ft_err* error) {
+                                const ft_holder* holder,
+                                const ft_frame_bands* bands, ft_err* error) {
   ft_stream_detector* d = detector;
   const ft_axes* axes = preview_axes;
   uint32_t pixels = pixels_per_line;
   memset(d, 0, sizeof *d);
   double mm_per_line = axes != NULL ? axes->mm_per_line : 0;
   if(holder == NULL ||
+     bands == NULL ||
      axes == NULL ||
      pixels < 1 ||
      pixels > INT32_MAX ||
@@ -93,13 +108,13 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
   d->film = film;
   d->holder = holder;
   d->band_start_column =
-    get_column_at_across_mm(holder->classify_band_across_start_mm, axes, true);
+    get_column_at_across_mm(bands->classify_start_mm, axes, true);
   d->band_end_column_exclusive =
-    get_column_at_across_mm(holder->classify_band_across_end_mm, axes, false);
+    get_column_at_across_mm(bands->classify_end_mm, axes, false);
   d->image_search_start_column =
-    get_column_at_across_mm(holder->image_zone_across_start_mm, axes, false);
+    get_column_at_across_mm(bands->image_start_mm, axes, false);
   d->image_search_end_column_exclusive =
-    get_column_at_across_mm(holder->image_zone_across_end_mm, axes, true);
+    get_column_at_across_mm(bands->image_end_mm, axes, true);
   if(d->band_start_column < 0) d->band_start_column = 0;
   if(d->band_end_column_exclusive > d->pixels) {
     d->band_end_column_exclusive = d->pixels;
@@ -347,8 +362,8 @@ static uint32_t seal_run(ft_stream_detector* d, int64_t start, int64_t end,
   frame->is_from_grid = is_cut_by_grid;
   frame->run_first_line = start;
   frame->run_end_line_exclusive = end;
-  double scan_length_mm = d->holder->crop_along_max_mm;
-  double scan_width_mm = d->holder->crop_across_max_mm;
+  double scan_length_mm = d->holder->end_mm;
+  double scan_width_mm = d->holder->width_mm;
   frame->along_start_mm = ft_clamp(axes->line_0_centre_along_mm +
                                      start * mm_per_line -
                                      FT_STREAM_DETECT_PAD_MM,
@@ -583,7 +598,7 @@ uint32_t ft_end_stream_detection(ft_stream_detector* detector) {
 void ft_convert_layout_to_job(const ft_layout* layout, const ft_holder* holder,
                               ft_film film, double ppi, ft_job* job) {
   memset(job, 0, sizeof *job);
-  snprintf(job->holder_type, sizeof job->holder_type, "%s", holder->type_id);
+  snprintf(job->holder_type, sizeof job->holder_type, "%s", holder->id);
   job->film = film;
   job->focus_mode = FT_FOCUS_SHIFTED_FROM_MEASURED;
   for(uint32_t channel = 0; channel < 3; channel++) {
@@ -600,14 +615,11 @@ void ft_convert_layout_to_job(const ft_layout* layout, const ft_holder* holder,
     const ft_detected_frame* detected = &layout->frames[index];
     ft_job_frame* frame = &job->frames[job->frame_count];
     job->frame_count++;
-    double along_start =
-      ft_clamp(detected->along_start_mm, 0, holder->crop_along_max_mm);
-    double along_end =
-      ft_clamp(detected->along_end_mm, 0, holder->crop_along_max_mm);
+    double along_start = ft_clamp(detected->along_start_mm, 0, holder->end_mm);
+    double along_end = ft_clamp(detected->along_end_mm, 0, holder->end_mm);
     double across_start =
-      ft_clamp(detected->across_start_mm, 0, holder->crop_across_max_mm);
-    double across_end =
-      ft_clamp(detected->across_end_mm, 0, holder->crop_across_max_mm);
+      ft_clamp(detected->across_start_mm, 0, holder->width_mm);
+    double across_end = ft_clamp(detected->across_end_mm, 0, holder->width_mm);
     frame->number = detected->index;
     frame->type = detected->type;
     frame->is_included = true;

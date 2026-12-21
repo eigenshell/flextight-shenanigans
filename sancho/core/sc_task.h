@@ -26,7 +26,9 @@ typedef enum {
   SC_END_SCAN_FAILED,
   SC_END_REFUSED,
   SC_END_OUTPUT,
-  SC_END_PAGE_FELL_BEHIND
+  SC_END_PAGE_FELL_BEHIND,
+  SC_END_INVALID_HOLDER_DEFINITION,
+  SC_END_UNRECOGNIZED_HOLDER
 } sc_end_reason;
 
 bool sc_is_name_ok(const char* name);

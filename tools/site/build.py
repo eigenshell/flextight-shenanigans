@@ -72,6 +72,16 @@ def write_models_as_base64_text(folder):
             text.write(encoded)
 
 
+def write_holders_as_the_scan_server_serves_them(folder):
+    holders = {}
+    for name in sorted(os.listdir(os.path.join(ROOT, "holders"))):
+        if name.endswith(".json"):
+            with open(os.path.join(ROOT, "holders", name), encoding="utf-8") as f:
+                holders[name[:-len(".json")]] = json.load(f)
+    with open(os.path.join(folder, "holders.json"), "w", encoding="utf-8") as f:
+        json.dump(holders, f)
+
+
 def write_playground(out):
     playground = os.path.join(out, "playground")
     os.makedirs(playground, exist_ok=True)
@@ -80,6 +90,7 @@ def write_playground(out):
     for name in PLAYGROUND_ENGINE_FILES_FROM_THE_SCAN_CLIENT:
         shutil.copyfile(os.path.join(ROOT, "quixote", "www", name), os.path.join(playground, name))
     write_models_as_base64_text(playground)
+    write_holders_as_the_scan_server_serves_them(playground)
     return True
 
 

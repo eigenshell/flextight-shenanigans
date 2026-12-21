@@ -2,31 +2,43 @@
 #ifndef FT_HOLDER_H
 #define FT_HOLDER_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
+#define FT_HOLDER_ID_MAX 32
+#define FT_HOLDER_LABEL_MAX 64
+#define FT_HOLDER_REASON_MAX 160
+#define FT_HOLDER_COUNT_MAX 16
+
 typedef struct ft_holder {
-  const char* type_id;
-  double crop_along_max_mm;
-  double crop_across_max_mm;
-
-  double fallback_grid_first_frame_mm;
-  double fallback_grid_pitch_mm;
-  double fallback_grid_frame_length_mm;
-  uint32_t fallback_grid_frame_count;
-
-  const char* page_description;
-  uint16_t barcode_or_0;
-
-  double classify_band_across_start_mm;
-  double classify_band_across_end_mm;
-  double image_zone_across_start_mm;
-  double image_zone_across_end_mm;
+  char id[FT_HOLDER_ID_MAX];
+  char label[FT_HOLDER_LABEL_MAX];
+  double ppi;
+  double end_mm;
+  double width_mm;
 } ft_holder;
 
-const ft_holder* ft_find_holder(const char* name);
+typedef struct ft_holder_file {
+  const char* name;
+  const uint8_t* bytes;
+  size_t length;
+} ft_holder_file;
 
-const ft_holder* ft_find_holder_by_code(uint16_t code);
+bool ft_is_holder_file_name(const char* name);
 
-const ft_holder* ft_get_holder_at(uint32_t index);
+int32_t ft_read_holder_definition(const char* id, const char* text,
+                                  size_t length, ft_holder* holder,
+                                  char reason[FT_HOLDER_REASON_MAX]);
+
+int32_t ft_load_holders(const ft_holder_file* files, uint32_t count);
+
+const char* ft_get_holder_id_at(uint32_t index);
+
+const ft_holder* ft_find_holder(const char* id);
+
+int32_t ft_check_holder(const char* id, char reason[FT_HOLDER_REASON_MAX]);
+
+const uint8_t* ft_get_holder_text(const char* id, size_t* length);
 
 #endif

@@ -7,8 +7,10 @@
 #include <string.h>
 
 #include "ft_focus.h"
+#include "ft_holder.h"
 #include "ft_upload.h"
 #include "io_scsi.h"
+#include "sc_holders.h"
 #include "sc_queue.h"
 #include "sc_scanner.h"
 #include "sc_thread.h"
@@ -177,6 +179,7 @@ static sc_window_outcome preview(bool is_aborted_before_it_fails) {
   task.first_hold_ms = SC_SCANNER_WARM_LAMP_FIRST_HOLD_MS;
   task.lens = &ft_lens_default;
   task.sinks = &g_sinks;
+  task.holder_id = "24x217";
   sc_scan_result result;
   sc_queue_scanner scanner = sc_scanner_for_queue();
   return scanner.scan_preview(scanner.context, SC_WINDOW_ALL_LINES,
@@ -290,6 +293,8 @@ static void test_aborted_failure_keeps_the_scanner(void) {
 }
 
 int main(void) {
+  CHECK(ft_load_holders(sc_embedded_holder_files,
+                        sc_embedded_holder_file_count) == 0);
   test_upload_then_only_the_next_scan_holds_cold();
   test_no_stored_image_fails_and_tells();
   test_the_reason_the_image_gives_is_told();

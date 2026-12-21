@@ -17,6 +17,8 @@
 
 enum { EXIT_FAILED = 1, EXIT_BAD_COMMAND_LINE = 2 };
 
+extern const char FTDEV_HOLDERS[];
+
 static void* read_whole_file_or_null(const char* path, size_t* n) {
   FILE* f = fopen(path, "rb");
   unsigned char* b = NULL;
@@ -255,7 +257,7 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
        w, files.raw, files.raw_bytes, files.cal, files.cal_bytes))
     goto out;
   if(ftw_stream_begin(w, files.cal, files.cal_bytes, files.faul,
-                      files.faul_bytes, files.meta, files.meta_bytes,
+                      files.faul_bytes, files.meta, files.meta_bytes, NULL, 0,
                       o->is_slide)) {
     report_engine_error(w);
     goto out;
@@ -533,7 +535,7 @@ static int quick_scan(ftw* w, const char* base, const char* proxy_path_or_null,
     rc = 1;
   } else if(ftw_stream_begin(w, files.cal, files.cal_bytes, files.faul,
                              files.faul_bytes, files.meta, files.meta_bytes,
-                             0) ||
+                             NULL, 0, 0) ||
             ftw_stream_feed(w, (const unsigned short*)files.raw,
                             files.raw_bytes / row * row) < 0 ||
             ftw_stream_end(w) < 0) {
@@ -1218,6 +1220,11 @@ int main(int argc, char** argv) {
   }
   w = ftw_new();
   if(!w) return 1;
+  if(ftw_holders_load(w, FTDEV_HOLDERS, strlen(FTDEV_HOLDERS)) < 0) {
+    rc = report_engine_error(w);
+    ftw_free(w);
+    return rc;
+  }
   for(size_t command = 0; argc > 1 && command < COMMAND_COUNT; command++) {
     if(strcmp(argv[1], COMMANDS[command].option) != 0) continue;
     rc = COMMANDS[command].run(w, argc - 2, argv + 2);

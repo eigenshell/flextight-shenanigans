@@ -3,6 +3,7 @@
 #define QX_CLI_DEVELOP_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ft.h"
@@ -22,6 +23,10 @@ void qx_cli_develop_tell(bool is_json, int32_t frame, const char* text,
 
 void qx_cli_develop_tell_written(bool is_json, const char* scan_id,
                                  const char* inside_the_scan);
+
+int32_t qx_cli_develop_keep_holders(const char* spool_path,
+                                    const char* holders_json, size_t length,
+                                    ft_err* error);
 
 void qx_cli_develop_remove_spool(const char* path, bool is_kept, bool is_whole);
 

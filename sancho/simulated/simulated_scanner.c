@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ft_focus.h"
 #include "ft_geom.h"
@@ -25,6 +26,8 @@ static int g_image_was_looked_for;
 static int g_floods_since_set_window;
 static long g_image_lines_since_set_window;
 static long g_holder_lead_lines;
+static long g_scanning_set_windows;
+static int g_has_the_lead_read_failed;
 #define FAKE_STATE_IDLE 8
 #define FAKE_STATE_SEEK 32
 #define FAKE_STATE_SCANNING 36
@@ -64,9 +67,12 @@ static int scan_state_now_seeking_first_when_uncalibrated(void) {
 #define LEAD_DRUM_STEPS 12000L
 #define CODE_FIRST_LINE 38L
 #define CODE_END_LINE 122L
-#define CODE_CENTRE_PER_666 313.0
+#define CODE_CENTRE_PIXEL_AT_525_PPI 313.0
 #define CODE_CELL_PIXELS_AT_525_PPI 16.25
 #define CODE_CELLS 33
+#define CODE_DRAWN_AT_PPI 525.0
+#define CODE_DRAWN_AT_BIN 12
+#define CODE_DRAWN_AT_FIRST_PIXEL 2.0
 
 #define WRITE_BUFFER_OPCODE 0x3b
 #define READ_BUFFER_OPCODE 0x3c
@@ -75,7 +81,7 @@ static int scan_state_now_seeking_first_when_uncalibrated(void) {
 #define SET_WINDOW_OPCODE 0x24
 #define PACKET_HEADER_BYTES 10
 #define INQUIRY_SCAN_STATE_OFFSET 0x35
-#define DESCRIPTOR_PIXELS_OFFSET 22
+#define DESCRIPTOR_PIXELS_OFFSET FT_SET_WINDOW_PIXELS_BE32_OFFSET
 #define DESCRIPTOR_BIN_OFFSET 51
 #define DESCRIPTOR_CALIBRATION_LINES_OFFSET 52
 #define DESCRIPTOR_DRUM_OFFSET 64
@@ -304,8 +310,8 @@ static long read_drum_position_big_endian(const uint8_t* data) {
          (long)drum[3];
 }
 
-#define DESCRIPTOR_RESOLUTION_BE32_OFFSET 10
-#define DESCRIPTOR_FIRST_PIXEL_BE32_OFFSET 14
+#define DESCRIPTOR_RESOLUTION_BE32_OFFSET FT_SET_WINDOW_RESOLUTION_BE32_OFFSET
+#define DESCRIPTOR_FIRST_PIXEL_BE32_OFFSET FT_SET_WINDOW_FIRST_PIXEL_BE32_OFFSET
 #define DESCRIPTOR_FIRST_LINE_BE32_OFFSET 18
 #define RESOLUTION_FIELD_PER_PPI 10000.0
 #define PREVIEW_PPI 525.0
@@ -443,16 +449,20 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
       g_lead_lines_to_send = uncalibrated_lead_lines_before_the_image(bin);
     }
     if(g_state == FAKE_STATE_SCANNING) {
+      g_scanning_set_windows++;
       remember_film_window(data, data_len);
       remember_the_blur(data, data_len);
     }
     if(data_len >= DESCRIPTOR_DRUM_OFFSET + 4) {
       long drum = read_drum_position_big_endian(data);
       if(drum < DRUM_STEPS_BELOW_WHICH_SCANS_START_AT_HOLDER_LOADING_END)
-        g_holder_lead_lines =
+        g_holder_lead_lines = (long)floor(
           (DRUM_STEPS_BELOW_WHICH_SCANS_START_AT_HOLDER_LOADING_END - drum) *
-          LEAD_LINES /
-          LEAD_DRUM_STEPS;
+            LEAD_LINES /
+            (double)LEAD_DRUM_STEPS *
+            g_film_window.ppi /
+            CODE_DRAWN_AT_PPI +
+          1e-9);
     }
   }
   return (int)data_len;
@@ -516,10 +526,20 @@ static void fill_little_endian_counts(uint8_t* buf, uint16_t len,
 }
 
 static long holder_code_or_minus_one(void) {
-  const char* text = getenv("FTIO_FAKE_HOLDER_CODE");
+  const char* later = getenv("FTIO_FAKE_HOLDER_CODE_AFTER_THE_FIRST_PASS");
+  const char* text = later && *later && g_scanning_set_windows > 1
+                       ? later
+                       : getenv("FTIO_FAKE_HOLDER_CODE");
   if(!text || !*text) return 0x770C;
   if(strcmp(text, "none") == 0) return -1;
   return strtol(text, NULL, 16);
+}
+
+static long holder_code_on_the_line_or_minus_one(long line_at_525_ppi) {
+  const char* second = getenv("FTIO_FAKE_HOLDER_CODE_SECOND");
+  bool is_lower_half = line_at_525_ppi >= (CODE_FIRST_LINE + CODE_END_LINE) / 2;
+  if(is_lower_half && second && *second) return strtol(second, NULL, 16);
+  return holder_code_or_minus_one();
 }
 
 static bool is_start_or_stop_cell(long cell) {
@@ -536,15 +556,36 @@ static int is_open_cell(long code, long cell) {
   return code_bit_of_even_cell(code, cell);
 }
 
+static double get_code_centre_across_mm(void) {
+  double ccd_pixel = ft_get_ccd_pixel_from_output(
+    CODE_DRAWN_AT_FIRST_PIXEL, CODE_CENTRE_PIXEL_AT_525_PPI, CODE_DRAWN_AT_BIN);
+  return ft_get_across_mm_from_ccd_pixel(ccd_pixel,
+                                         CODE_DRAWN_AT_PPI * CODE_DRAWN_AT_BIN);
+}
+
+static double get_code_centre_output_pixel(void) {
+  double scale_ppi = g_film_window.ppi * g_film_window.bin;
+  double ccd_pixel =
+    ft_get_ccd_pixel_from_mm(get_code_centre_across_mm(), scale_ppi);
+  double first_ccd_pixel = ft_get_ccd_pixel_from_output(
+    g_film_window.first_pixel, 0, g_film_window.bin);
+  return (ccd_pixel - first_ccd_pixel) / g_film_window.bin;
+}
+
 static void draw_holder_lead_line(uint8_t* buf, uint16_t len, long k) {
-  long code = holder_code_or_minus_one();
   long pixels = len / 6, pixel;
-  double origin = pixels * CODE_CENTRE_PER_666 / 666.0 -
-                  CODE_CELL_PIXELS_AT_525_PPI * CODE_CELLS / 2;
+  double per_525_ppi_pixel = g_film_window.ppi / CODE_DRAWN_AT_PPI;
+  long code =
+    holder_code_on_the_line_or_minus_one((long)(k / per_525_ppi_pixel));
+  double cell_pixels = CODE_CELL_PIXELS_AT_525_PPI * per_525_ppi_pixel;
+  double origin = get_code_centre_output_pixel() - cell_pixels * CODE_CELLS / 2;
   fill_little_endian_counts(buf, len, DARK_COUNTS);
-  if(code < 0 || k < CODE_FIRST_LINE || k >= CODE_END_LINE) return;
+  if(code < 0 ||
+     k < CODE_FIRST_LINE * per_525_ppi_pixel ||
+     k >= CODE_END_LINE * per_525_ppi_pixel)
+    return;
   for(pixel = 0; pixel < pixels; pixel++) {
-    double at = (pixel + 0.5 - origin) / CODE_CELL_PIXELS_AT_525_PPI;
+    double at = (pixel + 0.5 - origin) / cell_pixels;
     if(at >= 0 && at < CODE_CELLS && is_open_cell(code, (long)at))
       fill_little_endian_counts(buf + pixel * 6, 6, WHITE_COUNTS);
   }
@@ -1920,6 +1961,22 @@ int32_t io_read_queue_issue(io_read_queue* q, int32_t slot,
   return 0;
 }
 
+static bool is_the_lead_read_error_due(void) {
+  const char* text = getenv("FTIO_FAKE_READ_ERROR_AT_LEAD_LINE");
+  if(!text || !*text || g_has_the_lead_read_failed) return false;
+  if(g_image_lines_since_set_window != strtol(text, NULL, 10)) return false;
+  g_has_the_lead_read_failed = 1;
+  return true;
+}
+
+static void sleep_for_a_lead_line(void) {
+  const char* text = getenv("FTIO_FAKE_LEAD_LINE_MS");
+  if(!text || !*text) return;
+  long ms = strtol(text, NULL, 10);
+  struct timespec pause = {ms / 1000, (ms % 1000) * 1000000L};
+  nanosleep(&pause, NULL);
+}
+
 static const uint8_t LINUX_EMPTY_READ[10] = {0xff, 0xff, 0xff, 0xff, 0xff,
                                              0xff, 0,    0,    0,    0};
 
@@ -1938,6 +1995,10 @@ io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot,
     *received_bytes = q->blklen;
     return IO_READ_FULL;
   }
+  bool is_lead_line = q->full_line_kind == FLOOD_IMAGE &&
+                      g_image_lines_since_set_window < g_holder_lead_lines;
+  if(is_lead_line && is_the_lead_read_error_due()) return IO_READ_ERROR;
+  if(is_lead_line) sleep_for_a_lead_line();
   if(is_film_strip_mode()) {
     fill_film_strip_line(q->full_line_kind, q->buf, q->blklen);
     *received_bytes = q->blklen;

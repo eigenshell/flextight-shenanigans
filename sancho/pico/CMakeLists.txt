@@ -24,6 +24,7 @@ set(SANCHO_INCLUDE_DIRS
   ${SANCHO_DIR}/core
   ${SANCHO_DIR}/api
   ${SANCHO_DIR}/setup
+  ${SANCHO_DIR}/holders
 )
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -35,6 +36,16 @@ add_custom_command(
   DEPENDS ${SANCHO_DIR}/setup/portal/embed.py
           ${SANCHO_DIR}/setup/portal/setup.html
   COMMENT "Gzipping the Wi-Fi setup portal page"
+)
+
+set(HOLDERS_EMBEDDED_C "${CMAKE_CURRENT_BINARY_DIR}/sc_holders_embedded.c")
+file(GLOB HOLDER_FILES CONFIGURE_DEPENDS "${SANCHO_DIR}/../holders/*")
+add_custom_command(
+  OUTPUT ${HOLDERS_EMBEDDED_C}
+  COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/holders/embed_holders.py
+          ${SANCHO_DIR}/../holders ${HOLDERS_EMBEDDED_C}
+  DEPENDS ${SANCHO_DIR}/holders/embed_holders.py ${HOLDER_FILES}
+  COMMENT "Embedding the holder definitions"
 )
 
 set(SC_VERSION_H "${CMAKE_CURRENT_BINARY_DIR}/sc_version.h")
@@ -133,6 +144,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/api/sc_events.c
   ${SANCHO_DIR}/api/sc_caps.c
   ${SANCHO_DIR}/api/sc_conn.c
+  ${SANCHO_DIR}/api/sc_api_holders.c
   ${SANCHO_DIR}/setup/sc_setup.c
   ${SANCHO_DIR}/setup/sc_config.c
   ${SANCHO_DIR}/setup/sc_record.c
@@ -183,6 +195,7 @@ add_executable(sancho_pico
   ${SERVER_SANCHO_SOURCES}
   ${SERVER_LIBFT_SOURCES}
   ${PORTAL_PAGE_C}
+  ${HOLDERS_EMBEDDED_C}
   ${PAGE_C}
   ${MBEDTLS_3_6_SUBJECT_ALT_NAME_WRITER_LEFT_OUT_OF_PICO_SDK_2_2_LIST}
 )

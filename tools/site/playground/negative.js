@@ -58,8 +58,9 @@ async function read_film_frames() {
   if (!response.ok) throw new Error(film_url + ": " + response.status);
   const film = await response.json();
   if (!film.frames || !film.frames.length) throw new Error("film.json has no frames");
+  if (!film.holder) throw new Error("film.json names no holder");
   const photos = await Promise.all(film.frames.map((frame) => read_frame_of_16_bits(new URL(frame, film_url))));
-  return { photos, rotate: film.frames.map((_, index) => (film.rotate || [])[index] || 0) };
+  return { photos, holder: film.holder, rotate: film.frames.map((_, index) => (film.rotate || [])[index] || 0) };
 }
 
 function transmission_at_percentile(photos, channel, percentile, without_clipped) {
@@ -97,7 +98,7 @@ function film_density_from_reflectance(mode, reflectance) {
   return [density, density, density];
 }
 
-function make_strip(mode, photos) {
+function make_strip(mode, photos, holder) {
   const lines_per_frame = Math.round(FRAME_LENGTH_MM * STRIP_LINES_PER_MM);
   const frame_columns = FRAME_LAST_COLUMN - FRAME_FIRST_COLUMN;
   const frame_first_lines = photos.map((_, index) => Math.round((FIRST_FRAME_START_MM + index * FRAME_PITCH_MM) * STRIP_LINES_PER_MM));
@@ -175,7 +176,7 @@ function make_strip(mode, photos) {
   return {
     raw: new Uint8Array(raw.buffer),
     calibration: new Uint8Array(calibration.buffer),
-    meta: STRIP_META_TEXT,
+    meta: STRIP_META_TEXT + "holder=" + holder + "\n",
     bytes_per_line: STRIP_COLUMNS * 6,
     frame_with_dust: FRAME_WITH_DUST,
   };

@@ -21,9 +21,7 @@
 #include "sc_safety.h"
 #include "sc_scan.h"
 
-#define FIRST_PIXEL_BE32_OFFSET 14
 #define FIRST_LINE_BE32_OFFSET 18
-#define PIXELS_BE32_OFFSET 22
 #define LINES_BE32_OFFSET 26
 #define RESOLUTION_PER_PPI FT_RESOLUTION_FIELD_PER_PPI
 #define READ_EXT_MAX_BYTES 60000
@@ -35,8 +33,9 @@
 #define FOCUS_OFFSET_MAX FT_SCAN_LENS_MAX_STEPS
 #define DUMP_BYTES_PER_ROW 28
 #define DUMP_TEXT_MAX 512
-#define PREVIEW_SCALE_PPI 6300
 #define LAMP_MAX 255
+#define PREVIEW_BIN 12
+#define PREVIEW_WHAT_MAX 48
 
 typedef struct optics_fraction {
   int64_t scale_a, scale_b, scale_c;
@@ -164,6 +163,16 @@ static uint32_t field_checked_within_uint32(int64_t value_checked_above) {
   return (uint32_t)value_checked_above;
 }
 
+static int64_t get_end_lines(const ft_holder* holder_or_null_for_the_drum_end,
+                             uint32_t resolution_field) {
+  if(holder_or_null_for_the_drum_end != NULL) {
+    return ft_get_holder_end_lines(holder_or_null_for_the_drum_end,
+                                   resolution_field);
+  }
+  return ft_get_output_pixels_from_mm(
+    SC_CROP_Y_MAX_MM, resolution_field / (double)RESOLUTION_PER_PPI);
+}
+
 ft_line_period_setting sc_get_window_line_period_setting(
   const sc_window_fields* fields) {
   ft_line_period_setting setting = {fields->bin, fields->pixels};
@@ -202,7 +211,7 @@ static int32_t place_the_drum(const sc_window_fields* fields,
 
 static int32_t refuse_a_window_the_slower_drum_would_cap(
   const sc_window_fields* fields, const drum_placement* placement,
-  const sc_message_target* message) {
+  const ft_holder* holder_or_null, const sc_message_target* message) {
   sc_drum_travel travel;
   travel.first_line = placement->first_line_field;
   travel.lines_the_drum_starts_before_line_0 = 0;
@@ -210,6 +219,8 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
   travel.line_period_setting = sc_get_window_line_period_setting(fields);
   travel.resolution_field_ppi_x10000 = placement->resolution_field;
   travel.line_period_byte = fields->line_period_byte_or_0_to_leave_it;
+  travel.holder_end_lines =
+    get_end_lines(holder_or_null, placement->resolution_field);
   uint32_t lines_that_fit = 0;
   if(sc_fit_window_in_holder(&travel, &lines_that_fit, NULL) == 0 &&
      lines_that_fit == fields->lines) {
@@ -226,7 +237,9 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
   return -1;
 }
 
-static int32_t plan_exposure(const sc_window* window, sc_window_fields* fields,
+static int32_t plan_exposure(const sc_window* window,
+                             const ft_holder* holder_or_null,
+                             sc_window_fields* fields,
                              const sc_message_target* message) {
   fields->line_period_byte_or_0_to_leave_it = 0;
   fields->is_drum_slowed_to_the_line_period = false;
@@ -253,10 +266,12 @@ static int32_t plan_exposure(const sc_window* window, sc_window_fields* fields,
   fields->is_drum_slowed_to_the_line_period = true;
   drum_placement placement;
   if(place_the_drum(fields, &placement, message) != 0) return -1;
-  return refuse_a_window_the_slower_drum_would_cap(fields, &placement, message);
+  return refuse_a_window_the_slower_drum_would_cap(fields, &placement,
+                                                   holder_or_null, message);
 }
 
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
+                       const ft_holder* holder_or_null,
                        sc_window_fields* fields,
                        const sc_message_target* message) {
   if(window->ppi < SC_WINDOW_PPI_MIN || window->ppi > SC_WINDOW_PPI_MAX) {
@@ -343,7 +358,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
     return -1;
   }
   uint32_t resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
-  int64_t holder_lines = ft_get_holder_end_line(resolution);
+  int64_t holder_lines = get_end_lines(holder_or_null, resolution);
   if(first_line + lines > holder_lines) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: lines %" PRId64 "..%" PRId64
@@ -359,7 +374,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   fields->lines = field_checked_within_uint32(lines);
   fields->ccd = ccd;
   fields->lens = lens_position;
-  return plan_exposure(window, fields, message);
+  return plan_exposure(window, holder_or_null, fields, message);
 }
 
 static bool is_lamp_ok(const sc_task_context* context) {
@@ -389,6 +404,8 @@ int32_t sc_scan_unchecked_descriptor(io_scanner_handle scanner,
   run.abort = context->abort_flag_or_null;
   run.progress = context->progress;
   run.progress_context = context->progress_context;
+  run.holder = request->holder != NULL ? request->holder
+                                       : ft_find_holder(context->holder_id);
   return sc_run_scan(scanner, &run, context->sinks, result, context->message);
 }
 
@@ -455,11 +472,12 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   sc_copy_scan_template(SC_TEMPLATE_2000, descriptor, unused_end);
   ft_write_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET,
                         placement.resolution_field);
-  ft_write_big_endian32(descriptor, FIRST_PIXEL_BE32_OFFSET,
+  ft_write_big_endian32(descriptor, FT_SET_WINDOW_FIRST_PIXEL_BE32_OFFSET,
                         fields->first_pixel);
   ft_write_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET,
                         placement.first_line_field);
-  ft_write_big_endian32(descriptor, PIXELS_BE32_OFFSET, fields->pixels);
+  ft_write_big_endian32(descriptor, FT_SET_WINDOW_PIXELS_BE32_OFFSET,
+                        fields->pixels);
   ft_write_big_endian32(descriptor, LINES_BE32_OFFSET, fields->lines);
   uint32_t ccd_inside_safe_range = (uint32_t)fields->ccd;
   uint32_t lens_inside_safe_range = (uint32_t)fields->lens;
@@ -495,6 +513,16 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   return answer;
 }
 
+static const ft_holder* find_holder_saying_why_not(
+  const char* id, const sc_message_target* message) {
+  char reason[FT_HOLDER_REASON_MAX];
+  if(ft_check_holder(id, reason) != 0) {
+    sc_say(message, SC_MESSAGE_ERROR, "%s\n", reason);
+    return NULL;
+  }
+  return ft_find_holder(id);
+}
+
 sc_window_outcome sc_scan_window(io_scanner_handle scanner,
                                  const sc_window* window, int64_t keep_lines,
                                  uint32_t hold_ms,
@@ -504,8 +532,11 @@ sc_window_outcome sc_scan_window(io_scanner_handle scanner,
   memset(result, 0, sizeof *result);
   memset(&scan, 0, sizeof scan);
   if(is_lamp_ok(context) == false) return SC_WINDOW_REFUSED;
-  if(sc_plan_window(window, context->lens, &scan.fields, context->message) !=
-     0) {
+  const ft_holder* holder =
+    find_holder_saying_why_not(context->holder_id, context->message);
+  if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
+  if(sc_plan_window(window, context->lens, holder, &scan.fields,
+                    context->message) != 0) {
     return SC_WINDOW_REFUSED;
   }
   scan.name = "crop";
@@ -539,6 +570,112 @@ static void say_holder_code(const sc_scan_result* result,
   }
 }
 
+static const ft_holder THE_BARCODE_PASS_ENDS_AT_LINE_0 = {.id = FT_HOLDER_AUTO,
+                                                          .end_mm = 0};
+
+static sc_holder_code_filter large_filter_for_the_one_scan_at_a_time;
+
+static double read_descriptor_ppi(const uint8_t* descriptor) {
+  return ft_read_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET) /
+         (double)RESOLUTION_PER_PPI;
+}
+
+static sc_window_outcome scan_the_barcode_lead(io_scanner_handle scanner,
+                                               uint32_t hold_ms,
+                                               const sc_task_context* context,
+                                               sc_scan_result* result) {
+  uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  int64_t ccd;
+  int64_t lens_position;
+  sc_copy_scan_template(SC_TEMPLATE_PREVIEW, descriptor, end);
+  double ppi = read_descriptor_ppi(descriptor);
+  if(ft_find_optics_positions(context->lens, ppi * PREVIEW_BIN, &ccd,
+                              &lens_position) != 0) {
+    sc_say(context->message, SC_MESSAGE_ERROR,
+           "barcode pass: no focus for optical scale %.0f\n",
+           ppi * PREVIEW_BIN);
+    return SC_WINDOW_REFUSED;
+  }
+  if(sc_are_positions_ok(ccd, lens_position, context->message) == false) {
+    return SC_WINDOW_REFUSED;
+  }
+  if(ft_extend_preview_for_holder_code(descriptor, end) != 0) {
+    sc_say(context->message, SC_MESSAGE_ERROR,
+           "barcode pass: drum position below the barcode's lead\n");
+    return SC_WINDOW_REFUSED;
+  }
+  int64_t lead_lines = ft_get_holder_code_lead_lines(ppi);
+  ft_write_big_endian32(descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET,
+                        (uint32_t)lead_lines);
+  sc_start_lead_only_holder_code_filter(
+    &large_filter_for_the_one_scan_at_a_time, ppi);
+  sc_task_context filtered = *context;
+  filtered.sinks = &large_filter_for_the_one_scan_at_a_time.sinks;
+  filtered.progress = NULL;
+  filtered.progress_context = NULL;
+  sc_scan_request request;
+  memset(&request, 0, sizeof request);
+  request.name = "barcode pass";
+  request.what = "the holder code";
+  request.scan_descriptor = descriptor;
+  request.end_descriptor = end;
+  request.ccd_steps_or_keep = ccd;
+  request.lens_steps = lens_position;
+  request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
+  request.lines_the_drum_starts_before_line_0 = lead_lines;
+  request.hold_before_calibration_ms = hold_ms;
+  request.holder = &THE_BARCODE_PASS_ENDS_AT_LINE_0;
+  int32_t scanned =
+    sc_scan_unchecked_descriptor(scanner, &request, &filtered, result);
+  sc_finish_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
+                               result);
+  say_holder_code(result, context->message);
+  if(scanned != 0) return SC_WINDOW_BARCODE_PASS_FAILED;
+  return SC_WINDOW_SCANNED;
+}
+
+static sc_window_outcome find_holder_id_by_its_code(
+  io_scanner_handle scanner, uint32_t hold_ms, const sc_task_context* context,
+  const char** holder_id, uint16_t* code_read) {
+  sc_scan_result code_result;
+  sc_window_outcome read =
+    scan_the_barcode_lead(scanner, hold_ms, context, &code_result);
+  if(read != SC_WINDOW_SCANNED) return read;
+  if(code_result.holder_code_outcome != FT_HOLDER_CODE_FOUND) {
+    return SC_WINDOW_UNRECOGNIZED_HOLDER;
+  }
+  *code_read = code_result.holder_code_or_0;
+  *holder_id = ft_find_holder_id_by_code(code_result.holder_code_or_0);
+  if(*holder_id == NULL) return SC_WINDOW_UNRECOGNIZED_HOLDER;
+  return SC_WINDOW_SCANNED;
+}
+
+static void say_if_the_preview_read_another_code(
+  uint16_t barcode_pass_code, const sc_scan_result* preview,
+  const sc_message_target* message) {
+  bool is_same_code = preview->holder_code_outcome == FT_HOLDER_CODE_FOUND &&
+                      preview->holder_code_or_0 == barcode_pass_code;
+  if(is_same_code) return;
+  char pass_text[FT_HOLDER_CODE_TEXT_BYTES];
+  char preview_text[FT_HOLDER_CODE_TEXT_BYTES];
+  ft_format_holder_code(FT_HOLDER_CODE_FOUND, barcode_pass_code, pass_text);
+  ft_format_holder_code(preview->holder_code_outcome, preview->holder_code_or_0,
+                        preview_text);
+  sc_say(message, SC_MESSAGE_ERROR,
+         "holder code: the barcode pass read %s, the preview read %s\n",
+         pass_text, preview_text);
+}
+
+static bool is_auto(const char* holder_id) {
+  return holder_id != NULL && strcmp(holder_id, FT_HOLDER_AUTO) == 0;
+}
+
+static sc_window_outcome refused_preview(bool is_autodetect) {
+  return is_autodetect ? SC_WINDOW_REFUSED_AFTER_BARCODE_PASS
+                       : SC_WINDOW_REFUSED;
+}
+
 sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
                                   uint32_t hold_ms,
                                   const sc_task_context* context,
@@ -550,50 +687,68 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   int64_t lens_position;
   memset(result, 0, sizeof *result);
   if(is_lamp_ok(context) == false) return SC_WINDOW_REFUSED;
+  const char* holder_id = context->holder_id;
+  uint16_t barcode_pass_code = 0;
+  bool is_autodetect = is_auto(holder_id);
+  if(is_autodetect) {
+    sc_window_outcome read = find_holder_id_by_its_code(
+      scanner, hold_ms, context, &holder_id, &barcode_pass_code);
+    if(read != SC_WINDOW_SCANNED) return read;
+  }
+  const ft_holder* holder =
+    find_holder_saying_why_not(holder_id, context->message);
+  if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
   sc_copy_scan_template(SC_TEMPLATE_PREVIEW, template_scan, end);
-  if(ft_build_standard_preview_descriptor(
-       template_scan, context->lens, descriptor, &ccd, &lens_position) != 0) {
+  if(ft_build_holder_preview_descriptor(template_scan, context->lens, holder,
+                                        descriptor, &ccd,
+                                        &lens_position) != 0) {
     sc_say(context->message, SC_MESSAGE_ERROR,
-           "preview standard: no focus for optical scale %d\n",
-           PREVIEW_SCALE_PPI);
-    return SC_WINDOW_REFUSED;
+           "preview %s: no focus for optical scale %.0f\n", holder->id,
+           holder->ppi * PREVIEW_BIN);
+    return refused_preview(is_autodetect);
   }
   if(sc_are_positions_ok(ccd, lens_position, context->message) == false) {
-    return SC_WINDOW_REFUSED;
+    return refused_preview(is_autodetect);
   }
   if(ft_extend_preview_for_holder_code(descriptor, end) != 0) {
     sc_say(context->message, SC_MESSAGE_ERROR,
-           "preview standard: drum position below the barcode's lead\n");
-    return SC_WINDOW_REFUSED;
+           "preview %s: drum position below the barcode's lead\n", holder->id);
+    return refused_preview(is_autodetect);
   }
-  static sc_holder_code_filter large_filter_for_the_one_scan_at_a_time;
-  double ppi =
-    ft_read_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET) /
-    (double)RESOLUTION_PER_PPI;
+  double ppi = read_descriptor_ppi(descriptor);
+  int64_t lead_lines = ft_get_holder_code_lead_lines(ppi);
   sc_start_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
                               context->sinks, ppi);
+  large_filter_for_the_one_scan_at_a_time.previewed_holder_id_or_null =
+    holder->id;
   sc_task_context filtered = *context;
   filtered.sinks = &large_filter_for_the_one_scan_at_a_time.sinks;
+  filtered.holder_id = holder->id;
+  char what[PREVIEW_WHAT_MAX];
+  snprintf(what, sizeof what, "%.7g ppi, whole holder", ppi);
   sc_scan_request request;
   memset(&request, 0, sizeof request);
   request.name = "preview";
-  request.what = "525 ppi, whole holder";
+  request.what = what;
   request.scan_descriptor = descriptor;
   request.end_descriptor = end;
   request.ccd_steps_or_keep = ccd;
   request.lens_steps = lens_position;
   request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
-  request.lines_the_drum_starts_before_line_0 =
-    FT_HOLDER_CODE_PREVIEW_EXTRA_LINES;
+  request.lines_the_drum_starts_before_line_0 = lead_lines;
   request.wanted_lines_or_0_for_window =
-    keep_lines > 0 ? keep_lines + FT_HOLDER_CODE_PREVIEW_EXTRA_LINES
-                   : keep_lines;
+    keep_lines > 0 ? keep_lines + lead_lines : keep_lines;
   request.hold_before_calibration_ms = hold_ms;
   int32_t scanned =
     sc_scan_unchecked_descriptor(scanner, &request, &filtered, result);
   sc_finish_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
                                result);
+  result->previewed_holder_id_or_null = holder->id;
   say_holder_code(result, context->message);
   if(scanned != 0) return SC_WINDOW_FAILED;
+  if(is_autodetect) {
+    say_if_the_preview_read_another_code(barcode_pass_code, result,
+                                         context->message);
+  }
   return SC_WINDOW_SCANNED;
 }

@@ -6,6 +6,7 @@
 #include "ft_job.h"
 #include "ft_scan_request.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 static const char PRE_SPLIT_FT_CHARACTERIZATION_JOB[] =
   "[strip]\n"
@@ -170,6 +171,7 @@ static void test_scan_is_todo_while_an_included_frame_is_not_done(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_scan_focus_step_is_half_the_dof95_at_least_500();
   test_scan_request_of_scan_1_and_none_for_2_and_0();
   test_scan_is_todo_while_an_included_frame_is_not_done();

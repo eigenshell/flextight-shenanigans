@@ -21,12 +21,13 @@ import pytest
 
 from tests.conftest import ROOT, WASI_SDK, jpeg_size
 from tests.test_ftweb import (FTWEB, LANDING_PAGE_PPIS, NODE,
-                               PHOTOMETRIC_LINEAR_RAW, TIFF_BITS_PER_SAMPLE,
+                               PHOTOMETRIC_LINEAR_RAW, SCAN_SERVER_HOLDERS, TIFF_BITS_PER_SAMPLE,
                                TIFF_IMAGE_DESCRIPTION, TIFF_ORIENTATION,
                                TIFF_PHOTOMETRIC, SHARE_WINDOW_PPI, dng_pixels,
                                dng_tags, dof95, exif_orientation, made_scan,
                                make, render_run, same_picture)
-from tests.test_ftwebd import Server
+from tests.test_ftwebd import (BARCODE_PASS_WINDOW, Server, broken_3x6x6_holders,
+                               preview_set_windows, resolution_and_lines)
 
 WWW = ROOT / "quixote" / "www"
 FIX = ROOT / "tests" / "fixtures" / "ftwebd"
@@ -61,11 +62,14 @@ def native_resolutions(dmax=None):
 
 def worker(tmp, calls):
     p = tmp / "calls.json"
-    p.write_text(json.dumps(calls))
+    p.write_text(json.dumps(
+        [{"op": "holdersLoad", "a": [SCAN_SERVER_HOLDERS]}] + calls))
     r = subprocess.run([NODE, "--no-warnings", str(FIX / "worker_run.mjs"),
                         str(WWW), str(p)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    return json.loads(r.stdout)
+    loaded, *replies = json.loads(r.stdout)
+    assert loaded == {"r": None}, loaded
+    return replies
 
 
 ORANGE_MASK_DENSITY_RGB = (0.21, 0.40, 0.60)
@@ -165,6 +169,13 @@ class Proxy:
                 self.cut.append((head.split("\r\n")[0], n))
             elif what == "status":
                 status = v
+            elif what == "reply":
+                status, body = v
+                c.sendall(b"HTTP/1.1 %d Refused\r\nContent-Type: "
+                          b"application/json\r\nContent-Length: %d\r\n"
+                          b"Connection: close\r\n\r\n%s" % (
+                              status, len(body), body))
+                return c.close()
         if status is not None:
             c.sendall(b"HTTP/1.1 %d Not There\r\nContent-Length: 0\r\n"
                       b"Connection: close\r\n\r\n" % status)
@@ -756,7 +767,8 @@ def fake_scanner_preview_raw(tmp):
 
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
-             make_library_in=None, is_orientation_served=False):
+             make_library_in=None, is_orientation_served=False,
+             holder="24x217"):
     box = tmp_path / "box"
     box.mkdir()
     dl = tmp_path / "dl"
@@ -767,17 +779,20 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
         gf.write_text("")
     srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(pages.raw)),
-                 alive_ms=30000, args=args)
+                 alive_ms=30000,
+                 args=args(tmp_path) if callable(args) else args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
                                    gate and (gf, gate, gate_at, end_gate),
                                    is_orientation_served))
     cmd = {"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
-           "mode": mode, "hold": str(hold), "gate": str(gf)}
+           "mode": mode, "hold": str(hold), "gate": str(gf),
+           "holder": holder}
     drv = pages.live_driver()
     try:
         if make_library_in:
             cmd["lib"] = str(make_library_in(tmp_path))
         r = drv.run(cmd)
+        set_windows = preview_set_windows(srv)
     finally:
         px.close()
         hold.unlink(missing_ok=True)
@@ -794,6 +809,8 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     out["dataClosedWith"] = px.data_closed_with
     out["crops"] = px.crops
     out["trace"] = px.trace
+    out["previewSetWindows"] = resolution_and_lines(set_windows)
+    out["serverOutput"] = srv.output()
     return out, box, dl
 
 
@@ -822,6 +839,8 @@ def library_files_after_scan(s, bases, jpeg=True):
     return sorted(files)
 
 
+AUTODETECTED_24X217 = {"choice": "auto", "type": "24x217", "code": "770C",
+                       "note": ""}
 HOLDER_AFTER_THE_FAKE_PREVIEW_END = {
     "choice": "24x217", "type": "24x217", "code": "770C",
                 "note": ""}
@@ -856,7 +875,8 @@ def cut_the_first_window_then_drop_its_resume(px, head):
     return None if n is None else [("cut", n)]
 
 
-RUN_PAGE_KEYWORDS_BY_FIXTURE["full"] = dict(mode="full", gate="preview")
+RUN_PAGE_KEYWORDS_BY_FIXTURE["full"] = dict(mode="full", gate="preview",
+                                            holder="auto")
 
 
 @pytest.fixture(scope="module")
@@ -867,6 +887,121 @@ def full(pages):
 @needs_chrome
 def test_page_end_to_end(full):
     check_end_to_end(*full[:3])
+
+
+@needs_chrome
+def test_page_end_to_end_posts_autodetect_then_the_detected_holder(full):
+    posted = full[1]["tasksPosted"]
+    assert [(t["kind"], t["holder"]) for t in posted[:2]] == \
+        [("preview", "auto"), ("scan", "24x217")], posted
+
+
+holderland = run_fixture("holderland", "holderland")
+
+
+@needs_chrome
+def test_page_lands_on_autodetect_every_time(holderland):
+    out = holderland[0]
+    assert out["first"] == ["auto", "Autodetect"]
+    assert [v for v, _ in out["options"]] == ["auto", "24x217", "3x6x6"]
+    assert all(text for _, text in out["options"]), out["options"]
+    assert out["picked"][0] == "24x217"
+    assert out["reloaded"] == ["auto", "Autodetect"]
+    assert out["stored"] == []
+
+
+unrecognized = run_fixture("unrecognized", "holderrefused", holder="auto",
+                           env={"FTIO_FAKE_HOLDER_CODE": "7706"})
+
+
+@needs_chrome
+def test_page_says_only_unrecognized_holder(unrecognized):
+    out = unrecognized[0]
+    assert (out["said"], out["err"]) == ("unrecognized holder", True), \
+        out["log"][-3000:]
+    assert "holder code: 7706" in out["log"], out["log"][-3000:]
+
+
+invalid = run_fixture("invalid", "holderrefused", holder="3x6x6",
+                      args=lambda tmp: ("--holders",
+                                        str(broken_3x6x6_holders(tmp))))
+
+
+@needs_chrome
+def test_page_says_only_invalid_holder_definition(invalid):
+    out = invalid[0]
+    assert (out["said"], out["err"]) == ("invalid holder definition", True), \
+        out["log"][-3000:]
+    assert "holder definition 3x6x6: end_mm 1890 over 232" in out["log"], \
+        out["log"][-3000:]
+
+
+def barcode_passes(out):
+    return out["previewSetWindows"].count(BARCODE_PASS_WINDOW)
+
+
+againpicked = run_fixture("againpicked", "again")
+againauto = run_fixture("againauto", "again", holder="auto")
+
+
+@needs_chrome
+def test_page_preview_again_keeps_the_pick(againpicked, againauto):
+    picked, auto = againpicked[0], againauto[0]
+    assert [t["holder"] for t in picked["tasksPosted"]
+            if t["kind"] == "preview"] == ["24x217", "24x217"]
+    assert barcode_passes(picked) == 0, picked["previewSetWindows"]
+    assert [t["holder"] for t in auto["tasksPosted"]
+            if t["kind"] == "preview"] == ["auto", "auto"]
+    assert barcode_passes(auto) == 2, auto["previewSetWindows"]
+    assert auto["scanFile"]["holder"] == AUTODETECTED_24X217
+    assert auto["nf"] == picked["nf"] == 6
+
+
+oldscan = run_fixture("oldscan", "oldscan")
+
+
+@needs_chrome
+def test_page_reopens_a_scan_from_before_holder_definitions(oldscan):
+    out = oldscan[0]
+    assert out["holderGiven"] == "24x217"
+    assert (out["nf"], out["planned"]) == (6, 6)
+    assert out["err"] is False, out["said"]
+
+
+def answer_the_holders_with_not_found(px, head):
+    if head.startswith("GET /api/holders "):
+        return [("status", HTTP_NOT_FOUND)]
+    return None
+
+
+HTTP_UNPROCESSABLE = 422
+
+
+def refuse_the_holder_key_of_the_preview(px, head):
+    if head.startswith("POST /api/tasks "):
+        return [("reply", (HTTP_UNPROCESSABLE,
+                           b'{"error":"unknown key \\"holder\\""}'))]
+    return None
+
+
+oldserver = run_fixture("oldserver", "oldserver",
+                        rule=answer_the_holders_with_not_found)
+oldserverreview = run_fixture("oldserverreview", "oldserverreview",
+                              rule=answer_the_holders_with_not_found)
+oldpreview = run_fixture("oldpreview", "oldpreview",
+                         rule=refuse_the_holder_key_of_the_preview)
+SCAN_SERVER_TOO_OLD = "the scan server is older than this page: update it"
+
+
+@needs_chrome
+def test_page_says_the_scan_server_is_too_old(oldserver, oldserverreview,
+                                             oldpreview):
+    landed, posted = oldserver[0], oldpreview[0]
+    reviewed = oldserverreview[0]
+    assert (reviewed["said"], reviewed["err"]) == (SCAN_SERVER_TOO_OLD, True)
+    assert (landed["said"], landed["err"]) == (SCAN_SERVER_TOO_OLD, True)
+    assert landed["holder"] == ["", SCAN_SERVER_TOO_OLD]
+    assert (posted["said"], posted["err"]) == (SCAN_SERVER_TOO_OLD, True)
 
 
 def focus_map_bucket(window):
@@ -1509,8 +1644,10 @@ def check_end_to_end(tmp_path, out, box):
     assert sf["created"].startswith(s[:10] + "T"), sf
     assert (sf["holder"], sf["ppi"], sf["jpeg"], sf["emulsion"], sf["paper"],
             sf["detected"], sf["job"]) == (
-        {"choice": "24x217", "type": None, "code": None, "note": ""}, 525,
+        {"choice": "auto", "type": None, "code": None, "note": ""}, 525,
         True, "generic-neg", "", None, None), sf
+    assert out["scanLast"]["holder"] == AUTODETECTED_24X217, \
+        out["scanLast"]["holder"]
     assert not (box / "strips").exists()
     assert not (box / "ledger.txt").exists()
     assert out["mid"]["open"] and out["mid"]["frames"] < 6
@@ -1553,9 +1690,9 @@ def check_end_to_end(tmp_path, out, box):
     for t in out["tasks"][:4]:
         b = t["body"]
         assert list(b) == ["strip", "kind", "name", "window", "focus",
-                           "frames", "then"]
-        assert (b["strip"], b["kind"], b["name"], b["then"]) == \
-            (s, "scan", t["name"], "wait")
+                           "frames", "then", "holder"]
+        assert (b["strip"], b["kind"], b["name"], b["then"], b["holder"]) == \
+            (s, "scan", t["name"], "wait", "24x217")
         assert all(isinstance(v, int) for v in b["window"].values())
         assert re.fullmatch(r"w\d\d(\.\d\d)*_h[0-9a-f]{8}", t["name"])
     assert t1["body"]["window"]["ppi"] == t2["body"]["window"]["ppi"] > 525

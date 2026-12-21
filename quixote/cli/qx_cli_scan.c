@@ -70,6 +70,8 @@ typedef struct scan_run {
   bool is_task_over[QX_CLI_TASKS_MAX];
   uint32_t frames_written;
   char holder_type[HOLDER_TYPE_BYTES];
+  char* holders_json;
+  size_t holders_json_length;
   qx_cli_follow* following;
   int32_t frames_left_for_dust_removal[QX_CLI_RENDER_FRAMES_MAX];
   uint32_t frames_left_for_dust_removal_count;
@@ -158,8 +160,7 @@ static qx_cli_exit check_frames(const scan_run* run) {
 }
 
 static qx_cli_exit check_choices(scan_run* run) {
-  qx_cli_exit result = check_holder(run);
-  if(result == QX_CLI_EXIT_OK) result = check_emulsion(run);
+  qx_cli_exit result = check_emulsion(run);
   if(result == QX_CLI_EXIT_OK) result = check_frames(run);
   if(result != QX_CLI_EXIT_OK) return result;
   if(ftw_resolutions(run->engine, &run->options->ppi, 1) != 0) {
@@ -206,6 +207,32 @@ static qx_cli_exit read_sancho_version(scan_run* run) {
            qx_cli_text_member_or_empty(status, "version"));
   qx_json_free(status);
   return QX_CLI_EXIT_OK;
+}
+
+static qx_cli_exit load_the_scan_servers_holders(scan_run* run) {
+  ft_err error = {""};
+  qx_cli_reply reply;
+  qx_cli_exchange exchange = qx_cli_client_request(
+    run->client, "GET", "/api/holders", "", &reply, &error);
+  if(exchange != QX_CLI_EXCHANGED) {
+    return qx_cli_exit_for_exchange(exchange, &error);
+  }
+  qx_cli_exit result = QX_CLI_EXIT_OK;
+  if(reply.status_code == HTTP_NOT_FOUND) {
+    fprintf(stderr, "qx: the scan server is older than this qx: update it\n");
+    result = QX_CLI_EXIT_FAILED;
+  } else if(reply.status_code != HTTP_OK) {
+    result = qx_cli_say_unexpected_reply("GET /api/holders", &reply);
+  } else if(ftw_holders_load(run->engine, reply.body, reply.body_length) < 0) {
+    fprintf(stderr, "qx: %s\n", ftw_error(run->engine));
+    result = QX_CLI_EXIT_FAILED;
+  } else {
+    run->holders_json = reply.body;
+    run->holders_json_length = reply.body_length;
+    reply.body = NULL;
+  }
+  qx_cli_reply_free(&reply);
+  return result;
 }
 
 typedef int engine_loader(ftw* engine, const char* text, size_t length);
@@ -390,6 +417,8 @@ static int32_t write_preview_task(const void* context, ft_text_buffer* buffer,
   ft_append_text(buffer, ",\"then\":");
   qx_json_write_string(run->options->is_preview_only ? THEN_HOME : THEN_WAIT,
                        buffer);
+  ft_append_text(buffer, ",\"holder\":");
+  qx_json_write_string(run->options->holder, buffer);
   ft_append_text(buffer, "}");
   return 0;
 }
@@ -652,7 +681,9 @@ static qx_cli_exit stream_the_preview(scan_run* run) {
   if(qx_cli_spool_path(scan_id_of(run), PREVIEW_SPOOL_NAME, run->boot,
                        run->preview_task_id, run->strip_spool_path,
                        &error) != 0 ||
-     qx_cli_spool_create(&spool, run->strip_spool_path, &error) != 0) {
+     qx_cli_spool_create(&spool, run->strip_spool_path, &error) != 0 ||
+     qx_cli_develop_keep_holders(run->strip_spool_path, run->holders_json,
+                                 run->holders_json_length, &error) != 0) {
     fprintf(stderr, "qx: spool: %s\n", error.message);
     delete_task(run, run->preview_task_id);
     return QX_CLI_EXIT_FAILED;
@@ -677,6 +708,7 @@ static qx_cli_exit stream_the_preview(scan_run* run) {
   qx_cli_data_tasks_close(&reading->tasks);
   qx_cli_preview_begin(&preview, run->engine, run->is_slide, print_frames_found,
                        run);
+  qx_cli_preview_set_holder(&preview, run->options->holder);
   qx_cli_preview_on_first_image(&preview, measure_the_previews_dmax, run);
   preview.test_stall_before_the_image_ms = run->options->test_engine_stall_ms;
   qx_cli_replay_outcome outcome = qx_cli_preview_replay(
@@ -992,6 +1024,8 @@ qx_cli_exit qx_cli_scan(qx_cli_client* client,
   }
   qx_cli_exit result = check_choices(run);
   if(result == QX_CLI_EXIT_OK) result = read_sancho_version(run);
+  if(result == QX_CLI_EXIT_OK) result = load_the_scan_servers_holders(run);
+  if(result == QX_CLI_EXIT_OK) result = check_holder(run);
   if(result == QX_CLI_EXIT_OK) {
     result = qx_cli_claim_control(client, options->is_take_over, &run->session);
   }
@@ -1009,6 +1043,7 @@ qx_cli_exit qx_cli_scan(qx_cli_client* client,
   qx_cli_tasks_free(&run->posted);
   if(run->has_scan) qx_cli_scan_file_free(&run->scan);
   free(run->meta);
+  free(run->holders_json);
   ftw_free(run->engine);
   free(run);
   return result;

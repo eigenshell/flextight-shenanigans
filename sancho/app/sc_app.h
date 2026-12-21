@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_holder.h"
 #include "ft_microcode.h"
 #include "sc_api.h"
 #include "sc_api_reply.h"
@@ -38,6 +39,8 @@ typedef struct sc_app_config {
   const uint8_t* microcode_data_mapped_or_null;
   const ft_microcode_entry* known_microcode;
   uint32_t known_microcode_count;
+  const ft_holder_file* holder_files_or_null_for_the_embedded;
+  uint32_t holder_file_count;
   uint32_t run_id;
   const char* version;
   uint32_t controller_alive_ms;

@@ -144,7 +144,8 @@ static void print_usage(FILE* out) {
           "[--job FILE]\n"
           "              [--keep-spool] [--no-jpeg] [--dust on]\n"
           "       qx [options] [--take-over] scan --window x,y,w,h --ppi N "
-          "[--bin B] [--keep-spool]\n"
+          "--holder H\n"
+          "              [--bin B] [--keep-spool]\n"
           "       qx [options] [--take-over] focusmap get | put FILE\n"
           "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL\n"
           "       qx [--library DIR] [--json] ls\n"
@@ -199,7 +200,7 @@ static void print_usage(FILE* out) {
           "from its DNG\n"
           "scan --window  one raw window, no preview and no library: x,y,w,h "
           "in um on\n"
-          "         the holder (the API's window), at --ppi and --bin (0: "
+          "         holder H (the API's window), at --ppi and --bin (0: "
           "the scan server\n"
           "         picks), focus offset 0; writes window-<date>-<time>.dng "
           "here; the\n"
@@ -410,11 +411,14 @@ static const char* window_mistake_or_null(const options* chosen) {
   if(chosen->is_preview_only ||
      chosen->is_jpeg_skipped ||
      has_frame_choices(chosen) ||
-     chosen->holder_or_null != NULL ||
      chosen->emulsion_or_null != NULL) {
     return "scan --window scans one raw window: --preview-only, --frames, "
-           "--job, --fastest, --most-dmax, --probe-focus, --no-jpeg, "
-           "--holder and --emulsion are for a scan of frames";
+           "--job, --fastest, --most-dmax, --probe-focus, --no-jpeg "
+           "and --emulsion are for a scan of frames";
+  }
+  if(chosen->holder_or_null == NULL ||
+     strcmp(chosen->holder_or_null, "auto") == 0) {
+    return "scan --window needs --holder H, the id of the holder it scans on";
   }
   static ft_err error;
   qx_cli_window_options window;
@@ -1131,6 +1135,7 @@ static qx_cli_exit scan_a_window(qx_cli_client* client, const options* chosen) {
                         chosen->bin_or_null, &window, &error) != 0) {
     return refuse_command_line(error.message);
   }
+  window.holder = chosen->holder_or_null;
   window.is_spool_kept = chosen->is_spool_kept;
   window.is_json = chosen->is_json;
   window.is_take_over = chosen->is_take_over;

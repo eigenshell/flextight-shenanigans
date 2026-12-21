@@ -15,10 +15,12 @@
 #include "ft_focus.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
+#include "ft_holder.h"
 #include "sc_api.h"
 #include "sc_conn.h"
 #include "sc_events.h"
 #include "sc_focusmap.h"
+#include "sc_holders.h"
 #include "sc_ledger.h"
 #include "sc_microcode.h"
 #include "sc_outputs.h"
@@ -379,9 +381,21 @@ static void make_the_connection_config(void) {
   g_conn.idle_close_ms = SC_APP_KEPT_CONNECTION_IDLE_MS;
 }
 
+static void load_the_holders(void) {
+  const ft_holder_file* files = g_config->holder_files_or_null_for_the_embedded;
+  uint32_t count = g_config->holder_file_count;
+  if(files == NULL) {
+    files = sc_embedded_holder_files;
+    count = sc_embedded_holder_file_count;
+  }
+  if(ft_load_holders(files, count) != 0)
+    log_line("holder definitions: too many files; none loaded");
+}
+
 int32_t sc_app_start(const sc_app_config* config_outliving_the_run) {
   g_config = config_outliving_the_run;
   memset(&g_poll, 0, sizeof g_poll);
+  load_the_holders();
   ft_lens lens = load_the_lens_or_the_built_in_curve();
   load_the_focus_map_or_an_empty_one();
   start_events_outputs_and_ledger();

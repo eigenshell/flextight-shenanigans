@@ -27,7 +27,7 @@ async function load() {
   if (s !== cur) return;
   const rawLineBytes = +(meta.match(/^px=(\d+)/m) || [0, 666])[1] * 6;
   try {
-    await ft("streamBegin", cal, meta, faul, slideOf());
+    await ft("streamBegin", cal, meta, faul, slideOf(), holderOf());
     const a = await ft(
         "streamFeed",
         raw.subarray(0, raw.length - (raw.length % rawLineBytes)),

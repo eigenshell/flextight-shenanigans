@@ -384,13 +384,12 @@ static size_t js_white_space_length_bytes(const char* text, size_t length,
   return 0;
 }
 
-bool qx_texts_find_holder_code(const char* end, size_t length, size_t* start,
-                               size_t* code_length) {
-  static const char KEY[] = "holder_code=";
-  const size_t KEY_LENGTH = sizeof KEY - 1;
+static bool find_end_word(const char* end, size_t length, const char* key,
+                          size_t* start, size_t* word_length) {
+  const size_t KEY_LENGTH = strlen(key);
   if(end == NULL) return false;
   for(size_t at = 0; at + KEY_LENGTH <= length; at++) {
-    if(memcmp(end + at, KEY, KEY_LENGTH) != 0) continue;
+    if(memcmp(end + at, key, KEY_LENGTH) != 0) continue;
     if(at > 0 && is_js_word_character(end[at - 1])) continue;
     size_t from = at + KEY_LENGTH;
     size_t to = from;
@@ -398,10 +397,20 @@ bool qx_texts_find_holder_code(const char* end, size_t length, size_t* start,
       to++;
     if(to == from) continue;
     *start = from;
-    *code_length = to - from;
+    *word_length = to - from;
     return true;
   }
   return false;
+}
+
+bool qx_texts_find_holder_code(const char* end, size_t length, size_t* start,
+                               size_t* code_length) {
+  return find_end_word(end, length, "holder_code=", start, code_length);
+}
+
+bool qx_texts_find_holder(const char* end, size_t length, size_t* start,
+                          size_t* id_length) {
+  return find_end_word(end, length, "holder=", start, id_length);
 }
 
 typedef struct resolution {

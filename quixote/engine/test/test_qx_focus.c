@@ -7,6 +7,7 @@
 #include "ft_holder.h"
 #include "qx_focus.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define PROBE_PPI 2000
 #define PROBE_BIN 1
@@ -318,7 +319,7 @@ static void test_the_focus_map_needs_a_holder_before_it_records(void) {
   CHECK(strcmp(error.message, "focus map: no holder picked") == 0);
   CHECK(qx_focus_use_holder(focus, "not-a-holder", &error) == -1);
   CHECK(strcmp(error.message, "focus map: not a holder type") == 0);
-  CHECK(qx_focus_use_holder(focus, ft_get_holder_at(0)->type_id, NULL) == 0);
+  CHECK(qx_focus_use_holder(focus, ft_get_holder_id_at(0), NULL) == 0);
   CHECK(qx_focus_has_holder(focus));
   CHECK(qx_focus_record_peak(focus, &peak, &reply, NULL) == 0);
   CHECK(reply.length > 0);
@@ -344,7 +345,7 @@ static void test_the_edge_check_needs_a_holder_and_a_begin(void) {
   ft_err error = {""};
   CHECK(qx_focus_edge_begin(focus, &window, &error) == -1);
   CHECK(strcmp(error.message, "edge check: no holder picked") == 0);
-  CHECK(qx_focus_use_holder(focus, ft_get_holder_at(0)->type_id, NULL) == 0);
+  CHECK(qx_focus_use_holder(focus, ft_get_holder_id_at(0), NULL) == 0);
   window.pixels_per_line = 4;
   CHECK(qx_focus_edge_begin(focus, &window, &error) == -1);
   CHECK(strcmp(error.message,
@@ -358,6 +359,7 @@ static void test_the_edge_check_needs_a_holder_and_a_begin(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_the_probe_keeps_its_crops_in_ascending_order();
   test_the_probe_refuses_bad_crops_with_the_reason();
   test_no_crops_yet_is_no_focus_for_lack_of_score();

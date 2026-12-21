@@ -59,6 +59,7 @@
 #include "qx_frame_print.h"
 #include "qx_frames.h"
 #include "qx_job_text.h"
+#include "qx_json.h"
 #include "qx_keymap.h"
 #include "qx_library.h"
 #include "qx_library_rules.h"
@@ -403,39 +404,147 @@ int ftw_resolutions(ftw* w, const double* ppi, int n) {
 }
 
 int ftw_holders(ftw* w) {
-  const ft_holder* h;
+  const char* id;
   int i, rc;
   qx_out_clear(&w->out);
   rc = outf(w, "[");
-  for(i = 0; !rc && (h = ft_get_holder_at(i)) != NULL; i++) {
+  for(i = 0; !rc && (id = ft_get_holder_id_at((uint32_t)i)) != NULL; i++) {
+    const ft_holder* h = ft_find_holder(id);
     rc = outf(w, "%s{\"name\":", i ? "," : "");
-    rc = rc ? rc : out_json_string(w, h->type_id);
+    rc = rc ? rc : out_json_string(w, id);
     rc = rc ? rc : outf(w, ",\"label\":");
-    rc = rc ? rc : out_json_string(w, h->page_description);
-    rc = rc ? rc : outf(w, ",\"frames\":%u}", h->fallback_grid_frame_count);
+    rc = rc ? rc : out_json_string(w, h != NULL ? h->label : "");
+    rc = rc ? rc : outf(w, "}");
   }
   return rc ? rc : outf(w, "]");
 }
 
-int ftw_holder_decide(ftw* w, const char* choice, const char* code) {
-  ft_holder_code_outcome outcome = FT_HOLDER_CODE_NOT_TRIED;
-  uint16_t value = 0;
-  ft_holder_decision d;
-  int rc;
-  if(code[0] && !ft_parse_holder_code(code, &outcome, &value))
-    return fail(w, "holder_code: 4 hex digits, none or unclear");
-  ft_decide_holder(choice, outcome, value, &d);
-  qx_out_clear(&w->out);
-  rc = outf(w, "{\"type\":");
-  rc = rc ? rc
-       : d.type_or_empty_until_picked[0]
-         ? out_json_string(w, d.type_or_empty_until_picked)
-         : outf(w, "null");
-  rc = rc ? rc : outf(w, ",\"code\":");
-  rc = rc ? rc : d.code[0] ? out_json_string(w, d.code) : outf(w, "null");
-  rc = rc ? rc : outf(w, ",\"note\":");
-  rc = rc ? rc : out_json_string(w, d.note);
-  return rc ? rc : outf(w, "}");
+static char* holder_bytes_the_registry_points_into;
+
+static const char* skip_json_white_space(const char* at, const char* end) {
+  while(at < end && (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r'))
+    at++;
+  return at;
+}
+
+static const char* after_json_string(const char* at, const char* end) {
+  for(at++; at < end; at++) {
+    if(*at == '\\') {
+      at++;
+    } else if(*at == '"') {
+      return at + 1;
+    }
+  }
+  return end;
+}
+
+static const char* after_json_value(const char* at, const char* end) {
+  int depth = 0;
+  while(at < end) {
+    if(*at == '"') {
+      at = after_json_string(at, end);
+      if(depth == 0) return at;
+      continue;
+    }
+    if(*at == '{' || *at == '[') depth++;
+    if(*at == '}' || *at == ']') {
+      if(depth == 0) return at;
+      if(--depth == 0) return at + 1;
+    }
+    if(*at == ',' && depth == 0) return at;
+    at++;
+  }
+  return at;
+}
+
+#define HOLDER_KEY_SHOWN_MAX 40
+
+typedef struct holder_file_spans {
+  ft_holder_file files[FT_HOLDER_COUNT_MAX];
+  char names[FT_HOLDER_COUNT_MAX][FT_HOLDER_ID_MAX + sizeof ".json"];
+  const char* starts[FT_HOLDER_COUNT_MAX];
+  size_t lengths[FT_HOLDER_COUNT_MAX];
+  uint32_t count;
+} holder_file_spans;
+
+static int find_holder_file_spans(ftw* w, const qx_json* list, const char* text,
+                                  size_t n, holder_file_spans* spans) {
+  const char* end = text + n;
+  const char* at = skip_json_white_space(text, end) + 1;
+  spans->count = 0;
+  for(const qx_json* member = list->first; member != NULL;
+      member = member->next) {
+    at = skip_json_white_space(at, end);
+    at = skip_json_white_space(after_json_string(at, end), end) + 1;
+    const char* value = skip_json_white_space(at, end);
+    const char* value_end = after_json_value(value, end);
+    at = skip_json_white_space(value_end, end);
+    if(at < end && *at == ',') at++;
+    if(member->type != QX_JSON_OBJECT && member->type != QX_JSON_STRING)
+      return fail(w, "holders: a holder is neither its file nor a text");
+    uint32_t index = spans->count;
+    snprintf(spans->names[index], sizeof spans->names[index], "%s.json",
+             member->key);
+    if(member->key_length >= FT_HOLDER_ID_MAX ||
+       strlen(member->key) != member->key_length ||
+       !ft_is_holder_file_name(spans->names[index])) {
+      snprintf(w->err, sizeof w->err, "holders: \"%.*s\" is not a holder id",
+               HOLDER_KEY_SHOWN_MAX, member->key);
+      return -1;
+    }
+    spans->count++;
+    spans->starts[index] =
+      member->type == QX_JSON_OBJECT ? value : member->string;
+    spans->lengths[index] = member->type == QX_JSON_OBJECT
+                              ? (size_t)(value_end - value)
+                              : member->string_length;
+  }
+  at = skip_json_white_space(at, end);
+  if(at < end && *at != '}') return fail(w, "holders: a holder named twice");
+  return 0;
+}
+
+static int load_holder_file_spans(ftw* w, holder_file_spans* spans) {
+  size_t total = 1;
+  for(uint32_t index = 0; index < spans->count; index++)
+    total += spans->lengths[index];
+  char* bytes = malloc(total);
+  if(bytes == NULL) return fail(w, "out of memory");
+  size_t at = 0;
+  for(uint32_t index = 0; index < spans->count; index++) {
+    memcpy(bytes + at, spans->starts[index], spans->lengths[index]);
+    spans->files[index].name = spans->names[index];
+    spans->files[index].bytes = (const uint8_t*)bytes + at;
+    spans->files[index].length = spans->lengths[index];
+    at += spans->lengths[index];
+  }
+  if(ft_load_holders(spans->files, spans->count) != 0) {
+    free(bytes);
+    return fail(w, "holders: a holder named twice");
+  }
+  free(holder_bytes_the_registry_points_into);
+  holder_bytes_the_registry_points_into = bytes;
+  return 0;
+}
+
+int ftw_holders_load(ftw* w, const char* text, size_t n) {
+  ft_err error = {""};
+  qx_json* list = qx_json_parse(text, n, &error);
+  if(list == NULL || list->type != QX_JSON_OBJECT) {
+    qx_json_free(list);
+    return fail(w, "holders: not the scan server's holder list");
+  }
+  if(list->count > FT_HOLDER_COUNT_MAX) {
+    snprintf(w->err, sizeof w->err, "holders: %u holders, %d at most",
+             (unsigned)list->count, FT_HOLDER_COUNT_MAX);
+    qx_json_free(list);
+    return -1;
+  }
+  static holder_file_spans spans;
+  int rc = find_holder_file_spans(w, list, text, n, &spans);
+  rc = rc ? rc : load_holder_file_spans(w, &spans);
+  qx_json_free(list);
+  return rc;
 }
 
 int ftw_lens(ftw* w, const char* text, size_t n) {
@@ -1612,10 +1721,21 @@ int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n) {
 
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
                      const char* faul, size_t faul_n, const char* meta,
-                     size_t meta_n, int slide) {
-  const ft_holder* h = ft_find_holder("24x217");
+                     size_t meta_n, const char* holder, size_t holder_n,
+                     int slide) {
+  char header_holder[FT_HOLDER_ID_MAX];
+  (void)holder_n;
+  bool has_header_holder =
+    qx_meta_text(meta, meta_n, "holder", header_holder, sizeof header_holder);
+  const char* id = has_header_holder ? header_holder : holder;
+  const ft_holder* h = ft_find_holder(id);
   ft_film film = slide ? FT_FILM_SLIDE : FT_FILM_NEGATIVE;
   ft_err error = {""};
+  if(h == NULL) {
+    snprintf(w->err, sizeof w->err, "stream: no holder %s",
+             id != NULL && id[0] ? id : "named");
+    return -1;
+  }
   stream_free(w);
   preview_free(w);
   proxy_free(&w->proxy);
@@ -1623,7 +1743,7 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
   if(qx_stream_begin(&w->stream, cal, cal_n, faul, faul_n, meta, meta_n, film,
                      h, &error))
     return fail_e(w, &error);
-  qx_frames_begin_strip(&w->frames, h->type_id, film);
+  qx_frames_begin_strip(&w->frames, h->id, film);
   return 0;
 }
 
@@ -1857,7 +1977,8 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
     rc = outf(w, "%s%u", n ? "," : "", (unsigned)f->number);
     n++;
   }
-  rc = rc ? rc : outf(w, "],\"then\":\"wait\"");
+  rc = rc ? rc : outf(w, "],\"then\":\"wait\",\"holder\":");
+  rc = rc ? rc : out_json_string(w, h->id);
   if(exposure.verdict == QX_HDR_USABLE)
     rc =
       rc ? rc
@@ -2455,21 +2576,55 @@ int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
   return texts_out(w, rc, warning, &error);
 }
 
+static char* copy_end_word_or_null(const char* end, size_t start,
+                                   size_t length) {
+  char* word = malloc(length + 1);
+  if(word == NULL) return NULL;
+  memcpy(word, end + start, length);
+  word[length] = 0;
+  return word;
+}
+
+static int out_holder_decided(ftw* w, const char* choice, const char* code,
+                              const char* holder_or_null) {
+  ft_holder_code_outcome outcome = FT_HOLDER_CODE_NOT_TRIED;
+  uint16_t value = 0;
+  ft_holder_decision d;
+  if(code[0] && !ft_parse_holder_code(code, &outcome, &value))
+    return fail(w, "holder_code: 4 hex digits, none or unclear");
+  ft_decide_holder(choice, outcome, value, &d);
+  bool is_auto = strcmp(choice, FT_HOLDER_AUTO) == 0;
+  const char* type =
+    holder_or_null != NULL ? holder_or_null : d.type_or_empty_until_picked;
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"type\":");
+  rc = rc ? rc : type[0] ? out_json_string(w, type) : outf(w, "null");
+  rc = rc ? rc : outf(w, ",\"code\":");
+  rc = rc ? rc : d.code[0] ? out_json_string(w, d.code) : outf(w, "null");
+  rc = rc ? rc : outf(w, ",\"note\":");
+  rc = rc ? rc
+          : out_json_string(w, is_auto && holder_or_null != NULL ? "" : d.note);
+  return rc ? rc : outf(w, "}");
+}
+
 int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
                           const char* end, size_t n) {
-  size_t start = 0;
-  size_t length = 0;
+  size_t code_start = 0, code_length = 0, holder_start = 0, holder_length = 0;
   (void)choice_n;
-  if(qx_texts_find_holder_code(end, n, &start, &length) == false) {
+  bool has_code = qx_texts_find_holder_code(end, n, &code_start, &code_length);
+  bool has_holder = qx_texts_find_holder(end, n, &holder_start, &holder_length);
+  if(!has_code && !has_holder) {
     qx_out_clear(&w->out);
     return outf(w, "null");
   }
-  char* code = malloc(length + 1);
-  if(code == NULL) return fail(w, "out of memory");
-  memcpy(code, end + start, length);
-  code[length] = 0;
-  int rc = ftw_holder_decide(w, choice, code);
+  char* code = copy_end_word_or_null(end, code_start, code_length);
+  char* holder =
+    has_holder ? copy_end_word_or_null(end, holder_start, holder_length) : NULL;
+  int rc = code == NULL || (has_holder && holder == NULL)
+             ? fail(w, "out of memory")
+             : out_holder_decided(w, choice, code, holder);
   free(code);
+  free(holder);
   return rc;
 }
 

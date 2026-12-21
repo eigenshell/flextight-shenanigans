@@ -18,7 +18,7 @@ LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS
 IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
 CHECKED_THREAD = posix/sc_thread_checked.o
 API = $(addprefix api/,sc_http.c sc_ws.c sc_body.c sc_api_reply.c sc_api.c \
-	sc_api_socket.c sc_events.c sc_caps.c sc_conn.c)
+	sc_api_socket.c sc_events.c sc_caps.c sc_conn.c sc_api_holders.c)
 SRC = $(CORE) $(POSIX) $(API)
 OBJ = $(SRC:.c=.o)
 CORE_OBJ = $(CORE:.c=.o)
@@ -66,15 +66,16 @@ BROWSER_OBJ_PLAIN = $(call checked,$(BROWSER_THREAD:.c=.o))
 SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
 	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
 APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o))
+HOLDERS_OBJ_PLAIN = $(call checked,holders/sc_holders_embedded.o)
 CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
 	$(BROWSER_OBJ_PLAIN) $(SETUP_OBJ_PLAIN) \
-	$(APP_OBJ_PLAIN)
+	$(APP_OBJ_PLAIN) $(HOLDERS_OBJ_PLAIN)
 CONTRACT = sh test/contract.sh
 prefix: $(CONTRACT_OBJ_PLAIN)
 	@sh $(LIBFT)/test/prefix.sh 'sc_|SC_' $(CONTRACT_OBJ_PLAIN)
 CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ_PLAIN) --
 APP_CONTRACT_DEFINERS = $(LIBFT_A) $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) \
-	$(SETUP_OBJ_PLAIN) --
+	$(SETUP_OBJ_PLAIN) $(HOLDERS_OBJ_PLAIN) --
 CONTRACT_BAD = $(call checked,test/bad/core_bad.o test/bad/api_bad.o \
 	test/bad/setup_bad.o test/bad/posix_bad.o \
 	test/bad/app_bad.o)
@@ -127,8 +128,8 @@ LAYERING_BAD = "stray.c sits at the top" "util/ is no component" \
 	"core/sc_layering_bad.c includes ../api/sc_conn.h (by path)" \
 	"api/sc_layering_bad.c includes setup/sc_setup.h" \
 	"app/sc_layering_bad.c includes io_host.h (app: io_host.h is the host side's: posix, browser, simulated and emulated only)" \
-	"app/sc_layering_bad.c includes posix/net_posix.h (app: app core api setup only)" \
-	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup only)" \
+	"app/sc_layering_bad.c includes posix/net_posix.h (app: app core api setup holders only)" \
+	"app/sc_layering_bad.c includes pico/sc_pico_store.h (app: app core api setup holders only)" \
 	"posix/sc_layering_bad.c includes sc_queue.h: scan behaviour lives in app/" \
 	"posix/sc_layering_bad.c includes sc_scan.h: scan behaviour lives in app/" \
 	"posix/sc_layering_bad.c includes sc_window.h: scan behaviour lives in app/" \
@@ -206,7 +207,8 @@ $(CHECK)/browser/%.o: UNIT_INC = -DSC_THREAD_BROWSER -DSC_LOCK_CHECKS \
 $(CHECK)/api/%.o: UNIT_INC = $(API_INC)
 $(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
 $(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
-$(CHECK)/app/%.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp \
+$(CHECK)/holders/%.o: UNIT_INC = -Iholders -I$(LIBFT)/core
+$(CHECK)/app/%.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -Iholders \
 	-I$(LIBFT)/core -I$(LIBFT)/science
 $(CHECK)/api/sc_ws.o $(CHECK)/app/sc_tls.o: \
 	| mbedtls-3.6
@@ -258,24 +260,28 @@ FUZZ_BUILD = build/fuzz
 
 TEST_PREREQUISITES = $(SIMULATED_SCANNER) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
 	$(LIBFT)/test/ftest.h $(MBEDTLS_ARCHIVES)
-$(CORE_TESTS): %: %.c $(TEST_PREREQUISITES)
+HOLDERS_FROM_REPO = $(LIBFT)/test/holders_from_repo.c
+$(CORE_TESTS): %: %.c $(HOLDERS_FROM_REPO) $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< \
-		$(SIMULATED_SCANNER) $(TEST_LIBS)
+		$(HOLDERS_FROM_REPO) $(SIMULATED_SCANNER) $(TEST_LIBS)
 
 $(API_TESTS): %: %.c $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< \
 		$(SIMULATED_SCANNER) $(TEST_LIBS)
 
-APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -I$(LIBFT)/science
+APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -Iholders -I$(LIBFT)/science
 APP_TEST_INC = $(APP_INC) -Isetup/test
 APP_TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(LIBFT_A) $(TLS_LIBS) -lm \
 	-pthread
 PORTAL_PAGE = setup/portal/sc_portal_page.c
+HOLDERS_EMBEDDED = holders/sc_holders_embedded.c
+HOLDER_FILES = $(wildcard ../holders/*)
 $(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
-		$(PORTAL_PAGE) setup/test/flash_ram.h $(TEST_PREREQUISITES) \
+		$(PORTAL_PAGE) $(HOLDERS_EMBEDDED) setup/test/flash_ram.h $(TEST_PREREQUISITES) \
 		$(LIBFT_A) | mbedtls-3.6
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
-		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) $(SIMULATED_SCANNER) \
+		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) \
+		$(HOLDERS_EMBEDDED) $(SIMULATED_SCANNER) \
 		$(APP_TEST_LIBS)
 
 $(BROWSER_TESTS): %: %.c browser/net_browser.c browser/net_browser.h \
@@ -292,6 +298,9 @@ SETUP_HEADERS = core/sc_flash.h setup/sc_record.h setup/sc_config.h \
 
 $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 	python3 setup/portal/embed.py setup/portal/setup.html $@
+
+$(HOLDERS_EMBEDDED): holders/embed_holders.py $(HOLDER_FILES) ../holders
+	python3 holders/embed_holders.py ../holders $@
 
 $(SETUP_TESTS): %: %.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) $(PORTAL_PAGE)
 	$(CC) $(CFLAGS) $(SETUP_INC) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
@@ -390,7 +399,7 @@ clean:
 	rm -rf build
 	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
 		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) \
+		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) $(HOLDERS_EMBEDDED) \
 		$(APP_TESTS) $(FUZZ)
 
 FORCE:

@@ -7,6 +7,7 @@
 
 #include "ft_focusmap.h"
 #include "test/ftest.h"
+#include "test/holders_from_repo.h"
 
 #define HEADER                                                  \
   "# focusmap 3\n"                                              \
@@ -678,6 +679,7 @@ static void test_skip_takes_the_90th_percentile_of_searched_misses(void) {
 }
 
 int main(void) {
+  load_repo_holders();
   test_peaks_line_round_trips_with_their_median_as_offset();
   test_an_old_offset_becomes_the_oldest_peak_once_a_result_comes();
   test_the_newest_eight_peaks_are_kept();

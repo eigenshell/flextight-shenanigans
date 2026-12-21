@@ -184,3 +184,11 @@ _Avoid_: full-resolution render, rendering, export, render (alone)
 
 **Holder code**:
 The barcode on a holder that identifies it to the scanner and to the job.
+
+**Holder definition**:
+One holder's description, kept as its own file: its preview resolution and drum-travel end. It carries no holder code; Autodetect finds only the definitions the scan server itself pairs with a holder code. Refused when a scan is asked for, the same way every time; a broken one is never dropped from the list.
+_Avoid_: holder profile, holder config
+
+**Barcode pass**:
+The short pass over a holder's lead that reads its holder code before the preview, on Autodetect only.
+_Avoid_: detection pass
