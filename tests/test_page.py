@@ -1972,7 +1972,7 @@ def test_page_library_card_choose_create_and_refusals(landing):
     assert al["path"] == "lib" and al["off"] is False, al
     assert al["requested"] == 2
     nd = out["noDir"]
-    assert "no folder write API" in nd["say"], nd["say"]
+    assert "browser is not supported" in nd["say"], nd["say"]
     assert nd["off"] is True and nd["choose"] is False and nd["err"] is True
     assert nd["sheet"] == "undefined/undefined"
 
@@ -2703,7 +2703,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
                for t in sp["qsw"]), sp["qsw"]
     assert not any(f.startswith(sp["win"] + "@") for f in sp["opfs"]), sp
     assert any(f.startswith("strip@") for f in sp["opfs"]), sp["opfs"]
-    assert "no folder write API" in out["noapi"]["said"], out["noapi"]
+    assert "browser is not supported" in out["noapi"]["said"], out["noapi"]
     assert out["noapi"]["disabled"] is True
     assert list(dl.iterdir()) == []
 

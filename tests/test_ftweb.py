@@ -3510,8 +3510,9 @@ def test_wasm_library_view_ops(wasm):
                                          "access: Allow access",
                                          "bad": True}, "allow": True}
     lib_js = (ROOT / "quixote" / "www" / "library.js").read_text()
-    m = re.search(r'const LIB_NO_API =\s*("[^"]*")\s*\+\s*("[^"]*");', lib_js)
-    assert no_api["card"]["text"] == json.loads(m[1]) + json.loads(m[2])
+    m = re.search(r'const LIB_NO_API =((?:\s*"[^"]*"\s*\+?)+);', lib_js)
+    assert no_api["card"]["text"] == "".join(
+        json.loads(part) for part in re.findall(r'"[^"]*"', m[1]))
     assert look == {"proxy": "missing", "unknown": ["x"],
                     "frames": [{"n": 1, "raw": "ok", "out": "not rendered"}]}
     assert (frame["jpg_path"], frame["thumb_name"]) == ("out/01_2.jpg",

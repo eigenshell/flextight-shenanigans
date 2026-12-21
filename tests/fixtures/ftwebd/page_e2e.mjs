@@ -1250,7 +1250,7 @@ async function folder(out) {
   await until('!document.getElementById("landing").hidden', "landing", 30000);
   await ev('(()=>{Object.defineProperty(window,"showDirectoryPicker",{value:undefined,writable:true,configurable:true})})()');
   await ev("outSession()");
-  await until('document.getElementById("scan").disabled && /no folder write API/.test(document.getElementById("oq-say").textContent)', "no api said", 10000);
+  await until('document.getElementById("scan").disabled && /browser is not supported/.test(document.getElementById("oq-say").textContent)', "no api said", 10000);
   out.noapi = { said: await ev('document.getElementById("oq-say").textContent'),
                 disabled: await ev('document.getElementById("scan").disabled') };
 }
@@ -1322,7 +1322,7 @@ async function outrows(out) {
   out.allowed = Object.assign(await ev(CARD, t2), { requested: await ev("window.__requested", t2) });
   await ev('(()=>{Object.defineProperty(window,"showDirectoryPicker",{value:undefined,writable:true,configurable:true})})()');
   await ev("outSession()");
-  await until('/no folder write API/.test(' + SAY + ')', "no folder API said", 10000);
+  await until('/browser is not supported/.test(' + SAY + ')', "no folder API said", 10000);
   out.noDir = Object.assign(await ev(CARD),
                             { sheet: await ev('typeof canShareFiles + "/" + typeof sheetCache') });
 }
