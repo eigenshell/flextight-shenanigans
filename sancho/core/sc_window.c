@@ -271,6 +271,19 @@ static int32_t plan_exposure(const sc_window* window, const ft_holder* holder,
                                                    message);
 }
 
+static int64_t trim_the_rounding_past_the_holder_end(const sc_window* window,
+                                                     const ft_holder* holder,
+                                                     int64_t first_line,
+                                                     int64_t rounded_lines,
+                                                     int64_t holder_lines) {
+  int64_t end_um = add_widened(window->y_um, window->h_um);
+  bool is_box_past_the_end = end_um > ft_get_holder_end_um(holder);
+  if(is_box_past_the_end || first_line + rounded_lines <= holder_lines) {
+    return rounded_lines;
+  }
+  return holder_lines - first_line;
+}
+
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
                        const ft_holder* holder, sc_window_fields* fields,
                        const sc_message_target* message) {
@@ -350,7 +363,11 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   ccd_position position = get_ccd_position(drum_x_um, scale);
   int64_t first_pixel = get_first_pixel(&position, bin);
   int64_t first_line = ft_get_window_pixels_from_um(window->y_um, ppi);
-  int64_t lines = ft_get_window_pixels_from_um(window->h_um, ppi);
+  uint32_t resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
+  int64_t holder_lines = ft_get_holder_end_lines(holder, resolution);
+  int64_t lines = trim_the_rounding_past_the_holder_end(
+    window, holder, first_line, ft_get_window_pixels_from_um(window->h_um, ppi),
+    holder_lines);
   bool do_the_rounded_fields_run_off_the_ccd =
     first_pixel < 0 || (first_pixel + pixels) * bin > FT_CCD_PIXELS_READ;
   if(do_the_rounded_fields_run_off_the_ccd) {
@@ -372,8 +389,6 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
            window->h_um, window->ppi);
     return -1;
   }
-  uint32_t resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
-  int64_t holder_lines = ft_get_holder_end_lines(holder, resolution);
   if(first_line + lines > holder_lines) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: lines %" PRId64 "..%" PRId64

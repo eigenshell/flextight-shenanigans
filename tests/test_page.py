@@ -956,17 +956,30 @@ def test_page_says_only_the_resolution_refusal(refusedppi):
 wideframe = run_fixture("wideframe", "wideframe", holder="3x6x6", ppi=3000)
 
 
+def frame_job_window_mm(job, number):
+    window = re.search(r"^\[frame %d\]\n(?:.+\n)*?window = ([\d. ]+)" % number,
+                       job, re.M)
+    return [float(mm) for mm in window.group(1).split()]
+
+
+def assert_the_one_window_ends_at_the_3x6x6_end(out):
+    [task] = out["scanTasks"]
+    assert task["srv"] == "done", task
+    window = task["body"]["window"]
+    assert window["y"] + window["h"] == 188500, window
+
+
 @needs_chrome
-def test_page_scans_a_whole_width_3x6x6_frame(wideframe):
+def test_page_scans_a_whole_width_3x6x6_frame_at_the_holder_end(wideframe):
     out = wideframe[0]
     assert out["detected"] == [1, 2, 3]
-    window = re.search(r"^window = ([\d. ]+)", out["scanFile"]["job"], re.M)
-    _, across_start_mm, _, across_width_mm = map(float,
-                                                 window.group(1).split())
+    _, across_start_mm, _, across_width_mm = \
+        frame_job_window_mm(out["scanFile"]["job"], 3)
     assert across_start_mm == pytest.approx(0, abs=0.1)
     assert across_width_mm == pytest.approx(57.6, abs=0.1)
     assert [(t["body"]["window"]["ppi"], t["body"]["window"]["bin"])
             for t in out["scanTasks"]] == [(3001, 1)]
+    assert_the_one_window_ends_at_the_3x6x6_end(out)
     assert "past the CCD" not in out["log"]
 
 
@@ -975,11 +988,12 @@ wideframe3460 = run_fixture("wideframe3460", "wideframe", holder="3x6x6",
 
 
 @needs_chrome
-def test_page_scans_a_whole_width_3x6x6_frame_at_3460(wideframe3460):
+def test_page_scans_a_3x6x6_frame_at_the_holder_end_at_3460(wideframe3460):
     out = wideframe3460[0]
     assert [(t["body"]["window"]["ppi"], t["body"]["window"]["bin"])
             for t in out["scanTasks"]] == [(3461, 1)]
-    assert re.search(r"engine: scan: frame 1 at 0\.0\.\.57\.6 mm: 0\.4\d mm "
+    assert_the_one_window_ends_at_the_3x6x6_end(out)
+    assert re.search(r"engine: scan: frame 3 at 0\.0\.\.57\.6 mm: 0\.4\d mm "
                      r"at the near edge is past the CCD at 346\d ppi",
                      out["log"]), out["log"][-3000:]
 

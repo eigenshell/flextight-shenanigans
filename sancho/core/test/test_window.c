@@ -530,6 +530,56 @@ static void check_window_past_the_3x6x6_end_is_refused(void) {
                        &KEEP_MESSAGE) == 0);
 }
 
+static bool plan_a_box(const ft_holder* holder, int32_t y_um, int32_t end_um,
+                       int32_t ppi, sc_window_fields* fields) {
+  sc_window box = make_window(5000, y_um, 5000, end_um - y_um, ppi, 0, 0);
+  last_error[0] = 0;
+  return sc_plan_window(&box, &ft_lens_default, holder, fields,
+                        &KEEP_MESSAGE) == 0;
+}
+
+static void check_boxes_at_the_holder_end_reach_its_last_line(
+  const ft_holder* holder) {
+  int32_t end_um = ft_get_holder_end_um(holder);
+  int32_t ppi_most = (int32_t)ft_get_holder_scale_ceiling_ppi(holder);
+  for(int32_t ppi = SC_WINDOW_PPI_MIN; ppi <= ppi_most; ppi++) {
+    int64_t last_line = ft_get_holder_end_lines(
+      holder, (uint32_t)ppi * FT_RESOLUTION_FIELD_PER_PPI);
+    for(int32_t y_um = 0; y_um < end_um - 1000; y_um += 7919) {
+      sc_window_fields fields;
+      CHECK(plan_a_box(holder, y_um, end_um, ppi, &fields));
+      CHECK((int64_t)fields.first_line + fields.lines == last_line);
+    }
+  }
+}
+
+static void check_a_box_at_the_holder_end_scans_at_every_ppi(void) {
+  check_boxes_at_the_holder_end_reach_its_last_line(standard_holder());
+  check_boxes_at_the_holder_end_reach_its_last_line(
+    ft_find_holder(MEDIUM_HOLDER));
+  sc_window_fields whole;
+  CHECK(plan_a_box(ft_find_holder(MEDIUM_HOLDER), 0, 188500, 3461, &whole));
+  CHECK(whole.first_line == 0);
+  CHECK(whole.lines == 25684);
+}
+
+static void check_a_box_just_past_the_holder_end_is_not_trimmed(void) {
+  const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
+  sc_window_fields fields;
+  CHECK(plan_a_box(medium, 0, 188501, 3461, &fields) == false);
+  CHECK(strcmp(last_error,
+               "window: lines 0..25685 past the holder end (25684 lines at "
+               "3461 ppi)\n") == 0);
+}
+
+static void check_a_sliver_on_the_holder_end_rounds_to_no_lines(void) {
+  sc_window_fields fields;
+  CHECK(plan_a_box(ft_find_holder(MEDIUM_HOLDER), 188496, 188500, 3461,
+                   &fields) == false);
+  CHECK(strcmp(last_error, "window: h 4 um rounds to 0 lines at 3461 ppi\n") ==
+        0);
+}
+
 static void check_holder_fit_caps_a_stretched_window(void) {
   uint32_t lines = 0;
   sc_drum_travel travel = preview_travel(2);
@@ -627,6 +677,9 @@ static void test_pins(void) {
   check_holder_fit_caps_a_stretched_window();
   check_holder_fit_stops_at_the_3x6x6_end();
   check_window_past_the_3x6x6_end_is_refused();
+  check_a_box_at_the_holder_end_scans_at_every_ppi();
+  check_a_box_just_past_the_holder_end_is_not_trimmed();
+  check_a_sliver_on_the_holder_end_rounds_to_no_lines();
   check_bin_rule_takes_only_divisors_of_12();
 
   sc_window_fields fields =

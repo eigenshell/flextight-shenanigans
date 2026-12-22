@@ -43,6 +43,7 @@ TASK_RING_EVENTS = 64
 QUEUE_SLOTS = 32
 STRIPS_WITH_TASKS_MOST = 8
 SET_WINDOW_RESOLUTION_AT = 10
+SET_WINDOW_FIRST_LINE_AT = 18
 SET_WINDOW_LINES_AT = 26
 SET_WINDOW_DRUM_POSITION_AT = 64
 CALIBRATION_TOTAL_HEX_THAT_SKIPS_CALIBRATION = "000a"
@@ -3154,6 +3155,22 @@ def test_frame_scan_ending_inside_the_3x6x6_holder_end_is_done(ctl):
     inside_188_5_mm = dict(QUICK_WINDOW, y=187000, h=1000)
     assert ctl.wait(ctl.add(scan_task(window=inside_188_5_mm,
                                       holder="3x6x6")))["state"] == "done"
+
+
+def end_line_of(set_window_hex):
+    return int(set_window_field_hex(set_window_hex, SET_WINDOW_FIRST_LINE_AT),
+               16) + \
+        int(set_window_field_hex(set_window_hex, SET_WINDOW_LINES_AT), 16)
+
+
+@pytest.mark.parametrize("holder, end_um, ppi, holder_end_line", [
+    ("3x6x6", 188500, 3461, 25684), ("24x217", 232000, 4001, 36544)])
+def test_frame_scan_ending_at_the_holder_end_reaches_its_last_line(
+        ctl, holder, end_um, ppi, holder_end_line):
+    window = dict(QUICK_WINDOW, y=end_um - 1000, h=1000, ppi=ppi, bin=1)
+    t = ctl.wait(ctl.add(scan_task(window=window, holder=holder)))
+    assert t["state"] == "done", t
+    assert end_line_of(scanned_set_windows(ctl)[-1]) == holder_end_line
 
 
 def test_frame_scan_past_the_holder_end_is_refused(ctl):
