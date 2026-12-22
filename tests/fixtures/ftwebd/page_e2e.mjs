@@ -76,6 +76,9 @@ async function patchWorkers(sessionId, expression) {
 }
 const SEED_SKIP_DEVELOPMENT_OFF_ONCE =
   '(()=>{if(!sessionStorage.seeded){sessionStorage.seeded="1";localStorage.skipDevelopment="0"}})()';
+const TIMES_THE_SCANNERS_WAIT_FOR_THE_PAGE = "reopen";
+const isTheSoftwareGpuLeftAsItIs = (mode) => mode === "softgpu" ||
+  (mode === TIMES_THE_SCANNERS_WAIT_FOR_THE_PAGE && process.env.FT_TEST_GPU !== "1");
 async function newTabWithOwnSession() {
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank",
     browserContextId: R().ctx, newWindow: true, width: 1100, height: 900 });
@@ -84,7 +87,7 @@ async function newTabWithOwnSession() {
   await cdp("Page.enable", {}, sessionId);
   const mode = R().mode;
   if (mode === "nogpu") await patchWorkers(sessionId, WITHOUT_WEBGPU);
-  else if (mode !== "softgpu" && process.env.FT_TEST_GPU !== "1") await patchWorkers(sessionId, SOFTWARE_GPU_AS_HARDWARE);
+  else if (!isTheSoftwareGpuLeftAsItIs(mode) && process.env.FT_TEST_GPU !== "1") await patchWorkers(sessionId, SOFTWARE_GPU_AS_HARDWARE);
   if (mode === "nogpu" || mode === "softgpu")
     await cdp("Page.addScriptToEvaluateOnNewDocument", { source: SEED_SKIP_DEVELOPMENT_OFF_ONCE }, sessionId);
   return sessionId;
@@ -286,7 +289,7 @@ async function landAndPick(out) {
   await ev("pickRes(" + (R().ppi || 525) + ")");
   await pickHolder(R().holder);
   if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
-  if (R().mode !== "nogpu" && R().mode !== "softgpu") await until('!document.getElementById("skipdev").disabled', "skip development enabled");
+  if (R().mode !== "nogpu" && !isTheSoftwareGpuLeftAsItIs(R().mode)) await until('!document.getElementById("skipdev").disabled', "skip development enabled");
   if (R().mode === "nogpu") out.landingSkip = await landingSkip();
   await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
 }
