@@ -143,12 +143,6 @@ typedef struct {
   ft_print_frame balance_frame;
 } preview_frame;
 
-typedef struct {
-  ft_image balance_image;
-  uint16_t* dng_samples;
-  uint32_t dng_ppi;
-} strip_proxy;
-
 #define EDGE_JOINED_STRIPS_KEPT 64
 #define STRIP_NAME_BYTES_WITH_NUL 128
 
@@ -173,7 +167,7 @@ struct ftw {
   balance_key strip_balance_measured_for;
   ft_print_roll strip_roll;
   ft_print_frame strip_frame;
-  strip_proxy proxy;
+  ft_image strip_balance_image;
   qx_focus focus;
   edge_joined_strips edge_joined;
   qx_output output;
@@ -190,13 +184,6 @@ struct ftw {
 static void stream_free(ftw* w) {
   qx_stream_free(&w->stream);
   w->strip_balance_rows = 0;
-}
-
-static void proxy_free(strip_proxy* p) {
-  ft_free_image(&p->balance_image);
-  free(p->dng_samples);
-  p->dng_samples = NULL;
-  p->dng_ppi = 0;
 }
 
 static int recut_edited(ftw* w, int frame, ft_err* e);
@@ -300,7 +287,7 @@ void ftw_free(ftw* w) {
   qx_flat_free(&w->live_bar_flat);
   qx_output_free(&w->output);
   look_free(w->look);
-  proxy_free(&w->proxy);
+  ft_free_image(&w->strip_balance_image);
   qx_print_free(&w->print);
   for(int handle = 0; handle < DUST_FRAMES_AT_ONCE; handle++)
     qx_dust_free(w->dust_cleaners[handle]);
@@ -316,6 +303,8 @@ const char* ftw_error(const ftw* w) { return w->err; }
 const unsigned char* ftw_out(const ftw* w) { return w->out.bytes; }
 
 size_t ftw_out_len(const ftw* w) { return w->out.length; }
+
+void ftw_out_release(ftw* w) { qx_out_free(&w->out); }
 
 const char* ftw_text(const ftw* w) { return w->text; }
 
@@ -1191,78 +1180,59 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t n, int px) {
   return (int)lines;
 }
 
-#define BALANCE_OVER_PROXY (-1L)
+#define BALANCE_OVER_THE_WHOLE_PREVIEW (-1L)
 
-static int keep_dng_samples_of_the_balance_image(ftw* w, strip_proxy* p) {
-  size_t count = (size_t)p->balance_image.width * p->balance_image.height * 3;
-  p->dng_samples = malloc(count * sizeof *p->dng_samples);
-  if(p->dng_samples == NULL) {
-    proxy_free(p);
-    return fail(w, "out of memory");
-  }
-  for(size_t i = 0; i < count; i++)
-    p->dng_samples[i] = ft_quantise_dng_sample(p->balance_image.pixels[i]);
-  return 0;
-}
-
-static int make_strip_proxy(ftw* w, strip_proxy* p) {
+static ft_image borrow_stream_rows(const ftw* w) {
   ft_image strip;
-  ft_err e;
-  size_t count, i;
-  double ppi;
   ft_init_image(&strip);
   strip.width = (uint32_t)w->stream.pixels_per_line;
   strip.height = (uint32_t)w->stream.row_count;
   strip.pixels = w->stream.rows;
-  memset(p, 0, sizeof *p);
-  ft_init_image(&p->balance_image);
-  if(ft_make_print_proxy(&strip, &p->balance_image, &e)) return fail_e(w, &e);
-  if(keep_dng_samples_of_the_balance_image(w, p)) return -1;
-  count = (size_t)p->balance_image.width * p->balance_image.height * 3;
+  return strip;
+}
+
+static int make_strip_balance_image_rounded_as_a_strip_dng(
+  ftw* w, const ft_image* strip, ft_image* made) {
+  size_t count, i;
+  ft_err e;
+  ft_init_image(made);
+  if(ft_make_print_proxy(strip, made, &e)) return fail_e(w, &e);
+  count = (size_t)made->width * made->height * 3;
   for(i = 0; i < count; i++)
-    p->balance_image.pixels[i] =
-      (float)p->dng_samples[i] / DNG_SAMPLE_FULL_SCALE;
-  ppi = MM_PER_INCH /
-        w->stream.axes.mm_per_line *
-        p->balance_image.height /
-        (double)w->stream.row_count;
-  p->dng_ppi = ppi < 1 ? 1 : (uint32_t)lround(ppi);
-  p->balance_image.output_ppi_or_0 = p->dng_ppi;
+    made->pixels[i] =
+      (float)ft_quantise_dng_sample(made->pixels[i]) / DNG_SAMPLE_FULL_SCALE;
   return 0;
 }
 
-static int keep_new_strip_proxy(ftw* w) {
-  strip_proxy made;
-  if(make_strip_proxy(w, &made)) return -1;
-  proxy_free(&w->proxy);
-  w->proxy = made;
+static int keep_strip_balance_image(ftw* w, const ft_image* strip) {
+  ft_image made;
+  if(make_strip_balance_image_rounded_as_a_strip_dng(w, strip, &made))
+    return -1;
+  ft_free_image(&w->strip_balance_image);
+  w->strip_balance_image = made;
   w->strip_balance_measured_for = NO_BALANCE;
   return 0;
 }
 
-static int need_strip_proxy(ftw* w, const char* why) {
-  if(w->proxy.balance_image.pixels) return 0;
-  if(w->stream.state != QX_STREAM_NONE && w->stream.row_count >= 1)
-    return keep_new_strip_proxy(w);
-  return fail(w, why);
-}
-
 static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
-  strip_proxy rows;
-  const strip_proxy* source = &w->proxy;
-  long over =
-    w->proxy.balance_image.pixels ? BALANCE_OVER_PROXY : w->stream.row_count;
+  ft_image rows_so_far;
+  const ft_image* source = &w->strip_balance_image;
+  long over = w->strip_balance_image.pixels ? BALANCE_OVER_THE_WHOLE_PREVIEW
+                                            : w->stream.row_count;
   int rc;
   if(w->strip_balance_rows == over &&
      is_same_balance(w->strip_balance_measured_for, find_balance_key(w)))
     return 0;
-  if(over != BALANCE_OVER_PROXY) {
-    if(make_strip_proxy(w, &rows)) return -1;
-    source = &rows;
+  ft_init_image(&rows_so_far);
+  if(over != BALANCE_OVER_THE_WHOLE_PREVIEW) {
+    ft_image strip = borrow_stream_rows(w);
+    if(make_strip_balance_image_rounded_as_a_strip_dng(w, &strip, &rows_so_far))
+      return -1;
+    source = &rows_so_far;
   }
-  rc = measure_frame_balance(w, &w->frames.base, em, &source->balance_image,
-                             &w->strip_roll, &w->strip_frame);
-  if(source == &rows) proxy_free(&rows);
+  rc = measure_frame_balance(w, &w->frames.base, em, source, &w->strip_roll,
+                             &w->strip_frame);
+  ft_free_image(&rows_so_far);
   if(rc) return -1;
   w->strip_balance_rows = over;
   w->strip_balance_measured_for = find_balance_key(w);
@@ -1281,10 +1251,7 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
        w, qx_print_make_whole_strip_print(&w->print, &print, &error), &error) ||
      measure_strip_balance(w, qx_frame_print_emulsion(&print)))
     return -1;
-  ft_init_image(&strip);
-  strip.width = (uint32_t)w->stream.pixels_per_line;
-  strip.height = (uint32_t)w->stream.row_count;
-  strip.pixels = w->stream.rows;
+  strip = borrow_stream_rows(w);
   if(resize_to_long_edge_never_up(w, &strip, long_edge, &d)) return -1;
   qx_frame_print_set_balance(&print, &w->strip_roll, &w->strip_frame);
   rc = out_print_rgba(w, &print, &d, 0, pw, ph);
@@ -1674,70 +1641,61 @@ int ftw_sha256_end(ftw* w) {
                         &error);
 }
 
-int ftw_strip_proxy(ftw* w, const char* description, size_t description_n,
+int ftw_preview_dng(ftw* w, const char* description, size_t description_n,
                     const char* date_time, size_t date_time_n) {
   char text[FT_DNG_STREAM_DESCRIPTION_MAX],
     stamp[QX_OUTPUT_DNG_DATE_TIME_BYTES];
   ft_dng_stream dng;
   ft_dng_stream_info info;
-  const strip_proxy* p = &w->proxy;
-  size_t header, row, total;
-  uint32_t y;
+  size_t header, samples, i;
   ft_err e;
   if(qx_output_copy_dng_description_and_date(
        description, description_n, date_time, date_time_n, text, stamp, &e))
     return fail_e(w, &e);
-  if(need_strip_proxy(w, "proxy: no strip preview rows")) return -1;
-  info.width = p->balance_image.width;
-  info.height = p->balance_image.height;
-  info.ppi = p->dng_ppi;
+  if(w->stream.state == QX_STREAM_NONE || w->stream.row_count < 1)
+    return fail(w, "preview: no strip rows");
+  info.width = (uint32_t)w->stream.pixels_per_line;
+  info.height = (uint32_t)w->stream.row_count;
+  info.ppi = MM_PER_INCH / w->stream.axes.mm_per_line;
   info.description_or_empty = text;
   info.date_time_exif_or_empty = stamp;
   info.orientation = FT_DNG_STREAM_ORIENTATION_ROWS_ARE_SCAN_LINES;
-  info.noise_profile_or_null = NULL;
+  info.noise_profile_or_null =
+    w->stream.has_noise_profile ? w->stream.noise_profile : NULL;
   if(ft_dng_stream_init(&dng, &info, &e)) return fail_e(w, &e);
   header = ft_dng_stream_header_length(&dng);
-  row = (size_t)p->balance_image.width * FT_DNG_STREAM_PIXEL_BYTES;
-  total = header + row * p->balance_image.height;
-  qx_out_clear(&w->out);
-  if(out_room(w, total)) return fail(w, "out of memory");
+  samples = (size_t)info.width * info.height * 3;
+  if(qx_out_start_again_with_room_for(&w->out, header + 2 * samples, &e))
+    return fail_e(w, &e);
   ft_dng_stream_read_header(&dng, 0, w->out.bytes, (uint32_t)header);
-  for(y = 0; y < p->balance_image.height; y++)
-    ft_dng_stream_read_row(
-      p->dng_samples + (size_t)y * p->balance_image.width * 3, 0,
-      w->out.bytes + header + (size_t)y * row, (uint32_t)row);
-  qx_out_set_length(&w->out, total);
-  snprintf(w->text, sizeof w->text, "proxy=%u %u\nppi=%u\n",
-           (unsigned)p->balance_image.width, (unsigned)p->balance_image.height,
-           (unsigned)p->dng_ppi);
+  for(i = 0; i < samples; i++)
+    ft_write_little_endian16(w->out.bytes + header + 2 * i,
+                             ft_quantise_dng_sample(w->stream.rows[i]));
+  qx_out_set_length(&w->out, header + 2 * samples);
+  snprintf(w->text, sizeof w->text, "preview=%u %u\nppi=%g\n",
+           (unsigned)info.width, (unsigned)info.height, info.ppi);
   return 0;
 }
 
-int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t n) {
-  strip_proxy loaded;
+int ftw_preview_load(ftw* w, const unsigned char* dng, size_t n) {
+  ft_dng_header header;
+  ft_image strip;
   ft_err e;
-  memset(&loaded, 0, sizeof loaded);
-  ft_init_image(&loaded.balance_image);
-  if(!dng) return fail(w, "proxy: no file");
-  if(ft_parse_dng(dng, n, &loaded.balance_image, &e)) return fail_e(w, &e);
-  if(loaded.balance_image.width > FT_PRINT_STATS_PROXY_LONG_SIDE_PIXELS ||
-     loaded.balance_image.height > FT_PRINT_STATS_PROXY_LONG_SIDE_PIXELS) {
+  int rc;
+  if(!dng) return fail(w, "preview: no file");
+  if(ft_parse_dng_header(dng, n, n, &header, &e)) return fail_e(w, &e);
+  if(header.columns > FT_PREVIEW_PIXEL_COUNT) {
     snprintf(w->err, sizeof w->err,
-             "proxy: not a strip proxy (%ux%u px: over %d on a side)",
-             (unsigned)loaded.balance_image.width,
-             (unsigned)loaded.balance_image.height,
-             FT_PRINT_STATS_PROXY_LONG_SIDE_PIXELS);
-    ft_free_image(&loaded.balance_image);
+             "preview: not a strip's preview (%ux%u px: over %d across)",
+             (unsigned)header.columns, (unsigned)header.rows,
+             FT_PREVIEW_PIXEL_COUNT);
     return -1;
   }
-  if(keep_dng_samples_of_the_balance_image(w, &loaded)) return -1;
-  loaded.dng_ppi = loaded.balance_image.output_ppi_or_0 < 1
-                     ? 1
-                     : (uint32_t)lround(loaded.balance_image.output_ppi_or_0);
-  proxy_free(&w->proxy);
-  w->proxy = loaded;
-  w->strip_balance_measured_for = NO_BALANCE;
-  return 0;
+  ft_init_image(&strip);
+  if(ft_parse_dng(dng, n, &strip, &e)) return fail_e(w, &e);
+  rc = keep_strip_balance_image(w, &strip);
+  ft_free_image(&strip);
+  return rc;
 }
 
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
@@ -1759,7 +1717,7 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
   }
   stream_free(w);
   preview_free(w);
-  proxy_free(&w->proxy);
+  ft_free_image(&w->strip_balance_image);
   w->strip_balance_measured_for = NO_BALANCE;
   if(qx_stream_begin(&w->stream, cal, cal_n, faul, faul_n, meta, meta_n, film,
                      h, &error))
@@ -1819,7 +1777,10 @@ int ftw_stream_end(ftw* w) {
   ft_err error = {""};
   if(qx_stream_end(&w->stream, take_detected_frame, w, &error))
     return fail_e(w, &error);
-  if(w->stream.row_count >= 1 && keep_new_strip_proxy(w)) return -1;
+  if(w->stream.row_count >= 1) {
+    ft_image strip = borrow_stream_rows(w);
+    if(keep_strip_balance_image(w, &strip)) return -1;
+  }
   return out_frames_sealed_since(w, from);
 }
 

@@ -180,9 +180,8 @@ async function edOpen(id, n) {
       },
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
-    const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
-      head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer());
-    const b = await ft.t("lookBegin", [proxy.buffer, head.buffer], await edRecipe(), proxy, head, raw.size);
+    const head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer());
+    const b = await ft.t("lookBegin", [head.buffer], await edRecipe(), head, raw.size);
     if (openGeneration !== edLatestOpen) return;
     ed.rawFile = raw;
     ed.layout = b;

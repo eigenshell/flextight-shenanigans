@@ -46,6 +46,11 @@ $(ON_A_FAKE_GPU): test/%: test/%.c $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< \
 	    $(filter-out $(NO_GPU_FOR_NETWORKS),$(QX_OBJ)) $(LIBFT)/libft.a -lm
 
+FTW_TEST = test/test_ftweb
+$(FTW_TEST): %: %.c ftweb.o $(QX_OBJ) $(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< ftweb.o $(QX_OBJ) \
+	    $(LIBFT)/libft.a -lm
+
 QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record test/fuzz_qx_queue \
 	test/fuzz_qx_library_view test/fuzz_qx_plan
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
@@ -81,8 +86,8 @@ fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
 fuzz-replay: $(QX_FUZZ)
 	@for f in $(QX_FUZZ); do ./$$f test/seeds/$$(basename $$f) || exit 1; done
 
-test: $(QX_TESTS) fuzz-replay
-	@for t in $(QX_TESTS); do ./$$t || exit 1; done
+test: $(QX_TESTS) $(FTW_TEST) fuzz-replay
+	@for t in $(QX_TESTS) $(FTW_TEST); do ./$$t || exit 1; done
 
 ifndef LIBFT_BUILT
 $(LIBFT)/libft.a: FORCE
@@ -96,7 +101,7 @@ WCFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT) \
 WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
 WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNIT_NAMES_WITHOUT_DIRECTORY)))
-EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw_dng_head_bytes \
+EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_text ftw_fields ftw_dng_head_bytes \
 	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holders_load ftw_lens ftw_motor_positions_import ftw_motor_positions_export ftw_dmax_load ftw_dmax_measure ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
@@ -107,7 +112,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_text ftw_fields ftw
 	ftw_jpeg_begin ftw_jpeg_lines ftw_jpeg_end ftw_jpeg_abort \
 	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \
 	ftw_preview_print ftw_preview_px ftw_preview_frame ftw_preview_dust ftw_preview_dusted ftw_live_begin ftw_live_rows ftw_strip_print \
-	ftw_strip_proxy ftw_proxy_load \
+	ftw_preview_dng ftw_preview_load \
 	ftw_render_begin ftw_render_measure ftw_render_rows ftw_render_end ftw_render_abort ftw_detail \
 	ftw_look_begin ftw_look_lone_dng ftw_look_rows ftw_look_scanned_dng_rows ftw_look_print ftw_look_print_base ftw_look_end \
 	ftw_sha256_begin ftw_sha256_update ftw_sha256_end \
@@ -195,7 +200,7 @@ ftweb_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ
 comma = ,
 
 clean:
-	rm -rf build/ftdev_holders.c ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) wasm \
+	rm -rf build/ftdev_holders.c ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) $(FTW_TEST) wasm \
 	    ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm \
 	    ../www/ftweb.wasm $(NETWORK_WGSL_JS)
 

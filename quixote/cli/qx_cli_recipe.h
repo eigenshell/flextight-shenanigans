@@ -47,9 +47,6 @@ void qx_cli_recipe_of_the_frame(const qx_json* scan, const qx_json* entry,
 int32_t qx_cli_recipe_set(ftw* target, int32_t frame,
                           const qx_cli_recipe* recipe, ft_err* error);
 
-int32_t qx_cli_recipe_load_proxy(const qx_cli_recipe_frame* opened, ftw* target,
-                                 ft_err* error);
-
 uint8_t* qx_cli_recipe_read_head(const qx_cli_recipe_frame* opened,
                                  size_t* head_bytes, ft_err* error);
 

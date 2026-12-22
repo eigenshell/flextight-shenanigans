@@ -22,6 +22,15 @@ int32_t qx_out_reserve_more(qx_out* out, size_t more_bytes,
   return 0;
 }
 
+int32_t qx_out_start_again_with_room_for(qx_out* out, size_t length,
+                                         ft_err* error_or_null) {
+  qx_out_free(out);
+  out->bytes = malloc(length + 1);
+  if(!out->bytes) return ft_fail(error_or_null, "out of memory");
+  out->capacity = length + 1;
+  return 0;
+}
+
 int32_t qx_out_append_bytes(qx_out* out, const void* bytes, size_t length,
                             ft_err* error_or_null) {
   if(qx_out_reserve_more(out, length, error_or_null) != 0) return -1;

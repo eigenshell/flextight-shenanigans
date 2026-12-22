@@ -1237,7 +1237,7 @@ async function folder(out) {
   out.liveJpeg = await fileB64(at + "out/01.jpg");
   out.liveThumb = await fileB64(at + "out/thumbs/01.jpg");
   out.liveDng = await fileB64(at + "raw/01.dng");
-  out.proxy = await fileB64(at + "raw/strip.dng");
+  out.preview = await fileB64(at + "raw/preview.dng");
   out.task = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="scan");return {id:j.id,' +
     'boot:lastQ.boot||0,offset:focusTakenWithHalfDof&&focusTakenWithHalfDof[0],sweep:j.body.focus.sweep.concat(j.more||[]),ppi:j.body.window.ppi,bin:j.body.window.bin}})()');
   out.versions = { libft: await ev('ft("version")'), sancho: await ev('api("/api/status").then(j=>j.version)') };
@@ -1478,8 +1478,11 @@ async function gonebackoff(out) {
 const KEEP_EACH_WRITER_STATUS = 'window.qswSeen=[];setInterval(()=>{const q=document.getElementById("qsw"),t=q&&q.textContent;if(t&&qswSeen[qswSeen.length-1]!==t)qswSeen.push(t)},20)';
 const KEEP_EACH_STATUS = '(()=>{window.stSeen=[];const said=st;st=(m,err)=>(stSeen.push(m),said(m,err))})()';
 const writing = (n) => '/frame ' + n + ': saving [1-9]\\d* %/.test(' + QSW + ')';
+const STRIP_PRINT = '(async()=>{const d=await ft("stripPrint",300);let t="";for(const v of d.rgba)t+=String.fromCharCode(v);' +
+  'return {size:[d.w,d.h,d.rows],rgba:btoa(t)}})()';
 async function recover(out) {
   await previewEnd();
+  out.stripAtTheScan = await ev(STRIP_PRINT);
   await onlyFrame1();
   await until(writing(1), "frame 1 writing", 120000);
   releaseGatedStream();
@@ -1533,7 +1536,7 @@ async function recover(out) {
                 landed: await ev("framesWithDngInLibrary.slice()"),
                 job: await ev("openScan.job"), tasks: await ev(tasksNow),
                 previews: await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.state]))'),
-                nf: await ev("frames.length"),
+                nf: await ev("frames.length"), strip: await ev(STRIP_PRINT),
                 st45: await ev(afterQueueTableSync("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))")),
                 q45: await ev("[4,5].map(n=>!!jobOf(n))"),
                 jpg1: await fileB64("scans/" + out.strip + "/out/01.jpg"),

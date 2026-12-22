@@ -102,7 +102,7 @@ static void test_words_refuse_input_that_is_not_json(void) {
 
 static const char SCAN[] =
   "{\"created\":\"2026-11-26T10:00:00\",\"emulsion\":\"generic-neg\","
-  "\"paper\":\"\",\"ppi\":1730.5,\"proxy\":\"raw/strip.dng\",\"frames\":["
+  "\"paper\":\"\",\"ppi\":1730.5,\"proxy\":\"raw/preview.dng\",\"frames\":["
   "{\"n\":1,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
   "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
   "\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":100,\"columns\":4000,"
@@ -165,25 +165,24 @@ static void test_tiles_say_each_scanned_frames_ppi_and_pixels(void) {
                              "\"state\":\"not scanned\",\"size\":\"\""));
 }
 
-static void test_tiles_note_names_when_film_paper_and_missing_balance(void) {
+static void test_tiles_note_names_when_film_paper_and_missing_preview(void) {
   char input[4096];
   tiles_input(input, sizeof input, "missing", false);
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
     "\"note\":\"2026-11-26 10:00:00 \xc2\xb7 Generic colour "
     "negative \xc2\xb7 no paper "
-    "\xc2\xb7 this strip's colour balance is missing: its frames "
-    "cannot be developed\""));
+    "\xc2\xb7 this strip's preview is missing\""));
 }
 
-static void test_tiles_without_strip_balance_offer_no_edit(void) {
+static void test_tiles_without_the_strips_preview_still_offer_edit(void) {
   char input[4096];
   tiles_input(input, sizeof input, "missing", false);
   CHECK(
     view_output_contains(qx_library_view_tiles, input,
                          "{\"n\":1,\"label\":\"01\",\"state\":\"developed\","
                          "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
-                         "3000 px (12.0 MP)\",\"edit\":false,"
+                         "3000 px (12.0 MP)\",\"edit\":true,"
                          "\"thumb\":\"out/thumbs/01.jpg\"}"));
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
@@ -194,7 +193,7 @@ static void test_tiles_without_strip_balance_offer_no_edit(void) {
     "are, never used): a, b\""));
 }
 
-static void test_tiles_with_strip_balance_offer_edit_on_a_whole_raw(void) {
+static void test_tiles_offer_edit_on_a_whole_raw(void) {
   char input[4096];
   tiles_input(input, sizeof input, "ok", false);
   CHECK(view_output_contains(qx_library_view_tiles, input,
@@ -232,7 +231,7 @@ static void test_frame(void) {
   CHECK(view_gives_exactly(
     qx_library_view_frame, input,
     "{\"why\":\"\",\"raw\":\"raw/02_2.dng\",\"bytes\":7,"
-    "\"proxy\":\"raw/strip.dng\",\"jpg_path\":\"out/02_2.jpg\","
+    "\"jpg_path\":\"out/02_2.jpg\","
     "\"thumb_path\":\"out/thumbs/02_2.jpg\",\"jpg_name\":\"02_2.jpg\","
     "\"thumb_name\":\"02_2.jpg\"}"));
   snprintf(input, sizeof input,
@@ -261,6 +260,12 @@ static void test_frame(void) {
            SCAN);
   CHECK(view_output_contains(qx_library_view_frame, input,
                              "\"jpg_path\":\"out/01.jpg\""));
+  CHECK(view_output_contains(
+    qx_library_view_frame,
+    "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{\"proxy\":null,"
+    "\"frames\":[{\"n\":1,\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":7}}]}},"
+    "\"n\":1}",
+    "{\"why\":\"\",\"raw\":\"raw/01.dng\""));
   CHECK(view_gives_exactly(
     qx_library_view_frame,
     "{\"read\":{\"state\":\"broken\",\"why\":\"no scan.json\","
@@ -411,11 +416,12 @@ static void test_frame_whose_raw_has_no_file_or_bytes_is_n_a(void) {
                                      "{\"file\":7,\"bytes\":7}"};
   for(size_t i = 0; i < sizeof RAWS / sizeof *RAWS; i++) {
     char input[512];
-    snprintf(input, sizeof input,
-             "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
-             "\"proxy\":\"raw/strip.dng\",\"frames\":[{\"n\":1,\"raw\":%s}]}},"
-             "\"n\":1}",
-             RAWS[i]);
+    snprintf(
+      input, sizeof input,
+      "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
+      "\"proxy\":\"raw/preview.dng\",\"frames\":[{\"n\":1,\"raw\":%s}]}},"
+      "\"n\":1}",
+      RAWS[i]);
     CHECK(
       view_gives_exactly(qx_library_view_frame, input, "{\"why\":\"n/a\"}"));
   }
@@ -430,9 +436,9 @@ int main(void) {
   test_words_refuse_input_that_is_not_json();
   test_look_sorts_unknown_by_utf16_units_surrogate_pair_first();
   test_look_skips_listed_entries_whose_path_is_not_text();
-  test_tiles_note_names_when_film_paper_and_missing_balance();
-  test_tiles_without_strip_balance_offer_no_edit();
-  test_tiles_with_strip_balance_offer_edit_on_a_whole_raw();
+  test_tiles_note_names_when_film_paper_and_missing_preview();
+  test_tiles_without_the_strips_preview_still_offer_edit();
+  test_tiles_offer_edit_on_a_whole_raw();
   test_tiles_of_a_read_only_library_offer_no_edit();
   test_tiles_of_a_broken_scan_are_none();
   test_tiles_say_each_scanned_frames_ppi_and_pixels();

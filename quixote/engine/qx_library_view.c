@@ -766,11 +766,8 @@ static void scan_note(heap_text* note, const qx_json* look,
   } else {
     grow_text(note, "no paper");
   }
-  if(is_text(member(look, "proxy"), "missing")) {
-    grow_text(note, " " MIDDLE_DOT
-                    " this strip's colour balance is missing: "
-                    "its frames cannot be developed");
-  }
+  if(is_text(member(look, "proxy"), "missing"))
+    grow_text(note, " " MIDDLE_DOT " this strip's preview is missing");
 }
 
 char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
@@ -793,8 +790,7 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
     grow_text(&out, ",\"tiles\":null,\"unknown\":\"\"}");
   } else {
     bool can_edit = qx_json_is_js_truthy(member(in, "read_only")) == false &&
-                    qx_json_is_js_truthy(member(in, "writable")) &&
-                    is_text(member(look, "proxy"), "ok");
+                    qx_json_is_js_truthy(member(in, "writable"));
     scan_note(&note, look, scan);
     grow_text_then_json_text(&out, "{\"note\":", &note);
     grow_text(&out, ",\"bad\":false,\"tiles\":[");
@@ -847,12 +843,6 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
     grow_text(why, "frame ");
     grow_js_string_of(why, n);
     grow_text(why, " has no raw in scan.json");
-    return;
-  }
-  if(qx_json_is_js_truthy(member(scan, "proxy")) == false) {
-    grow_text(why,
-              "this strip's colour balance is missing: this frame "
-              "cannot be developed");
     return;
   }
   const qx_json* raw = member(f, "raw");
@@ -953,8 +943,6 @@ char* qx_library_view_frame(const char* text, size_t length, ft_err* error) {
     grow_json(&out, raw_path);
     grow_text(&out, ",\"bytes\":");
     grow_json(&out, member(raw, "bytes"));
-    grow_text(&out, ",\"proxy\":");
-    grow_json(&out, member(member(read, "scan"), "proxy"));
     grow_text_then_json_text(&out, ",\"jpg_path\":", &jpg);
     grow_text_then_json_text(&out, ",\"thumb_path\":", &thumb);
     size_t jpg_from = sizeof "out/" - 1;

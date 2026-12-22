@@ -23,7 +23,7 @@ from tests.conftest import ROOT, WASI_SDK, jpeg_size
 from tests.test_ftweb import (FTWEB, LISTED_PPIS, NODE,
                                PHOTOMETRIC_LINEAR_RAW, SCAN_SERVER_HOLDERS, TIFF_BITS_PER_SAMPLE,
                                TIFF_IMAGE_DESCRIPTION, TIFF_ORIENTATION,
-                               TIFF_PHOTOMETRIC, SHARE_WINDOW_PPI, dng_pixels,
+                               TIFF_PHOTOMETRIC, TIFF_X_RESOLUTION, SHARE_WINDOW_PPI, dng_pixels,
                                dng_tags, dof95, exif_orientation, made_scan,
                                make, render_run, same_picture)
 from tests.test_ftwebd import (BARCODE_PASS_WINDOW, Server, broken_3x6x6_holders,
@@ -821,7 +821,7 @@ LIBRARY_JSON = "library.json"
 
 def library_files_after_scan(s, bases, jpeg=True):
     at = "scans/%s/" % s
-    files = [LIBRARY_JSON, at + "scan.json", at + "raw/strip.dng"]
+    files = [LIBRARY_JSON, at + "scan.json", at + "raw/preview.dng"]
     for b in bases:
         files.append(at + "raw/%s.dng" % b)
         if jpeg:
@@ -2313,7 +2313,7 @@ def viewer_library(tmp):
     base.parent.mkdir()
     subprocess.run([str(ROOT / "libft" / "test" / "window_dump"), str(base),
                     str(SHARE_WINDOW_PPI)], check=True)
-    job, proxy, quick, dngs, _ = made_scan(FTWEB / "ftdev", made, base)
+    job, quick, dngs, _ = made_scan(FTWEB / "ftdev", made, base)
     lib = tmp / "lib"
     put = {"library.json": b'{"format": "flextight-library", "schema": 1}\n'}
     d1, d2 = ((dngs / ("dng_frame%02d.dng" % n)).read_bytes() for n in (1, 2))
@@ -2338,7 +2338,7 @@ def viewer_library(tmp):
         v3_frame(5, raw=v3_raw(5, b"x" * 10)),
         v3_frame(6, raw=v3_raw(6, b"x" * 10)),
         v3_frame(7, decision="pending")]), indent=2) + "\n"
-    put.update({a + "raw/strip.dng": proxy.read_bytes(), a + "raw/01.dng": d1,
+    put.update({a + "raw/strip.dng": b"never read", a + "raw/01.dng": d1,
                 a + "raw/02.dng": d2, a + "out/01.jpg": q1,
                 a + "out/thumbs/01.jpg": t1, a + "raw/04.dng": b"x" * 10,
                 a + "out/04.jpg": q1, a + "out/thumbs/04.jpg": t1,
@@ -2350,7 +2350,7 @@ def viewer_library(tmp):
         v3_frame(1, raw=v3_raw(1, d1),
                  out=v3_out(1, LIBFT_VERSION_LITERAL, cmyd=(1, 0, 0, 0)))])),
         indent=2)
-    put.update({b + "raw/strip.dng": proxy.read_bytes(),
+    put.update({b + "raw/strip.dng": b"never read",
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
@@ -2485,9 +2485,8 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     pr.write_text("emulsion = generic-neg\n\n[frame 2]\ncmyd = 3 -2 0 1\n"
                   "rotate = 90\n")
     dng2 = made / "d" / "dng" / "dng_frame02.dng"
-    ref, r = render_run(FTWEB / "ftdev", dng2, made / "strip.dng", pr, 2,
-                        made / "ref", "--job", made / "job.txt", "--thumb",
-                        512)
+    ref, r = render_run(FTWEB / "ftdev", dng2, pr, 2, made / "ref", "--job",
+                        made / "job.txt", "--thumb", 512)
     assert ref is not None, r.stderr
     same_picture(jpg, ref)
     same_picture(thumb, (made / "ref" / "render_frame02.thumb.jpg")
@@ -2495,12 +2494,8 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     reads = offsets_and_sizes_read(r2["reads"],
                                    "scans/2026-11-26_001/raw/02.dng")
     assert reads == header_then_bands_of_64_rows_twice(dng2.read_bytes())
-    assert offsets_and_sizes_read(
-        r2["reads"], "scans/2026-11-26_001/raw/strip.dng") == \
-        [(0, (made / "strip.dng").stat().st_size)]
     assert {r[1] for r in r2["reads"] if "/raw/" in r[1]} == {
-        "lib/scans/2026-11-26_001/raw/02.dng",
-        "lib/scans/2026-11-26_001/raw/strip.dng"}
+        "lib/scans/2026-11-26_001/raw/02.dng"}
 
 
 @needs_chrome
@@ -2543,7 +2538,7 @@ def test_page_library_viewer_renders_a_deleted_jpeg_again(libviewer):
     pr1 = made / "viewer1.print"
     pr1.write_text("emulsion = generic-neg\n")
     ref1, r = render_run(FTWEB / "ftdev", made / "d" / "dng" /
-                         "dng_frame01.dng", made / "strip.dng", pr1, 1,
+                         "dng_frame01.dng", pr1, 1,
                          made / "ref1", "--job", made / "job.txt")
     assert ref1 is not None, r.stderr
     same_picture(base64.b64decode(bk["jpg"]), ref1)
@@ -2710,11 +2705,33 @@ def test_page_dust_box_prints_the_cleaned_copy_on_a_gpu(dustpv):
     assert out["off"] == {"box": False, "said": ""}
 
 
+PREVIEW_LINES_AT_525_PPI = 4795
+COMPANDING_ERROR_OF_FULL_SCALE_MAX = 0.006
+COMPANDING_BIAS_OF_FULL_SCALE_MAX = 0.001
+
+
+def check_preview_dng_is_the_image_the_fake_scanner_sent(dng, image):
+    np = pytest.importorskip("numpy")
+    columns, rows, samples = dng_pixels(dng)
+    assert (columns, rows) == (666, PREVIEW_LINES_AT_525_PPI - 2)
+    num, den = struct.unpack_from("<II", dng, dng_tags(dng)[
+        TIFF_X_RESOLUTION][2])
+    assert num / den == 525
+    sent = np.fromfile(image, "<u2").reshape(-1, columns, 3)[
+        :PREVIEW_LINES_AT_525_PPI].astype(float)
+    flat = (sent - FAKE_SCANNER_DARK) / (FAKE_SCANNER_WHITE -
+                                         FAKE_SCANNER_DARK)
+    want = np.stack([flat[2:, :, 0], flat[1:-1, :, 1], flat[:-2, :, 2]], axis=2)
+    off = np.frombuffer(samples, "<u2").reshape(rows, columns, 3) / 65535 - want
+    assert np.abs(off).max() <= COMPANDING_ERROR_OF_FULL_SCALE_MAX
+    assert abs(off.mean()) <= COMPANDING_BIAS_OF_FULL_SCALE_MAX
+
+
 folder = run_fixture("folder", "folder", gate="window", end_gate=True)
 
 
 @needs_chrome
-def test_page_folder_writer_writes_while_the_window_scans(folder):
+def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     out, box, dl = folder
     s = out["strip"]
     at = "scans/%s/" % s
@@ -2751,12 +2768,12 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     desc = dng[description[2]:description[2] + description[1] - 1].decode()
     assert desc.startswith("holder=24x217 ppi="), desc
     assert (" scan=%s " % s) in desc and desc.endswith(" frame=1"), desc
-    proxy = base64.b64decode(out["proxy"])
-    assert len(proxy) == lv["files"][at + "raw/strip.dng"]["size"]
-    pt = dng_tags(proxy)
+    preview = base64.b64decode(out["preview"])
+    assert len(preview) == lv["files"][at + "raw/preview.dng"]["size"]
+    pt = dng_tags(preview)
     assert pt[TIFF_PHOTOMETRIC][2] == PHOTOMETRIC_LINEAR_RAW and \
         pt[TIFF_BITS_PER_SAMPLE][1] == samples_per_pixel
-    assert sorted(dng_pixels(proxy)[:2]) == [71, 512], dng_pixels(proxy)[:2]
+    check_preview_dng_is_the_image_the_fake_scanner_sent(preview, pages.raw)
     sc = out["scan"]
     assert json.loads(lv["files"][at + "scan.json"]["text"]) == sc
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
@@ -2769,7 +2786,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder):
     assert sc["holder"] == HOLDER_AFTER_THE_FAKE_PREVIEW_END, sc["holder"]
     assert (sc["ppi"], sc["jpeg"], sc["emulsion"], sc["paper"]) == \
         (525, True, "generic-neg", "")
-    assert sc["proxy"] == "raw/strip.dng"
+    assert sc["proxy"] == "raw/preview.dng"
     assert re.findall(r"^\[frame (\d+)\]", sc["detected"], re.M) == \
         [str(n) for n in range(1, 7)]
     assert re.findall(r"^\[frame (\d+)\]", sc["job"], re.M) == \
@@ -3101,6 +3118,12 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     a = out["again"]
     assert len(a["previews"]) == 1 and a["previews"][0][1] == "done"
     assert a["nf"] == 6
+    was, now = out["stripAtTheScan"], a["strip"]
+    assert now["size"] == was["size"]
+    assert now["size"][2] == PREVIEW_LINES_AT_525_PPI - 2
+    assert max(abs(x - y) for x, y in zip(
+        base64.b64decode(was["rgba"]), base64.b64decode(now["rgba"]),
+        strict=True)) <= 1
     assert re.findall(r"window = .*", a["job"]) == \
         re.findall(r"window = .*", out["before"]["job"])
     assert a["files"] == \

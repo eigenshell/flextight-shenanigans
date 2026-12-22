@@ -536,7 +536,7 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
     sj = json.loads((at / "scan.json").read_text())
     numbers = [f["n"] for f in sj["frames"] if f["raw"]]
     assert numbers == SCANNED_FRAMES and sj["job"].startswith("[strip]")
-    assert sj["proxy"] == "raw/strip.dng" and (at / "raw/strip.dng").exists()
+    assert sj["proxy"] == "raw/preview.dng"
     [task] = [e for e in events if e["event"] == "task" and
               e["kind"] == "scan"]
     assert [(t["id"], t["result"]) for t in ledger][-1] == \
@@ -555,6 +555,16 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
     assert keys.returncode == 0, keys.stderr
     spool_as_files(strip, work / "pv")
     spool_as_files(window, work / "win", keys.stdout)
+    preview = (at / sj["proxy"]).read_bytes()
+    (work / "pv.raw.desc").write_bytes(
+        tiff_ascii(preview, TIFF_IMAGE_DESCRIPTION) + b"\n" +
+        re.search(DNG_DATE, preview)[0])
+    r = subprocess.run([str(ftdev), "--stream", str(work / "pv"), "--codes",
+                        "--preview", str(work / "preview.dng")],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert re.search(r"(?m)^preview 666 \d+ 525 \d+$", r.stdout), r.stdout
+    assert preview == (work / "preview.dng").read_bytes()
     for f in sj["frames"][:len(numbers)]:
         n, raw, out = f["n"], f["raw"], f["out"]
         dng = (at / raw["file"]).read_bytes()
@@ -782,8 +792,7 @@ PAGE_LIBRARY_RENDER_IN_NODE_JS = r"""
       recipe = { frame: n, emulsion: s.emulsion, paper: s.paper,
                  cmyd: f.cmyd.slice(), rotate: f.rotate, detail: f.detail,
                  job: s.job || s.detected, thumb: 512 },
-      layout = await ft("renderBegin", recipe, bytes(at + "/" + s.proxy),
-                        head, raw.length),
+      layout = await ft("renderBegin", recipe, head, raw.length),
       parts = [];
     for (const op of ["renderMeasure", "renderRows"])
       for (let row = 0; row < layout.rows; row += 64) {

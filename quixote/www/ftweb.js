@@ -344,9 +344,14 @@ const ops = {
   darkOffsets: (cal, samplesPerLine) =>
     withPut([cal], (...a) => (ok(X.ftw_dark_offsets(w, ...a, samplesPerLine)), out())),
   streamWindows: t => withPut([t], (...a) => ok(X.ftw_stream_windows(w, ...a))),
-  stripProxy: (description, date) =>
-    withPut([description, date], (...a) => (ok(X.ftw_strip_proxy(w, ...a)), out())),
-  proxyLoad: dng => withPut([dng], (...a) => (ok(X.ftw_proxy_load(w, ...a)), null)),
+  previewDng: (description, date) =>
+    withPut([description, date], (...a) => {
+      ok(X.ftw_preview_dng(w, ...a));
+      const dng = out();
+      X.ftw_out_release(w);
+      return dng;
+    }),
+  previewLoad: dng => withPut([dng], (...a) => (ok(X.ftw_preview_load(w, ...a)), null)),
   tasks: (strip) =>
     withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
   scanKeys: (frames, targetPx) => withInts(frames, (p, n) => (ok(X.ftw_scan_keys(w, p, n, targetPx)), text())),
@@ -405,7 +410,7 @@ const ops = {
   sha256Begin: () => (ok(X.ftw_sha256_begin(w)), null),
   sha256Update: b => withPut([b], (...a) => (ok(X.ftw_sha256_update(w, ...a)), null)),
   sha256End: () => (ok(X.ftw_sha256_end(w)), JSON.parse(text())),
-  renderBegin: (recipe, proxy, dngHead, dngSizeBytes) => {
+  renderBegin: (recipe, dngHead, dngSizeBytes) => {
     renderEngineFree();
     renderEngine = X.ftw_new();
     try {
@@ -415,7 +420,6 @@ const ops = {
       renderOk(X.ftw_print_rotate(renderEngine, recipe.frame, recipe.rotate));
       if (recipe.detail) renderOk(X.ftw_detail(renderEngine, recipe.frame, recipe.detail.nr_sensor, recipe.detail.nr_chroma));
       if (recipe.job) withPut([recipe.job], (p, n) => renderOk(X.ftw_job_load(renderEngine, p, n)));
-      withPut([proxy], (p, n) => renderOk(X.ftw_proxy_load(renderEngine, p, n)));
       withPut([dngHead], (p, n) => renderOk(X.ftw_render_begin(renderEngine, recipe.frame, p, n, dngSizeBytes, recipe.thumb || 0)));
       const { bytes: jpg, fields: k } = outAndFieldsOf(renderEngine);
       return { jpg, rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes };
@@ -443,13 +447,12 @@ const ops = {
     }
   },
   renderAbort: () => (renderEngineFree(), null),
-  lookBegin: (recipe, proxy, dngHead, dngSizeBytes) => {
+  lookBegin: (recipe, dngHead, dngSizeBytes) => {
     lookEngineFree();
     lookEngine = X.ftw_new();
     try {
       lookRecipe(recipe);
       if (recipe.job) withPut([recipe.job], (p, n) => lookOk(X.ftw_job_load(lookEngine, p, n)));
-      withPut([proxy], (p, n) => lookOk(X.ftw_proxy_load(lookEngine, p, n)));
       withPut([dngHead], (p, n) => lookOk(X.ftw_look_begin(lookEngine, recipe.frame, p, n, dngSizeBytes, recipe.edge)));
       const k = fieldsOf(lookEngine);
       return { rows: k.rows, columns: k.columns, data: k.data, rowBytes: k.row_bytes, rowStep: k.row_step,
@@ -626,7 +629,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
   jpegBegin: r => [r.jpg], jpegEnd: r => [r.jpg],
   renderBegin: r => [r.jpg], renderMeasure: r => [r.jpg], renderRows: r => [r.jpg], renderEnd: r => [r.jpg],
   dngBegin: r => [r.head],
-  decodeTable: r => [r], darkOffsets: r => [r], stripProxy: r => [r], dustRows: r => [r],
+  decodeTable: r => [r], darkOffsets: r => [r], previewDng: r => [r], dustRows: r => [r],
 };
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",

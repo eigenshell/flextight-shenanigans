@@ -17,6 +17,9 @@ typedef struct qx_out {
 int32_t qx_out_reserve_more(qx_out* out, size_t more_bytes,
                             ft_err* error_or_null);
 
+int32_t qx_out_start_again_with_room_for(qx_out* out, size_t length,
+                                         ft_err* error_or_null);
+
 int32_t qx_out_append_bytes(qx_out* out, const void* bytes, size_t length,
                             ft_err* error_or_null);
 

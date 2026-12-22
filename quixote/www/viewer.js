@@ -292,12 +292,11 @@ async function vwRenderNow(id, n, tell) {
       },
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
-    const proxy = new Uint8Array(await (await file(v.proxy)).arrayBuffer()),
-      head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
+    const head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
       recipe = { frame: n, emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), rotate: f.rotate,
                  detail: f.detail, job: s.job || s.detected, thumb: await thumbLongSidePx() };
     rendering = true;
-    const layout = await ft.t("renderBegin", [proxy.buffer, head.buffer], recipe, proxy, head, raw.size);
+    const layout = await ft.t("renderBegin", [head.buffer], recipe, head, raw.size);
     const jpgPath = v.jpg_path,
       thumbPath = v.thumb_path,
       jpg = await vwStagedFile(outDir, v.jpg_name),

@@ -39,20 +39,20 @@ static void test_dng_description_names_given_words_in_fixed_order(void) {
     "{\"description\":\"holder=35mm ppi=3200 bin= "
     "scan=2026-03-07a emulsion=portra400 frame=12\","
     "\"date\":\"2026:03:07 09:05:00\"}"));
-  const char* proxy =
+  const char* preview =
     "{\"holder\":\"\",\"scan\":\"s\",\"emulsion\":\"e\","
-    "\"proxy\":\"strip\"}";
+    "\"preview\":\"strip\"}";
   CHECK(is_text_then_free(
-    qx_texts_dng(proxy, strlen(proxy), CLOCK, 6, &text, &error), &text,
-    "{\"description\":\"holder= scan=s emulsion=e proxy=strip\","
+    qx_texts_dng(preview, strlen(preview), CLOCK, 6, &text, &error), &text,
+    "{\"description\":\"holder= scan=s emulsion=e preview=strip\","
     "\"date\":\"2026:03:07 09:05:00\"}"));
 }
 
 static void test_dng_refuses_a_clock_not_of_6_fields_and_words_no_object(void) {
   ft_err error;
   char* text = NULL;
-  const char* proxy = "{\"proxy\":\"strip\"}";
-  CHECK(qx_texts_dng(proxy, strlen(proxy), CLOCK, 5, &text, &error) == -1);
+  const char* preview = "{\"preview\":\"strip\"}";
+  CHECK(qx_texts_dng(preview, strlen(preview), CLOCK, 5, &text, &error) == -1);
   CHECK(qx_texts_dng("[]", 2, CLOCK, 6, &text, &error) == -1);
 }
 

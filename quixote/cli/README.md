@@ -42,7 +42,7 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `stop --queued` | `DELETE /api/tasks?state=queued` | the queued tasks |
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<id>/scan.json` |
-| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/strip.dng`, `scan.json` with its job, frames and focus |
+| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/*.dng`, `out/*.jpg`, `out/thumbs/`, `raw/preview.dng` (the whole preview the scanner sent), `scan.json` with its job, frames and focus |
 | `scan --window x,y,w,h --ppi N --holder H` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
 | `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
 | `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
@@ -74,7 +74,7 @@ The Library's commands run without a scanner and ask the engine what
 the page asks it. `ls` reads each scan as the Library does (the engine's
 look and tiles). `render` writes a frame's JPEG and thumb from its DNG as
 the Library's Develop button does: the frame's print from `scan.json`, the
-strip's balance (`raw/strip.dng`), a new name (`out/03-2.jpg`) when one
+balance measured on its own DNG, a new name (`out/03-2.jpg`) when one
 is there already, the older one kept in `earlier`, and `scan.json`'s
 `out`. A frame with dust removal on is cleaned on the GPU between its
 rows and the JPEG, as the Library's Develop does (see "Dust removal").
@@ -108,7 +108,7 @@ Ctrl-C deletes the task and releases control.
 
 Without `--preview-only` the preview holds the scanner's place
 (`then: wait`) and the scan goes on as the page's does, every rule asked
-of the engine: `raw/strip.dng`, the job (`--frames`, `all` by default,
+of the engine: `raw/preview.dng`, the job (`--frames`, `all` by default,
 confirmed; `--fastest` or `--most-dmax`; `--job FILE` for splits, merges
 and boxes, in the job text `scan.json`'s `detected` holds), the queue's
 tasks posted as the page posts them (a full queue says so and stops

@@ -455,10 +455,7 @@ static int32_t begin_the_look(ftw* engine, const qx_cli_recipe_frame* opened,
   qx_cli_recipe recipe;
   qx_cli_recipe_of_the_frame(scan, entry, &recipe);
   recipe.detail_or_null = NULL;
-  if(qx_cli_recipe_set(looker, opened->frame, &recipe, error) != 0 ||
-     qx_cli_recipe_load_proxy(opened, looker, error) != 0) {
-    return -1;
-  }
+  if(qx_cli_recipe_set(looker, opened->frame, &recipe, error) != 0) return -1;
   size_t head_bytes = 0;
   uint8_t* head = qx_cli_recipe_read_head(opened, &head_bytes, error);
   if(head == NULL) return -1;

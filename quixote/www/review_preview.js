@@ -102,7 +102,7 @@ async function previewDone(ok, j) {
     } catch (e) {
       st(plainAfterLog("job", e, textForUser(e, "the frames you kept could not be restored")), 1);
     }
-    await replaceTheEndedStreamsProxyWithTheScans(s);
+    await balanceTheStripOnTheScansPreview(s);
     if (s !== cur) return;
     pvImg = copyBar();
     if (streamedPreview.td) SD.drop(streamedPreview.td);
@@ -122,7 +122,7 @@ async function previewDone(ok, j) {
   }
   if (streamedPreview.p) meta = await partHeaderOrStandard(streamedPreview.p.head);
   if (ok && frames.length && openScan) openScan.detected = await ft("jobText");
-  await proxyWrite(s);
+  await previewWrite(s);
   if (s !== cur) return;
   await putJob();
   pvImg = copyBar();

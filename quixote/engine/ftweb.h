@@ -10,6 +10,7 @@ void ftw_free(ftw* w);
 const char* ftw_error(const ftw* w);
 const unsigned char* ftw_out(const ftw* w);
 size_t ftw_out_len(const ftw* w);
+void ftw_out_release(ftw* w);
 const char* ftw_text(const ftw* w);
 
 int ftw_version(ftw* w);
@@ -81,11 +82,11 @@ int ftw_live_rows(ftw* w, const unsigned short* raw, size_t raw_samples,
                   int pixels_per_line);
 int ftw_strip_print(ftw* w, int long_edge_along_px, int* width_across_px,
                     int* height_along_px);
-int ftw_strip_proxy(ftw* w, const char* description_or_null,
+int ftw_preview_dng(ftw* w, const char* description_or_null,
                     size_t description_bytes,
                     const char* exif_date_time_or_null,
                     size_t exif_date_time_bytes);
-int ftw_proxy_load(ftw* w, const unsigned char* dng, size_t dng_bytes);
+int ftw_preview_load(ftw* w, const unsigned char* dng, size_t dng_bytes);
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_bytes,
                      const char* faul_or_null, size_t faul_bytes,
                      const char* preview_txt, size_t preview_txt_bytes,
