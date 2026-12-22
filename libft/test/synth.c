@@ -9,7 +9,7 @@
 
 #define PI 3.14159265358979323846
 #define FAINT_MIN_DENSITY 0.01
-#define FAINT_DENSITY_RANGE 0.08
+#define FAINT_DEFAULT_DENSITY_RANGE 0.08
 
 void synth_default(synth_spec* s, ft_film film) {
   memset(s, 0, sizeof *s);
@@ -316,7 +316,10 @@ float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null) {
             double n =
               content(across[c * 3 + k], along_term(y_tilted, k, s->seed), x,
                       y_tilted, k, s->seed);
-            f = pow(10, -(FAINT_MIN_DENSITY + FAINT_DENSITY_RANGE * n));
+            double range = s->faint_density_range_or_0_for_default > 0
+                             ? s->faint_density_range_or_0_for_default
+                             : FAINT_DEFAULT_DENSITY_RANGE;
+            f = pow(10, -(FAINT_MIN_DENSITY + range * n));
           }
           v = s->film == FT_FILM_NEGATIVE ? base[k] * f : f;
         }

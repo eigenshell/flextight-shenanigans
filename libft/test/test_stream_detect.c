@@ -559,6 +559,176 @@ static void test_held_partial_is_handed_over_when_the_strip_ends(void) {
   CHECK(sealed_at_end_count == 0);
 }
 
+static void set_half_frames_with_a_gap_before_each(synth_spec* s) {
+  synth_default(s, FT_FILM_NEGATIVE);
+  s->multiplicative_grain_fraction = 0.02;
+  s->additive_noise_sigma = 0.002;
+  for(int i = 0; i < 4; i++) synth_add(s, 5 + 19.3 * i, 18, 0);
+}
+
+static void test_frame_with_a_faint_start_is_found_whole(void) {
+  const double faint_mm[] = {3, 5, 9, 13};
+  for(int k = 0; k < 4; k++) {
+    synth_spec s;
+    set_half_frames_with_a_gap_before_each(&s);
+    add_faint_area(&s, 24.3, 24.3 + faint_mm[k]);
+    run_whole_strip(&s, NULL);
+    expect_types("HHHH");
+    for(int i = 0; i < 4; i++) expect_padded_box(i, 5 + 19.3 * i, 18, &s, 0.3);
+    CHECK(!used_grid);
+  }
+}
+
+static void test_faint_start_almost_as_even_as_the_gap_is_found(void) {
+  const double density_ranges[] = {0.04, 0.05, 0.06};
+  for(int k = 0; k < 3; k++) {
+    synth_spec s;
+    set_half_frames_with_a_gap_before_each(&s);
+    s.multiplicative_grain_fraction = 0.01;
+    s.additive_noise_sigma = 0.001;
+    s.faint_density_range_or_0_for_default = density_ranges[k];
+    add_faint_area(&s, 24.3, 24.3 + 5);
+    run_whole_strip(&s, NULL);
+    expect_types("HHHH");
+    CHECK_NEAR(frames[1].along_start_mm, 24.3 - FT_STREAM_DETECT_PAD_MM, 0.3);
+  }
+}
+
+static void test_first_frame_with_a_faint_start_is_found_whole(void) {
+  synth_spec s;
+  set_half_frames_with_a_gap_before_each(&s);
+  add_faint_area(&s, 5, 10);
+  run_whole_strip(&s, NULL);
+  expect_types("HHHH");
+  expect_padded_box(0, 5, 18, &s, 0.3);
+}
+
+static void test_faint_side_of_a_faint_start_is_inside_its_window(void) {
+  synth_spec s;
+  set_half_frames_with_a_gap_before_each(&s);
+  add_faint_area(&s, 24.3, 31);
+  add_faint_area(&s, 24.3, 42.3);
+  s.faint_areas[1].x0 = 23;
+  run_whole_strip(&s, NULL);
+  expect_types("HHHH");
+  expect_padded_box(1, 24.3, 18, &s, 0.3);
+}
+
+static void test_short_dense_patch_in_a_faint_start_stays_one_frame(void) {
+  const double patch_end_mm[] = {28.3, 29.5};
+  for(int k = 0; k < 2; k++) {
+    synth_spec s;
+    set_half_frames_with_a_gap_before_each(&s);
+    add_faint_area(&s, 24.3, 27);
+    add_faint_area(&s, patch_end_mm[k], 35);
+    run_whole_strip(&s, NULL);
+    expect_types("HHHH");
+    expect_padded_box(1, 24.3, 18, &s, 0.3);
+  }
+}
+
+static void test_frame_faint_at_both_ends_is_found_whole(void) {
+  synth_spec s;
+  set_half_frames_with_a_gap_before_each(&s);
+  add_faint_area(&s, 24.3, 29);
+  add_faint_area(&s, 37, 42.3);
+  run_whole_strip(&s, NULL);
+  expect_types("HHHH");
+  expect_padded_box(1, 24.3, 18, &s, 0.3);
+}
+
+static void test_full_frame_with_a_faint_start_is_found_whole(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  for(int i = 0; i < 4; i++) synth_add(&s, 4 + 38.0 * i, 36, 0);
+  add_faint_area(&s, 42, 54);
+  run_whole_strip(&s, NULL);
+  expect_types("FFFF");
+  expect_padded_box(1, 42, 36, &s, 0.3);
+}
+
+static void test_short_frame_after_a_clean_gap_keeps_its_window(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  synth_add(&s, 5, 18, 0);
+  synth_add(&s, 28, 13, 0);
+  synth_add(&s, 43, 18, 0);
+  run_whole_strip(&s, NULL);
+  expect_types("HpH");
+  expect_padded_box(1, 28, 13, &s, 0.15);
+}
+
+static void test_haze_before_a_frame_that_gives_no_frame_length_is_left_out(
+  void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  synth_add(&s, 5, 18, 0);
+  synth_add(&s, 24.3, 27, 0);
+  synth_add(&s, 53, 18, 0);
+  add_faint_area(&s, 24.3, 38.3);
+  run_whole_strip(&s, NULL);
+  expect_types("HpH");
+  expect_padded_box(0, 5, 18, &s, 0.15);
+  expect_padded_box(1, 38.3, 13, &s, 0.15);
+}
+
+static void test_faint_start_with_no_clean_gap_before_it_stays_left_out(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  synth_add(&s, 5, 18, 0);
+  synth_add(&s, 23, 18, 0);
+  synth_add(&s, 42.3, 18, 0);
+  add_faint_area(&s, 23, 28);
+  run_whole_strip(&s, NULL);
+  expect_types("HpH");
+  expect_padded_box(0, 5, 18, &s, 0.15);
+  expect_padded_box(1, 28, 13, &s, 0.15);
+}
+
+static void test_faint_start_before_a_break_in_the_film_stays_left_out(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  synth_add(&s, 5, 18, 0);
+  synth_add(&s, 24.3, 18, 0);
+  synth_add(&s, 43.6, 18, 0);
+  add_faint_area(&s, 24.3, 29.3);
+  s.open_gap_between_pieces_count = 1;
+  s.open_gaps_between_pieces[0].y0 = 27;
+  s.open_gaps_between_pieces[0].y1 = 28;
+  run_whole_strip(&s, NULL);
+  expect_types("HpH");
+  CHECK_NEAR(frames[1].along_start_mm, 29.3 - FT_STREAM_DETECT_PAD_MM, 0.15);
+}
+
+static void test_last_frame_with_a_faint_start_is_found_whole(void) {
+  const double faint_from_mm[] = {24.3, 26.3};
+  for(int k = 0; k < 2; k++) {
+    synth_spec s;
+    synth_default(&s, FT_FILM_NEGATIVE);
+    s.film_along_end_mm = 42;
+    synth_add(&s, 5, 18, 0);
+    synth_add(&s, 24.3, 18, 0);
+    add_faint_area(&s, faint_from_mm[k], 32);
+    run_whole_strip(&s, NULL);
+    expect_types("HH");
+    CHECK_NEAR(frames[1].along_start_mm, 24.3 - FT_STREAM_DETECT_PAD_MM, 0.3);
+    CHECK_NEAR(frames[1].along_end_mm, 42 + FT_STREAM_DETECT_PAD_MM, 0.15);
+  }
+}
+
+static void test_last_frame_with_a_faint_start_cut_short_keeps_its_window(
+  void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  s.film_along_end_mm = 38;
+  synth_add(&s, 5, 18, 0);
+  synth_add(&s, 24.3, 18, 0);
+  add_faint_area(&s, 24.3, 29.3);
+  run_whole_strip(&s, NULL);
+  expect_types("Hp");
+  CHECK_NEAR(frames[1].along_start_mm, 29.3 - FT_STREAM_DETECT_PAD_MM, 0.15);
+}
+
 static void test_no_pixels_no_holder_or_band_off_the_line_is_refused(void) {
   static ft_stream_detector d;
   const ft_holder* h = ft_find_holder("24x217");
@@ -659,6 +829,19 @@ int main(void) {
   test_faint_frame_after_a_cut_frame_is_found_whole();
   test_haze_with_no_frame_length_in_reach_changes_no_frame();
   test_held_partial_is_handed_over_when_the_strip_ends();
+  test_frame_with_a_faint_start_is_found_whole();
+  test_faint_start_almost_as_even_as_the_gap_is_found();
+  test_first_frame_with_a_faint_start_is_found_whole();
+  test_faint_side_of_a_faint_start_is_inside_its_window();
+  test_short_dense_patch_in_a_faint_start_stays_one_frame();
+  test_frame_faint_at_both_ends_is_found_whole();
+  test_full_frame_with_a_faint_start_is_found_whole();
+  test_short_frame_after_a_clean_gap_keeps_its_window();
+  test_haze_before_a_frame_that_gives_no_frame_length_is_left_out();
+  test_faint_start_with_no_clean_gap_before_it_stays_left_out();
+  test_faint_start_before_a_break_in_the_film_stays_left_out();
+  test_last_frame_with_a_faint_start_is_found_whole();
+  test_last_frame_with_a_faint_start_cut_short_keeps_its_window();
   test_no_pixels_no_holder_or_band_off_the_line_is_refused();
   test_no_base_before_any_film_line_leaves_the_base_untouched();
   test_layout_to_job_clamps_windows_and_base_into_the_job_range();

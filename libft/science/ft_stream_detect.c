@@ -27,6 +27,8 @@
 #define JOB_MAX_FILM_BASE_DENSITY 4.5
 #define NO_LINE -1
 #define UNEXPOSED_FILM_MAX_BLOCK_SPREAD_DENSITY 0.04
+#define FAINT_COLUMN_MIN_DENSITY_OVER_BARE_FILM 0.02
+#define BARE_FILM_MAX_TIMES_THE_EVENEST_SPREAD 2
 
 typedef enum line_kind { LINE_NO_FILM, LINE_GAP, LINE_FRAME } line_kind;
 
@@ -177,11 +179,16 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
   d->open_run_start_line = NO_LINE;
   d->last_short_gap_start_line = NO_LINE;
   d->last_short_gap_end_line = NO_LINE;
+  d->bare_film_end_line = NO_LINE;
   d->open_run_density_histograms =
     calloc((size_t)pixels * 3 * HISTOGRAM_BINS,
            sizeof *d->open_run_density_histograms);
   d->open_run_film_lines_per_column =
     calloc(pixels, sizeof *d->open_run_film_lines_per_column);
+  d->faint_density_sum_per_column =
+    calloc((size_t)pixels, sizeof *d->faint_density_sum_per_column);
+  d->faint_film_lines_per_column =
+    calloc((size_t)pixels, sizeof *d->faint_film_lines_per_column);
   d->band_block_densities =
     malloc((size_t)(d->image_search_end_column_exclusive -
                     d->image_search_start_column) *
@@ -194,6 +201,8 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
            sizeof *d->recent_band_block_densities);
   if(d->open_run_density_histograms == NULL ||
      d->open_run_film_lines_per_column == NULL ||
+     d->faint_density_sum_per_column == NULL ||
+     d->faint_film_lines_per_column == NULL ||
      d->band_block_densities == NULL ||
      d->recent_band_block_densities == NULL) {
     ft_free_stream_detector(d);
@@ -205,10 +214,14 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
 void ft_free_stream_detector(ft_stream_detector* detector) {
   free(detector->open_run_density_histograms);
   free(detector->open_run_film_lines_per_column);
+  free(detector->faint_density_sum_per_column);
+  free(detector->faint_film_lines_per_column);
   free(detector->band_block_densities);
   free(detector->recent_band_block_densities);
   detector->open_run_density_histograms = NULL;
   detector->open_run_film_lines_per_column = NULL;
+  detector->faint_density_sum_per_column = NULL;
+  detector->faint_film_lines_per_column = NULL;
   detector->band_block_densities = NULL;
   detector->recent_band_block_densities = NULL;
 }
@@ -248,6 +261,13 @@ static void push_base_sample(ft_stream_detector* d, const float* densities,
   set_base_to_median_of_samples(d);
 }
 
+static void clear_faint_columns(ft_stream_detector* d) {
+  memset(d->faint_density_sum_per_column, 0,
+         (size_t)d->pixels * sizeof *d->faint_density_sum_per_column);
+  memset(d->faint_film_lines_per_column, 0,
+         (size_t)d->pixels * sizeof *d->faint_film_lines_per_column);
+}
+
 static void clear_open_run_histograms(ft_stream_detector* d) {
   memset(d->open_run_density_histograms, 0,
          (size_t)d->pixels *
@@ -256,6 +276,7 @@ static void clear_open_run_histograms(ft_stream_detector* d) {
            sizeof *d->open_run_density_histograms);
   memset(d->open_run_film_lines_per_column, 0,
          (size_t)d->pixels * sizeof *d->open_run_film_lines_per_column);
+  if(d->is_partial_frame_held == false) clear_faint_columns(d);
 }
 
 static int64_t count_lines_thinner_than_a_slide_gap(const uint16_t* bins) {
@@ -268,8 +289,7 @@ static int64_t count_lines_thinner_than_a_slide_gap(const uint16_t* bins) {
 
 static int64_t count_lines_denser_than_the_base(const ft_stream_detector* d,
                                                 const uint16_t* bins,
-                                                uint32_t channel,
-                                                double min_density_over_base) {
+                                                uint32_t channel) {
   int64_t count = 0;
   double base = 0;
   if(d->has_base) {
@@ -278,7 +298,8 @@ static int64_t count_lines_denser_than_the_base(const ft_stream_detector* d,
     base = d->thinnest_film_density[channel];
   }
   int32_t first_bin = (int32_t)ceil(
-    (base + min_density_over_base) / HISTOGRAM_BIN_DENSITY - 1e-9);
+    (base + FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY) / HISTOGRAM_BIN_DENSITY -
+    1e-9);
   for(int32_t bin = first_bin < 0 ? 0 : first_bin; bin < HISTOGRAM_BINS;
       bin++) {
     count += bins[bin];
@@ -286,8 +307,7 @@ static int64_t count_lines_denser_than_the_base(const ft_stream_detector* d,
   return count;
 }
 
-static bool is_column_exposed(const ft_stream_detector* d, int32_t column,
-                              double min_density_over_base) {
+static bool is_column_exposed(const ft_stream_detector* d, int32_t column) {
   const uint16_t* histogram =
     d->open_run_density_histograms + (size_t)column * 3 * HISTOGRAM_BINS;
   int64_t valid = d->open_run_film_lines_per_column[column];
@@ -298,13 +318,22 @@ static bool is_column_exposed(const ft_stream_detector* d, int32_t column,
     if(d->film == FT_FILM_SLIDE) {
       exposed_count = count_lines_thinner_than_a_slide_gap(bins);
     } else {
-      exposed_count = count_lines_denser_than_the_base(d, bins, channel,
-                                                       min_density_over_base);
+      exposed_count = count_lines_denser_than_the_base(d, bins, channel);
     }
     if(exposed_count >= EXPOSED_COLUMN_MIN_LINE_SHARE * valid) return true;
   }
   return false;
 }
+
+static bool is_column_faintly_exposed(const ft_stream_detector* d,
+                                      int32_t column) {
+  int32_t valid = d->faint_film_lines_per_column[column];
+  return valid > 0 && d->faint_density_sum_per_column[column] / valid -
+                          d->bare_film_density >=
+                        FAINT_COLUMN_MIN_DENSITY_OVER_BARE_FILM;
+}
+
+typedef bool is_picture_column(const ft_stream_detector* d, int32_t column);
 
 static ft_frame_type classify_run(const ft_frame_rules* rules, double length_mm,
                                   bool is_gap_or_grid_at_both_ends) {
@@ -321,15 +350,16 @@ static ft_frame_type classify_run(const ft_frame_rules* rules, double length_mm,
 }
 
 static int32_t grow_first_column_outward(const ft_stream_detector* d,
-                                         int32_t max_unexposed_columns,
-                                         double min_density_over_base) {
+                                         is_picture_column* is_picture) {
+  int32_t max_unexposed_columns =
+    (int32_t)ceil(GROW_MAX_UNEXPOSED_MM / d->axes.mm_per_pixel - 1e-9);
   int32_t first_column = d->band_start_column;
   int32_t unexposed_run = 0;
   for(int32_t column = d->band_start_column - 1;
       column >= d->image_search_start_column &&
       unexposed_run <= max_unexposed_columns;
       column--) {
-    if(is_column_exposed(d, column, min_density_over_base)) {
+    if(is_picture(d, column)) {
       first_column = column;
       unexposed_run = 0;
     } else {
@@ -340,15 +370,16 @@ static int32_t grow_first_column_outward(const ft_stream_detector* d,
 }
 
 static int32_t grow_end_column_outward(const ft_stream_detector* d,
-                                       int32_t max_unexposed_columns,
-                                       double min_density_over_base) {
+                                       is_picture_column* is_picture) {
+  int32_t max_unexposed_columns =
+    (int32_t)ceil(GROW_MAX_UNEXPOSED_MM / d->axes.mm_per_pixel - 1e-9);
   int32_t end_column = d->band_end_column_exclusive;
   int32_t unexposed_run = 0;
   for(int32_t column = d->band_end_column_exclusive;
       column < d->image_search_end_column_exclusive &&
       unexposed_run <= max_unexposed_columns;
       column++) {
-    if(is_column_exposed(d, column, min_density_over_base)) {
+    if(is_picture(d, column)) {
       end_column = column + 1;
       unexposed_run = 0;
     } else {
@@ -385,16 +416,10 @@ static uint32_t seal_run(ft_stream_detector* d, int64_t start, int64_t end,
                         starts_at_gap_or_grid && ends_at_gap_or_grid);
   }
 
-  int32_t max_unexposed_columns =
-    (int32_t)ceil(GROW_MAX_UNEXPOSED_MM / axes->mm_per_pixel - 1e-9);
-  int32_t first_column = grow_first_column_outward(
-    d, max_unexposed_columns, FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY);
-  int32_t end_column = grow_end_column_outward(
-    d, max_unexposed_columns, FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY);
-  d->last_run_faint_first_column =
-    grow_first_column_outward(d, max_unexposed_columns, 0);
-  d->last_run_faint_end_column =
-    grow_end_column_outward(d, max_unexposed_columns, 0);
+  int32_t first_column = grow_first_column_outward(d, is_column_exposed);
+  int32_t end_column = grow_end_column_outward(d, is_column_exposed);
+  d->last_run_bare_film_end_line = d->bare_film_end_line;
+  d->bare_film_end_line = NO_LINE;
 
   ft_stream_frame* frame = &d->frames[d->frame_count];
   memset(frame, 0, sizeof *frame);
@@ -441,9 +466,11 @@ static void add_line_to_open_run_histograms(ft_stream_detector* d,
     if(is_off_film(d, pixel)) continue;
     if(d->open_run_film_lines_per_column[column] == UINT16_MAX) continue;
     d->open_run_film_lines_per_column[column]++;
+    d->faint_film_lines_per_column[column]++;
     for(uint32_t channel = 0; channel < 3; channel++) {
-      int32_t bin =
-        (int32_t)(get_density_floored(pixel[channel]) / HISTOGRAM_BIN_DENSITY);
+      double density = get_density_floored(pixel[channel]);
+      d->faint_density_sum_per_column[column] += density / 3;
+      int32_t bin = (int32_t)(density / HISTOGRAM_BIN_DENSITY);
       if(bin < 0) bin = 0;
       if(bin >= HISTOGRAM_BINS) bin = HISTOGRAM_BINS - 1;
       histogram[channel * HISTOGRAM_BINS + bin]++;
@@ -557,17 +584,21 @@ static void widen_to_the_faint_columns(const ft_stream_detector* d,
   const ft_axes* axes = &d->axes;
   frame->across_start_mm =
     ft_clamp(axes->pixel_0_centre_across_mm +
-               d->last_run_faint_first_column * axes->mm_per_pixel -
+               grow_first_column_outward(d, is_column_faintly_exposed) *
+                 axes->mm_per_pixel -
                FT_STREAM_DETECT_PAD_MM,
              0, frame->across_start_mm);
   frame->across_end_mm =
     ft_clamp(axes->pixel_0_centre_across_mm +
-               d->last_run_faint_end_column * axes->mm_per_pixel +
+               grow_end_column_outward(d, is_column_faintly_exposed) *
+                 axes->mm_per_pixel +
                FT_STREAM_DETECT_PAD_MM,
              frame->across_end_mm, d->holder->width_mm);
 }
 
-static bool is_latest_gap_unexposed_film(ft_stream_detector* d) {
+static float get_latest_gap_spread_density(ft_stream_detector* d) {
+  float widest_spread = 0;
+  d->latest_gap_density = 0;
   int32_t count = get_band_block_count(d);
   int32_t low = count * 3 / 100;
   for(int32_t channel = 0; channel < 3; channel++) {
@@ -579,14 +610,32 @@ static bool is_latest_gap_unexposed_film(ft_stream_detector* d) {
           d->recent_band_block_densities[(line * 3 + channel) * count + block];
       }
       means[block] = sum / d->run_ending_gap_lines;
+      d->latest_gap_density += means[block] / (3 * count);
     }
     float percentile3 = ft_select_kth_float(means, count, low);
     float percentile97 = ft_select_kth_float(means, count, count - 1 - low);
-    if(percentile97 - percentile3 > UNEXPOSED_FILM_MAX_BLOCK_SPREAD_DENSITY) {
-      return false;
-    }
+    widest_spread = fmaxf(widest_spread, percentile97 - percentile3);
   }
-  return true;
+  return widest_spread;
+}
+
+static void note_where_bare_film_ends(ft_stream_detector* d,
+                                      float latest_gap_spread) {
+  if(d->bare_film_end_line == NO_LINE) {
+    if(latest_gap_spread > UNEXPOSED_FILM_MAX_BLOCK_SPREAD_DENSITY) return;
+    d->evenest_bare_film_spread_density = latest_gap_spread;
+  }
+  d->evenest_bare_film_spread_density =
+    fminf(d->evenest_bare_film_spread_density, latest_gap_spread);
+  if(latest_gap_spread <= BARE_FILM_MAX_TIMES_THE_EVENEST_SPREAD *
+                            d->evenest_bare_film_spread_density) {
+    d->bare_film_end_line = d->lines_fed;
+    d->bare_film_density = d->latest_gap_density;
+  }
+}
+
+static bool can_a_frame_have_faint_ends(const ft_stream_detector* d) {
+  return d->rules.can_faint_film_continue_a_frame && d->film != FT_FILM_SLIDE;
 }
 
 static void release_held_frame(ft_stream_detector* d) {
@@ -597,23 +646,33 @@ static void release_held_frame(ft_stream_detector* d) {
 static void hold_last_frame_if_faint_film_can_continue_it(
   ft_stream_detector* d) {
   d->is_partial_frame_held =
-    d->rules.can_faint_film_continue_a_frame &&
-    d->film != FT_FILM_SLIDE &&
+    can_a_frame_have_faint_ends(d) &&
     d->frames[d->frame_count - 1].type == FT_FRAME_PARTIAL;
   d->is_held_frame_started_at_gap_or_cut = d->is_open_run_started_at_gap_or_cut;
   if(d->is_partial_frame_held) d->frame_count--;
 }
 
-static void end_held_frame_at_unexposed_film(ft_stream_detector* d) {
+static void end_held_frame(ft_stream_detector* d, int64_t end,
+                           bool ends_at_gap) {
   ft_stream_frame* frame = &d->frames[d->frame_count];
   const ft_axes* axes = &d->axes;
-  int64_t end = d->lines_fed - d->run_ending_gap_lines;
+  int64_t start = frame->run_first_line;
   ft_frame_type type =
-    classify_run(&d->rules, (end - frame->run_first_line) * axes->mm_per_line,
-                 d->is_held_frame_started_at_gap_or_cut);
+    classify_run(&d->rules, (end - start) * axes->mm_per_line,
+                 d->is_held_frame_started_at_gap_or_cut && ends_at_gap);
+  if(type == FT_FRAME_PARTIAL && d->last_run_bare_film_end_line != NO_LINE) {
+    start = d->last_run_bare_film_end_line;
+    type =
+      classify_run(&d->rules, (end - start) * axes->mm_per_line, ends_at_gap);
+  }
   if(type != FT_FRAME_PARTIAL) {
     frame->type = type;
+    frame->run_first_line = start;
     frame->run_end_line_exclusive = end;
+    frame->along_start_mm = ft_clamp(axes->line_0_centre_along_mm +
+                                       start * axes->mm_per_line -
+                                       FT_STREAM_DETECT_PAD_MM,
+                                     0, d->holder->end_mm);
     frame->along_end_mm = ft_clamp(axes->line_0_centre_along_mm +
                                      end * axes->mm_per_line +
                                      FT_STREAM_DETECT_PAD_MM,
@@ -621,6 +680,24 @@ static void end_held_frame_at_unexposed_film(ft_stream_detector* d) {
     widen_to_the_faint_columns(d, frame);
   }
   release_held_frame(d);
+}
+
+static void end_open_run_at_film_end(ft_stream_detector* d,
+                                     int64_t film_end_line) {
+  if(d->open_run_start_line >= 0) {
+    int64_t end =
+      d->gap_streak_lines > 0 ? d->gap_streak_start_line : film_end_line;
+    uint32_t sealed =
+      seal_run(d, d->open_run_start_line, end,
+               d->is_open_run_started_at_gap_or_cut, false, false);
+    if(sealed > 0) hold_last_frame_if_faint_film_can_continue_it(d);
+  }
+  if(d->is_partial_frame_held) {
+    end_held_frame(d, d->frames[d->frame_count].run_end_line_exclusive, false);
+  }
+  d->open_run_start_line = NO_LINE;
+  d->gap_streak_lines = 0;
+  d->bare_film_end_line = NO_LINE;
 }
 
 uint32_t ft_detect_stream_line(ft_stream_detector* detector,
@@ -634,15 +711,7 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
 
   switch(kind) {
     case LINE_NO_FILM:
-      if(d->open_run_start_line >= 0) {
-        int64_t end =
-          d->gap_streak_lines > 0 ? d->gap_streak_start_line : line_number;
-        seal_run(d, d->open_run_start_line, end,
-                 d->is_open_run_started_at_gap_or_cut, false, false);
-      }
-      release_held_frame(d);
-      d->open_run_start_line = NO_LINE;
-      d->gap_streak_lines = 0;
+      end_open_run_at_film_end(d, line_number);
       d->is_last_run_ended_by_gap = false;
       return d->frame_count - sealed_before;
     case LINE_GAP:
@@ -658,10 +727,17 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
         d->open_run_start_line = NO_LINE;
         d->is_last_run_ended_by_gap = true;
       }
-      if(d->is_partial_frame_held &&
-         d->gap_streak_lines >= d->run_ending_gap_lines &&
-         is_latest_gap_unexposed_film(d)) {
-        end_held_frame_at_unexposed_film(d);
+      if(d->gap_streak_lines >= d->run_ending_gap_lines &&
+         can_a_frame_have_faint_ends(d)) {
+        float spread = get_latest_gap_spread_density(d);
+        if(d->is_partial_frame_held &&
+           spread <= UNEXPOSED_FILM_MAX_BLOCK_SPREAD_DENSITY) {
+          d->bare_film_density = d->latest_gap_density;
+          end_held_frame(d, d->lines_fed - d->run_ending_gap_lines, true);
+        }
+        if(d->is_partial_frame_held == false) {
+          note_where_bare_film_ends(d, spread);
+        }
       }
       return d->frame_count - sealed_before;
     case LINE_FRAME:
@@ -696,7 +772,10 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
   bool is_run_a_sliver =
     (line_number + 1 - d->open_run_start_line) * d->axes.mm_per_line <
     SLIVER_LENGTH_MM;
-  if(is_run_a_sliver == false) release_held_frame(d);
+  if(is_run_a_sliver == false && d->is_partial_frame_held) {
+    release_held_frame(d);
+    clear_faint_columns(d);
+  }
   bool is_run_past_the_grid =
     line_number + 1 - d->open_run_start_line > d->grid_cut_after_lines;
   if(is_run_past_the_grid) {
@@ -712,15 +791,7 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
 uint32_t ft_end_stream_detection(ft_stream_detector* detector) {
   ft_stream_detector* d = detector;
   uint32_t sealed_before = d->frame_count;
-  if(d->open_run_start_line >= 0) {
-    int64_t end =
-      d->gap_streak_lines > 0 ? d->gap_streak_start_line : d->lines_fed;
-    seal_run(d, d->open_run_start_line, end,
-             d->is_open_run_started_at_gap_or_cut, false, false);
-  }
-  release_held_frame(d);
-  d->open_run_start_line = NO_LINE;
-  d->gap_streak_lines = 0;
+  end_open_run_at_film_end(d, d->lines_fed);
   return d->frame_count - sealed_before;
 }
 
