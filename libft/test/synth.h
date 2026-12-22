@@ -28,6 +28,7 @@ typedef struct {
   struct {
     double y0, y1, x0, x1;
   } faint_areas[4];
+  double faint_density_range_or_0_for_default;
   int has_base_like_blob;
   double blob_y, blob_x, blob_r;
   unsigned seed;

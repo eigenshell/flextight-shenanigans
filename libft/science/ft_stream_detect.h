@@ -84,13 +84,18 @@ typedef struct ft_stream_detector {
   int64_t last_short_gap_end_line;
   uint16_t* open_run_density_histograms;
   uint16_t* open_run_film_lines_per_column;
+  double* faint_density_sum_per_column;
+  uint16_t* faint_film_lines_per_column;
   float* band_block_densities;
   float* recent_band_block_densities;
 
   bool is_partial_frame_held;
   bool is_held_frame_started_at_gap_or_cut;
-  int32_t last_run_faint_first_column;
-  int32_t last_run_faint_end_column;
+  int64_t bare_film_end_line;
+  int64_t last_run_bare_film_end_line;
+  float evenest_bare_film_spread_density;
+  float latest_gap_density;
+  float bare_film_density;
 
   uint32_t frame_count;
   ft_stream_frame frames[FT_MAX_FRAMES_PER_STRIP];
