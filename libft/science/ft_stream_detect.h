@@ -48,6 +48,7 @@ typedef struct ft_frame_rules {
   ft_frame_length lengths[FT_FRAME_LENGTHS_MAX];
   double grid_cut_after_mm;
   double grid_cut_at_mm;
+  bool can_faint_film_continue_a_frame;
 } ft_frame_rules;
 
 typedef struct ft_stream_detector {
@@ -84,6 +85,12 @@ typedef struct ft_stream_detector {
   uint16_t* open_run_density_histograms;
   uint16_t* open_run_film_lines_per_column;
   float* band_block_densities;
+  float* recent_band_block_densities;
+
+  bool is_partial_frame_held;
+  bool is_held_frame_started_at_gap_or_cut;
+  int32_t last_run_faint_first_column;
+  int32_t last_run_faint_end_column;
 
   uint32_t frame_count;
   ft_stream_frame frames[FT_MAX_FRAMES_PER_STRIP];
