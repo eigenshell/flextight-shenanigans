@@ -29,8 +29,9 @@ ${Object.entries(FRAME_STATE_COLOURS)
   .map(([k, c]) => "." + k.split(" ")[0] + "{--c:" + c + "}")
   .join("")}
 .tag{display:inline-block;font:700 11px var(--m);background:var(--c,var(--plate));border:2px solid var(--ink);padding:1px 6px;text-transform:uppercase}
-#bw{background:var(--bed);border:var(--b);box-shadow:var(--s);overflow:hidden;min-height:0;contain:size;display:flex;align-items:center;justify-content:center}#bw.z{display:block;overflow:auto}
+#bw{position:relative;background:var(--bed);border:var(--b);box-shadow:var(--s);overflow:hidden;min-height:0;contain:size;display:flex;align-items:center;justify-content:center}#bw.z{display:block;overflow:auto}
 #big{max-width:100%;vertical-align:top;touch-action:none;flex:none}#bw.z #big{max-width:none}
+#bigwhy{position:absolute;inset:auto 0 0;margin:0;min-height:0;background:var(--paper);pointer-events:none}
 aside{box-shadow:8px 8px 0 var(--blue);margin:0}aside .row{margin-top:10px}#fds:empty{display:none}#fds{margin:8px 0 0}
 .n{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;align-items:end;justify-items:start;border-bottom:3px dashed #0003;padding-bottom:6px}#fno{font:900 44px/.9 var(--d);grid-row:span 2}
 #rv aside #name{font-size:15px;letter-spacing:.04em;min-height:36px;padding:4px 8px}
@@ -57,7 +58,7 @@ const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab">
 <div class="pr"><div class="prog"><div id="pb"></div></div><button id="stop" class="stop" disabled>Stop</button></div>
 <div class="sts"><div class="row"><span class="st" id="rst"></span><span class="note" id="jobLeft"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><span class="note" id="qsw" role="status" aria-live="polite"></span></div>
 <canvas id="fz" hidden></canvas></div>
-<div id="bw"><canvas id="big" width="0" height="0"></canvas></div>
+<div id="bw"><canvas id="big" width="0" height="0"></canvas><p id="bigwhy" class="note err" role="status"></p></div>
 <aside><h2><em id="ftab">—</em>Frame</h2><div class="pan"><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
 <div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
 <div id="keys"></div>

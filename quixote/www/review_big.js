@@ -44,6 +44,17 @@ const viewOf = (f, r, I) => viewAsk(viewInputsInEngineOrder(f, r, I));
 const edgeOf = async (f) => (await viewOf(f, turnOf(f.n), stripImg())).edge;
 let heldZoomPrint = null;
 async function drawBig(tok) {
+  const n = sel;
+  let why = "";
+  try {
+    await drawSelectedFrame(tok);
+    if (bigPrint && pvNrErr.has(n)) why = "noise reduction on the preview: " + pvNrErr.get(n);
+  } catch (e) {
+    why = textForUser(e, "the frame could not be drawn: reload the page");
+  }
+  if (n === sel && !stale(tok)) $("bigwhy").textContent = why;
+}
+async function drawSelectedFrame(tok) {
   const c = $("big"),
     f = frame(sel);
   if (!f) {
@@ -233,8 +244,6 @@ function redraw() {
         bigPrint = null;
         await drawBig(done);
       }
-    } catch (e) {
-      st(textForUser(e, "the frame could not be drawn: reload the page"), 1);
     } finally {
       render.busy = 0;
     }

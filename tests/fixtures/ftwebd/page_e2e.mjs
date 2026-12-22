@@ -880,6 +880,16 @@ async function framesMode(out) {
   await dragLive(x1 + 30, y0, x1 + 50, y0 + 4);
   await until('/under the minimum/.test(document.getElementById("rst").textContent)', "small refused");
   out.draw.small = await ev('document.getElementById("rst").textContent');
+  const saidOnTheStatusLineAndTheBed = '[document.getElementById("rst").textContent,document.getElementById("bigwhy").textContent]';
+  out.draw.redrawFailsAfterRefusal = await ev("redraw().then(()=>" + saidOnTheStatusLineAndTheBed + ")");
+  out.draw.cropOfUndrawableFrame = await ev('(async()=>{const f=frame(7),was=undo.up.length;st("");' +
+    'await crop(f,{x:f.x,y:f.y,w:f.w-2,h:f.h});return [undo.up.length-was,...' + saidOnTheStatusLineAndTheBed + ']})()');
+  out.draw.pickedWhileUndrawableFrameDraws = await ev('(async()=>{pick(7);await pick(1);' +
+    'return [!!bigPrint,document.getElementById("bigwhy").textContent]})()');
+  out.draw.noiseReductionRefusedOnce = await ev('(async()=>{const real=ft.t;bcClear();' +
+    'ft.t=(op,moved,...a)=>{if(op!=="previewPrint"||a[0]!==1)return real(op,moved,...a);ft.t=real;return Promise.reject(engineRefusal(op,"probe"))};' +
+    'st("kept");await redraw();const said=[!!bigPrint,...' + saidOnTheStatusLineAndTheBed + '];' +
+    'pvNrErr.delete(1);await redraw();return [...said,document.getElementById("bigwhy").textContent]})()');
   await pick(7);
   const cut7 = await ev("frame(7).x + frame(7).w / 2 + 0.3141");
   await ev("splitCutPreviewPx=" + cut7);
