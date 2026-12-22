@@ -318,7 +318,7 @@ io_read_queue* io_read_queue_open(io_scanner_handle scanner, int32_t depth,
   if(depth < 1 || block_length == 0) return NULL;
   io_read_queue* queue = calloc(1, sizeof *queue);
   if(queue == NULL) return NULL;
-  queue->one_block_every_slot_shares = io_borrow_line_or_null(block_length);
+  queue->one_block_every_slot_shares = sc_borrow_line_or_null(block_length);
   if(queue->one_block_every_slot_shares == NULL) {
     if(say != NULL) say(context, "\nflood: no room to read a line\n");
     free(queue);
@@ -373,6 +373,6 @@ io_read_result io_read_queue_wait(io_read_queue* queue, int32_t slot, long seq,
 void io_read_queue_close(io_read_queue* queue, int32_t cancel) {
   (void)cancel;
   if(queue == NULL) return;
-  io_give_back_line();
+  sc_give_back_line();
   free(queue);
 }
