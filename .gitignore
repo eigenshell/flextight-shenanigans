@@ -86,6 +86,7 @@ quixote/cli/test/qx_on_the_synthetic_microcode_list
 *.d
 sancho/libsancho.a
 sancho/build/
+sancho/pico/test/build/
 mk/build/
 sancho/windows/build/
 sancho/windows/dist/

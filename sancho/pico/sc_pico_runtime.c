@@ -17,8 +17,8 @@
 
 static uint32_t core0_stack[SC_PICO_CORE0_STACK_BYTES / sizeof(uint32_t)]
   __attribute__((aligned(AAPCS_STACK_ALIGNMENT_BYTES)));
-uint32_t sc_pico_core1_stack[SC_PICO_CORE1_STACK_BYTES / sizeof(uint32_t)]
-  __attribute__((aligned(AAPCS_STACK_ALIGNMENT_BYTES)));
+
+static void (*function_on_core0_stack)(void);
 
 static volatile bool is_woken;
 
@@ -65,12 +65,19 @@ static void __attribute__((noreturn)) set_limit_before_stack_then_call(
   __builtin_unreachable();
 }
 
+static void paint_core1s_stack_once_the_boot_stack_in_it_is_left(void) {
+  paint(sc_pico_core1_stack,
+        sizeof sc_pico_core1_stack / sizeof sc_pico_core1_stack[0]);
+  function_on_core0_stack();
+}
+
 void sc_pico_run_on_core0_stack(void (*function)(void)) {
   size_t words = sizeof core0_stack / sizeof core0_stack[0];
   paint(core0_stack, words);
-  paint(sc_pico_core1_stack,
-        sizeof sc_pico_core1_stack / sizeof sc_pico_core1_stack[0]);
-  set_limit_before_stack_then_call(core0_stack, core0_stack + words, function);
+  function_on_core0_stack = function;
+  set_limit_before_stack_then_call(
+    core0_stack, core0_stack + words,
+    paint_core1s_stack_once_the_boot_stack_in_it_is_left);
 }
 
 static void do_nothing_the_wake_alone_ends_the_radio_wait(

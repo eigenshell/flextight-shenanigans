@@ -16,6 +16,7 @@
 #include "ft_upload.h"
 #include "sancho.h"
 #include "sc_commands.h"
+#include "sc_holder_code.h"
 #include "sc_microcode_upload.h"
 #include "sc_motion.h"
 #include "sc_run.h"
@@ -147,12 +148,15 @@ static int32_t refuse_scan_begin(void* context, const uint8_t* descriptor,
 }
 
 static sc_scan_sinks g_sinks;
+static sc_holder_code_filter g_preview_memory;
+static uint8_t g_packet[SC_UPLOAD_PACKET_BYTES];
 static io_scanner_handle g_scanner = IO_NO_SCANNER;
 static sc_atomic_flag g_abort;
 
 static sc_task_context make_context(int32_t lamp, uint32_t first_hold_ms) {
   sc_task_context context;
   memset(&g_sinks, 0, sizeof g_sinks);
+  g_sinks.preview_memory_or_null = &g_preview_memory;
   g_sinks.faulty_pixels = note_table;
   g_sinks.calibration_begin = note_calibration_begin;
   g_sinks.calibration_line = note_calibration_line;
@@ -1105,6 +1109,16 @@ static const int64_t CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50[][2] = {
   (sizeof CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50 / \
    sizeof CALIBRATION_EVENTS_EVERY_50_OF_200_THEN_50[0])
 
+static void test_a_preview_without_its_memory_is_refused_unsent(void) {
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  g_sinks.preview_memory_or_null = NULL;
+  last_error[0] = 0;
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_REFUSED);
+  check_said("preview: no memory to read the holder code\n");
+}
+
 static void test_preview(void) {
   sc_task_context context = make_context(JOB_LAMP, 0);
   sc_scan_result result;
@@ -1308,8 +1322,8 @@ static void test_first_scan_after_a_microcode_upload_holds_the_first_hold_again(
         0);
   CHECK(setenv("FTIO_FAKE_DEVS", "loader-up-scan", 1) == 0);
   open_scanner();
-  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, NULL, NULL) ==
-        SC_UPLOAD_DONE);
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, g_packet, NULL,
+                            NULL) == SC_UPLOAD_DONE);
   CHECK(strcmp(crop_and_tell_the_hold(), FIRST_HOLD) == 0);
 }
 
@@ -1383,8 +1397,8 @@ static void test_a_microcode_upload_forgets_a_line_period_byte_left_unrestored(
   CHECK(strstr(last_error, "line-period byte 2:") != NULL);
   CHECK(setenv("FTIO_FAKE_DEVS", "loader-up-scan", 1) == 0);
   open_scanner();
-  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, NULL, NULL) ==
-        SC_UPLOAD_DONE);
+  CHECK(sc_upload_microcode(&g_scanner, image, sizeof image, g_packet, NULL,
+                            NULL) == SC_UPLOAD_DONE);
   context = make_context(JOB_LAMP, 0);
   sc_fields_scan stock = stretched_crop(0);
   CHECK(sc_scan_fields(g_scanner, &stock, &context, &result) == 0);
@@ -1472,6 +1486,7 @@ int main(int argc, char** argv) {
       open_scanner();
       check_only_the_inquiry_was_sent();
       test_refused_window_sends_nothing();
+      test_a_preview_without_its_memory_is_refused_unsent();
       break;
     }
     case MODE_WINDOWS:

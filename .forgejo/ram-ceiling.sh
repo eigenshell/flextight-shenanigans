@@ -4,7 +4,12 @@ set -eu
 
 MAKEFILE=sancho/posix/Makefile
 NAME=PICO_STATIC_RAM_BUDGET_BYTES
+HEAP_LIMITS=sancho/pico/ram_limits.ld
 FIX="the Pico's RAM budget never rises: free static RAM instead (smaller tables, strings built when used, buffers shared)"
+
+heap_min_in() {
+  sed -nE 's/^PICO_HEAP_MIN_BYTES = ([0-9]+);$/\1/p' | head -1
+}
 
 budget_in() {
   sed -nE "s/^$NAME[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*$/\1/p" | head -1
@@ -25,6 +30,11 @@ check() {
   [ -n "$base_budget" ] || refuse "$base_ref has no $NAME to compare with"
   [ "$head_budget" -le "$base_budget" ] || refuse "$NAME rose from $base_budget to $head_budget"
   echo "ram-ceiling: $NAME $head_budget, at most $base_budget on $base_ref"
+  head_heap=$(heap_min_in <"$HEAP_LIMITS")
+  [ -n "$head_heap" ] || refuse "$HEAP_LIMITS no longer sets PICO_HEAP_MIN_BYTES"
+  grep -qF /ram_limits.ld sancho/pico/CMakeLists.txt || refuse "the Pico no longer links $HEAP_LIMITS"
+  base_heap=$(git show "$base_ref:$HEAP_LIMITS" 2>/dev/null | heap_min_in)
+  [ "$head_heap" -ge "${base_heap:-0}" ] || refuse "PICO_HEAP_MIN_BYTES fell from $base_heap to $head_heap"
 }
 
 hook() {

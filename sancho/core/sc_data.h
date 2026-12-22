@@ -18,6 +18,7 @@
 #define SC_DATA_READER_TIMEOUT_MS ((uint32_t)11 * 60 * 1000)
 #define SC_DATA_URGENT_FILL_BYTES(ring_bytes) ((ring_bytes) / 4)
 #define SC_DATA_LENT_TAIL_ALIGNMENT 8
+#define SC_DATA_TAILS_LENT_MAX 2
 #define SC_DATA_DRAINING_READER_MS 250u
 #define SC_DATA_NO_READER "no reader"
 #define SC_DATA_PUSH_GAVE_UP (-2)
@@ -71,7 +72,8 @@ typedef struct sc_data {
   uint32_t first_index, next_index;
   size_t head_offset, used_bytes;
   size_t ring_bytes_before_the_tail;
-  bool is_tail_lent;
+  size_t lent_bytes[SC_DATA_TAILS_LENT_MAX];
+  uint32_t lent_count;
   bool is_failed;
   bool is_unread;
   bool is_scanning;
@@ -120,7 +122,7 @@ uint8_t* sc_data_borrow_tail_or_null(sc_data* data, size_t bytes,
                                      sc_atomic_flag* abort,
                                      uint32_t give_up_after_waiting_ms);
 
-void sc_data_give_back_tail(sc_data* data);
+void sc_data_give_back_tail_lent_last(sc_data* data);
 
 void sc_data_fail(sc_data* data, uint32_t task, const char* text);
 

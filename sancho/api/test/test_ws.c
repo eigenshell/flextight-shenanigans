@@ -142,16 +142,18 @@ static void test_rfc_hello_is_more_until_its_last_byte(void) {
 }
 
 static void test_parse_two_and_the_longest(void) {
-  uint8_t bytes[SC_WS_UP_BUFFER], payload[SC_WS_UP_PAYLOAD_MAX];
+  uint8_t bytes[2 * SC_WS_UP_BUFFER], payload[SC_WS_UP_PAYLOAD_MAX];
   sc_ws_reader reader;
   sc_ws_frame frame;
   sc_ws_reader_init(&reader);
   size_t first = client_frame(0x81, (const uint8_t*)"ack 3 17", 8, bytes);
   memset(payload, 'a', sizeof payload);
   size_t second = client_frame(0x81, payload, sizeof payload, bytes + first);
-  feed(&reader, bytes, first + second);
+  feed(&reader, bytes, SC_WS_UP_BUFFER);
   CHECK(sc_ws_parse(&reader, &frame) == SC_WS_PARSE_FRAME);
   CHECK(strcmp((const char*)frame.payload, "ack 3 17") == 0);
+  CHECK(sc_ws_parse(&reader, &frame) == SC_WS_PARSE_MORE);
+  feed(&reader, bytes + SC_WS_UP_BUFFER, first + second - SC_WS_UP_BUFFER);
   CHECK(sc_ws_parse(&reader, &frame) == SC_WS_PARSE_FRAME);
   CHECK(frame.length == SC_WS_UP_PAYLOAD_MAX);
   CHECK(frame.payload[255] == 'a' && frame.payload[256] == 0);

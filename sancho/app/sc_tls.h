@@ -8,9 +8,8 @@
 #include <stdint.h>
 
 #include "sc_platform.h"
+#include "sc_tls_buffers.h"
 
-#define SC_TLS_AGAIN (-2)
-#define SC_TLS_PEER_CLOSED 0
 #define SC_TLS_DNS_NAMES_MAX 8
 #define SC_TLS_DNS_NAME_BYTES 64
 #define SC_TLS_IPV4_MAX 16
@@ -51,15 +50,10 @@ sc_tls_recertified sc_tls_recertify_if_the_names_changed(
 
 const mbedtls_ssl_config* sc_tls_ssl_config_or_null(void);
 
-typedef struct sc_tls_bio {
-  int32_t (*send)(void* context, const uint8_t* bytes, size_t n);
-  int32_t (*receive)(void* context, uint8_t* bytes, size_t n);
-  void* context;
-} sc_tls_bio;
-
 typedef struct sc_tls_session {
   mbedtls_ssl_context ssl;
   sc_tls_bio bio;
+  sc_tls_buffers buffers;
 } sc_tls_session;
 
 int32_t sc_tls_session_start(sc_tls_session* session, const sc_tls_bio* bio);
@@ -74,6 +68,8 @@ int32_t sc_tls_session_write(sc_tls_session* session, const char* bytes,
                              size_t n, bool* wants_write);
 
 bool sc_tls_session_has_pending(const sc_tls_session* session);
+
+void sc_tls_session_rest(sc_tls_session* session);
 
 void sc_tls_session_end(sc_tls_session* session, bool is_graceful);
 

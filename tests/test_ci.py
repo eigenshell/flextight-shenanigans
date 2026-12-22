@@ -480,17 +480,24 @@ RAM_RULE = ("PICO_STATIC_RAM_BUDGET_BYTES = {}\nram-budget: ftwebd\n"
             "\t\t--budget $(PICO_STATIC_RAM_BUDGET_BYTES)\n")
 
 
-def ram_ceiling_of_a_repo_moving(tmp_path, base, head, ci=None):
+def ram_ceiling_of_a_repo_moving(tmp_path, base, head, ci=None,
+                                 head_heap_min=126512):
     repo = tmp_path / "repo"
     makefile = repo / "sancho" / "posix" / "Makefile"
     workflow = repo / ".forgejo" / "workflows" / "ci.yml"
     makefile.parent.mkdir(parents=True)
     workflow.parent.mkdir(parents=True)
+    pico = repo / "sancho" / "pico"
+    pico.mkdir()
+    (pico / "CMakeLists.txt").write_text("  ${DIR}/ram_limits.ld\n")
     git = ["git", "-C", str(repo), "-c", "user.name=ram",
            "-c", "user.email=ram@example.invalid"]
     subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
     for text, label in ((base, "base"), (head, "head")):
         makefile.write_text(text)
+        heap_min = 126512 if label == "base" else head_heap_min
+        (pico / "ram_limits.ld").write_text(
+            f"PICO_HEAP_MIN_BYTES = {heap_min};\n")
         workflow.write_text(ci if ci is not None and label == "head" else
                             "run: .forgejo/ram-ceiling.sh check main\n")
         subprocess.run([*git, "add", "-A"], check=True)
@@ -516,6 +523,14 @@ def test_the_pico_s_ram_budget_never_rises(tmp_path, head, refused):
     assert (r.returncode != 0) == refused, r.stdout + r.stderr
     if refused:
         assert "free static RAM instead" in r.stderr
+
+
+@pytest.mark.parametrize("heap_min, refused", [(126512, False), (126511, True)])
+def test_the_pico_s_heap_minimum_never_falls(tmp_path, heap_min, refused):
+    r = ram_ceiling_of_a_repo_moving(tmp_path, RAM_RULE.format(222632),
+                                     RAM_RULE.format(222632),
+                                     head_heap_min=heap_min)
+    assert (r.returncode != 0) == refused, r.stdout + r.stderr
 
 
 def test_the_ram_budget_check_cannot_be_dropped_from_ci(tmp_path):

@@ -40,9 +40,16 @@ static size_t get_record_bytes(const sc_data* data, size_t offset) {
          ft_read_little_endian32(head + HEAD_LENGTH_OFFSET);
 }
 
-static void take_back_an_unlent_tail_when_empty_locked(sc_data* data) {
-  if(data->used_bytes == 0 && data->is_tail_lent == false)
-    data->ring_bytes_before_the_tail = SC_DATA_RING_BYTES;
+static size_t get_offset_of_the_lent_tails(const sc_data* data) {
+  size_t offset = SC_DATA_RING_BYTES;
+  for(uint32_t index = 0; index < data->lent_count; index++)
+    offset -= data->lent_bytes[index];
+  return offset;
+}
+
+static void take_back_what_is_not_lent_when_empty_locked(sc_data* data) {
+  if(data->used_bytes == 0)
+    data->ring_bytes_before_the_tail = get_offset_of_the_lent_tails(data);
 }
 
 static void forget_records_locked(sc_data* data) {
@@ -51,7 +58,7 @@ static void forget_records_locked(sc_data* data) {
   data->used_bytes = 0;
   data->seek_index = data->next_index;
   data->seek_offset = 0;
-  take_back_an_unlent_tail_when_empty_locked(data);
+  take_back_what_is_not_lent_when_empty_locked(data);
 }
 
 static uint32_t read_clock_locked(const sc_data* data) {
@@ -111,7 +118,7 @@ void sc_data_init(sc_data* data) {
   data->unread = NULL;
   data->watch_context = NULL;
   data->last_progress_ms = 0;
-  data->is_tail_lent = false;
+  data->lent_count = 0;
   forget_records_locked(data);
 }
 
@@ -278,19 +285,21 @@ uint8_t* sc_data_borrow_tail_or_null(sc_data* data, size_t bytes,
   size_t aligned = (bytes + SC_DATA_LENT_TAIL_ALIGNMENT - 1) /
                    SC_DATA_LENT_TAIL_ALIGNMENT *
                    SC_DATA_LENT_TAIL_ALIGNMENT;
-  if(bytes == 0 || aligned + SC_DATA_HEAD_BYTES + bytes > SC_DATA_RING_BYTES)
-    return NULL;
-  size_t tail_offset = SC_DATA_RING_BYTES - aligned;
+  if(bytes == 0) return NULL;
   sc_lock_take(&data->lock);
+  size_t lent_from = get_offset_of_the_lent_tails(data);
+  if(data->lent_count == SC_DATA_TAILS_LENT_MAX ||
+     aligned + SC_DATA_HEAD_BYTES + bytes > lent_from) {
+    give_lock_then_wake(data);
+    return NULL;
+  }
+  size_t tail_offset = lent_from - aligned;
   uint32_t waited_from = read_clock_locked(data);
-  while(data->is_tail_lent ||
-        (data->ring_bytes_before_the_tail > tail_offset &&
-         are_records_clear_of_a_tail_from_locked(data, tail_offset) == false)) {
+  while(data->ring_bytes_before_the_tail > tail_offset &&
+        are_records_clear_of_a_tail_from_locked(data, tail_offset) == false) {
     uint32_t waited_ms =
       ms_elapsed_across_clock_wrap(read_clock_locked(data), waited_from);
-    if(data->is_tail_lent ||
-       is_aborted(abort) ||
-       waited_ms >= give_up_after_waiting_ms) {
+    if(is_aborted(abort) || waited_ms >= give_up_after_waiting_ms) {
       give_lock_then_wake(data);
       return NULL;
     }
@@ -301,16 +310,17 @@ uint8_t* sc_data_borrow_tail_or_null(sc_data* data, size_t bytes,
   }
   if(data->ring_bytes_before_the_tail > tail_offset)
     data->ring_bytes_before_the_tail = tail_offset;
-  data->is_tail_lent = true;
-  uint8_t* tail = data->bytes + data->ring_bytes_before_the_tail;
+  data->lent_bytes[data->lent_count] = aligned;
+  data->lent_count++;
+  uint8_t* tail = data->bytes + tail_offset;
   give_lock_then_wake(data);
   return tail;
 }
 
-void sc_data_give_back_tail(sc_data* data) {
+void sc_data_give_back_tail_lent_last(sc_data* data) {
   sc_lock_take(&data->lock);
-  data->is_tail_lent = false;
-  take_back_an_unlent_tail_when_empty_locked(data);
+  if(data->lent_count > 0) data->lent_count--;
+  take_back_what_is_not_lent_when_empty_locked(data);
   give_lock_then_wake(data);
 }
 
@@ -342,7 +352,7 @@ static void free_below_locked(sc_data* data, uint32_t record) {
     data->head_offset = 0;
     data->seek_index = data->first_index;
     data->seek_offset = 0;
-    take_back_an_unlent_tail_when_empty_locked(data);
+    take_back_what_is_not_lent_when_empty_locked(data);
   } else if(data->seek_index < data->first_index) {
     data->seek_index = data->first_index;
     data->seek_offset = data->head_offset;

@@ -49,6 +49,9 @@ _Static_assert(HTTPS_SLOTS + HTTPS_WAITING >= BROWSER_CONNECTIONS_PER_HOST,
 _Static_assert(SC_PICO_FULL_SEND_WINDOWS_AT_ONCE <= HTTPS_SLOTS,
                "no more full windows than connections");
 _Static_assert(HTTPS_WAITING <= UINT8_MAX, "lwIP's listen backlog is a u8_t");
+_Static_assert(HTTPS_WAITING <=
+                 SC_PICO_WAITING_CONNECTIONS_WITH_A_BROWSERS_HELLO,
+               "lwIP's receive pool holds the hello of every waiter");
 #define HTTP_PORT 80
 #define HTTP_SLOTS 1
 #define HTTP_WAITING 4
@@ -73,8 +76,6 @@ static sc_pico_net_tcp_connection g_https_connections[HTTPS_CONNECTIONS];
 static sc_pico_net_tcp g_https_tcp;
 static sc_net g_https_net;
 static sc_server_slot g_https_slots[HTTPS_SLOTS];
-static char g_https_in[HTTPS_SLOTS][HTTPS_IN_BYTES];
-static char g_https_out[HTTPS_SLOTS][HTTPS_OUT_BYTES];
 static sc_net_handle g_https_waiting[HTTPS_WAITING];
 static sc_server_config g_https_config;
 static sc_server g_https;
@@ -82,8 +83,6 @@ static sc_pico_net_tcp_connection g_http_connections[HTTP_CONNECTIONS];
 static sc_pico_net_tcp g_http_tcp;
 static sc_net g_http_net;
 static sc_server_slot g_http_slots[HTTP_SLOTS];
-static char g_http_in[HTTP_SLOTS][HTTP_IN_BYTES];
-static char g_http_out[HTTP_SLOTS][HTTP_OUT_BYTES];
 static sc_net_handle g_http_waiting[HTTP_WAITING];
 static sc_server_config g_http_config;
 static sc_server g_http;
@@ -168,8 +167,6 @@ static void look_at_usb_link(void) {
               ip4addr_ntoa(netif_ip4_addr(usb)));
 }
 
-static char g_wedge_text[WEDGE_TEXT_CAPACITY];
-
 static void log_every_line(const char* heading, const char* text,
                            size_t length) {
   size_t start = 0;
@@ -189,15 +186,14 @@ static void say_the_kept_wedge_record(void) {
   log_every_line("wedge: ", (const char*)kept, length);
 }
 
-static void keep_a_new_wedge_record(void) {
-  if(io_scsi_pico_take_a_new_wedge_text(g_wedge_text, sizeof g_wedge_text) ==
-     false)
-    return;
-  size_t length = strlen(g_wedge_text);
+static __noinline void keep_a_new_wedge_record(void) {
+  char text[WEDGE_TEXT_CAPACITY];
+  if(io_scsi_pico_take_a_new_wedge_text(text, sizeof text) == false) return;
+  size_t length = strlen(text);
   sc_pico_log("wedge: the scanner holds the bus; record:");
-  log_every_line("wedge: ", g_wedge_text, length);
-  if(sc_pico_store_write_pausing_core1(
-       SC_API_WEDGE_RECORD_NAME, (const uint8_t*)g_wedge_text, length) != 0)
+  log_every_line("wedge: ", text, length);
+  if(sc_pico_store_write_pausing_core1(SC_API_WEDGE_RECORD_NAME,
+                                       (const uint8_t*)text, length) != 0)
     sc_pico_log("wedge: the record could not be kept in flash");
 }
 
@@ -209,13 +205,14 @@ static void open_the_store(void) {
     sc_pico_log("flash below 4 MB: no microcode store");
 }
 
-static void open_the_scsi_bus(void) {
+static __noinline void open_the_scsi_bus(void) {
+  char text[WEDGE_TEXT_CAPACITY];
   const sc_pico_scsi_bus_ops* bus = sc_pico_scsi_bus_open(ignore_bus_idle);
   sc_pico_scsi_init(bus);
   io_scsi_pico_start(bus);
   sc_pico_scsi_drain at_boot = sc_pico_scsi_drain_an_orphaned_transfer();
-  sc_pico_diary_write_drain_text(&at_boot, g_wedge_text, sizeof g_wedge_text);
-  sc_pico_log("scsi: boot check: %s", g_wedge_text);
+  sc_pico_diary_write_drain_text(&at_boot, text, sizeof text);
+  sc_pico_log("scsi: boot check: %s", text);
 }
 
 static void make_the_app_config(void) {
@@ -246,10 +243,8 @@ static int32_t start_the_https_server(void) {
   g_https_config.waiting = g_https_waiting;
   g_https_config.waiting_capacity = HTTPS_WAITING;
   g_https_config.platform = sc_pico_platform();
-  g_https_config.in_buffers = &g_https_in[0][0];
-  g_https_config.in_bytes_per_slot = HTTPS_IN_BYTES;
-  g_https_config.out_buffers = &g_https_out[0][0];
-  g_https_config.out_bytes_per_slot = HTTPS_OUT_BYTES;
+  g_https_config.sizes.in_bytes = HTTPS_IN_BYTES;
+  g_https_config.sizes.out_bytes = HTTPS_OUT_BYTES;
   g_https_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_https, &g_https_config);
@@ -269,10 +264,8 @@ static int32_t start_the_http_server(void) {
   g_http_config.waiting = g_http_waiting;
   g_http_config.waiting_capacity = HTTP_WAITING;
   g_http_config.platform = sc_pico_platform();
-  g_http_config.in_buffers = &g_http_in[0][0];
-  g_http_config.in_bytes_per_slot = HTTP_IN_BYTES;
-  g_http_config.out_buffers = &g_http_out[0][0];
-  g_http_config.out_bytes_per_slot = HTTP_OUT_BYTES;
+  g_http_config.sizes.in_bytes = HTTP_IN_BYTES;
+  g_http_config.sizes.out_bytes = HTTP_OUT_BYTES;
   g_http_config.silent_slot_yields_after_ms =
     SC_PORTAL_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_http, &g_http_config);

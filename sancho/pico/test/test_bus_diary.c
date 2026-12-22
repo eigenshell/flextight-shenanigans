@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "sc_pico_bus_diary.h"
+#include "sc_pico_platform.h"
+#include "sc_pico_runtime.h"
 #include "sc_pico_scsi.h"
 #include "test/ftest.h"
 
@@ -196,7 +199,25 @@ static void test_each_bus_check_reads_as_one_line(void) {
                "a4 a5 a6 a7; the bus stays busy, lines BSY REQ data 41") == 0);
 }
 
+static void test_the_longest_status_line_stays_under_its_limit(void) {
+  sc_pico_diary diary;
+  char counts[SC_PLATFORM_STATUS_LINE_MAX];
+  memset(&diary, 0, sizeof diary);
+  for(uint32_t outcome = 0; outcome < SC_PICO_DIARY_OUTCOMES; outcome++)
+    diary.outcome_counts[outcome] = 9999;
+  sc_pico_diary_write_counts(&diary, counts, sizeof counts);
+  int length = snprintf(
+    NULL, 0, SC_PLATFORM_LONGEST_STATUS_LINE_START SC_PICO_STATUS_FORMAT,
+    999999u, (unsigned)SC_PICO_CORE0_STACK_BYTES,
+    (unsigned)SC_PICO_CORE0_STACK_BYTES, (unsigned)SC_PICO_CORE1_STACK_BYTES,
+    (unsigned)SC_PICO_CORE1_STACK_BYTES, 4u, 8u, -100L, "down", counts);
+  if(length > SC_PLATFORM_STATUS_LINE_MAX)
+    fprintf(stderr, "the longest status line has %d characters\n", length);
+  CHECK(length <= SC_PLATFORM_STATUS_LINE_MAX);
+}
+
 int main(void) {
+  test_the_longest_status_line_stays_under_its_limit();
   test_no_wait_before_the_first_read_or_after_a_full_line();
   test_a_short_reply_before_any_full_line_waits_1_ms();
   test_a_short_reply_waits_a_quarter_of_the_line_interval();

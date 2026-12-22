@@ -10,6 +10,8 @@
 
 #define SC_EVENTS_RING 64
 #define SC_EVENTS_LINE_MAX 256
+#define SC_EVENTS_TEXT_OF_64_LINES_IN_THE_FULLEST_SCAN_MEASURED_BYTES 2710
+#define SC_EVENTS_TEXT_RING_BYTES 4096
 #define SC_EVENTS_FRESH UINT64_MAX
 #define SC_EVENTS_ESCAPED_BYTES_PER_CHARACTER_MAX 6
 #define SC_EVENTS_LINE_ESCAPED_MAX \
@@ -40,7 +42,8 @@ typedef enum sc_events_part {
 typedef struct sc_line_event {
   uint64_t number;
   uint32_t task_id;
-  char text[SC_EVENTS_LINE_MAX];
+  uint16_t text_at;
+  uint16_t text_length;
 } sc_line_event;
 
 typedef struct sc_events {
@@ -49,6 +52,8 @@ typedef struct sc_events {
   uint32_t boot;
   sc_line_event lines[SC_EVENTS_RING];
   uint32_t first, count;
+  char text_ring[SC_EVENTS_TEXT_RING_BYTES];
+  uint32_t text_bytes_used;
   uint64_t queue_number, session_number;
   char session[SC_EVENTS_SESSION_MAX];
   uint64_t latest_change_number_or_0_by_part[SC_EVENTS_PARTS];

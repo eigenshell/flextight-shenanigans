@@ -76,7 +76,7 @@ include windows/platform_windows.c sc_api_reply.h
 include windows/platform_windows.c sc_server.h
 include windows/platform_windows.h sc_server.h
 include windows/sc_thread_windows.c sc_thread.h
-lines posix 2629
-lines pico 4997
-lines browser 1190
-lines windows 2023
+lines posix 2620
+lines pico 5004
+lines browser 1181
+lines windows 2014

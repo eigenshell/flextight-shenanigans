@@ -6,7 +6,8 @@ INC = -I.. -I../../../libft
 SOURCES = test_scsi.c ../sc_pico_scsi.c
 HEADERS = ../sc_pico_scsi.h ../../../libft/test/ftest.h
 DIARY_SOURCES = test_bus_diary.c ../sc_pico_bus_diary.c
-DIARY_HEADERS = ../sc_pico_bus_diary.h $(HEADERS)
+DIARY_HEADERS = ../sc_pico_bus_diary.h ../sc_pico_platform.h ../sc_pico_runtime.h \
+	../../api/sc_platform.h $(HEADERS)
 UPLOAD_INC = $(INC) -I../../core -I../../../libft/core
 UPLOAD_SOURCES = test_upload.c ../io_scsi_pico.c ../sc_pico_scsi.c \
 	../sc_pico_bus_diary.c \
@@ -48,6 +49,20 @@ NET_TCP_SOURCES = test_net_tcp.c ../sc_pico_net_tcp.c \
 		ipv4/ip4_addr.c)
 NET_TCP_HEADERS = ../sc_pico_net_tcp.h ../../app/sc_net.h lwip_tcp/lwipopts.h \
 	lwip/arch/cc.h sdk/pico/time.h ../../../libft/test/ftest.h
+include ../../../mk/archive.mk
+PICO_MBEDTLS = $(PICO_SDK_PATH)/lib/mbedtls
+TLS_CONFIG = -DMBEDTLS_CONFIG_FILE='"mbedtls_test_config.h"' -Itls \
+	-I$(PICO_MBEDTLS)/include
+TLS_OBJECT_DIR = build/mbedtls_as_on_the_pico
+TLS_OBJECTS = $(patsubst $(PICO_MBEDTLS)/library/%.c,$(TLS_OBJECT_DIR)/%.o, \
+	$(wildcard $(PICO_MBEDTLS)/library/*.c))
+TLS_ARCHIVE = $(TLS_OBJECT_DIR)/libmbedtls.a
+TLS_INC = $(TLS_CONFIG) -I../../app -I../../api -I../../core \
+	-I../../../libft/core -I../../../libft
+TLS_SOURCES = test_tls_buffers.c ../../app/sc_tls.c ../../app/sc_tls_buffers.c
+TLS_HEADERS = tls/mbedtls_test_config.h ../mbedtls_config.h ../../app/sc_tls.h \
+	../../app/sc_tls_buffers.h ../../../libft/test/ftest.h
+TLS_LINK = $(TLS_ARCHIVE) -Wl,--wrap=malloc,--wrap=calloc,--wrap=free
 NO_LWIP = PICO_SDK_PATH holds no lib/lwip
 ifeq ($(CI),)
 say_not_run = @echo "$(1): not run, $(NO_LWIP)"
@@ -67,14 +82,18 @@ USB_NET_RUN_SANITIZED = ./test_usb_net_sanitized && \
 NET_TCP_TEST = test_net_tcp
 NET_TCP_RUN = ./test_net_tcp
 NET_TCP_RUN_SANITIZED = ./test_net_tcp_sanitized
+TLS_TEST = test_tls_buffers
+TLS_RUN = ./test_tls_buffers
+TLS_RUN_SANITIZED = ./test_tls_buffers_sanitized
 else
 DHCP_TEST = no_lwip_for_test_dhcp
 USB_NET_TEST = no_lwip_for_test_usb_net
 NET_TCP_TEST = no_lwip_for_test_net_tcp
+TLS_TEST = no_lwip_for_test_tls_buffers
 endif
 
 test: test_scsi test_bus_diary test_upload test_thread_pico $(DHCP_TEST) \
-		$(USB_NET_TEST) $(NET_TCP_TEST)
+		$(USB_NET_TEST) $(NET_TCP_TEST) $(TLS_TEST)
 	./test_scsi
 	./test_bus_diary
 	./test_upload
@@ -82,10 +101,12 @@ test: test_scsi test_bus_diary test_upload test_thread_pico $(DHCP_TEST) \
 	$(DHCP_RUN)
 	$(USB_NET_RUN)
 	$(NET_TCP_RUN)
+	$(TLS_RUN)
 
 sanitize: test_scsi_sanitized test_bus_diary_sanitized test_upload_sanitized \
 		test_thread_pico_sanitized $(DHCP_TEST:%=%_sanitized) \
-		$(USB_NET_TEST:%=%_sanitized) $(NET_TCP_TEST:%=%_sanitized)
+		$(USB_NET_TEST:%=%_sanitized) $(NET_TCP_TEST:%=%_sanitized) \
+		$(TLS_TEST:%=%_sanitized)
 	./test_scsi_sanitized
 	./test_bus_diary_sanitized
 	./test_upload_sanitized
@@ -93,6 +114,7 @@ sanitize: test_scsi_sanitized test_bus_diary_sanitized test_upload_sanitized \
 	$(DHCP_RUN_SANITIZED)
 	$(USB_NET_RUN_SANITIZED)
 	$(NET_TCP_RUN_SANITIZED)
+	$(TLS_RUN_SANITIZED)
 
 test_scsi: $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $(INC) -o $@ $(SOURCES)
@@ -101,10 +123,10 @@ test_scsi_sanitized: $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) $(SANITIZE) $(INC) -o $@ $(SOURCES)
 
 test_bus_diary: $(DIARY_SOURCES) $(DIARY_HEADERS)
-	$(CC) $(CFLAGS) $(INC) -o $@ $(DIARY_SOURCES)
+	$(CC) $(CFLAGS) $(INC) -I../../api -o $@ $(DIARY_SOURCES)
 
 test_bus_diary_sanitized: $(DIARY_SOURCES) $(DIARY_HEADERS)
-	$(CC) $(CFLAGS) $(SANITIZE) $(INC) -o $@ $(DIARY_SOURCES)
+	$(CC) $(CFLAGS) $(SANITIZE) $(INC) -I../../api -o $@ $(DIARY_SOURCES)
 
 test_upload: $(UPLOAD_SOURCES) $(UPLOAD_HEADERS)
 	$(CC) $(CFLAGS) $(UPLOAD_INC) -o $@ $(UPLOAD_SOURCES)
@@ -136,6 +158,21 @@ test_net_tcp: $(NET_TCP_SOURCES) $(NET_TCP_HEADERS)
 test_net_tcp_sanitized: $(NET_TCP_SOURCES) $(NET_TCP_HEADERS)
 	$(CC) $(CFLAGS) $(SANITIZE) $(NET_TCP_INC) -o $@ $(NET_TCP_SOURCES)
 
+$(TLS_OBJECT_DIR)/%.o: $(PICO_MBEDTLS)/library/%.c ../mbedtls_config.h \
+		tls/mbedtls_test_config.h
+	@mkdir -p $(@D)
+	$(CC) -O2 $(TLS_CONFIG) -I.. -I$(PICO_MBEDTLS)/library -c -o $@ $<
+
+$(TLS_ARCHIVE): ARCHIVE_BUILD_DIR = $(TLS_OBJECT_DIR)/archive
+$(TLS_ARCHIVE): $(TLS_OBJECTS)
+	$(archive_from_prerequisites)
+
+test_tls_buffers: $(TLS_SOURCES) $(TLS_HEADERS) $(TLS_ARCHIVE)
+	$(CC) $(CFLAGS) $(TLS_INC) -o $@ $(TLS_SOURCES) $(TLS_LINK)
+
+test_tls_buffers_sanitized: $(TLS_SOURCES) $(TLS_HEADERS) $(TLS_ARCHIVE)
+	$(CC) $(CFLAGS) $(SANITIZE) $(TLS_INC) -o $@ $(TLS_SOURCES) $(TLS_LINK)
+
 no_lwip_for_test_dhcp no_lwip_for_test_dhcp_sanitized:
 	$(call say_not_run,test_dhcp)
 
@@ -145,13 +182,19 @@ no_lwip_for_test_usb_net no_lwip_for_test_usb_net_sanitized:
 no_lwip_for_test_net_tcp no_lwip_for_test_net_tcp_sanitized:
 	$(call say_not_run,test_net_tcp)
 
+no_lwip_for_test_tls_buffers no_lwip_for_test_tls_buffers_sanitized:
+	$(call say_not_run,test_tls_buffers)
+
 clean:
 	rm -f test_scsi test_scsi_sanitized test_bus_diary test_bus_diary_sanitized \
 		test_upload test_upload_sanitized \
 		test_thread_pico test_thread_pico_sanitized \
 		test_dhcp test_dhcp_sanitized test_usb_net test_usb_net_sanitized \
-		test_net_tcp test_net_tcp_sanitized
+		test_net_tcp test_net_tcp_sanitized \
+		test_tls_buffers test_tls_buffers_sanitized
+	rm -rf $(TLS_OBJECT_DIR)
 
 .PHONY: test sanitize clean no_lwip_for_test_dhcp no_lwip_for_test_dhcp_sanitized \
 	no_lwip_for_test_usb_net no_lwip_for_test_usb_net_sanitized \
-	no_lwip_for_test_net_tcp no_lwip_for_test_net_tcp_sanitized
+	no_lwip_for_test_net_tcp no_lwip_for_test_net_tcp_sanitized \
+	no_lwip_for_test_tls_buffers no_lwip_for_test_tls_buffers_sanitized

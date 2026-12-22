@@ -260,7 +260,6 @@ static void end_slot_locked(sc_queue* queue, sc_queue_slot* slot,
   slot->state = state;
   slot->reason = reason;
   slot->phase = SC_PHASE_NONE;
-  slot->pending_sweep_count = 0;
   queue->ended_count++;
   slot->ended_order = queue->ended_count;
   note_change_locked(queue);
@@ -404,7 +403,7 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
       window_at_offset(&slot->task, answer->offset_from_curve_steps);
     if(is_window_safe_on(&queue->lens_of_the_running_task, &slot->task, &window,
                          reason)) {
-      slot->window_focus_offset = answer->offset_from_curve_steps;
+      queue->window_focus_offset = answer->offset_from_curve_steps;
       slot->phase = SC_PHASE_WINDOW;
       slot->state = SC_TASK_RUNNING;
     } else {
@@ -426,9 +425,9 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
       }
     }
     if(result == SC_ANSWER_ACCEPTED) {
-      memcpy(slot->pending_sweep_offsets, answer->sweep,
-             sizeof slot->pending_sweep_offsets);
-      slot->pending_sweep_count = answer->sweep_count;
+      memcpy(queue->pending_sweep_offsets, answer->sweep,
+             sizeof queue->pending_sweep_offsets);
+      queue->pending_sweep_count = answer->sweep_count;
       slot->phase = SC_PHASE_SWEEP;
       slot->state = SC_TASK_RUNNING;
     }
@@ -720,26 +719,27 @@ static bool is_interrupted_locked(const sc_queue* queue,
          queue->is_stop_asked;
 }
 
-static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
+static SC_NOT_INLINED_SO_ITS_BUFFERS_LEAVE_THE_STACK_WITH_IT sc_step_result
+run_sweep(sc_queue* queue, sc_queue_slot* slot) {
   for(;;) {
     sc_lock_take(&queue->lock);
     if(is_interrupted_locked(queue, slot)) {
       give_lock_then_tell(queue, NULL);
       return SC_STEP_RAN;
     }
-    if(slot->pending_sweep_count == 0) {
+    if(queue->pending_sweep_count == 0) {
       slot->state = SC_TASK_WAITING;
       slot->phase = SC_PHASE_NONE;
-      slot->waiting_since_ms = read_clock(queue);
+      queue->waiting_since_ms = read_clock(queue);
       note_change_locked(queue);
       give_lock_then_tell(queue, NULL);
       return SC_STEP_RAN;
     }
-    int64_t offset = slot->pending_sweep_offsets[0];
-    memmove(
-      slot->pending_sweep_offsets, slot->pending_sweep_offsets + 1,
-      (slot->pending_sweep_count - 1) * sizeof slot->pending_sweep_offsets[0]);
-    slot->pending_sweep_count--;
+    int64_t offset = queue->pending_sweep_offsets[0];
+    memmove(queue->pending_sweep_offsets, queue->pending_sweep_offsets + 1,
+            (queue->pending_sweep_count - 1) *
+              sizeof queue->pending_sweep_offsets[0]);
+    queue->pending_sweep_count--;
     uint32_t crop = slot->crops_done + 1;
     sc_task task = slot->task;
     uint32_t id = slot->id;
@@ -774,7 +774,8 @@ static sc_step_result run_sweep(sc_queue* queue, sc_queue_slot* slot) {
   }
 }
 
-static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
+static SC_NOT_INLINED_SO_ITS_BUFFERS_LEAVE_THE_STACK_WITH_IT sc_step_result
+run_window(sc_queue* queue, sc_queue_slot* slot) {
   sc_lock_take(&queue->lock);
   if(is_interrupted_locked(queue, slot)) {
     give_lock_then_tell(queue, NULL);
@@ -782,7 +783,7 @@ static sc_step_result run_window(sc_queue* queue, sc_queue_slot* slot) {
   }
   sc_task task = slot->task;
   uint32_t id = slot->id;
-  sc_window window = window_at_offset(&task, slot->window_focus_offset);
+  sc_window window = window_at_offset(&task, queue->window_focus_offset);
   give_lock_then_tell(queue, NULL);
 
   sc_scan_result result;
@@ -895,7 +896,7 @@ sc_step_result sc_queue_step(sc_queue* queue) {
   }
   uint32_t now_ms = read_clock(queue);
   if(head != NULL && head->state == SC_TASK_WAITING) {
-    if(now_ms - head->waiting_since_ms >= SC_FOCUS_ANSWER_MS) {
+    if(now_ms - queue->waiting_since_ms >= SC_FOCUS_ANSWER_MS) {
       end_slot_locked(queue, head, SC_TASK_FAILED, SC_END_NO_ANSWER);
       return finish_task_and_unlock(queue, head);
     }
@@ -917,12 +918,12 @@ sc_step_result sc_queue_step(sc_queue* queue) {
       if(head->task.kind == SC_TASK_PREVIEW ||
          head->task.focus.form == SC_FOCUS_OFFSET) {
         head->phase = SC_PHASE_WINDOW;
-        head->window_focus_offset = head->task.focus.offset_from_curve_steps;
+        queue->window_focus_offset = head->task.focus.offset_from_curve_steps;
       } else {
         head->phase = SC_PHASE_SWEEP;
-        memcpy(head->pending_sweep_offsets, head->task.focus.sweep,
-               sizeof head->pending_sweep_offsets);
-        head->pending_sweep_count = head->task.focus.sweep_count;
+        memcpy(queue->pending_sweep_offsets, head->task.focus.sweep,
+               sizeof queue->pending_sweep_offsets);
+        queue->pending_sweep_count = head->task.focus.sweep_count;
       }
       note_change_locked(queue);
     }

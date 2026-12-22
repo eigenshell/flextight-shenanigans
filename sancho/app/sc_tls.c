@@ -871,7 +871,8 @@ static int receive_through_the_platform(void* context, unsigned char* bytes,
                                         size_t n) {
   sc_tls_session* session = context;
   size_t at_most = n < (size_t)INT32_MAX ? n : (size_t)INT32_MAX;
-  int32_t got = session->bio.receive(session->bio.context, bytes, at_most);
+  int32_t got = sc_tls_buffers_receive_growing_at_a_records_header(
+    &session->buffers, &session->ssl, &session->bio, bytes, at_most);
   if(got == SC_TLS_AGAIN) return MBEDTLS_ERR_SSL_WANT_READ;
   if(got < 0) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
   return (int)got;
@@ -888,6 +889,7 @@ int32_t sc_tls_session_start(sc_tls_session* session, const sc_tls_bio* bio) {
   }
   mbedtls_ssl_set_bio(&session->ssl, session, send_through_the_platform,
                       receive_through_the_platform, NULL);
+  sc_tls_buffers_begin_after_setup(&session->buffers, &session->ssl);
   return 0;
 }
 
@@ -934,8 +936,10 @@ int32_t sc_tls_session_read(sc_tls_session* session, char* bytes, size_t n,
 
 int32_t sc_tls_session_write(sc_tls_session* session, const char* bytes,
                              size_t n, bool* wants_write) {
-  int sent = mbedtls_ssl_write(&session->ssl, (const unsigned char*)bytes, n);
   *wants_write = false;
+  if(sc_tls_buffers_hold_a_write(&session->buffers, &session->ssl, n) != 0)
+    return SC_TLS_AGAIN;
+  int sent = mbedtls_ssl_write(&session->ssl, (const unsigned char*)bytes, n);
   if(sent >= 0) return sent;
   return again_or_failed(sent, wants_write);
 }
@@ -944,8 +948,13 @@ bool sc_tls_session_has_pending(const sc_tls_session* session) {
   return mbedtls_ssl_get_bytes_avail(&session->ssl) > 0;
 }
 
+void sc_tls_session_rest(sc_tls_session* session) {
+  sc_tls_buffers_rest_after_all_is_read(&session->buffers, &session->ssl);
+}
+
 void sc_tls_session_end(sc_tls_session* session, bool is_graceful) {
   if(is_graceful) (void)mbedtls_ssl_close_notify(&session->ssl);
+  sc_tls_buffers_end_before_the_session(&session->buffers, &session->ssl);
   mbedtls_ssl_free(&session->ssl);
   memset(session, 0, sizeof *session);
 }

@@ -13,6 +13,7 @@
 
 #define TLS_RECORD_TYPE_HANDSHAKE 0x16
 #define ONE_BYTE_PEEKED 1
+#define LINGER_READ_BYTES 1024
 #define OLDEST_WAITER 0
 #define NO_WAITER UINT32_MAX
 
@@ -149,11 +150,11 @@ static void close_after_the_peer_stops_sending(sc_server_slot* slot,
   slot->lingering_until_ms = now + SC_SERVER_LINGER_AFTER_A_GRACEFUL_CLOSE_MS;
 }
 
-static bool has_the_peer_stopped_sending(sc_server_slot* slot, char* discarded,
-                                         size_t capacity) {
+static bool has_the_peer_stopped_sending(sc_server_slot* slot) {
+  uint8_t discarded[LINGER_READ_BYTES];
   for(uint32_t read = 0; read < SC_SERVER_LINGER_READS_PER_LOOK; read++) {
     int32_t got = slot->net->receive(slot->net->context, slot->handle,
-                                     (uint8_t*)discarded, capacity);
+                                     discarded, sizeof discarded);
     if(got == SC_NET_AGAIN) return false;
     if(got <= 0) return true;
   }
@@ -165,33 +166,30 @@ static void close_if_too_slow_to_start(sc_server_slot* slot, uint32_t now) {
     close_slot(slot, false);
 }
 
-static uint32_t index_of_a_slot_in_the_table(const sc_server_config* config,
-                                             const sc_server_slot* slot) {
-  return (uint32_t)(slot - config->slots);
+static bool has_nothing_to_read(const sc_server_slot* slot) {
+  if(slot->is_tls && sc_tls_session_has_pending(&slot->tls)) return false;
+  uint8_t byte = 0;
+  return slot->net->peek_first_byte(slot->net->context, slot->handle, &byte) ==
+         SC_NET_AGAIN;
 }
 
-static sc_conn_buffers buffers_of(const sc_server_config* config,
-                                  const sc_server_slot* slot) {
-  size_t index = index_of_a_slot_in_the_table(config, slot);
-  sc_conn_buffers buffers = {
-    config->in_buffers + index * config->in_bytes_per_slot,
-    config->in_bytes_per_slot,
-    config->out_buffers + index * config->out_bytes_per_slot,
-    config->out_bytes_per_slot};
-  return buffers;
+static bool has_input_or_ended(void* context) {
+  return has_nothing_to_read(context) == false;
 }
 
 static void begin_http(const sc_server* server, sc_server_slot* slot,
                        bool is_plain_http_on_https_port, uint32_t now) {
-  sc_conn_io io = {read_http_bytes, write_http_bytes,
-                   set_unacknowledged_data_timeout, local_ipv4_network_order,
+  sc_conn_io io = {read_http_bytes,
+                   write_http_bytes,
+                   set_unacknowledged_data_timeout,
+                   local_ipv4_network_order,
+                   has_input_or_ended,
                    slot};
-  sc_conn_buffers buffers = buffers_of(server->config, slot);
   slot->phase = SC_SERVER_SLOT_HTTP;
   slot->http_began_ms = now;
   slot->is_tls_waiting_for_room_to_write = false;
-  sc_conn_begin(&slot->http, server->config->connection, &io, &buffers,
-                is_plain_http_on_https_port, now);
+  sc_conn_begin(&slot->http, server->config->connection, &io,
+                &server->config->sizes, is_plain_http_on_https_port, now);
 }
 
 static first_byte classify_first_byte(int32_t peeked, uint8_t byte) {
@@ -263,14 +261,13 @@ static void step_http(sc_server_slot* slot, uint32_t now) {
   sc_conn_close_if_stalled(&slot->http, now);
   if(slot->http.state == SC_CONN_CLOSED)
     close_slot(slot, was_idle_between_requests);
+  else if(slot->is_tls)
+    sc_tls_session_rest(&slot->tls);
 }
 
-static void step_lingering(const sc_server* server, sc_server_slot* slot,
-                           uint32_t now) {
-  sc_conn_buffers buffers = buffers_of(server->config, slot);
+static void step_lingering(sc_server_slot* slot, uint32_t now) {
   bool is_past_the_linger = (int32_t)(now - slot->lingering_until_ms) >= 0;
-  if(has_the_peer_stopped_sending(slot, buffers.in, buffers.in_bytes) ||
-     is_past_the_linger) {
+  if(has_the_peer_stopped_sending(slot) || is_past_the_linger) {
     close_slot(slot, true);
   }
 }
@@ -282,7 +279,7 @@ static void step_slot(const sc_server* server, sc_server_slot* slot,
   if(slot->phase == SC_SERVER_SLOT_HANDSHAKE) shake_hands(server, slot, now);
   if(slot->phase == SC_SERVER_SLOT_HTTP) step_http(slot, now);
   if(is_lingering(slot)) {
-    step_lingering(server, slot, now);
+    step_lingering(slot, now);
     return;
   }
   if(slot->phase != SC_SERVER_SLOT_FREE && slot->net->flush_or_null != NULL)
@@ -328,13 +325,6 @@ static bool is_busy(const sc_server_slot* slot) {
          is_stream(slot) ||
          has_output(slot) ||
          has_decrypted_input_the_net_cannot_see(slot);
-}
-
-static bool has_nothing_to_read(const sc_server_slot* slot) {
-  if(slot->is_tls && sc_tls_session_has_pending(&slot->tls)) return false;
-  uint8_t byte = 0;
-  return slot->net->peek_first_byte(slot->net->context, slot->handle, &byte) ==
-         SC_NET_AGAIN;
 }
 
 static bool is_idle_after_a_reply(const sc_server_slot* slot) {

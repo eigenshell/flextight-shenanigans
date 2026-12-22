@@ -35,7 +35,6 @@
 #define API_WATCHDOG_PERIOD_MAX_MS 1000
 #define LOG_LINE_BYTES 256
 #define STATUS_LINE_START "status: "
-#define STALL_STATUS_LINE_START "status as the page fell behind: "
 #define LENS_RECORD "focus.txt"
 #define FOCUSMAP_RECORD "focusmap"
 #define HTTPS_SCHEME "https://"
@@ -119,19 +118,19 @@ static int32_t store_the_focus_map(void* context, const char* text,
   return written;
 }
 
-static char* allocate_the_focus_map_text_or_null(void* context, size_t bytes) {
+void* sc_app_take_heap_memory_or_null(void* context, size_t bytes) {
   (void)context;
   return malloc(bytes);
 }
 
-static void release_the_focus_map_text(void* context, char* bytes) {
+void sc_app_give_back_heap_memory(void* context, void* bytes) {
   (void)context;
   free(bytes);
 }
 
 static int32_t store_the_focus_map_now(void) {
-  const sc_focusmap_buffer buffer = {allocate_the_focus_map_text_or_null,
-                                     release_the_focus_map_text, NULL};
+  const sc_focusmap_buffer buffer = {sc_app_take_heap_memory_or_null,
+                                     sc_app_give_back_heap_memory, NULL};
   int32_t stored = sc_focusmap_flush(&g_focusmap, &buffer);
   if(stored == SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY) {
     log_line("the focus map is not stored (out of memory)");
@@ -377,6 +376,8 @@ static void make_the_connection_config(void) {
   g_conn.route = route;
   g_conn.choose_the_body_destination = choose_where_the_body_goes;
   g_conn.give_body_memory = give_body_memory;
+  g_conn.memory.take_or_null = sc_app_take_heap_memory_or_null;
+  g_conn.memory.give_back = sc_app_give_back_heap_memory;
   g_conn.websocket_reply = reply_to_a_websocket_upgrade_without_a_got_entry;
   g_conn.idle_close_ms = SC_APP_KEPT_CONNECTION_IDLE_MS;
 }
@@ -466,7 +467,7 @@ static void log_a_status_line_starting(const char* start) {
 
 static void log_the_status_as_the_page_fell_behind_if_wished(void) {
   if(sc_outputs_take_the_stall_status_wish()) {
-    log_a_status_line_starting(STALL_STATUS_LINE_START);
+    log_a_status_line_starting(SC_PLATFORM_LONGEST_STATUS_LINE_START);
   }
 }
 

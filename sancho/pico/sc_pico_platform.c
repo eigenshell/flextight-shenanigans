@@ -125,10 +125,7 @@ static void append_status(void* context, char* out, size_t capacity) {
   char scsi_counts[STATUS_SCSI_COUNTS_CAPACITY];
   io_scsi_pico_write_command_counts(scsi_counts, sizeof scsi_counts);
   snprintf(
-    out, capacity,
-    "heap free %u, stack core0 %u/%u core1 %u/%u, "
-    "https %u in use %u waiting, signal %ld dBm, usb %s, scsi %s",
-    (unsigned)sc_pico_heap_free_bytes(),
+    out, capacity, SC_PICO_STATUS_FORMAT, (unsigned)sc_pico_heap_free_bytes(),
     (unsigned)sc_pico_core0_stack_peak_bytes(),
     (unsigned)SC_PICO_CORE0_STACK_BYTES,
     (unsigned)sc_pico_core1_stack_peak_bytes(),

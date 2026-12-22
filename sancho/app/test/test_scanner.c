@@ -10,6 +10,7 @@
 #include "ft_holder.h"
 #include "ft_upload.h"
 #include "io_scsi.h"
+#include "sc_holder_code.h"
 #include "sc_holders.h"
 #include "sc_queue.h"
 #include "sc_scanner.h"
@@ -44,6 +45,7 @@ static int32_t g_images_lent;
 static bool g_was_sending_noted_before_the_borrow;
 static sc_atomic_flag g_abort;
 static sc_scan_sinks g_sinks;
+static sc_holder_code_filter g_preview_memory;
 
 static const uint8_t* borrow_image_or_null(
   void* context, char reason[SC_SCANNER_REASON_BYTES]);
@@ -172,6 +174,7 @@ static sc_window_outcome preview(bool is_aborted_before_it_fails) {
     sc_atomic_flag_clear(&g_abort);
   }
   memset(&g_sinks, 0, sizeof g_sinks);
+  g_sinks.preview_memory_or_null = &g_preview_memory;
   sc_task_context task;
   memset(&task, 0, sizeof task);
   task.abort_flag_or_null = &g_abort;

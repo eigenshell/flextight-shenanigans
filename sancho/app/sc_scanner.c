@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ft_microcode.h"
@@ -22,6 +23,8 @@
 #define NO_STORED_IMAGE_REASON \
   "no microcode to upload: none stored (pick MICROCOD.3XX on the page)"
 #define NO_SCANNER_ANSWERED_REASON "no scanner answered"
+#define NO_MEMORY_FOR_THE_UPLOAD_REASON \
+  "no memory for the microcode's upload: try again"
 #define UPLOAD_FAILED_REASON "the microcode upload failed"
 #define NO_MICROCODE_ANSWER_REASON                           \
   "the microcode did not answer within 30 s of the upload: " \
@@ -100,8 +103,16 @@ static int32_t upload_microcode(void) {
     note_upload(SC_SCANNER_UPLOAD_FAILED, g_executor.reason);
     return -1;
   }
+  uint8_t* packet = malloc(SC_UPLOAD_PACKET_BYTES);
+  if(packet == NULL) {
+    source->give_back(source->context, image);
+    say("no memory for the microcode's upload\n");
+    fail_upload(NO_MEMORY_FOR_THE_UPLOAD_REASON);
+    return -1;
+  }
   sc_upload_result result = sc_upload_microcode(
-    &g_executor.scanner, image, FT_MICROCODE_BYTES, words(), NULL);
+    &g_executor.scanner, image, FT_MICROCODE_BYTES, packet, words(), NULL);
+  free(packet);
   source->give_back(source->context, image);
   switch(result) {
     case SC_UPLOAD_DONE:

@@ -606,7 +606,6 @@ static void test_lines_read_into_the_lent_tail_arrive_whole(void) {
   CHECK(tail != NULL);
   CHECK(tail >= g_data.bytes &&
         tail + WIDEST_LINE_BYTES <= g_data.bytes + SC_DATA_RING_BYTES);
-  CHECK(sc_data_borrow_tail_or_null(&g_data, 1, NULL, 0) == NULL);
   CHECK(read_one_without_waiting(1, reader, &cursor, &type, &index, &length));
   for(uint32_t next = 1; next < 60; next++) {
     memset(tail, (int)next, WIDEST_LINE_BYTES);
@@ -622,7 +621,39 @@ static void test_lines_read_into_the_lent_tail_arrive_whole(void) {
     CHECK(sc_data_ack(&g_data, 1, cursor));
   }
   CHECK(g_data.ring_bytes_before_the_tail < SC_DATA_RING_BYTES);
-  sc_data_give_back_tail(&g_data);
+  sc_data_give_back_tail_lent_last(&g_data);
+  CHECK(g_data.ring_bytes_before_the_tail == SC_DATA_RING_BYTES);
+  sc_data_close(&g_data, 1);
+  sc_data_destroy(&g_data);
+}
+
+static void test_a_second_tail_lies_below_the_first_and_goes_back_first(void) {
+  sc_data_init(&g_data);
+  CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
+  uint8_t* kept = sc_data_borrow_tail_or_null(&g_data, 11001, NULL, 0);
+  CHECK(kept != NULL);
+  memset(kept, 0xa5, 11001);
+  uint32_t reader = sc_data_attach(&g_data, 1, 0);
+  uint32_t cursor = 0, index, length;
+  uint8_t type;
+  for(uint32_t flood = 0; flood < 3; flood++) {
+    uint8_t* line = sc_data_borrow_tail_or_null(&g_data, 4000, NULL, 0);
+    CHECK(line != NULL && line + 4000 <= kept);
+    CHECK(sc_data_borrow_tail_or_null(&g_data, 1, NULL, 0) == NULL);
+    for(uint32_t at = 0; at < 200; at++) {
+      memset(line, (int)at, 4000);
+      CHECK(sc_data_push(&g_data, 1, SC_DATA_IMAGE, line, 4000, NULL) >= 0);
+      CHECK(
+        read_one_without_waiting(1, reader, &cursor, &type, &index, &length));
+      CHECK(length == 4000 && g_record[SC_DATA_HEAD_BYTES] == (uint8_t)at);
+      CHECK(memcmp(g_record + SC_DATA_HEAD_BYTES,
+                   g_record + SC_DATA_HEAD_BYTES + 1, 3999) == 0);
+      CHECK(sc_data_ack(&g_data, 1, cursor));
+    }
+    sc_data_give_back_tail_lent_last(&g_data);
+  }
+  for(uint32_t at = 0; at < 11001; at++) CHECK(kept[at] == 0xa5);
+  sc_data_give_back_tail_lent_last(&g_data);
   CHECK(g_data.ring_bytes_before_the_tail == SC_DATA_RING_BYTES);
   sc_data_close(&g_data, 1);
   sc_data_destroy(&g_data);
@@ -646,7 +677,7 @@ static void test_the_tail_waits_for_records_lying_in_it(void) {
   CHECK(g_data.ring_bytes_before_the_tail == SC_DATA_RING_BYTES);
   CHECK(sc_data_ack(&g_data, 1, held));
   CHECK(sc_data_borrow_tail_or_null(&g_data, sizeof line, NULL, 0) != NULL);
-  sc_data_give_back_tail(&g_data);
+  sc_data_give_back_tail_lent_last(&g_data);
   sc_data_close(&g_data, 1);
   sc_data_destroy(&g_data);
 }
@@ -656,10 +687,11 @@ static void test_a_given_back_tail_joins_the_ring_once_it_is_empty(void) {
   CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
   uint8_t* first = sc_data_borrow_tail_or_null(&g_data, 5000, NULL, 0);
   push_text_record("unread");
-  sc_data_give_back_tail(&g_data);
+  sc_data_give_back_tail_lent_last(&g_data);
   CHECK(g_data.ring_bytes_before_the_tail == SC_DATA_RING_BYTES - 5000);
-  CHECK(sc_data_borrow_tail_or_null(&g_data, 4000, NULL, 0) == first);
-  sc_data_give_back_tail(&g_data);
+  uint8_t* second = sc_data_borrow_tail_or_null(&g_data, 4000, NULL, 0);
+  CHECK(second >= first && second + 4000 <= first + 5000);
+  sc_data_give_back_tail_lent_last(&g_data);
   CHECK(sc_data_ack(&g_data, 1, 1));
   CHECK(g_data.ring_bytes_before_the_tail == SC_DATA_RING_BYTES);
   CHECK(sc_data_borrow_tail_or_null(&g_data, 0, NULL, 0) == NULL);
@@ -671,6 +703,7 @@ static void test_a_given_back_tail_joins_the_ring_once_it_is_empty(void) {
 
 int main(void) {
   test_lines_read_into_the_lent_tail_arrive_whole();
+  test_a_second_tail_lies_below_the_first_and_goes_back_first();
   test_the_tail_waits_for_records_lying_in_it();
   test_a_given_back_tail_joins_the_ring_once_it_is_empty();
   test_wake_is_told_of_push_ack_and_drop();

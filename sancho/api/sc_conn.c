@@ -11,6 +11,70 @@
 #include "sc_http.h"
 #include "sc_ws.h"
 
+struct sc_conn_request_in_progress {
+  sc_http_parser parser;
+  sc_http_request request;
+  size_t in_at, in_n;
+  char in[];
+};
+
+static void* take_memory_or_null(const sc_conn* conn, size_t bytes) {
+  const sc_conn_memory* memory = &conn->config->memory;
+  return memory->take_or_null(memory->context, bytes);
+}
+
+static void give_back_memory(const sc_conn* conn, void* bytes_or_null) {
+  const sc_conn_memory* memory = &conn->config->memory;
+  if(bytes_or_null == NULL) return;
+  memory->give_back(memory->context, bytes_or_null);
+}
+
+static bool is_input_left(const sc_conn* conn) {
+  const sc_conn_request_in_progress* incoming = conn->incoming_or_null;
+  return incoming != NULL && incoming->in_at < incoming->in_n;
+}
+
+static void forget_the_request(sc_conn* conn) {
+  give_back_memory(conn, conn->incoming_or_null);
+  conn->incoming_or_null = NULL;
+}
+
+static void forget_the_request_unless_the_next_one_follows_it(sc_conn* conn) {
+  if(is_input_left(conn) == false) forget_the_request(conn);
+}
+
+static void clear_for_the_next_request(sc_conn_request_in_progress* incoming) {
+  sc_http_reset(&incoming->parser);
+  memset(&incoming->request, 0, sizeof incoming->request);
+}
+
+static bool hold_a_request_or_wait_for_memory(sc_conn* conn) {
+  if(conn->incoming_or_null != NULL) return true;
+  sc_conn_request_in_progress* incoming =
+    take_memory_or_null(conn, sizeof *incoming + conn->sizes.in_bytes);
+  if(incoming == NULL) return false;
+  clear_for_the_next_request(incoming);
+  incoming->in_at = 0;
+  incoming->in_n = 0;
+  conn->incoming_or_null = incoming;
+  return true;
+}
+
+static void forget_the_output(sc_conn* conn) {
+  give_back_memory(conn, conn->out_or_null_when_all_is_sent);
+  conn->out_or_null_when_all_is_sent = NULL;
+  conn->out_at = 0;
+  conn->out_n = 0;
+}
+
+static bool hold_output_or_wait_for_memory(sc_conn* conn) {
+  if(conn->out_or_null_when_all_is_sent == NULL) {
+    conn->out_or_null_when_all_is_sent =
+      take_memory_or_null(conn, conn->sizes.out_bytes);
+  }
+  return conn->out_or_null_when_all_is_sent != NULL;
+}
+
 static void give_body(sc_conn* conn) {
   if(conn->body != NULL)
     conn->config->give_body_memory(conn->config->body_context, conn->body);
@@ -19,6 +83,7 @@ static void give_body(sc_conn* conn) {
   conn->body_want = 0;
 }
 
+#define DRAIN_READ_BYTES 1024
 #define NO_ROOM_FOR_THE_BODY_MESSAGE "no room for the body now: try again"
 
 static void abandon_the_body_writer_once(sc_conn* conn) {
@@ -34,13 +99,16 @@ void sc_conn_close(sc_conn* conn) {
   conn->socket = NULL;
   abandon_the_body_writer_once(conn);
   give_body(conn);
+  forget_the_request(conn);
+  forget_the_output(conn);
   conn->state = SC_CONN_CLOSED;
 }
 
 static bool flush_pending_bytes(sc_conn* conn, uint32_t now) {
   while(conn->out_at < conn->out_n) {
-    int32_t sent = conn->io.write(conn->io.context, conn->out + conn->out_at,
-                                  conn->out_n - conn->out_at);
+    int32_t sent = conn->io.write(
+      conn->io.context, conn->out_or_null_when_all_is_sent + conn->out_at,
+      conn->out_n - conn->out_at);
     if(sent == SC_CONN_AGAIN) return true;
     if(sent <= 0) return false;
     conn->out_at += (size_t)sent;
@@ -112,15 +180,16 @@ sc_conn_body_destination sc_conn_body_to(const sc_conn_body_writer* writer) {
 
 static void begin_head(sc_conn* conn, uint32_t now) {
   conn->state = SC_CONN_HEAD;
-  sc_http_reset(&conn->parser);
-  memset(&conn->request, 0, sizeof conn->request);
+  forget_the_request_unless_the_next_one_follows_it(conn);
+  if(conn->incoming_or_null != NULL)
+    clear_for_the_next_request(conn->incoming_or_null);
   conn->is_refused_before_the_body = false;
   conn->state_since_ms = now;
   conn->last_active_ms = now;
 }
 
 static sc_api_request api_request(const sc_conn* conn) {
-  const sc_http_request* head = &conn->request;
+  const sc_http_request* head = &conn->incoming_or_null->request;
   sc_api_request request = {
     head->method,        head->decoded_path,
     head->raw_query,     head->token,
@@ -131,8 +200,13 @@ static sc_api_request api_request(const sc_conn* conn) {
 }
 
 static void upgrade(sc_conn* conn) {
-  int32_t length = conn->config->websocket_reply(conn->request.websocket_key,
-                                                 conn->out, conn->out_bytes);
+  if(hold_output_or_wait_for_memory(conn) == false) {
+    refuse(conn, 503, "no memory for a data socket now: try again");
+    return;
+  }
+  int32_t length = conn->config->websocket_reply(
+    conn->incoming_or_null->request.websocket_key,
+    conn->out_or_null_when_all_is_sent, conn->sizes.out_bytes);
   if(length < 0) {
     refuse(conn, 400, "a bad Sec-WebSocket-Key");
     return;
@@ -152,7 +226,7 @@ static void upgrade(sc_conn* conn) {
 static sc_conn_request request_of(const sc_conn* conn) {
   bool is_in_memory = conn->body != NULL;
   sc_conn_request request = {
-    &conn->request, is_in_memory ? conn->body : "",
+    &conn->incoming_or_null->request, is_in_memory ? conn->body : "",
     is_in_memory ? conn->body_length : 0, conn->is_plain_http_on_https_port,
     conn->io.local_ipv4_network_order(conn->io.context)};
   return request;
@@ -160,7 +234,8 @@ static sc_conn_request request_of(const sc_conn* conn) {
 
 static void keep_alive_if_asked(sc_conn* conn) {
   conn->reply.head.is_keep_alive =
-    conn->request.is_keep_alive && !conn->is_plain_http_on_https_port;
+    conn->incoming_or_null->request.is_keep_alive &&
+    !conn->is_plain_http_on_https_port;
 }
 
 static void finish_the_written_body(sc_conn* conn) {
@@ -200,6 +275,7 @@ static void take_the_whole_body(sc_conn* conn) {
 
 static void choose_where_the_body_goes(sc_conn* conn) {
   sc_conn_request request = request_of(conn);
+  size_t content_length = request.head->content_length;
   sc_conn_body_destination destination =
     conn->config->choose_the_body_destination(conn->config->body_context,
                                               &request, &conn->reply);
@@ -209,7 +285,7 @@ static void choose_where_the_body_goes(sc_conn* conn) {
       return;
     case SC_CONN_BODY_IN_MEMORY:
       conn->body = destination.memory_of_the_length_and_a_nul_or_null;
-      if(conn->body == NULL && conn->request.content_length > 0) {
+      if(conn->body == NULL && content_length > 0) {
         refuse_before_the_body(conn, 503, NO_ROOM_FOR_THE_BODY_MESSAGE);
         return;
       }
@@ -219,7 +295,7 @@ static void choose_where_the_body_goes(sc_conn* conn) {
       conn->is_writing_the_body = true;
       break;
   }
-  conn->body_want = conn->request.content_length;
+  conn->body_want = content_length;
   conn->body_length = 0;
   if(conn->body_want == 0) {
     take_the_whole_body(conn);
@@ -229,11 +305,12 @@ static void choose_where_the_body_goes(sc_conn* conn) {
 }
 
 static void feed_head(sc_conn* conn) {
+  sc_conn_request_in_progress* incoming = conn->incoming_or_null;
   size_t used = 0;
   sc_http_feed_result result =
-    sc_http_feed(&conn->parser, conn->in + conn->in_at,
-                 conn->in_n - conn->in_at, &used, &conn->request);
-  conn->in_at += used;
+    sc_http_feed(&incoming->parser, incoming->in + incoming->in_at,
+                 incoming->in_n - incoming->in_at, &used, &incoming->request);
+  incoming->in_at += used;
   if(result == SC_HTTP_MORE) return;
   if(result != SC_HTTP_HEAD) {
     sc_http_refusal refusal = sc_http_refusal_of(result);
@@ -244,34 +321,56 @@ static void feed_head(sc_conn* conn) {
 }
 
 static void feed_body(sc_conn* conn) {
-  size_t have = conn->in_n - conn->in_at;
+  sc_conn_request_in_progress* incoming = conn->incoming_or_null;
+  size_t have = incoming->in_n - incoming->in_at;
   size_t left = conn->body_want - conn->body_length;
   size_t taken = have < left ? have : left;
-  const char* arrived = conn->in + conn->in_at;
+  const char* arrived = incoming->in + incoming->in_at;
   if(conn->is_writing_the_body) {
     conn->body_writer.add(conn->body_writer.context, arrived, taken);
   } else {
     memcpy(conn->body + conn->body_length, arrived, taken);
   }
-  conn->in_at += taken;
+  incoming->in_at += taken;
   conn->body_length += taken;
   if(conn->body_length < conn->body_want) return;
   take_the_whole_body(conn);
 }
 
-static void take_request(sc_conn* conn, uint32_t now) {
+static bool has_input_or_ended(const sc_conn* conn) {
+  if(conn->io.has_input_or_ended_or_null == NULL) return true;
+  return conn->io.has_input_or_ended_or_null(conn->io.context);
+}
+
+static bool is_between_requests(const sc_conn* conn) {
+  if(conn->state != SC_CONN_HEAD) return false;
+  return conn->incoming_or_null == NULL ||
+         (conn->incoming_or_null->parser.length == 0 &&
+          is_input_left(conn) == false);
+}
+
+static bool read_input_or_stop(sc_conn* conn, uint32_t now) {
+  if(conn->incoming_or_null == NULL && has_input_or_ended(conn) == false)
+    return false;
+  if(hold_a_request_or_wait_for_memory(conn) == false) return false;
+  sc_conn_request_in_progress* incoming = conn->incoming_or_null;
+  int32_t got =
+    conn->io.read(conn->io.context, incoming->in, conn->sizes.in_bytes);
+  if(got == SC_CONN_AGAIN) return false;
+  if(got <= 0) {
+    sc_conn_close(conn);
+    return false;
+  }
+  incoming->in_at = 0;
+  incoming->in_n = (size_t)got;
+  conn->last_active_ms = now;
+  return true;
+}
+
+static void take_request_bytes(sc_conn* conn, uint32_t now) {
   while(conn->state == SC_CONN_HEAD || conn->state == SC_CONN_BODY) {
-    if(conn->in_at == conn->in_n) {
-      int32_t got = conn->io.read(conn->io.context, conn->in, conn->in_bytes);
-      if(got == SC_CONN_AGAIN) return;
-      if(got <= 0) {
-        sc_conn_close(conn);
-        return;
-      }
-      conn->in_at = 0;
-      conn->in_n = (size_t)got;
-      conn->last_active_ms = now;
-    }
+    if(is_input_left(conn) == false && read_input_or_stop(conn, now) == false)
+      return;
     if(conn->state == SC_CONN_HEAD) {
       feed_head(conn);
     } else {
@@ -280,8 +379,20 @@ static void take_request(sc_conn* conn, uint32_t now) {
   }
 }
 
+static bool is_the_request_still_needed(const sc_conn* conn) {
+  return conn->state == SC_CONN_BODY ||
+         conn->state == SC_CONN_EVENTS_OPEN ||
+         (conn->state == SC_CONN_HEAD && is_between_requests(conn) == false);
+}
+
+static void take_request(sc_conn* conn, uint32_t now) {
+  take_request_bytes(conn, now);
+  if(is_the_request_still_needed(conn) == false)
+    forget_the_request_unless_the_next_one_follows_it(conn);
+}
+
 static void begin_the_drain_after_a_refusal(sc_conn* conn, uint32_t now) {
-  conn->in_at = conn->in_n;
+  forget_the_request(conn);
   conn->drained_bytes = 0;
   conn->state_since_ms = now;
   conn->state = SC_CONN_DRAIN_AFTER_A_REFUSAL;
@@ -293,12 +404,13 @@ static bool is_the_drain_over(const sc_conn* conn, uint32_t now) {
 }
 
 static void drain_after_a_refusal(sc_conn* conn, uint32_t now) {
+  char dropped[DRAIN_READ_BYTES];
   while(conn->state == SC_CONN_DRAIN_AFTER_A_REFUSAL) {
     if(is_the_drain_over(conn, now)) {
       sc_conn_close(conn);
       return;
     }
-    int32_t got = conn->io.read(conn->io.context, conn->in, conn->in_bytes);
+    int32_t got = conn->io.read(conn->io.context, dropped, sizeof dropped);
     if(got == SC_CONN_AGAIN) return;
     if(got <= 0) {
       sc_conn_close(conn);
@@ -341,17 +453,14 @@ static void take_stream(sc_conn* conn, uint32_t now) {
 }
 
 void sc_conn_begin(sc_conn* conn, const sc_conn_config* config,
-                   const sc_conn_io* io, const sc_conn_buffers* buffers,
+                   const sc_conn_io* io, const sc_conn_sizes* sizes,
                    bool is_plain_on_tls, uint32_t now) {
   conn->config = config;
   conn->io = *io;
   conn->is_plain_http_on_https_port = is_plain_on_tls;
-  conn->in = buffers->in;
-  conn->in_bytes = buffers->in_bytes;
-  conn->out = buffers->out;
-  conn->out_bytes = buffers->out_bytes;
-  conn->in_at = 0;
-  conn->in_n = 0;
+  conn->sizes = *sizes;
+  conn->incoming_or_null = NULL;
+  conn->out_or_null_when_all_is_sent = NULL;
   conn->body = NULL;
   conn->body_length = 0;
   conn->body_want = 0;
@@ -402,10 +511,12 @@ static bool open_events(sc_conn* conn, uint32_t now) {
   } else {
     conn->state = SC_CONN_REPLY;
   }
+  forget_the_request_unless_the_next_one_follows_it(conn);
   return true;
 }
 
-void sc_conn_output(sc_conn* conn, uint32_t now) {
+static void send_until_nothing_is_left_or_the_peer_is_full(sc_conn* conn,
+                                                           uint32_t now) {
   for(;;) {
     if(conn->state == SC_CONN_CLOSED) return;
     if(flush_pending_bytes(conn, now) == false) {
@@ -416,7 +527,9 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
     int32_t n = 0;
     switch(conn->state) {
       case SC_CONN_REPLY:
-        n = sc_api_reply_pull(&conn->reply, conn->out, conn->out_bytes);
+        if(hold_output_or_wait_for_memory(conn) == false) return;
+        n = sc_api_reply_pull(&conn->reply, conn->out_or_null_when_all_is_sent,
+                              conn->sizes.out_bytes);
         if(n == SC_API_PULL_DONE) {
           finish_request(conn, now);
           if(conn->state == SC_CONN_REPLY ||
@@ -435,7 +548,9 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         if(open_events(conn, now) == false) return;
         continue;
       case SC_CONN_EVENTS:
-        n = sc_api_reply_pull(&conn->reply, conn->out, conn->out_bytes);
+        if(hold_output_or_wait_for_memory(conn) == false) return;
+        n = sc_api_reply_pull(&conn->reply, conn->out_or_null_when_all_is_sent,
+                              conn->sizes.out_bytes);
         if(n == SC_API_PULL_NOTHING) return;
         if(n < 0) {
           sc_conn_close(conn);
@@ -443,8 +558,10 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
         }
         break;
       case SC_CONN_SOCKET:
-        n = sc_api_socket_pull(conn->socket, (uint8_t*)conn->out,
-                               conn->out_bytes);
+        if(hold_output_or_wait_for_memory(conn) == false) return;
+        n = sc_api_socket_pull(conn->socket,
+                               (uint8_t*)conn->out_or_null_when_all_is_sent,
+                               conn->sizes.out_bytes);
         if(n == 0) return;
         if(n < 0) {
           sc_conn_close(conn);
@@ -460,6 +577,11 @@ void sc_conn_output(sc_conn* conn, uint32_t now) {
     conn->out_at = 0;
     conn->out_n = (size_t)n;
   }
+}
+
+void sc_conn_output(sc_conn* conn, uint32_t now) {
+  send_until_nothing_is_left_or_the_peer_is_full(conn, now);
+  if(conn->out_n == 0) forget_the_output(conn);
 }
 
 static bool is_the_exchange_over_its_limit(const sc_conn* conn, uint32_t now) {
@@ -507,10 +629,6 @@ bool sc_conn_is_stream(const sc_conn* conn) {
          conn->state == SC_CONN_SOCKET;
 }
 
-bool sc_conn_is_idle(const sc_conn* conn) {
-  return conn->state == SC_CONN_HEAD &&
-         conn->parser.length == 0 &&
-         conn->in_at == conn->in_n;
-}
+bool sc_conn_is_idle(const sc_conn* conn) { return is_between_requests(conn); }
 
 bool sc_conn_has_output(const sc_conn* conn) { return conn->out_n > 0; }

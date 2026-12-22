@@ -217,6 +217,30 @@ static void test_the_line_being_read_lies_in_the_data_ring(void) {
   sc_give_back_line();
 }
 
+static void test_a_preview_works_in_the_rings_tail_and_gives_it_back(void) {
+  const sc_data* ring = sc_outputs_data_ring();
+  start_outputs();
+  sc_queue_outputs outputs = sc_outputs_for_queue();
+  sc_task task;
+  sc_scan_sinks sinks;
+  sc_scan_result result;
+  memset(&task, 0, sizeof task);
+  memset(&sinks, 0, sizeof sinks);
+  memset(&result, 0, sizeof result);
+  task.kind = SC_TASK_PREVIEW;
+  CHECK(outputs.open(outputs.context, TASK_ID, &task, 0, &sinks) == 0);
+  const uint8_t* memory = sinks.preview_memory_or_null;
+  CHECK(memory >= ring->bytes && memory + sc_get_preview_memory_bytes() <=
+                                   ring->bytes + SC_DATA_RING_BYTES);
+  CHECK(ring->ring_bytes_before_the_tail <= (size_t)(memory - ring->bytes));
+  uint8_t* line = sc_borrow_line_or_null(4000);
+  CHECK(line != NULL && line + 4000 <= memory);
+  sc_give_back_line();
+  CHECK(outputs.close(outputs.context, TASK_ID, &task, 0, &result, false) ==
+        SC_OUTPUT_KEPT);
+  CHECK(ring->lent_count == 0);
+}
+
 static void test_a_page_that_falls_behind_fails_the_scan_everywhere(void) {
   fail_after_the_page_lets_the_scanner_wait(
     false, IMAGE_WAIT_THE_SCANNER_STILL_TAKES_MS,
@@ -287,8 +311,26 @@ static void test_close_keeps_the_output_while_the_page_keeps_up(void) {
   CHECK(close_after_a_line_that_fits_the_ring(false) == SC_OUTPUT_KEPT);
 }
 
+static void test_a_preview_without_memory_in_the_ring_says_it_stopped(void) {
+  start_outputs();
+  sc_queue_outputs outputs = sc_outputs_for_queue();
+  sc_task task;
+  sc_scan_sinks sinks;
+  memset(&task, 0, sizeof task);
+  memset(&sinks, 0, sizeof sinks);
+  task.kind = SC_TASK_PREVIEW;
+  for(uint32_t lent = 0; lent < SC_DATA_TAILS_LENT_MAX; lent++)
+    CHECK(sc_borrow_line_or_null(8) != NULL);
+  CHECK(outputs.open(outputs.context, TASK_ID, &task, 0, &sinks) == -1);
+  CHECK(sinks.preview_memory_or_null == NULL);
+  CHECK(g_fake_log_count == 1 &&
+        strstr(g_fake_log[0], "stopped before its scan") != NULL);
+}
+
 int main(void) {
+  test_a_preview_without_memory_in_the_ring_says_it_stopped();
   test_the_line_being_read_lies_in_the_data_ring();
+  test_a_preview_works_in_the_rings_tail_and_gives_it_back();
   test_scanner_message_goes_to_the_platform_log();
   test_a_message_of_several_lines_logs_each_line();
   test_a_page_that_falls_behind_fails_the_scan_everywhere();

@@ -603,7 +603,9 @@ static void say_holder_code(const sc_scan_result* result,
 static const ft_holder THE_BARCODE_PASS_ENDS_AT_LINE_0 = {.id = FT_HOLDER_AUTO,
                                                           .end_mm = 0};
 
-static sc_holder_code_filter large_filter_for_the_one_scan_at_a_time;
+size_t sc_get_preview_memory_bytes(void) {
+  return sizeof(sc_holder_code_filter);
+}
 
 static double read_descriptor_ppi(const uint8_t* descriptor) {
   return ft_read_big_endian32(descriptor, SC_RESOLUTION_FIELD_BE32_OFFSET) /
@@ -614,6 +616,7 @@ static sc_window_outcome scan_the_barcode_lead(io_scanner_handle scanner,
                                                uint32_t hold_ms,
                                                const sc_task_context* context,
                                                sc_scan_result* result) {
+  sc_holder_code_filter* filter = context->sinks->preview_memory_or_null;
   uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   int64_t ccd;
@@ -638,10 +641,9 @@ static sc_window_outcome scan_the_barcode_lead(io_scanner_handle scanner,
   int64_t lead_lines = ft_get_holder_code_lead_lines(ppi);
   ft_write_big_endian32(descriptor, FT_SET_WINDOW_LINES_BE32_OFFSET,
                         (uint32_t)lead_lines);
-  sc_start_lead_only_holder_code_filter(
-    &large_filter_for_the_one_scan_at_a_time, ppi);
+  sc_start_lead_only_holder_code_filter(filter, ppi);
   sc_task_context filtered = *context;
-  filtered.sinks = &large_filter_for_the_one_scan_at_a_time.sinks;
+  filtered.sinks = &filter->sinks;
   filtered.progress = NULL;
   filtered.progress_context = NULL;
   sc_scan_request request;
@@ -658,8 +660,7 @@ static sc_window_outcome scan_the_barcode_lead(io_scanner_handle scanner,
   request.holder = &THE_BARCODE_PASS_ENDS_AT_LINE_0;
   int32_t scanned =
     sc_scan_unchecked_descriptor(scanner, &request, &filtered, result);
-  sc_finish_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
-                               result);
+  sc_finish_holder_code_filter(filter, result);
   say_holder_code(result, context->message);
   if(scanned != 0) return SC_WINDOW_BARCODE_PASS_FAILED;
   return SC_WINDOW_SCANNED;
@@ -717,6 +718,12 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   int64_t lens_position;
   memset(result, 0, sizeof *result);
   if(is_lamp_ok(context) == false) return SC_WINDOW_REFUSED;
+  sc_holder_code_filter* filter = context->sinks->preview_memory_or_null;
+  if(filter == NULL) {
+    sc_say(context->message, SC_MESSAGE_ERROR,
+           "preview: no memory to read the holder code\n");
+    return SC_WINDOW_REFUSED;
+  }
   const char* holder_id = context->holder_id;
   uint16_t barcode_pass_code = 0;
   bool is_autodetect = is_auto(holder_id);
@@ -747,12 +754,10 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   }
   double ppi = read_descriptor_ppi(descriptor);
   int64_t lead_lines = ft_get_holder_code_lead_lines(ppi);
-  sc_start_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
-                              context->sinks, ppi);
-  large_filter_for_the_one_scan_at_a_time.previewed_holder_id_or_null =
-    holder->id;
+  sc_start_holder_code_filter(filter, context->sinks, ppi);
+  filter->previewed_holder_id_or_null = holder->id;
   sc_task_context filtered = *context;
-  filtered.sinks = &large_filter_for_the_one_scan_at_a_time.sinks;
+  filtered.sinks = &filter->sinks;
   filtered.holder_id = holder->id;
   char what[PREVIEW_WHAT_MAX];
   snprintf(what, sizeof what, "%.7g ppi, whole holder", ppi);
@@ -771,8 +776,7 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   request.hold_before_calibration_ms = hold_ms;
   int32_t scanned =
     sc_scan_unchecked_descriptor(scanner, &request, &filtered, result);
-  sc_finish_holder_code_filter(&large_filter_for_the_one_scan_at_a_time,
-                               result);
+  sc_finish_holder_code_filter(filter, result);
   result->previewed_holder_id_or_null = holder->id;
   say_holder_code(result, context->message);
   if(scanned != 0) return SC_WINDOW_FAILED;

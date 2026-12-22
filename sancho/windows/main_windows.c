@@ -170,16 +170,9 @@ static void poll_for_the_connection(void* context, sc_net_handle handle,
 static int32_t start_the_connection_table(uintptr_t listening_socket) {
   sc_server_slot* slots = calloc(CONNECTION_SLOTS, sc_server_slot_bytes());
   sc_net_handle* waiting = calloc(CONNECTIONS_WAITING_MAX, sizeof *waiting);
-  char* in_buffers = calloc(CONNECTION_SLOTS, CONNECTION_IN_BYTES);
-  char* out_buffers = calloc(CONNECTION_SLOTS, CONNECTION_OUT_BYTES);
-  if(slots == NULL ||
-     waiting == NULL ||
-     in_buffers == NULL ||
-     out_buffers == NULL) {
+  if(slots == NULL || waiting == NULL) {
     free(slots);
     free(waiting);
-    free(in_buffers);
-    free(out_buffers);
     return -1;
   }
   g_net_windows.listening_nonblocking_socket = listening_socket;
@@ -193,10 +186,8 @@ static int32_t start_the_connection_table(uintptr_t listening_socket) {
   g_server_config.waiting = waiting;
   g_server_config.waiting_capacity = CONNECTIONS_WAITING_MAX;
   g_server_config.platform = platform_windows(g_www);
-  g_server_config.in_buffers = in_buffers;
-  g_server_config.in_bytes_per_slot = CONNECTION_IN_BYTES;
-  g_server_config.out_buffers = out_buffers;
-  g_server_config.out_bytes_per_slot = CONNECTION_OUT_BYTES;
+  g_server_config.sizes.in_bytes = CONNECTION_IN_BYTES;
+  g_server_config.sizes.out_bytes = CONNECTION_OUT_BYTES;
   g_server_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_server, &g_server_config);
