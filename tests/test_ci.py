@@ -296,6 +296,147 @@ def test_draft_refuses_when_an_open_pr_s_head_cannot_be_fetched(
     assert "CI has not passed locally" not in r.stderr
 
 
+CI_LOCAL_READS = ("tools/*.sh", "tools/site/deps.sh", ".forgejo/ci-image/*")
+GIB = 1 << 30
+DISCRETE_AMD = {"driver": "amdgpu", "vram_bytes": 20 * GIB}
+INTEGRATED_AMD = {"driver": "amdgpu", "vram_bytes": GIB // 2}
+INTEGRATED_INTEL = {"driver": "i915"}
+NVIDIA_THE_CI_IMAGE_HAS_NO_VULKAN_FOR = {"driver": "nvidia"}
+SOFTWARE_ONLY = {"driver": "vgem"}
+
+
+def sysfs_drm_of(tmp_path, gpus):
+    drm = tmp_path / "drm"
+    drm.mkdir()
+    for number, gpu in enumerate(gpus, 128):
+        device = drm / f"renderD{number}" / "device"
+        device.mkdir(parents=True)
+        driver = tmp_path / "drivers" / gpu["driver"]
+        driver.mkdir(parents=True, exist_ok=True)
+        (device / "driver").symlink_to(driver)
+        if "vram_bytes" in gpu:
+            (device / "mem_info_vram_total").write_text(
+                f"{gpu['vram_bytes']}\n")
+    return drm
+
+
+def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True):
+    repo = tmp_path / "repo"
+    for path in (p for reads in CI_LOCAL_READS for p in ROOT.glob(reads)):
+        copy = repo / path.relative_to(ROOT)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, copy)
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "main")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    stand_ins = tmp_path / "bin"
+    stand_ins.mkdir()
+    ran = tmp_path / "ran"
+    ran.touch()
+    gpu_tier_exit = 0 if gpu_tier_green else 1
+    for name, body in {
+            "docker": "exit 0",
+            "forgejo-runner":
+                f'echo "$*" >>"{ran}"\n'
+                f'case "$*" in *gpu.yml*) exit {gpu_tier_exit} ;; esac',
+            }.items():
+        (stand_ins / name).write_text(f"#!/bin/sh\n{body}\n")
+        (stand_ins / name).chmod(0o755)
+    done = subprocess.run(
+        ["bash", "tools/ci-local.sh", *jobs], cwd=repo, capture_output=True,
+        text=True, timeout=60,
+        env={**os.environ, "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+             "XDG_RUNTIME_DIR": str(tmp_path),
+             "SYSFS_DRM": str(sysfs_drm_of(tmp_path, gpus)),
+             "PATH": f"{stand_ins}:{os.environ['PATH']}"})
+    done.stamped = (repo / ".git" / "ci-local-green").exists()
+    done.gpu_tier_runs = [line for line in ran.read_text().splitlines()
+                          if "gpu.yml" in line]
+    return done
+
+
+@pytest.mark.parametrize("gpus, node", [
+    ([DISCRETE_AMD, INTEGRATED_AMD], "renderD129"),
+    ([DISCRETE_AMD, INTEGRATED_INTEL], "renderD129"),
+    ([DISCRETE_AMD], "renderD128"),
+    ([SOFTWARE_ONLY, INTEGRATED_INTEL], "renderD129"),
+])
+def test_local_ci_runs_the_gpu_workflow_on_the_gpu_with_the_least_vram(
+        tmp_path, git_identity, gpus, node):
+    r = ci_local_on_a_machine_with(tmp_path, gpus)
+    assert r.returncode == 0, r.stdout + r.stderr
+    [run] = r.gpu_tier_runs
+    assert run.endswith("-W .forgejo/workflows/gpu.yml -j  "
+                        "--env FT_PAGE_END_TO_END=skip"), run
+    assert f"--device=/dev/dri/{node}" in run
+    assert "gpu green" in r.stdout and "SKIPPED" not in r.stdout
+    assert "gpu ran without the page end to end" in \
+        r.stdout.splitlines()[-1], r.stdout
+    assert r.stamped
+
+
+def test_asking_local_ci_for_the_gpu_tier_runs_its_page_step_too(
+        tmp_path, git_identity):
+    r = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD], "gpu")
+    assert r.returncode == 0, r.stdout + r.stderr
+    [run] = r.gpu_tier_runs
+    assert run.endswith("-W .forgejo/workflows/gpu.yml -j "), run
+    assert not r.stamped
+
+
+def test_only_the_gpu_workflow_s_page_step_can_be_left_out():
+    workflow = (ROOT / ".forgejo" / "workflows" / "gpu.yml").read_text()
+    steps = re.split(r"^      - ", workflow, flags=re.M)[1:]
+    can_be_left_out = [s for s in steps if re.search(r"^        if:", s, re.M)]
+    assert can_be_left_out == [s for s in steps if "tests/test_page.py" in s]
+    assert "if: ${{ env.FT_PAGE_END_TO_END != 'skip' }}" in can_be_left_out[0]
+
+
+def test_a_red_gpu_tier_leaves_the_tree_unstamped(tmp_path, git_identity):
+    r = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD],
+                                   gpu_tier_green=False)
+    assert r.returncode == 1
+    assert "gpu failed on" in r.stderr
+    assert not r.stamped
+
+
+@pytest.mark.parametrize("gpus", [
+    [], [SOFTWARE_ONLY], [NVIDIA_THE_CI_IMAGE_HAS_NO_VULKAN_FOR]])
+def test_without_a_hardware_gpu_local_ci_says_the_gpu_tier_was_skipped(
+        tmp_path, git_identity, gpus):
+    r = ci_local_on_a_machine_with(tmp_path, gpus)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.gpu_tier_runs == []
+    last_line = r.stdout.splitlines()[-1]
+    assert "gpu SKIPPED" in last_line, r.stdout
+    assert r.stamped
+
+
+def test_asking_for_the_gpu_tier_without_a_hardware_gpu_fails(
+        tmp_path, git_identity):
+    r = ci_local_on_a_machine_with(tmp_path, [SOFTWARE_ONLY], "gpu")
+    assert r.returncode == 1
+    assert "no hardware GPU" in r.stderr
+    assert not r.stamped
+
+
+GPU_TIER_HARNESSES = sorted((ROOT / "tests/fixtures/gpu").glob("*.c"))
+HARNESS_HEADERS = ("libft/core", "libft/codec", "libft/science",
+                   "quixote/engine", "quixote/cli")
+
+
+@needs_cc
+@pytest.mark.parametrize("harness", GPU_TIER_HARNESSES,
+                         ids=lambda path: path.name)
+def test_the_gpu_tier_s_c_harnesses_still_fit_the_engine_s_headers(harness):
+    r = subprocess.run(
+        ["cc", "-std=c99", "-fsyntax-only", "-Wall", "-Wextra", "-Wpedantic",
+         "-Werror", *(f"-I{ROOT / d}" for d in HARNESS_HEADERS),
+         str(harness)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def hygiene_of_a_repo_holding(tmp_path, files):
     repo = tmp_path / "repo"
     for name, size in files.items():

@@ -26,6 +26,7 @@ jobs:
           WGPU_NATIVE_DIR: /opt/wgpu-native-v29.0.1.1
         run: uv run --extra test pytest -n 0 -m dust -rs tests/test_gpu.py
       - name: The page end to end on the iGPU, dust network included
+        if: ${{ env.FT_PAGE_END_TO_END != 'skip' }}
         run: |
           limit=$(cat /sys/fs/cgroup/memory.max)
           page_flows_at_once=3
