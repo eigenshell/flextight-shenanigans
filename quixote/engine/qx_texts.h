@@ -52,9 +52,4 @@ bool qx_texts_find_holder_code(const char* end_record_text,
 bool qx_texts_find_holder(const char* end_record_text, size_t length,
                           size_t* start, size_t* id_length);
 
-int32_t qx_texts_resolutions(const char* resolutions_json,
-                             size_t resolutions_length_bytes,
-                             const char* why_dmax_unmeasured_or_empty,
-                             char** new_json_text, ft_err* error);
-
 #endif

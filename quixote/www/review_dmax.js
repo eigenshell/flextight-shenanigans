@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-let dmaxNotMeasuredWhy = "";
 async function dmaxFromFreshScan(cal, head) {
   if (!ctl()) return;
   try {
@@ -9,9 +8,7 @@ async function dmaxFromFreshScan(cal, head) {
     if (fresh.put === null) throw new Error(fresh.why);
     estRedo();
     await api("/api/dmax.txt", { method: "PUT", body: fresh.put });
-    dmaxNotMeasuredWhy = "";
   } catch (e) {
-    dmaxNotMeasuredWhy = e.message;
     logSay("dmax", "not measured: " + e.message);
   }
 }

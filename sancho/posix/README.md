@@ -45,11 +45,12 @@ Debian, below, is the scanner box as it runs now.
 A landing page and a review screen (spec: the 2026-10-18 landing /
 review design). One scan path (2026-11-17 one-scan-path spec): the scan
 server drives the scanner and streams records; the page writes every file. The
-landing page: a resolution per strip in ppi with the 36x24 frame's MP (Dmax: #N/A, no
-estimator yet), the holder, the emulsion, the output (local storage;
+landing page: the holder, the emulsion, the output (local storage;
 network and cloud not yet), recent scans and SCAN: a new scan in the
 page's library (`scans/<YYYY-MM-DD_NNN>/scan.json`, the choices) and its
-preview.
+preview. It asks for no resolution: that is picked per frame, once the
+preview has named the holder, from what that holder can scan. `ppi` in
+`scan.json` is what a frame without its own starts on.
 
 The review screen: the strip bar fills as the preview scans (the raw
 lines from the task's data stream, drawn by the engine: the film as
@@ -95,11 +96,9 @@ and picks the preset; kept per browser):
 Every preset: ← → frames, Home End, Enter confirm, X skip, Backspace back
 to pending, 0 reset C/M/Y/D, Esc.
 
-A window keeps one pixel count (the strip's ppi on a 36 mm long side):
-a cropped frame needs more ppi for it, and its run scans at that; the
-page says so under the job list. Partial and half frames would raise it
-for their whole run: they show "under construction" (skipped, Confirm
-refused) until per-frame resolution.
+Each frame scans at its own ppi, whatever its crop (one under 1500 scans
+at up to 1500, the least the optics focus at); frames of one ppi that lie
+side by side can share a window.
 
 The box does no image or planning work. The page does, in C compiled to
 wasm (`quixote/engine`, `ftweb.wasm` in a worker): it plans the
@@ -301,7 +300,7 @@ written again.
 
 ## Not yet
 
-Per-frame resolution; contrast, sharpening and NR per frame; a vim
+Contrast, sharpening and NR per frame; a vim
 keymap; pushing JPEGs to the phone (Web Share) or a
 NAS.
 

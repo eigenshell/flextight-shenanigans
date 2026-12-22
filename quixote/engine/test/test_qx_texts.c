@@ -103,63 +103,6 @@ static void test_edge_without_blocks_out_says_nothing(void) {
     "{\"said\":[],\"marks\":[]}"));
 }
 
-static int32_t resolution_of(const char* ppi, const char* mp, char** text) {
-  char list[256];
-  snprintf(list, sizeof list, "[{\"ppi\":%s,\"mp\":%s,\"dmax\":null}]", ppi,
-           mp);
-  ft_err error;
-  return qx_texts_resolutions(list, strlen(list), "", text, &error);
-}
-
-static void test_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries(void) {
-  char* text = NULL;
-  CHECK(
-    contains_then_free(resolution_of("1", "12.25", &text), &text, " 12.3 MP"));
-  CHECK(
-    contains_then_free(resolution_of("1", "0.05", &text), &text, " 0.1 MP"));
-  CHECK(
-    contains_then_free(resolution_of("1", "-0.04", &text), &text, " -0.0 MP"));
-  CHECK(
-    contains_then_free(resolution_of("1", "9.96", &text), &text, " 10.0 MP"));
-}
-
-static void test_to_fixed_of_a_missing_number_is_refused(void) {
-  char* text = NULL;
-  CHECK(resolution_of("1", "null", &text) == -1);
-}
-
-static void test_numbers_are_written_as_js_string_writes_them(void) {
-  char* text = NULL;
-  CHECK(contains_then_free(resolution_of("0.000001", "1", &text), &text,
-                           "<b>0.000001</b>"));
-  CHECK(contains_then_free(resolution_of("1e21", "1", &text), &text,
-                           "<b>1e+21</b>"));
-  CHECK(contains_then_free(resolution_of("1e-7", "1", &text), &text,
-                           "<b>1e-7</b>"));
-  CHECK(contains_then_free(resolution_of("123456789012345680000", "1", &text),
-                           &text, "<b>123456789012345680000</b>"));
-}
-
-static void test_minus_zero_is_written_0(void) {
-  char* text = NULL;
-  CHECK(contains_then_free(resolution_of("-0", "1", &text), &text, "<b>0</b>"));
-}
-
-static void test_a_missing_member_is_written_undefined(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* no_ppi = "[{\"mp\":1,\"dmax\":null}]";
-  CHECK(contains_then_free(
-    qx_texts_resolutions(no_ppi, strlen(no_ppi), "", &text, &error), &text,
-    "<b>undefined</b>"));
-}
-
-static void test_to_fixed_from_1e21_writes_as_js_string_does(void) {
-  char* text = NULL;
-  CHECK(
-    contains_then_free(resolution_of("1", "1e21", &text), &text, " 1e+21 MP"));
-}
-
 static void test_calibration_rule_b_map_far_from_the_model_when_warn(void) {
   ft_err error;
   char* text = NULL;
@@ -329,31 +272,6 @@ static void test_js_white_space_is_ascii_and_the_unicode_space_list(void) {
   }
 }
 
-static void test_resolutions_get_their_button_html_and_title(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* list =
-    "[{\"ppi\":1730,\"mp\":12.3,\"px\":2452,\"dmax\":null},"
-    "{\"ppi\":6300,\"mp\":0.25,\"px\":8929,\"dmax\":3.45,"
-    "\"dmax_scale\":6300,\"dmax_taken\":\"2026-11-16\"}]";
-  CHECK(is_text_then_free(
-    qx_texts_resolutions(list, strlen(list), "", &text, &error), &text,
-    "[{\"ppi\":1730,\"mp\":12.300000000000001,\"px\":2452,\"dmax\":null,"
-    "\"html\":\"<b>1730</b><small>ppi \xc2\xb7 12.3 MP</small><small>Dmax: "
-    "\xe2\x80\x94</small>\",\"title\":\"Dmax: not measured yet (a "
-    "preview measures it)\"},{\"ppi\":6300,\"mp\":0.25,\"px\":8929,"
-    "\"dmax\":3.4500000000000002,\"dmax_scale\":6300,\"dmax_taken\":"
-    "\"2026-11-16\",\"html\":\"<b>6300</b><small>ppi \xc2\xb7 0.3 "
-    "MP</small><small>Dmax 3.5</small>\",\"title\":\"Dmax measured "
-    "2026-11-16 at 6300 optics\"}]"));
-  const char* one = "[{\"ppi\":1220.5,\"mp\":1,\"dmax\":null}]";
-  CHECK(is_text_then_free(
-    qx_texts_resolutions(one, strlen(one), "no burst", &text, &error), &text,
-    "[{\"ppi\":1220.5,\"mp\":1,\"dmax\":null,\"html\":\"<b>1220.5"
-    "</b><small>ppi \xc2\xb7 1.0 MP</small><small>Dmax: \xe2\x80\x94"
-    "</small>\",\"title\":\"Dmax: not measured yet\"}]"));
-}
-
 int main(void) {
   test_dng_description_names_given_words_in_fixed_order();
   test_dng_refuses_a_clock_not_of_6_fields_and_words_no_object();
@@ -362,12 +280,6 @@ int main(void) {
   test_day_past_int32_max_is_refused();
   test_edge_says_once_when_any_block_is_out();
   test_edge_without_blocks_out_says_nothing();
-  test_to_fixed_takes_the_larger_tenth_on_a_tie_and_carries();
-  test_to_fixed_of_a_missing_number_is_refused();
-  test_numbers_are_written_as_js_string_writes_them();
-  test_minus_zero_is_written_0();
-  test_a_missing_member_is_written_undefined();
-  test_to_fixed_from_1e21_writes_as_js_string_does();
   test_calibration_rule_b_map_far_from_the_model_when_warn();
   test_calibration_rule_a_no_peak_inside_the_probe_reach();
   test_calibration_without_warn_says_nothing();
@@ -379,6 +291,5 @@ int main(void) {
   test_the_holder_is_its_own_word_not_the_holder_code();
   test_js_white_space_ends_the_holder_code_a_non_ascii_letter_not();
   test_js_white_space_is_ascii_and_the_unicode_space_list();
-  test_resolutions_get_their_button_html_and_title();
   return TEST_DONE();
 }

@@ -12,15 +12,11 @@ async function scanNew(ppi, holder, emulsion, jpeg) {
   return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, emulsion });
 }
 const SCAN_SERVER_OLDER_THAN_THIS_PAGE = "the scan server is older than this page: update it";
-const isRefusedForAKeyOfThisPage = (e) =>
-  !!e && (e.message === 'unknown key "holder"' || e.message === 'unknown key "frame_ppi"');
-async function postPreview(strip, holder, framePpiOr0) {
-  const body = { strip, kind: "preview", name: "strip", then: "wait", holder };
-  if (framePpiOr0 > 0) body.frame_ppi = framePpiOr0;
+async function postPreview(strip, holder) {
   try {
-    return await post("/api/tasks", body);
+    return await post("/api/tasks", { strip, kind: "preview", name: "strip", then: "wait", holder });
   } catch (e) {
-    throw isRefusedForAKeyOfThisPage(e) ? new Error(SCAN_SERVER_OLDER_THAN_THIS_PAGE) : e;
+    throw e.message === 'unknown key "holder"' ? new Error(SCAN_SERVER_OLDER_THAN_THIS_PAGE) : e;
   }
 }
 async function holdersFetchedAndLoaded() {
@@ -102,32 +98,6 @@ toggleSet($("probe"), probeOn());
 toggleWire($("probe"), (on) => ls("focusProbeBeforeScan", on ? "1" : "0"));
 toggleSet($("skipdev"), skipDevelopment());
 toggleWire($("skipdev"), (on) => ls("skipDevelopment", on ? "1" : "0"));
-function pressRes(ppi) {
-  choice.ppi = ppi;
-  for (const b of $("res").children)
-    b.setAttribute("aria-pressed", +b.dataset.ppi === ppi);
-}
-function pickRes(ppi) {
-  ls("ppi", "" + ppi);
-  pressRes(ppi);
-}
-const handPickedHolder = () => ($("holder").value === "auto" ? "" : $("holder").value);
-async function resShow() {
-  const shown = await ft("resolutions", PPI, dmaxNotMeasuredWhy, handPickedHolder());
-  $("res").innerHTML = "";
-  for (const r of shown) {
-    const b = document.createElement("button");
-    b.className = "res";
-    b.dataset.ppi = r.ppi;
-    b.innerHTML = r.html;
-    b.title = r.title;
-    b.onclick = () => pickRes(r.ppi);
-    $("res").append(b);
-  }
-  const wanted = +ls("ppi") || 1730,
-    atOrUnder = shown.filter((r) => r.ppi <= wanted).map((r) => r.ppi);
-  pressRes(atOrUnder.length ? Math.max(...atOrUnder) : wanted);
-}
 async function landing() {
   try {
     await boot();
@@ -147,11 +117,6 @@ async function landing() {
     st(plainAfterLog("engine", e, "the page could not start: reload it"), 1);
   }
   const holdersRefusal = await holdersShow();
-  try {
-    await resShow();
-  } catch (e) {
-    st(plainAfterLog("engine", e, "the page could not start: reload it"), 1);
-  }
   if (holdersRefusal) st(holdersRefusal, 1);
   try {
     await mapBoot();
@@ -178,7 +143,6 @@ async function landing() {
       continueStrip + "</a>"
     : "";
 }
-$("holder").onchange = () => resShow().catch((e) => st(textForUser(e, "the resolutions could not be listed: reload the page"), 1));
 $("em").onchange = () => ls("em", $("em").value);
 $("scan").onclick = async () => {
   $("scan").disabled = true;
@@ -190,10 +154,10 @@ $("scan").onclick = async () => {
     if (busyTask) throw new Error("the scanner is busy with " + busyTask.strip);
     const name = await scanName(today()),
       wantsJpeg = !skipDevelopment();
-    await scanWrite(name, await scanNew(choice.ppi, $("holder").value, $("em").value, wantsJpeg), true);
+    await scanWrite(name, await scanNew(framesStartAtPpi(), $("holder").value, $("em").value, wantsJpeg), true);
     cur = name;
     await redo(name, "strip");
-    await postPreview(name, $("holder").value, choice.ppi);
+    await postPreview(name, $("holder").value);
     location.hash = "s=" + encodeURIComponent(name);
   } catch (e) {
     st(textForUser(e, "the scan could not be started: try again"), 1);

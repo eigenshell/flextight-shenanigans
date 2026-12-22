@@ -17,7 +17,13 @@ async function maybeStart() {
   const todo = todoFrames();
   if (!todo.length) return;
   const nopx = todo.find((n) => !pxOf(n));
-  if (nopx) return st("no resolution for frame " + nopx, 1);
+  if (nopx)
+    return st(
+      longSidePxByPpi.size
+        ? "frame " + nopx + ": this holder does not scan " + ppiOf(nopx) + " ppi: pick another resolution, then Confirm"
+        : "no resolution for frame " + nopx,
+      1,
+    );
   if (cancelCountdown) cancelCountdown();
   $("tt").textContent =
     ([...stripTasksById.values()].some((j) => !j.closed && j.kind !== "preview")

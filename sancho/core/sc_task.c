@@ -88,9 +88,6 @@ const char* sc_end_reason_word(sc_end_reason reason) {
       return "invalid holder definition";
     case SC_END_UNRECOGNIZED_HOLDER:
       return "unrecognized holder";
-    case SC_END_RESOLUTION_NOT_SUPPORTED_BY_DETECTED_HOLDER:
-      return "resolution not supported by detected holder, select lower ppi "
-             "and try again";
   }
   return "?";
 }

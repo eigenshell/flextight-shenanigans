@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import ROOT, WASI_SDK, jpeg_size
-from tests.test_ftweb import (FTWEB, LANDING_PAGE_PPIS, NODE,
+from tests.test_ftweb import (FTWEB, LISTED_PPIS, NODE,
                                PHOTOMETRIC_LINEAR_RAW, SCAN_SERVER_HOLDERS, TIFF_BITS_PER_SAMPLE,
                                TIFF_IMAGE_DESCRIPTION, TIFF_ORIENTATION,
                                TIFF_PHOTOMETRIC, SHARE_WINDOW_PPI, dng_pixels,
@@ -48,16 +48,6 @@ def built():
     make("-C", ROOT / "quixote" / "engine", "www", "WASI_SDK=%s" % WASI_SDK)
     make("-C", ROOT / "sancho" / "posix", "ftwebd_simulated")
     return WWW / "ftweb.wasm"
-
-
-def native_resolutions(dmax=None):
-    make("-C", FTWEB)
-    table = ["--dmax", str(dmax)] if dmax else []
-    r = subprocess.run([str(FTWEB / "ftdev"), "--resolutions", *table,
-                        *map(str, LANDING_PAGE_PPIS)], capture_output=True,
-                       text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
-    return json.loads(r.stdout)
 
 
 def worker(tmp, calls):
@@ -936,21 +926,84 @@ def test_page_says_only_invalid_holder_definition(invalid):
         out["log"][-3000:]
 
 
-FRAME_PPI_REFUSAL = ("resolution not supported by detected holder, "
-                     "select lower ppi and try again")
-refusedppi = run_fixture("refusedppi", "holderrefused", holder="auto", ppi=4000,
-                         env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+RESOLUTIONS_ON_3X6X6 = [1220, 1730, 2450, 3000, 3460]
+
+
+def frame_resolution_fixture(name, holder, code, ppi):
+    return run_fixture(name, "frameresolution", holder=holder, ppi=ppi,
+                       gate="preview", env={"FTIO_FAKE_HOLDER_CODE": code})
+
+
+resauto3x6x6 = frame_resolution_fixture("resauto3x6x6", "auto", "770B", 4000)
+respicked3x6x6 = frame_resolution_fixture("respicked3x6x6", "3x6x6", "770B",
+                                          4000)
+resauto24x217 = frame_resolution_fixture("resauto24x217", "auto", "770C", 4000)
+resneverpicked = frame_resolution_fixture("resneverpicked", "auto", "770B",
+                                          None)
+
+
+def check_frames_start_at(out, ppi, offered, remembered):
+    assert out["whilePreviewing"]["live"]
+    for picker in (out["whilePreviewing"]["picker"], out["start"]["picker"]):
+        assert picker["offered"] == offered
+        assert picker["shown"] == "%d ppi" % ppi
+        assert picker["disabled"] is False
+    assert out["start"]["picker"]["title"].endswith("Dmax: not measured yet")
+    assert out["measured"] == "Dmax 3.0, measured 2026-11-16 at 6300 optics"
+    scan = out["start"]["scan"]
+    assert scan["ppi"] == ppi
+    assert {f["ppi"] for f in scan["frames"]} == {ppi}
+    assert out["start"]["remembered"] == remembered
+    preview = out["tasksPosted"][0]
+    assert preview["kind"] == "preview" and "frame_ppi" not in preview
 
 
 @needs_chrome
-def test_page_says_only_the_resolution_refusal(refusedppi):
-    out = refusedppi[0]
-    assert (out["said"], out["err"]) == (FRAME_PPI_REFUSAL, True), \
-        out["log"][-3000:]
-    assert "3x6x6: 4000 ppi needs optical scale 4000, over 3524; " \
-        "highest 3460 ppi" in out["log"], out["log"][-3000:]
-    assert [t["frame_ppi"] for t in out["tasksPosted"]
-            if t["kind"] == "preview"] == [4000]
+def test_page_frames_start_on_the_last_pick_the_3x6x6_scans(
+        resauto3x6x6, respicked3x6x6):
+    for run in (resauto3x6x6, respicked3x6x6):
+        check_frames_start_at(run[0], 3460, RESOLUTIONS_ON_3X6X6, "4000")
+
+
+@needs_chrome
+def test_page_frames_start_on_the_last_pick_on_24x217(resauto24x217):
+    check_frames_start_at(resauto24x217[0], 4000, list(LISTED_PPIS), "4000")
+
+
+@needs_chrome
+def test_page_frames_start_at_1730_before_any_pick(resneverpicked):
+    check_frames_start_at(resneverpicked[0], 1730, RESOLUTIONS_ON_3X6X6, None)
+
+
+@needs_chrome
+def test_page_a_picked_resolution_is_that_frames_only(resauto3x6x6):
+    picked = resauto3x6x6[0]["picked"]
+    assert picked["frame2"]["shown"] == "1730 ppi"
+    assert picked["frame1"]["shown"] == "3460 ppi"
+    assert picked["scan"]["ppi"] == 3460
+    assert {n: f["ppi"] for n, f in by_frame(picked["scan"]).items()} == \
+        {1: 3460, 2: 1730, 3: 3460}
+
+
+@needs_chrome
+def test_page_never_lowers_a_frames_own_resolution(resauto3x6x6):
+    out = resauto3x6x6[0]
+    assert out["unscannable"]["shown"] == "8000 ppi (not on this holder)"
+    assert out["unscannable"]["offered"] == RESOLUTIONS_ON_3X6X6 + [8000]
+    assert out["refusal"] == "frame 1: this holder does not scan 8000 ppi: " \
+        "pick another resolution, then Confirm"
+    assert out["countdown"] is False
+    assert [t["kind"] for t in out["tasksPosted"]] == ["preview"]
+
+
+@needs_chrome
+def test_page_forgets_the_resolutions_it_could_not_read(resauto3x6x6):
+    unread = resauto3x6x6[0]["unread"]
+    assert unread["picker"]["offered"] == [8000]
+    assert unread["picker"]["shown"] == "8000 ppi"
+    assert unread["px"] == 0
+    assert unread["said"] == \
+        "the frame sizes could not be worked out: reload the page"
 
 
 wideframe = run_fixture("wideframe", "wideframe", holder="3x6x6", ppi=3000)
@@ -998,19 +1051,16 @@ def test_page_scans_a_3x6x6_frame_at_the_holder_end_at_3460(wideframe3460):
                      out["log"]), out["log"][-3000:]
 
 
-wideland = run_fixture("wideland", "wideland")
+landingasksnoresolution = run_fixture("landingasksnoresolution",
+                                      "landingasksnoresolution", holder="auto")
 
 
 @needs_chrome
-def test_page_hand_picked_3x6x6_lists_its_five_resolutions(wideland):
-    out = wideland[0]
-    assert len(out["auto"]) == 8 and out["autoPressed"] == 4000
-    assert list(out["wide"]) == ["1220", "1730", "2450", "3000", "3460"]
-    assert all(out["wide"][p] == out["auto"][p] for p in out["wide"])
-    assert out["widePressed"] == 3460 and out["wideStored"] == "4000"
-    assert out["backPressed"] == 4000
-    assert out["returned"] == {"tiles": 8, "pressed": 4000, "stored": "4000",
-                               "holder": "auto"}
+def test_page_landing_asks_for_no_resolution(landingasksnoresolution):
+    out = landingasksnoresolution[0]
+    for text in (out["auto"], out["wide"]):
+        assert "Autodetect" in text and "SCAN" in text
+        assert not re.search(r"resolution|ppi|\bMP\b|Dmax", text, re.I), text
 
 
 def barcode_passes(out):
@@ -1061,30 +1111,19 @@ def refuse_the_holder_key_of_the_preview(px, head):
     return None
 
 
-def refuse_the_frame_ppi_key_of_the_preview(px, head):
-    if head.startswith("POST /api/tasks "):
-        return [("reply", (HTTP_UNPROCESSABLE,
-                           b'{"error":"unknown key \\"frame_ppi\\""}'))]
-    return None
-
-
 oldserver = run_fixture("oldserver", "oldserver",
                         rule=answer_the_holders_with_not_found)
 oldserverreview = run_fixture("oldserverreview", "oldserverreview",
                               rule=answer_the_holders_with_not_found)
 oldpreview = run_fixture("oldpreview", "oldpreview",
                          rule=refuse_the_holder_key_of_the_preview)
-oldframeppi = run_fixture("oldframeppi", "oldpreview",
-                          rule=refuse_the_frame_ppi_key_of_the_preview)
 SCAN_SERVER_TOO_OLD = "the scan server is older than this page: update it"
 
 
 @needs_chrome
 def test_page_says_the_scan_server_is_too_old(oldserver, oldserverreview,
-                                             oldpreview, oldframeppi):
+                                             oldpreview):
     landed, posted = oldserver[0], oldpreview[0]
-    assert (oldframeppi[0]["said"], oldframeppi[0]["err"]) == \
-        (SCAN_SERVER_TOO_OLD, True)
     reviewed = oldserverreview[0]
     assert (reviewed["said"], reviewed["err"]) == (SCAN_SERVER_TOO_OLD, True)
     assert (landed["said"], landed["err"]) == (SCAN_SERVER_TOO_OLD, True)
@@ -1716,17 +1755,10 @@ def fnv1a_32(text):
 
 def check_end_to_end(tmp_path, out, box):
     s = out["strip"]
-    want = ["%dppi · %.1f MPDmax%s" % (
-        r["ppi"], r["mp"],
-        ": —" if r["dmax"] is None else " %.1f" % r["dmax"])
-        for r in native_resolutions()]
-    assert out["res"] == want
-    assert out["res"][2] == "2450ppi · 8.0 MPDmax: —"
     assert not (box / "dmax.txt").exists()
     assert out["holder"].startswith("Autodetect")
     assert out["recent"] == "no scans yet"
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
-    assert out["picked"] == [1220, "1220"]
     assert re.fullmatch(r"\d{4}-\d\d-\d\d_001", s), s
     sf = out["scanFile"]
     assert sf["created"].startswith(s[:10] + "T"), sf
@@ -2637,7 +2669,6 @@ def test_est_for_another_frame_keeps_the_selected_frames_answer(panel):
 @needs_chrome
 def test_est_is_redone_when_the_focus_map_or_dmax_change(panel):
     out, _, _ = panel
-    assert out["dmaxWhy"] == ""
     assert out["estRedone"] == {"focusMap": True, "dmax": True}
 
 

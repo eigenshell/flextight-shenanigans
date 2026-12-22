@@ -910,7 +910,7 @@ def dof95(scale, b, p=LENS_P):
     return DOF95_K * (1 + m) / (m * m) * max(b, 1)
 
 
-LANDING_PAGE_PPIS = (1220, 1730, 2450, 3000, 3460, 4000, 4800, 6300)
+LISTED_PPIS = (1220, 1730, 2450, 3000, 3460, 4000, 4800, 6300)
 
 DMAX_TXT = ("# scale dark_lines white_lines dark_r dark_g dark_b span_r"
             " span_g span_b sigma_r sigma_g sigma_b taken\n"
@@ -949,8 +949,8 @@ def cli_json(run, *args):
 def test_engine_dmax_is_measured_never_modelled(tools, tmp_path):
     run = lambda a: subprocess.run([str(tools), *map(str, a)],
                                    capture_output=True, text=True)
-    res = cli_json(run, "--resolutions", *LANDING_PAGE_PPIS)
-    assert [r["ppi"] for r in res] == list(LANDING_PAGE_PPIS)
+    res = cli_json(run, "--resolutions", *LISTED_PPIS)
+    assert [r["ppi"] for r in res] == list(LISTED_PPIS)
     assert all(r["dmax"] is None for r in res)
 
     write_preview_calibration_burst(tmp_path / "pv")
@@ -968,7 +968,7 @@ def test_engine_dmax_is_measured_never_modelled(tools, tmp_path):
     dmax = math.log10(3000 / sigma)
     assert cli_json(run, "--dmax", table, 6300) == pytest.approx(dmax,
                                                                  abs=1e-3)
-    res = cli_json(run, "--resolutions", "--dmax", table, *LANDING_PAGE_PPIS)
+    res = cli_json(run, "--resolutions", "--dmax", table, *LISTED_PPIS)
     for x in res:
         est = cli_json(run, "--dmax", table, x["ppi"])
         assert est is not None
@@ -1001,16 +1001,15 @@ def test_engine_resolutions_on_3x6x6_are_the_five_it_can_scan(tools,
                                                               tmp_path):
     run = lambda a: subprocess.run([str(tools), *map(str, a)],
                                    capture_output=True, text=True)
-    every = cli_json(run, "--resolutions", *LANDING_PAGE_PPIS)
+    every = cli_json(run, "--resolutions", *LISTED_PPIS)
     wide = cli_json(run, "--resolutions", "--holder", "3x6x6",
-                    *LANDING_PAGE_PPIS)
+                    *LISTED_PPIS)
     assert [r["ppi"] for r in wide] == [1220, 1730, 2450, 3000, 3460]
-    assert [(r["px"], r["mp"]) for r in wide] == \
-        [(r["px"], r["mp"]) for r in every[:5]]
+    assert [r["px"] for r in wide] == [r["px"] for r in every[:5]]
     table = tmp_path / "dmax.txt"
     table.write_text(DMAX_TXT)
     wide = cli_json(run, "--resolutions", "--holder", "3x6x6", "--dmax",
-                    table, *LANDING_PAGE_PPIS)
+                    table, *LISTED_PPIS)
     for x in wide:
         est = cli_json(run, "--dmax", table, x["ppi"])
         assert x["dmax"] == float("%.1f" % est)
@@ -1025,7 +1024,7 @@ def test_page_ppi_list_is_the_shared_list(tools):
         "--listed-ppis")
     page = (ROOT / "quixote" / "www" / "index.html").read_text()
     on_the_page = re.search(r"PPI=\[([0-9,]+)\]", page).group(1)
-    assert listed == list(LANDING_PAGE_PPIS)
+    assert listed == list(LISTED_PPIS)
     assert [int(x) for x in on_the_page.split(",")] == listed
 
 
@@ -1361,9 +1360,9 @@ def test_wasm_dmax_is_native(wasm, tools, tmp_path):
     dmax = tmp_path / "dmax.txt"
     dmax.write_text(DMAX_TXT)
     write_preview_calibration_burst(tmp_path / "pv")
-    for args in (["--resolutions", *map(str, LANDING_PAGE_PPIS)],
+    for args in (["--resolutions", *map(str, LISTED_PPIS)],
                  ["--resolutions", "--lens", str(lens), "--dmax", str(dmax),
-                  *map(str, LANDING_PAGE_PPIS)],
+                  *map(str, LISTED_PPIS)],
                  ["--dmax", str(dmax), "1220"],
                  ["--dmax-measure", str(tmp_path / "pv"), "2026-11-17",
                   str(dmax)]):
@@ -3448,7 +3447,7 @@ def test_wasm_texts_ops(wasm):
     edge = {"blocks": [{"mm": [10, 12.5], "at": [1.5, 2], "spread": 12.25,
                         "verdict": "out"}, {"mm": [0, 5], "verdict": "in"}],
             "low": -0.04, "high": 9.96}
-    dng, day, said, calib, note, boot, none, holder, [res] = worker_ops(wasm, [
+    dng, day, said, calib, note, boot, none, holder = worker_ops(wasm, [
         ["dngText", [{"holder": "35mm", "ppi": "3200", "bin": "", "scan": "s",
                       "emulsion": "e", "frame": 12}, clock]],
         ["day", [clock]],
@@ -3458,8 +3457,7 @@ def test_wasm_texts_ops(wasm):
         ["redetectSaid", [{"n": [4], "shift": [1.25, -0.75]}]],
         ["focusmapBoot", ["garbage", {"state": "corrupt"}]],
         ["holderDecideEnd", ["auto", "END lines=3"]],
-        ["holderDecideEnd", ["auto", "END holder_code=zz"]],
-        ["resolutions", [[6300], "no burst"]]])
+        ["holderDecideEnd", ["auto", "END holder_code=zz"]]])
     assert dng == {"description": "holder=35mm ppi=3200 bin= scan=s "
                    "emulsion=e frame=12", "date": "2026:03:07 09:05:00"}
     assert day == 20260307
@@ -3472,10 +3470,6 @@ def test_wasm_texts_ops(wasm):
                     "scan rebuilds them")
     assert none is None
     assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
-    assert res["ppi"] == 6300 and res["dmax"] is None
-    assert res["html"] == ("<b>6300</b><small>ppi · " + "%.1f" % res["mp"] +
-                           " MP</small><small>Dmax: \u2014</small>")
-    assert res["title"] == "Dmax: not measured yet"
 
 
 
@@ -4373,17 +4367,13 @@ def test_engine_an_emulsion_with_papers_prints_on_those_of_its_mode_only(
 
 @needs_cc
 @needs_wasm
-def test_engine_resolution_is_a_36x24_frame_at_its_ppi(wasm):
+def test_engine_resolution_is_36_mm_at_its_ppi(wasm):
     rc, resolutions = engine_exports(wasm, """
         const [ppis] = f64([1730, 6300]);
         return [X.ftw_resolutions(w, ppis, 2), json()];""")
-    frame_long_mm, frame_short_mm = 36, 24
     assert rc == 0
-    for r in resolutions:
-        long_px = round(frame_long_mm / 25.4 * r["ppi"])
-        short_px = round(frame_short_mm / 25.4 * r["ppi"])
-        assert r["px"] == long_px
-        assert r["mp"] == round(long_px * short_px / 1e6, 1)
+    assert [r["px"] for r in resolutions] == \
+        [round(36 / 25.4 * r["ppi"]) for r in resolutions]
 
 
 @needs_cc
@@ -4392,7 +4382,7 @@ def test_engine_resolution_without_a_measurement_has_null_dmax(wasm):
     assert engine_exports(wasm, """
         const [ppis] = f64([1730]);
         X.ftw_resolutions(w, ppis, 1);
-        return json();""") == [{"ppi": 1730, "mp": 4, "px": 2452,
+        return json();""") == [{"ppi": 1730, "px": 2452,
                                 "dmax": None}]
 
 

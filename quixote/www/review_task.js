@@ -63,7 +63,6 @@ const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : "
   HOLDER_REFUSALS_SAID_ALONE = [
     "unrecognized holder",
     "invalid holder definition",
-    "resolution not supported by detected holder, select lower ppi and try again",
   ],
   failureSaid = (j) => {
     const why = whyTheServerFailed(j);

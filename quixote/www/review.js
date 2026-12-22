@@ -84,15 +84,6 @@ async function review(s) {
   if (s === cur) await onQueue(staleQ(snap) ? lastQ : snap);
   if (s === cur) recoverQueueWithoutWaitingForAPermissionClick(s, touched);
 }
-async function frameResolutionsRead() {
-  longSidePxByPpi = new Map();
-  try {
-    const ps = [...new Set([...PPI, openScan.ppi].filter((x) => x > 0))];
-    for (const r of await ft("resolutions", ps, "", holderOf())) longSidePxByPpi.set(r.ppi, r.px);
-  } catch (e) {
-    st(textForUser(e, "the frame sizes could not be worked out: reload the page"), 1);
-  }
-}
 function recoverQueueWithoutWaitingForAPermissionClick(s, touched) {
   recoverQueue(s, touched);
 }
@@ -120,7 +111,7 @@ function wire() {
     drawBig();
   };
   $("name").onchange = setName;
-  $("fppi").onchange = () => frameSet(sel, +$("fppi").value, probeOf(sel));
+  $("fppi").onchange = () => framePpiPick(sel, +$("fppi").value);
   toggleWire($("fprobe"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
   $("ffast").onclick = () => fastestSet(sel, true);
   $("fdmax").onclick = () => fastestSet(sel, false);
@@ -161,7 +152,7 @@ function wire() {
       const old = (openScan && openScan.job) || "";
       jobBeforePreviewAgain = (await isStructural(old)) ? old : "";
       await redo(cur, "strip");
-      await postPreview(cur, openScan.holder.choice, openScan.ppi);
+      await postPreview(cur, openScan.holder.choice);
       $("pb").style.width = "0";
       liveReset();
       await streamStart();

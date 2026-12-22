@@ -231,9 +231,6 @@ int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
                       size_t status_n);
 int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
                           const char* end, size_t n);
-int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
-                           size_t why_n, const char* holder_or_null,
-                           size_t holder_bytes);
 
 int ftw_microcode_status(ftw* w, const char* status, size_t n);
 int ftw_microcode_sent(ftw* w, int http_status, const char* answer, size_t n);

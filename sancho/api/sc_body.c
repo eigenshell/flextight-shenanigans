@@ -305,13 +305,12 @@ typedef enum {
   TASK_FRAMES,
   TASK_THEN,
   TASK_EXPOSURE,
-  TASK_HOLDER,
-  TASK_FRAME_PPI
+  TASK_HOLDER
 } task_key;
-static const char TASK_KEYS[][KEY_MAX] = {
-  "strip",  "kind", "name",     "window", "focus",
-  "frames", "then", "exposure", "holder", "frame_ppi"};
-#define TASK_KEY_COUNT 10
+static const char TASK_KEYS[][KEY_MAX] = {"strip",  "kind",     "name",
+                                          "window", "focus",    "frames",
+                                          "then",   "exposure", "holder"};
+#define TASK_KEY_COUNT 9
 #define TASK_NEEDED_KEY_COUNT 5
 
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -332,7 +331,6 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
     case SC_TASK_SCAN:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
       if(seen[TASK_FOCUS] == false) return refuse(r, "needs focus");
-      if(seen[TASK_FRAME_PPI]) return refuse(r, "scan: no frame_ppi");
       if(strcmp(task->holder, FT_HOLDER_AUTO) == 0) {
         return refuse(r, "scan: a holder id, not auto");
       }
@@ -411,15 +409,6 @@ int32_t sc_body_parse_task(const char* body_text, size_t body_length,
         break;
       case TASK_HOLDER:
         answer = read_string(&r, task->holder, sizeof task->holder, "holder");
-        break;
-      case TASK_FRAME_PPI:
-        answer = read_int32(&r, &task->window.ppi, "frame_ppi");
-        if(answer != 0) break;
-        if(task->window.ppi < SC_WINDOW_PPI_MIN ||
-           task->window.ppi > SC_WINDOW_PPI_MAX) {
-          answer = refuse(&r, "frame_ppi: %d..%d", SC_WINDOW_PPI_MIN,
-                          SC_WINDOW_PPI_MAX);
-        }
         break;
     }
     if(answer != 0) return -1;

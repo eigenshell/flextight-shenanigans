@@ -20,7 +20,6 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 |---|---|---|
 | Film | Holder (`#holder`, "Autodetect" reads the holder's barcode) and emulsion (`#em`) | both remembered on the next visit |
 | Library | "Choose…" a folder, "Create library here", "Allow access" | the card names the library folder; SCAN can be pressed |
-| Resolution | Eight tiles (1220-6300 ppi), cut to what the holder can scan (3x6x6: 1220-3460), with MP and measured Dmax (`#N/A` until a preview measured it) | the chosen tile stays pressed and is remembered |
 | SCAN | `#scan` | a new scan in the library, its preview starts, the Review screen opens |
 | Recent scans | Table under SCAN; "continue <scan>" link above it | a row or the link opens that scan's review |
 
@@ -33,7 +32,8 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Frame edits | Crop on the frame, Split (`#sp`) / Merge (`#mg`), turn left/right, name, 1:1 zoom (`#zm`), Invert strip (i) | the frame redraws; Undo (`#un`, Ctrl-Z) / Redo (`#rd`, Ctrl-Shift-Z) restore it |
 | Colour | C/M/Y/D up and down per frame (keymap), reset (0) | the frame's print changes; each frame is balanced on itself |
 | Film and paper | "Film" and "Paper" selects in the review | every frame reprints with that film/paper (strip-wide) |
-| Per-frame resolution | resolution up/down per frame (keymap), focus peek (m) | the frame shows its own ppi; the peek shows a focus crop before its window |
+| Resolution | Per frame only: the list beside 1:1 (`#fppi`), or resolution up/down (keymap); it holds what the holder can scan (24x217: 1220-6300 ppi, 3x6x6: 1220-3460), its tooltip the measured Dmax | a frame starts on the last resolution picked in this browser (1730 before any pick), or the nearest lower one the holder can scan; a pick changes that frame alone |
+| Focus peek | m, per frame | the peek shows a focus crop before its window |
 | Fast or Dmax | "Fast \| Dmax" switch (`#ffast`, `#fdmax`) per frame; Dmax by default | Fast: the frame scans binned on the sensor (fastest, less Dmax) in a window of its own; Dmax: on the fewest pixels the optics allow (most Dmax) |
 | HDR | "HDR" (`#fhdr`) per frame; off by default; greyed with its reason when not needed or not possible | on: the frame scans in a window of its own at the longer exposure its preview advises for the picked side |
 | Scan time estimate | "est" above Confirm (`#fest`) | the frame's scan time with its switch, HDR, resolution and focus peek; #N/A when an input is missing |

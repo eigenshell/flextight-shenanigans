@@ -10,7 +10,8 @@ let frames = [],
 let framePpiOverride = {},
   frameProbeOverride = {},
   frameFastestOverride = {},
-  longSidePxByPpi = new Map();
+  longSidePxByPpi = new Map(),
+  dmaxSaidByPpi = new Map();
 const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
   probeOf = (n) => (frameProbeOverride[n] != null ? frameProbeOverride[n] : probeOn() ? 1 : 0),
   fastestOf = (n) => !!frameFastestOverride[n],

@@ -386,15 +386,14 @@ static int resolutions_for(ftw* w, const double* ppi, int n,
   qx_out_clear(&w->out);
   rc = outf(w, "[");
   for(i = 0; i < n && !rc; i++) {
-    double in = FT_FULL_FRAME_LONG_MM / 25.4,
-           mp = ppi[i] * in * ppi[i] * in * 24.0 / FT_FULL_FRAME_LONG_MM / 1e6;
+    double full_frame_long_px = ppi[i] * FT_FULL_FRAME_LONG_MM / 25.4;
     double dmax;
     const ft_dmax_measure* source = NULL;
     if(holder_or_null != NULL &&
        !ft_can_holder_scan_ppi(holder_or_null, ppi[i]))
       continue;
-    rc = outf(w, "%s{\"ppi\":%g,\"mp\":%.1f,\"px\":%.0f,\"dmax\":",
-              shown++ ? "," : "", ppi[i], mp, ppi[i] * in);
+    rc = outf(w, "%s{\"ppi\":%g,\"px\":%.0f,\"dmax\":", shown++ ? "," : "",
+              ppi[i], full_frame_long_px);
     if(rc) break;
     if(ft_estimate_dmax(&optics_limits, ppi[i], &dmax, &source) == false) {
       rc = outf(w, "null}");
@@ -2664,20 +2663,6 @@ int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
   free(code);
   free(holder);
   return rc;
-}
-
-int ftw_resolution_buttons(ftw* w, const double* ppi, int n, const char* why,
-                           size_t why_n, const char* holder_or_null,
-                           size_t holder_bytes) {
-  (void)why_n;
-  if(ftw_resolutions(w, ppi, n, holder_or_null, holder_bytes) != 0) return -1;
-  char* list = copy_out_as_text(w);
-  if(list == NULL) return fail(w, "out of memory");
-  char* text = NULL;
-  ft_err error;
-  int32_t rc = qx_texts_resolutions(list, strlen(list), why, &text, &error);
-  free(list);
-  return texts_out(w, rc, text, &error);
 }
 
 int ftw_microcode_status(ftw* w, const char* status, size_t n) {
