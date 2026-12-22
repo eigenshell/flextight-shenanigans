@@ -460,12 +460,12 @@ def test_engine_quick_thumb_is_the_jpeg_box_averaged_in_linear_light(
         (out / "quick_frame01.jpg").read_bytes()
 
 
-def stream_proxy(cli, base, path):
+def stream_preview(cli, base, path):
     r = subprocess.run([str(cli), "--stream", str(base), "--chunk", "99999",
-                        "--proxy", str(path)], capture_output=True, text=True)
+                        "--preview", str(path)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    m = re.search(r"^proxy (\d+) (\d+) (\d+) (\d+)$", r.stdout, re.M)
-    return tuple(map(int, m.groups()))
+    m = re.search(r"^preview (\d+) (\d+) ([\d.]+) (\d+)$", r.stdout, re.M)
+    return int(m[1]), int(m[2]), float(m[3]), int(m[4])
 
 
 def dng_ascii_tag(b, tag):
@@ -474,79 +474,58 @@ def dng_ascii_tag(b, tag):
     return b[at:at + count].rstrip(b"\0").decode()
 
 
-@needs_cc
-def test_engine_strip_proxy_is_the_strip_in_16bit(tools, tmp_path):
+def realigned_flat_preview(raw, px):
     np = pytest.importorskip("numpy")
-    base = write_synthetic_preview(tmp_path / "pv")
+    flat = (np.frombuffer(raw, "<u2").reshape(-1, px, 3).astype(float) -
+            PREVIEW_DARK) / (PREVIEW_WHITE - PREVIEW_DARK)
+    return np.stack([flat[2:, :, 0], flat[1:-1, :, 1], flat[:-2, :, 2]],
+                    axis=2)
+
+
+FLOAT_FLATFIELD_ERROR_IN_DNG_LEVELS = 1
+
+
+@needs_cc
+@pytest.mark.parametrize("header_lines, ppi", [
+    ("", 525), ("ppi=266.6667\nholder=3x6x6\n", 266.667)])
+def test_engine_preview_dng_is_every_row_the_scanner_sent_in_16bit(
+        tools, tmp_path, header_lines, ppi):
+    np = pytest.importorskip("numpy")
+    base = write_synthetic_preview(tmp_path / "pv",
+        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
+    header = Path(str(base) + ".raw.txt")
+    header.write_text(header.read_text().replace("holder=24x217\n",
+                                                 header_lines or
+                                                 "holder=24x217\n"))
     Path(str(base) + ".raw.desc").write_text(
-        "scan=2026-11-26_001 proxy\n2026:11:26 12:00:00\n")
-    path = tmp_path / "strip.dng"
-    said = stream_proxy(tools, base, path)
+        "scan=2026-11-26_001 preview=strip\n2026:11:26 12:00:00\n")
+    path = tmp_path / "preview.dng"
+    said = stream_preview(tools, base, path)
     b = path.read_bytes()
     w, h, rows = dng_pixels(b)
-    assert said == (w, h, 56, len(b)) and (w, h) == (71, 512)
-    assert len(b) < 220_000
+    assert said == (w, h, ppi, len(b)) and (w, h) == (666, 2480 - 2)
     tags = dng_tags(b)
     assert tags[TIFF_ORIENTATION][2] == 5
     num, den = struct.unpack_from("<II", b, tags[TIFF_X_RESOLUTION][2])
-    assert num / den == 56
+    assert num / den == ppi
     assert dng_ascii_tag(b, TIFF_IMAGE_DESCRIPTION) == \
-        "scan=2026-11-26_001 proxy"
+        "scan=2026-11-26_001 preview=strip"
     assert dng_ascii_tag(b, TIFF_DATE_TIME) == "2026:11:26 12:00:00"
-    got = np.frombuffer(rows, "<u2").reshape(h, w, 3) / 65535
-    raw = np.fromfile(str(base) + ".raw", "<u2").reshape(-1, 666, 3)
-    want = (raw.astype(float) - PREVIEW_DARK) / \
-        (PREVIEW_WHITE - PREVIEW_DARK)
-    assert np.allclose(got.mean(axis=(0, 1)), want.mean(axis=(0, 1)),
-                       rtol=0.005), (got.mean(axis=(0, 1)),
-                                     want.mean(axis=(0, 1)))
-    (tmp_path / "pv" / "strip.raw").write_bytes(b"")
-    r = subprocess.run([str(tools), "--stream", str(base), "--proxy",
-                        str(tmp_path / "none.dng")], capture_output=True,
-                       text=True)
-    assert (r.returncode, r.stderr) == \
-        (1, "ftdev: proxy: no strip preview rows\n")
+    got = np.frombuffer(rows, "<u2").reshape(h, w, 3).astype(int)
+    want = realigned_flat_preview(Path(str(base) + ".raw").read_bytes(), w)
+    levels_off = np.abs(got - np.clip(want, 0, 1) * 65535)
+    assert levels_off.max() <= FLOAT_FLATFIELD_ERROR_IN_DNG_LEVELS, \
+        levels_off.max()
 
 
 @needs_cc
-def test_engine_proxy_round_trip_leaves_the_frame_jpeg_as_scanned(
-        tools, synthetic_share_window_scan, tmp_path):
-    pv = write_synthetic_preview(tmp_path / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)[:1]
-    proxy = tmp_path / "strip.dng"
-    stream_proxy(tools, pv, proxy)
-    scan, _, r = quick_run(tools, pv, tmp_path, wins, 0)
-    assert r.returncode == 0, r.stderr
-    assert not list(scan.glob("*.thumb.jpg"))
-    back, _, r = quick_run(tools, pv, tmp_path, wins, 0, "--proxy", proxy,
-                           "--thumb", 160, name="back")
-    assert r.returncode == 0, r.stderr
-    for name in ("quick_frame01.jpg", "quick_frame01.jpg.txt"):
-        assert (back / name).read_bytes() == (scan / name).read_bytes()
-    b = bytearray(proxy.read_bytes())
-    first = len(b) - len(dng_pixels(bytes(b))[2])
-    samples = struct.unpack_from("<%dH" % ((len(b) - first) // 2), b, first)
-    struct.pack_into("<%dH" % len(samples), b, first,
-                     *(v * 9 // 10 for v in samples))
-    darker = tmp_path / "darker.dng"
-    darker.write_bytes(bytes(b))
-    other, _, r = quick_run(tools, pv, tmp_path, wins, 0, "--proxy", darker,
-                            name="other")
-    assert r.returncode == 0, r.stderr
-    for name in ("quick_frame01.jpg", "quick_frame01.jpg.txt"):
-        assert (other / name).read_bytes() == (scan / name).read_bytes()
-    dngs, _, r = dng_run(tools, tmp_path / "d", wins)
-    assert r.returncode == 0, r.stderr
-    _, _, r = quick_run(tools, pv, tmp_path, wins, 0, "--proxy",
-                        dngs / "dng_frame01.dng", name="frame")
-    assert (r.returncode, r.stderr) == (1, "ftdev: proxy: not a strip proxy "
-                                        "(705x1063 px: over 512 on a side)\n")
-    junk = tmp_path / "junk.dng"
-    junk.write_bytes(b"not a dng")
-    _, _, r = quick_run(tools, pv, tmp_path, wins, 0, "--proxy", junk,
-                        name="junk")
-    assert r.returncode == 1 and r.stderr.startswith("ftdev: "), r.stderr
+def test_engine_preview_dng_without_strip_rows_is_refused(tools, tmp_path):
+    base = write_synthetic_preview(tmp_path / "pv", (), lines=10)
+    (tmp_path / "pv" / "strip.raw").write_bytes(b"")
+    r = subprocess.run([str(tools), "--stream", str(base), "--preview",
+                        str(tmp_path / "none.dng")], capture_output=True,
+                       text=True)
+    assert (r.returncode, r.stderr) == (1, "ftdev: preview: no strip rows\n")
 
 
 REF_CALIBRATION_LINES = 250
@@ -771,10 +750,9 @@ def same_picture(a, b):
     return got
 
 
-def render_run(cli, raw, proxy, print_, frame, out, *args):
+def render_run(cli, raw, print_, frame, out, *args):
     out.mkdir(parents=True, exist_ok=True)
     r = subprocess.run([str(cli), "--render",
-                        *(["--proxy", str(proxy)] if proxy else []),
                         "--print", str(print_), "--frame", str(frame),
                         *map(str, args), "-o", str(out), str(raw)],
                        capture_output=True, text=True)
@@ -788,30 +766,26 @@ def made_scan(tools, d, scan):
     wins = three_window_scans(d / "w", scan)[:2]
     _, _, job = stream_run(tools, pv, "--chunk", 99999)
     (d / "job.txt").write_text(job)
-    stream_proxy(tools, pv, d / "strip.dng")
-    quick, _, q = quick_run(tools, pv, d, wins, 0, "--proxy",
-                            d / "strip.dng", "--thumb", 160)
+    quick, _, q = quick_run(tools, pv, d, wins, 0, "--thumb", 160)
     assert q.returncode == 0, q.stderr
     dngs, _, r = dng_run(tools, d / "d", wins, "--print",
                          wins[0].parent / "strip.print")
     assert r.returncode == 0, r.stderr
-    return d / "job.txt", d / "strip.dng", quick, dngs, wins
+    return d / "job.txt", quick, dngs, wins
 
 
 @needs_cc
 def test_engine_render_is_the_scan_jpeg(
         tools, synthetic_share_window_scan, tmp_path):
-    job, proxy, quick, dngs, wins = made_scan(
+    job, quick, dngs, wins = made_scan(
         tools, tmp_path, synthetic_share_window_scan)
     pr = wins[0].parent / "strip.print"
     made = {}
     for n in (1, 2):
         raw = dngs / ("dng_frame%02d.dng" % n)
-        runs = [render_run(tools, raw, proxy, pr, n, tmp_path / ("r%d_%d" % (
+        runs = [render_run(tools, raw, pr, n, tmp_path / ("r%d_%d" % (
             n, chunk)), "--job", job, "--thumb", 160, "--chunk", chunk)
             for chunk in (1, 64, 0, 99999)]
-        runs.append(render_run(tools, raw, None, pr, n, tmp_path / (
-            "r%d_none" % n), "--job", job, "--thumb", 160))
         for jpg, r in runs:
             assert jpg is not None, r.stderr
             assert jpg == runs[0][0]
@@ -833,7 +807,7 @@ def test_engine_render_is_the_scan_jpeg(
             (quick / ("quick_frame%02d.thumb.jpg" % n)).read_bytes())
     other = tmp_path / "other.print"
     other.write_text("emulsion = generic-neg\n\n[frame 1]\ncmyd = 0 0 0 4\n")
-    jpg, r = render_run(tools, dngs / "dng_frame01.dng", proxy, other, 1,
+    jpg, r = render_run(tools, dngs / "dng_frame01.dng", other, 1,
                         tmp_path / "other", "--job", job)
     assert jpg is not None, r.stderr
     with pytest.raises(AssertionError):
@@ -843,13 +817,13 @@ def test_engine_render_is_the_scan_jpeg(
 @needs_cc
 def test_engine_render_refuses_bad_dngs_and_writes_nothing(
         tools, synthetic_share_window_scan, tmp_path):
-    job, proxy, _, dngs, wins = made_scan(
+    job, _, dngs, wins = made_scan(
         tools, tmp_path, synthetic_share_window_scan)
     pr = wins[0].parent / "strip.print"
     b = (dngs / "dng_frame01.dng").read_bytes()
     cut = tmp_path / "cut.dng"
     cut.write_bytes(b[:-1])
-    jpg, r = render_run(tools, cut, proxy, pr, 1, tmp_path / "c")
+    jpg, r = render_run(tools, cut, pr, 1, tmp_path / "c")
     assert jpg is None and re.fullmatch(
         r"ftdev: dng: strip \d+ outside the file\n", r.stderr), r.stderr
     t = dng_tags(b)
@@ -859,20 +833,17 @@ def test_engine_render_refuses_bad_dngs_and_writes_nothing(
     swapped[at + 4:at + 8], swapped[at + 8:at + 12] = \
         b[at + 8:at + 12], b[at + 4:at + 8]
     (tmp_path / "swapped.dng").write_bytes(bytes(swapped))
-    jpg, r = render_run(tools, tmp_path / "swapped.dng", proxy, pr, 1,
+    jpg, r = render_run(tools, tmp_path / "swapped.dng", pr, 1,
                         tmp_path / "s")
     assert jpg is None and r.stderr == (
         "ftdev: dng: strip 1 not after strip 0 (the strips are not in one "
         "run)\n"), r.stderr
-    jpg, r = render_run(tools, dngs / "dng_frame01.dng",
-                        dngs / "dng_frame02.dng", pr, 1, tmp_path / "p")
-    assert jpg is None and "not a strip proxy" in r.stderr, r.stderr
     junk = tmp_path / "junk.dng"
     junk.write_bytes(b"not a dng")
-    jpg, r = render_run(tools, junk, proxy, pr, 1, tmp_path / "j")
+    jpg, r = render_run(tools, junk, pr, 1, tmp_path / "j")
     assert jpg is None and r.stderr == \
         "ftdev: dng: not a little-endian TIFF\n", r.stderr
-    for d in ("c", "s", "p", "j"):
+    for d in ("c", "s", "j"):
         assert not list((tmp_path / d).iterdir())
 
 
@@ -1288,8 +1259,8 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_jpeg_begin", "ftw_jpeg_lines", "ftw_jpeg_end",
                  "ftw_jpeg_abort", "ftw_dng_begin", "ftw_dng_lines",
                  "ftw_dng_end", "ftw_dng_abort", "ftw_decode_table",
-                 "ftw_dark_offsets", "ftw_version", "ftw_strip_proxy",
-                 "ftw_proxy_load", "ftw_render_begin", "ftw_render_measure",
+                 "ftw_dark_offsets", "ftw_version", "ftw_preview_dng",
+                 "ftw_preview_load", "ftw_out_release", "ftw_render_begin", "ftw_render_measure",
                  "ftw_render_rows",
                  "ftw_render_end", "ftw_render_abort", "ftw_sha256_begin",
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holders_load",
@@ -1306,15 +1277,15 @@ def test_wasm_makes_the_native_bytes(
     pr = str(wins[0].parent / "strip.print")
     wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
             str(wasm.ftdev), str(tmp_path)]
-    proxies = []
+    previews = []
     for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
         path = tmp_path / ("%s.dng" % name)
         r = subprocess.run([*cmd, "--stream", str(pv), "--chunk", "99999",
-                            "--proxy", str(path)], capture_output=True,
+                            "--preview", str(path)], capture_output=True,
                            text=True)
         assert r.returncode == 0, r.stdout + r.stderr
-        proxies.append((r.stdout, path.read_bytes()))
-    assert proxies[0] == proxies[1]
+        previews.append((r.stdout, path.read_bytes()))
+    assert previews[0] == previews[1]
     for k, args in enumerate((["--quick", str(pv), "--print", pr, "--thumb",
                                "96"],
                               ["--dng", "--print", pr])):
@@ -1440,9 +1411,9 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
                  same: eq(printBeforeDust, printWithItsOwnRowsBack),
                  other: !eq(printBeforeDust, printWithADarkBand),
                  back: eq(printBeforeDust, printAsScannedAgain) };
-  const proxy = await ft("stripProxy", "", "");
-  fs.writeFileSync(dir + "/strip.dng", proxy);
-  await ft("proxyLoad", proxy);
+  const preview = await ft("previewDng", "", "");
+  fs.writeFileSync(dir + "/preview.dng", preview);
+  await ft("previewLoad", preview);
   const cal = bytes(win + ".cal"), meta = read(win + ".txt");
   const j = await ft("jpegBegin", 1, cal, meta, null, null, 96);
   const d = await ft("dngBegin", 1, cal, meta, null, "", "");
@@ -1484,9 +1455,9 @@ def test_wasm_worker_ops_are_ftdevs(
     assert said["version"] == "1.0.0-alpha1"
     assert said["dust"] == {"whole": True, "dusted": 1, "undusted": 0,
                             "same": True, "other": True, "back": True}
-    stream_proxy(tools, pv, tmp_path / "strip.dng")
-    assert (out / "strip.dng").read_bytes() == \
-        (tmp_path / "strip.dng").read_bytes()
+    stream_preview(tools, pv, tmp_path / "preview.dng")
+    assert (out / "preview.dng").read_bytes() == \
+        (tmp_path / "preview.dng").read_bytes()
     quick, _, q = quick_run(tools, pv, tmp_path, wins, 0, "--thumb", 96)
     assert q.returncode == 0, q.stderr
     for got, want in (("frame01.jpg", "quick_frame01.jpg"),
@@ -1504,7 +1475,7 @@ def test_wasm_worker_ops_are_ftdevs(
 VIEWER_RENDER_OPS_IN_NODE_JS = r"""
 (async () => {
   const fs = require("fs"), vm = require("vm");
-  const [jsPath, wasmPath, raw, proxy, job, dir] = process.argv.slice(1);
+  const [jsPath, wasmPath, raw, job, dir] = process.argv.slice(1);
   const bytes = f => new Uint8Array(fs.readFileSync(f));
   globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
     { headers: { "content-type": "application/wasm" } });
@@ -1537,7 +1508,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
   const head = b.subarray(0, Math.min(b.length, 262144));
   const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
     cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
-    thumb: 96 }, bytes(proxy), head, b.length);
+    thumb: 96 }, head, b.length);
   const parts = [r.jpg];
   let balanceBandsMeasuredBeforeTheJpeg = 0;
   for (let at = r.data; ; at += 64 * r.rowBytes) {
@@ -1564,7 +1535,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     review: await ft("printGet", 2),
     bad: await said(ft("renderBegin", { frame: 1, emulsion: "generic-neg",
       paper: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
-      new TextEncoder().encode("not a dng"), head, b.length)) }));
+      new TextEncoder().encode("not a dng"), b.length)) }));
 })().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
   process.exit(1);
@@ -1576,7 +1547,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
 @needs_wasm
 def test_wasm_render_and_digest_are_native(
         wasm, tools, synthetic_share_window_scan, tmp_path):
-    job, proxy, _, dngs, wins = made_scan(
+    job, _, dngs, wins = made_scan(
         tools, tmp_path, synthetic_share_window_scan)
     pr = wins[0].parent / "strip.print"
     raw = dngs / "dng_frame02.dng"
@@ -1586,7 +1557,7 @@ def test_wasm_render_and_digest_are_native(
     for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
         out = tmp_path / name
         out.mkdir()
-        r = subprocess.run([*cmd, "--render", "--proxy", str(proxy), "--print",
+        r = subprocess.run([*cmd, "--render", "--print",
                             str(pr), "--frame", "2", "--job", str(job),
                             "--thumb", "96", "--chunk", "0", "-o", str(out),
                             str(raw)], capture_output=True, text=True)
@@ -1602,7 +1573,7 @@ def test_wasm_render_and_digest_are_native(
     r = subprocess.run([NODE, "-e", VIEWER_RENDER_OPS_IN_NODE_JS,
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
                         str(wasm.page_with_cpu_noise_reduction_for_node),
-                        str(raw), str(proxy), str(job),
+                        str(raw), str(job),
                         str(out)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
@@ -1627,7 +1598,7 @@ def test_wasm_render_and_digest_are_native(
 LOST_GPU_IN_NODE_JS = r"""
 (async () => {
   const fs = require("fs"), vm = require("vm");
-  const [jsPath, wasmPath, raw, proxy, job, win, print, pv] = process.argv.slice(1);
+  const [jsPath, wasmPath, raw, job, win, print, pv] = process.argv.slice(1);
   const bytes = f => new Uint8Array(fs.readFileSync(f));
   const read = f => fs.readFileSync(f, "utf8");
   globalThis.fetch = async () => new Response(fs.readFileSync(wasmPath),
@@ -1693,7 +1664,7 @@ LOST_GPU_IN_NODE_JS = r"""
   const develop = async () => {
     const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
       cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
-      thumb: 96 }, bytes(proxy), head, b.length);
+      thumb: 96 }, head, b.length);
     for (let at = r.data; ; at += 64 * r.rowBytes)
       if (!(await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes))).left) break;
     for (let at = r.data; ; at += 64 * r.rowBytes)
@@ -1747,13 +1718,13 @@ THE_BAND_THE_GPU_IS_LOST_ON_AFTER_ONE_DEVELOPED = 2
 @needs_wasm
 def test_a_lost_gpu_fails_the_develop_and_the_next_frame_still_develops(
         wasm, tools, synthetic_share_window_scan, tmp_path):
-    job, proxy, _, dngs, wins = made_scan(
+    job, _, dngs, wins = made_scan(
         tools, tmp_path, synthetic_share_window_scan)
     assert dng_columns_and_rows((dngs / "dng_frame02.dng").read_bytes())["rows"] > 256
     r = subprocess.run([NODE, "--no-warnings", "-e", LOST_GPU_IN_NODE_JS,
                         str(ROOT / "quixote" / "www" / "ftweb.js"),
                         str(wasm.page), str(dngs / "dng_frame02.dng"),
-                        str(proxy), str(job), str(wins[0]),
+                        str(job), str(wins[0]),
                         str(wins[0].parent / "strip.print"), str(tmp_path / "pv" / "strip")],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -1883,14 +1854,14 @@ const pageWorkerOnAGpuThatCanBeLost = () => {
 
 REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS + r"""
 (async () => {
-  const [raw, proxy, job, failedFramesInARow] = process.argv.slice(3);
+  const [raw, job, failedFramesInARow] = process.argv.slice(3);
   const gpu = pageWorkerOnAGpuThatCanBeLost(), { devices, lossHandlersOf, loseOnReadback } = gpu;
   const b = new Uint8Array(fs.readFileSync(raw));
   const head = b.subarray(0, Math.min(b.length, 262144));
   const developOnce = async () => {
     const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
       cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
-      thumb: 96 }, new Uint8Array(fs.readFileSync(proxy)), head, b.length);
+      thumb: 96 }, head, b.length);
     for (let at = r.data; ; at += 64 * r.rowBytes)
       if (!(await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes))).left) break;
     for (let at = r.data; ; at += 64 * r.rowBytes)
@@ -1964,10 +1935,10 @@ LOST_FRAMES_IN_A_ROW = 8
 
 def develop_through_a_gpu_that_is_lost_and_reopened(
         wasm, tools, scan, tmp_path):
-    job, proxy, _, dngs, _ = made_scan(tools, tmp_path, scan)
+    job, _, dngs, _ = made_scan(tools, tmp_path, scan)
     r = subprocess.run([NODE, "--no-warnings", "-e", REOPENED_GPU_IN_NODE_JS,
                         str(ROOT / "quixote" / "www"), str(wasm.page),
-                        str(dngs / "dng_frame02.dng"), str(proxy), str(job),
+                        str(dngs / "dng_frame02.dng"), str(job),
                         str(LOST_FRAMES_IN_A_ROW)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -4056,8 +4027,8 @@ def test_wasm_scan_rules_op(wasm):
     assert standard == {"header": "px=666\nx=2\nbin=12\ncal_from=2\n"}
     assert proxy == {"words": {"holder": "35mm", "scan": "roll",
                                "emulsion": facts["emulsion"],
-                               "proxy": "strip"},
-                     "file": "strip.dng", "proxy": "raw/strip.dng"}
+                               "preview": "strip"},
+                     "file": "preview.dng", "proxy": "raw/preview.dng"}
     on = {"nr_sensor": 1, "nr_chroma": 2}
     assert synced == {"op": "sync", "frames": [
         {"n": 1, "ppi": 3200, "focus_probe": 1, "fastest": False,
@@ -4603,9 +4574,9 @@ def test_engine_print_film_is_the_emulsion_and_paper_empty_for_none(wasm):
 def test_engine_preview_steps_without_a_preview_are_refused(wasm):
     assert engine_exports(wasm, """
         return [X.ftw_preview_dusted(w, 1),
-                X.ftw_strip_proxy(w, 0, 0, 0, 0), err(),
-                X.ftw_proxy_load(w, ...s("not a dng")), err()];""") == [
-        REFUSED, REFUSED, "proxy: no strip preview rows",
+                X.ftw_preview_dng(w, 0, 0, 0, 0), err(),
+                X.ftw_preview_load(w, ...s("not a dng")), err()];""") == [
+        REFUSED, REFUSED, "preview: no strip rows",
         REFUSED, "dng: not a little-endian TIFF"]
 
 
@@ -5126,6 +5097,12 @@ OPEN_THE_PREVIEW_JS = """
     X.ftw_print_new(w, s("generic-neg")[0]);
     X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
 """
+WITH_DARKER_SAMPLES_JS = """
+    const withDarkerSamples = (dng) => {
+        const samplesFrom = dng.length - (rawBytes - 2 * previewLineBytes);
+        return dng.map((b, k) => k >= samplesFrom && k % 2 ? b >> 1 : b);
+    };
+"""
 STREAM_THE_PREVIEW_JS = OPEN_THE_PREVIEW_JS + """
     X.ftw_stream_feed(w, raw, rawBytes);
     X.ftw_stream_end(w);
@@ -5233,21 +5210,19 @@ def test_engine_a_new_film_base_measures_the_balance_again(
 
 @needs_cc
 @needs_wasm
-def test_engine_preview_print_balance_is_the_frames_own_not_the_proxys(
+def test_engine_preview_print_balance_is_the_frames_own_not_the_strips(
         wasm, three_frame_preview):
-    assert engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
+    assert engine_exports(wasm, STREAM_THE_PREVIEW_JS +
+                          WITH_DARKER_SAMPLES_JS + """
         X.ftw_preview_print(w, 1, 200, size, size + 4);
         const before = out().join();
-        X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        const proxy = out();
-        const darker = proxy.map((b, k) =>
-            k >= proxy.length - data.proxySamples * 2 && k % 2 ? b >> 1 : b);
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
+        const darker = withDarkerSamples(out());
         const p = X.ftw_alloc(darker.length);
         new Uint8Array(X.memory.buffer).set(darker, p);
-        X.ftw_proxy_load(w, p, darker.length);
+        X.ftw_preview_load(w, p, darker.length);
         X.ftw_preview_print(w, 1, 200, size, size + 4);
-        return out().join() === before;""",
-        dict(three_frame_preview, proxySamples=71 * 512 * 3))
+        return out().join() === before;""", three_frame_preview)
 
 
 @needs_cc
@@ -5405,74 +5380,168 @@ def test_engine_strip_print_takes_no_clicks_and_no_turn(
         return out().join() === plain;""", three_frame_preview)
 
 
-@needs_cc
-@needs_wasm
-def test_engine_strip_print_balances_on_a_loaded_proxy(
-        wasm, three_frame_preview):
-    own_proxy_prints_the_same, darker_proxy_prints_otherwise = \
-        engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
+LOAD_THE_PREVIEW_AND_PRINT_THE_STRIP_JS = """
+    const printTheStrip = () => {
         X.ftw_strip_print(w, 300, size, size + 4);
-        const streamed = out().join();
-        X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        const proxy = out();
-        const p = X.ftw_alloc(proxy.length);
-        const load = (bytes) => {
-            new Uint8Array(X.memory.buffer).set(bytes, p);
-            X.ftw_proxy_load(w, p, bytes.length);
-            X.ftw_strip_print(w, 300, size, size + 4);
-            return out().join() === streamed;
+        return out().join();
+    };
+    const loadThenPrintTheStrip = (dng) => {
+        const p = X.ftw_alloc(dng.length);
+        new Uint8Array(X.memory.buffer).set(dng, p);
+        const status = X.ftw_preview_load(w, p, dng.length);
+        X.ftw_release(p);
+        if (status) throw new Error(err());
+        return printTheStrip();
+    };
+"""
+
+
+@needs_cc
+@needs_wasm
+def test_engine_strip_prints_the_same_on_its_saved_preview_as_at_the_scan(
+        wasm, three_frame_preview):
+    own_preview_levels_off, darker_preview_prints_otherwise = \
+        engine_exports(wasm, STREAM_THE_PREVIEW_JS + WITH_DARKER_SAMPLES_JS +
+                       LOAD_THE_PREVIEW_AND_PRINT_THE_STRIP_JS + """
+        const atTheScan = printTheStrip();
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
+        const saved = out();
+        const levelsOff = (reopened) => {
+            const was = atTheScan.split(",");
+            return Math.max(...reopened.split(",").map(
+                (v, i) => Math.abs(v - was[i])));
         };
-        const darker = proxy.map((b, k) =>
-            k >= proxy.length - data.proxySamples * 2 && k % 2 ? b >> 1 : b);
-        return [load(proxy), !load(darker)];""",
-        dict(three_frame_preview, proxySamples=71 * 512 * 3))
-    assert own_proxy_prints_the_same and darker_proxy_prints_otherwise
+        return [levelsOff(loadThenPrintTheStrip(saved)),
+                loadThenPrintTheStrip(withDarkerSamples(saved)) !== atTheScan];
+        """, three_frame_preview)
+    assert own_preview_levels_off <= 1 and darker_preview_prints_otherwise
+
+
+OLDER_STRIP_DNG_COLUMNS, OLDER_STRIP_DNG_ROWS, OLDER_STRIP_DNG_PPI = 71, 512, 56
+HOLDER_WITHOUT_FRAME_DETECTION = "plain"
+
+
+def write_preview_shrunk_to_an_older_strip_dng(d, preview):
+    np = pytest.importorskip("numpy")
+    base = d / "older"
+    for suffix, rows in ((".raw", OLDER_STRIP_DNG_ROWS + 2), (".raw.cal", 250)):
+        samples = np.fromfile(preview["base"] + suffix, "<u2")
+        small = box_downscale(samples.reshape(-1, 666, 3).astype(float),
+                              OLDER_STRIP_DNG_COLUMNS, rows)
+        Path(str(base) + suffix).write_bytes(
+            small.round().astype("<u2").tobytes())
+    meta = "px=%d\nx=2\nbin=12\nppi=%d\nholder=%s\n" % (
+        OLDER_STRIP_DNG_COLUMNS, OLDER_STRIP_DNG_PPI,
+        HOLDER_WITHOUT_FRAME_DETECTION)
+    return {"olderBase": str(base), "olderMeta": meta}
 
 
 @needs_cc
 @needs_wasm
-def test_engine_strip_proxy_text_is_width_across_height_along_and_ppi(
-        wasm, three_frame_preview):
-    said = engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
-        X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        return ftwText();""", three_frame_preview)
-    width, height, ppi = map(int, re.fullmatch(
-        r"proxy=(\d+) (\d+)\nppi=(\d+)\n", said).groups())
-    preview_ppi, preview_lines = 525, 2480 - 2
-    assert height == 512 and width < height
-    assert ppi == round(preview_ppi * height / preview_lines)
+def test_engine_strip_prints_on_an_older_scans_71_by_512_strip_dng(
+        wasm, three_frame_preview, tmp_path):
+    older = write_preview_shrunk_to_an_older_strip_dng(
+        tmp_path, three_frame_preview)
+    older_strip_dng_bytes, mean_levels_off = engine_exports(
+        wasm, STREAM_THE_PREVIEW_JS + LOAD_THE_PREVIEW_AND_PRINT_THE_STRIP_JS +
+        """
+        const other = X.ftw_new();
+        X.ftw_holders_load(other, ...s(data.holders));
+        const [olderCal, olderCalBytes] = file(data.olderBase + ".raw.cal");
+        const olderStatus = [
+            X.ftw_stream_begin(other, olderCal, olderCalBytes, 0, 0,
+                               ...s(data.olderMeta), 0, 0, 0),
+            X.ftw_stream_feed(other, ...file(data.olderBase + ".raw")),
+            X.ftw_preview_dng(other, 0, 0, 0, 0)];
+        if (olderStatus.some((status) => status < 0))
+            throw new Error("no older strip DNG: " + olderStatus);
+        const olderStripDng = new Uint8Array(X.memory.buffer).slice(
+            X.ftw_out(other), X.ftw_out(other) + X.ftw_out_len(other));
+        const atTheScan = printTheStrip().split(",").map(Number);
+        const reopened = loadThenPrintTheStrip(olderStripDng)
+            .split(",").map(Number);
+        const off = atTheScan.map((v, i) => Math.abs(v - reopened[i]));
+        return [olderStripDng.length,
+                off.reduce((a, b) => a + b, 0) / off.length];""",
+        dict(three_frame_preview, holders=json.dumps(
+            {HOLDER_WITHOUT_FRAME_DETECTION:
+             json.loads(SCAN_SERVER_HOLDERS)["24x217"]}), **older))
+    header_bytes = older_strip_dng_bytes - \
+        OLDER_STRIP_DNG_COLUMNS * OLDER_STRIP_DNG_ROWS * 6
+    assert 0 < header_bytes < 2048
+    assert mean_levels_off < 2, mean_levels_off
 
 
 @needs_cc
 @needs_wasm
-def test_engine_a_stopped_preview_makes_its_proxy_at_first_use_not_at_print(
+def test_engine_preview_load_refuses_a_frames_dng_wider_than_a_preview(
+        wasm, tools, synthetic_share_window_scan, tmp_path):
+    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)[:1]
+    dngs, _, r = dng_run(tools, tmp_path / "d", wins)
+    assert r.returncode == 0, r.stderr
+    assert engine_exports(wasm, """
+        return [X.ftw_preview_load(w, ...file(data)), err()];""",
+        str(dngs / "dng_frame01.dng")) == [
+        REFUSED, "preview: not a strip's preview (705x1063 px: over 666 "
+                 "across)"]
+
+
+@needs_cc
+@needs_wasm
+def test_engine_out_release_hands_the_previews_memory_back(
         wasm, three_frame_preview):
-    first_use, at_the_end = engine_exports(wasm, OPEN_THE_PREVIEW_JS + """
+    before_release, after_release, grown_by_a_second = engine_exports(
+        wasm, STREAM_THE_PREVIEW_JS + """
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
+        const before = X.ftw_out_len(w);
+        const first = X.ftw_out(w);
+        X.ftw_out_release(w);
+        const after = [X.ftw_out(w), X.ftw_out_len(w)];
+        const pages = X.memory.buffer.byteLength;
+        const reused = X.ftw_alloc(before) === first;
+        return [before, after, [reused, X.memory.buffer.byteLength - pages]];
+        """, three_frame_preview)
+    assert before_release > 666 * (2480 - 2) * 6
+    assert after_release == [0, 0]
+    assert grown_by_a_second == [True, 0]
+
+
+@needs_cc
+@needs_wasm
+def test_engine_a_stopped_previews_dng_is_the_rows_so_far(
+        wasm, three_frame_preview):
+    half_way, whole, at_the_end = engine_exports(wasm, OPEN_THE_PREVIEW_JS + """
         const half = Math.floor(rawBytes / previewLineBytes / 2) *
                      previewLineBytes;
         X.ftw_stream_feed(w, raw, half);
         X.ftw_strip_print(w, 300, size, size + 4);
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
+        const halfWay = ftwText();
         X.ftw_stream_feed(w, raw + half, rawBytes - half);
-        X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        const firstUse = ftwText();
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
+        const whole = ftwText();
         X.ftw_stream_end(w);
-        X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        return [firstUse, ftwText()];""", three_frame_preview)
-    assert first_use == at_the_end
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
+        return [halfWay, whole, ftwText()];""", three_frame_preview)
+    assert half_way == "preview=666 %d\nppi=525\n" % (2480 // 2 - 2)
+    assert whole == at_the_end == "preview=666 %d\nppi=525\n" % (2480 - 2)
 
 
 @needs_cc
 @needs_wasm
-def test_engine_stream_begin_drops_the_proxy_and_job_load_keeps_it(
-        wasm, three_frame_preview):
+@pytest.mark.parametrize("starting_over", [
+    'X.ftw_job_load(w, ...s(data.job));',
+    'X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], '
+    '...s("24x217"), 0);'])
+def test_engine_a_loaded_job_and_a_new_stream_drop_the_preview(
+        wasm, three_frame_preview, starting_over):
     kept, dropped = engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
-        X.ftw_job_load(w, ...s(data.job));
-        const kept = X.ftw_strip_proxy(w, 0, 0, 0, 0);
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
-        return [kept, [X.ftw_strip_proxy(w, 0, 0, 0, 0), err()]];""",
+        const kept = X.ftw_preview_dng(w, 0, 0, 0, 0);
+        """ + starting_over + """
+        return [kept, [X.ftw_preview_dng(w, 0, 0, 0, 0), err()]];""",
         dict(three_frame_preview, job=PREVIEW_JOB.read_text()))
     assert kept == 0
-    assert dropped == [REFUSED, "proxy: no strip preview rows"]
+    assert dropped == [REFUSED, "preview: no strip rows"]
 
 
 @needs_cc
@@ -5480,10 +5549,10 @@ def test_engine_stream_begin_drops_the_proxy_and_job_load_keeps_it(
 def test_engine_dng_description_is_511_bytes_at_most_and_date_exif_or_none(
         wasm, three_frame_preview):
     assert engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
-        return [X.ftw_strip_proxy(w, ...s("d".repeat(511)), 0, 0),
-                [X.ftw_strip_proxy(w, ...s("d".repeat(512)), 0, 0), err()],
-                X.ftw_strip_proxy(w, 0, 0, ...s("2026:11:26 12:00:00")),
-                [X.ftw_strip_proxy(w, 0, 0, ...s("2026-11-26")), err()]];""",
+        return [X.ftw_preview_dng(w, ...s("d".repeat(511)), 0, 0),
+                [X.ftw_preview_dng(w, ...s("d".repeat(512)), 0, 0), err()],
+                X.ftw_preview_dng(w, 0, 0, ...s("2026:11:26 12:00:00")),
+                [X.ftw_preview_dng(w, 0, 0, ...s("2026-11-26")), err()]];""",
         three_frame_preview) == [
         0, [REFUSED, "dng: description too long"], 0,
         [REFUSED, "dng: the date is YYYY:MM:DD HH:MM:SS"]]
@@ -5511,7 +5580,7 @@ def test_engine_stream_begin_starts_an_empty_24x217_job_drops_the_preview(
 @needs_wasm
 def test_engine_stream_on_3x6x6_finds_frames_at_the_headers_ppi(
         wasm, three_frame_preview):
-    job, proxy = engine_exports(wasm, """
+    job, preview = engine_exports(wasm, """
         const [cal, calBytes] = file(data.base + ".raw.cal");
         const [raw, rawBytes] = file(data.base + ".raw");
         const meta = s(data.meta + "ppi=266.6667\\nholder=3x6x6\\n");
@@ -5522,13 +5591,11 @@ def test_engine_stream_on_3x6x6_finds_frames_at_the_headers_ppi(
         X.ftw_stream_end(w);
         X.ftw_job_json(w, 0, 0);
         const job = json();
-        X.ftw_strip_proxy(w, 0, 0, 0, 0);
+        X.ftw_preview_dng(w, 0, 0, 0, 0);
         return [job, ftwText()];""", three_frame_preview)
     assert job["holder"] == "3x6x6"
     assert [f["n"] for f in job["frames"]] == [1, 2, 3]
-    height, ppi = map(int, re.fullmatch(
-        r"proxy=\d+ (\d+)\nppi=(\d+)\n", proxy).groups())
-    assert ppi == round(266.6667 * height / (2480 - 2))
+    assert preview == "preview=666 %d\nppi=266.667\n" % (2480 - 2)
 
 
 @needs_cc
@@ -5879,7 +5946,7 @@ def test_develop_in_bands_keeps_the_jpeg_bytes_of_a_frame_whose_last_band_is_sho
     size = dng_columns_and_rows(dng.read_bytes())
     assert size == WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS
     assert size["rows"] % DEVELOP_BAND_ROWS != 0
-    jpg, r = render_run(tools, dng, None, strip_print, 1, tmp_path / "jpg",
+    jpg, r = render_run(tools, dng, strip_print, 1, tmp_path / "jpg",
                         "--thumb", 256)
     assert jpg is not None, r.stderr
     thumb = (tmp_path / "jpg" / "render_frame01.thumb.jpg").read_bytes()

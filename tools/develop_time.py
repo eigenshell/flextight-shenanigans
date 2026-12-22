@@ -50,14 +50,13 @@ const post = (body) => fetch("/result", { method: "POST", body: JSON.stringify(b
     });
     const state = await ft("gpuState", []);
     if (!state.canDevelop) throw new Error("the page cannot develop on the GPU: " + state.why);
-    const proxy = new Uint8Array(await (await fetch("proxy.bin")).arrayBuffer()),
-      dng = new Uint8Array(await (await fetch("frame.bin")).arrayBuffer()),
+    const dng = new Uint8Array(await (await fetch("frame.bin")).arrayBuffer()),
       headBytes = await ft("dngHeadBytes", []),
       recipe = { frame: 1, emulsion: "generic-neg", paper: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null,
                  thumb: %(thumb)d };
     const develop = async () => {
-      const proxyCopy = proxy.slice(), head = dng.slice(0, headBytes), started = performance.now();
-      const layout = await ft("renderBegin", [proxyCopy.buffer, head.buffer], recipe, proxyCopy, head, dng.length);
+      const head = dng.slice(0, headBytes), started = performance.now();
+      const layout = await ft("renderBegin", [head.buffer], recipe, head, dng.length);
       const band = (row) => {
         const at = layout.data + row * layout.rowBytes,
           want = Math.min(%(rows)d, layout.rows - row) * layout.rowBytes;
@@ -119,15 +118,6 @@ def make_the_engine():
     return ENGINE / "ftdev"
 
 
-def make_the_proxy(ftdev, directory):
-    from tests.test_ftweb import (PREVIEW_FRAMES_START_LENGTH_MM, stream_proxy,
-                                  write_synthetic_preview)
-    preview = write_synthetic_preview(
-        directory / "preview", PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
-    stream_proxy(ftdev, preview, directory / "proxy.bin")
-    return directory / "proxy.bin"
-
-
 def make_the_dng(ftdev, directory, ppi):
     subprocess.run([str(LIBFT / "test" / "window_dump"),
                     str(directory / "job_win01"), str(ppi)], check=True)
@@ -143,7 +133,7 @@ def make_the_dng(ftdev, directory, ppi):
         directory / "frame.bin")
 
 
-def develop_time_in_chromium(directory, proxy, dng, vk_device):
+def develop_time_in_chromium(directory, dng, vk_device):
     from tests.test_gpu import (CHROME, MACHINE_GPU_WEBGPU_FLAGS,
                                 posted_by_page_in_chromium)
     import os
@@ -159,7 +149,7 @@ def develop_time_in_chromium(directory, proxy, dng, vk_device):
     posted = posted_by_page_in_chromium(
         directory, "develop_time.html",
         {"ftweb.js": WWW / "ftweb.js", "gpu.js": WWW / "gpu.js",
-         "ftweb.wasm": WWW / "ftweb.wasm", "proxy.bin": proxy,
+         "ftweb.wasm": WWW / "ftweb.wasm",
          "frame.bin": dng}, page_path=page, environment=environment,
         webgpu_flags=MACHINE_GPU_WEBGPU_FLAGS,
         timeout_seconds=1800)
@@ -181,10 +171,8 @@ def main(argv=None):
     for ppi in args.ppi:
         directory = Path(tempfile.mkdtemp(prefix="develop_time_"))
         try:
-            proxy = make_the_proxy(ftdev, directory)
             dng = make_the_dng(ftdev, directory, ppi)
-            said = develop_time_in_chromium(directory, proxy, dng,
-                                            args.vk_device)
+            said = develop_time_in_chromium(directory, dng, args.vk_device)
         finally:
             shutil.rmtree(directory, ignore_errors=True)
         if "error" in said:

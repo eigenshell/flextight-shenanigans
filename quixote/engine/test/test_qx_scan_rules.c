@@ -68,12 +68,12 @@ static void test_stock_is_the_scans_else_the_first_negative(void) {
                   first_stock_of_mode(FT_RENDER_NEGATIVE), "neg"));
 }
 
-static void test_proxy_is_raw_strip_dng_with_the_scans_words(void) {
+static void test_proxy_is_raw_preview_dng_with_the_scans_words(void) {
   char want[512];
   snprintf(want, sizeof want,
            "{\"words\":{\"holder\":\"35mm\",\"scan\":\"roll 1\","
-           "\"emulsion\":\"%s\",\"proxy\":\"strip\"},"
-           "\"file\":\"strip.dng\",\"proxy\":\"raw/strip.dng\"}",
+           "\"emulsion\":\"%s\",\"preview\":\"strip\"},"
+           "\"file\":\"preview.dng\",\"proxy\":\"raw/preview.dng\"}",
            first_stock_of_mode(FT_RENDER_NEGATIVE));
   CHECK(call_gives_exactly(
     "proxy", "{\"scan\":{\"holder\":{\"type\":\"35mm\"}},\"id\":\"roll 1\"}",
@@ -152,7 +152,7 @@ static void test_an_unknown_call_or_bad_json_is_refused(void) {
 int main(void) {
   test_holder_is_the_barcode_type_else_a_choice_not_auto();
   test_stock_is_the_scans_else_the_first_negative();
-  test_proxy_is_raw_strip_dng_with_the_scans_words();
+  test_proxy_is_raw_preview_dng_with_the_scans_words();
   test_header_keeps_a_whole_part_header_else_the_standard();
   test_the_standard_stock_is_the_first_negative();
   test_sync_fills_each_frames_defaults();

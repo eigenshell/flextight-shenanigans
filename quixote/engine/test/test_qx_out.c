@@ -67,6 +67,21 @@ static void test_json_string_of_nothing_is_two_quotes(void) {
   qx_out_free(&out);
 }
 
+static void test_starting_again_drops_the_old_bytes_and_takes_only_the_room(
+  void) {
+  qx_out out = {NULL, 0, 0};
+  CHECK(qx_out_append_bytes(&out, "abc", 3, NULL) == 0);
+  CHECK(qx_out_start_again_with_room_for(&out, 5000, NULL) == 0);
+  CHECK(out.length == 0);
+  CHECK(out.capacity == 5001);
+  uint8_t* room = out.bytes;
+  memset(room, 'x', 5000);
+  qx_out_set_length(&out, 4999);
+  CHECK(qx_out_append_bytes(&out, "y", 1, NULL) == 0);
+  CHECK(out.bytes == room && out.length == 5000);
+  qx_out_free(&out);
+}
+
 int main(void) {
   test_a_cleared_buffer_is_empty_and_starts_with_nul();
   test_bytes_appended_in_turns_come_out_in_order();
@@ -74,5 +89,6 @@ int main(void) {
   test_printf_appends_its_text_and_counts_its_length();
   test_json_string_quotes_and_escapes_like_the_page_expects();
   test_json_string_of_nothing_is_two_quotes();
+  test_starting_again_drops_the_old_bytes_and_takes_only_the_room();
   return TEST_DONE();
 }

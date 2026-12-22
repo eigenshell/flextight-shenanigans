@@ -138,7 +138,7 @@ static void add_rational(builder* b, uint16_t tag, uint32_t numerator,
   add(b, tag, TIFF_RATIONAL, 1, bytes, 8);
 }
 
-static uint32_t resolution_denominator_that_fits(uint32_t ppi) {
+static uint32_t resolution_denominator_that_fits(double ppi) {
   return ppi <= UINT32_MAX / RESOLUTION_DENOMINATOR ? RESOLUTION_DENOMINATOR
                                                     : 1;
 }
@@ -214,9 +214,11 @@ int32_t ft_dng_stream_init(ft_dng_stream* dng, const ft_dng_stream_info* info,
   b.strip_byte_counts_entry_index = b.next_entry_index;
   add_long(&b, TAG_STRIP_BYTE_COUNTS, 0);
   uint32_t resolution_denominator = resolution_denominator_that_fits(info->ppi);
-  add_rational(&b, TAG_X_RESOLUTION, info->ppi * resolution_denominator,
+  uint32_t resolution_numerator =
+    (uint32_t)(info->ppi * resolution_denominator + 0.5);
+  add_rational(&b, TAG_X_RESOLUTION, resolution_numerator,
                resolution_denominator);
-  add_rational(&b, TAG_Y_RESOLUTION, info->ppi * resolution_denominator,
+  add_rational(&b, TAG_Y_RESOLUTION, resolution_numerator,
                resolution_denominator);
   add_short(&b, TAG_PLANAR_CONFIGURATION, PLANAR_CONFIGURATION_CHUNKY);
   add_short(&b, TAG_RESOLUTION_UNIT, RESOLUTION_UNIT_INCH);

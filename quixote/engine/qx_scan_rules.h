@@ -6,7 +6,7 @@
 
 #include "ft.h"
 
-#define QX_SCAN_RULES_STRIP_PROXY_FILE "strip.dng"
+#define QX_SCAN_RULES_PREVIEW_FILE "preview.dng"
 #define QX_SCAN_RULES_STANDARD_PREVIEW_PX 666
 
 char* qx_scan_rules(const char* call_name, const char* facts_json,

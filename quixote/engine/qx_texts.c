@@ -133,7 +133,7 @@ static int32_t write_new_text_and_free(qx_write_function* write,
 }
 
 static const char* const DNG_DESCRIPTION_KEYS_IN_ORDER[] = {
-  "holder", "ppi", "bin", "scan", "emulsion", "frame", "proxy"};
+  "holder", "ppi", "bin", "scan", "emulsion", "frame", "preview"};
 
 static int32_t write_description(const void* context, ft_text_buffer* buffer,
                                  ft_err* error) {

@@ -103,7 +103,7 @@ typedef struct {
   const char* strip_print_path_or_null;
   int strip_print_px_along;
   const char* strip_rgba_path_or_null;
-  const char* proxy_dng_path_or_null;
+  const char* preview_dng_path_or_null;
 } stream_options;
 
 static int round_trip_sqrt1_as_sancho_sends_and_page_widens(
@@ -199,22 +199,22 @@ static char* read_image_description_then_date_time(const char* path,
   return desc;
 }
 
-static int write_strip_proxy_dng(ftw* w, const char* base,
-                                 const char* dng_path) {
+static int write_preview_dng(ftw* w, const char* base, const char* dng_path) {
   char desc_path[1024];
   const char* date;
   char* desc;
-  unsigned width = 0, height = 0, ppi = 0;
+  unsigned width = 0, height = 0;
+  double ppi = 0;
   int rc;
   snprintf(desc_path, sizeof desc_path, "%s.raw.desc", base);
   desc = read_image_description_then_date_time(desc_path, &date);
-  rc = ftw_strip_proxy(w, desc ? desc : "", desc ? strlen(desc) : 0, date,
+  rc = ftw_preview_dng(w, desc ? desc : "", desc ? strlen(desc) : 0, date,
                        strlen(date));
   free(desc);
   if(rc) return report_engine_error(w);
   if(save(dng_path, ftw_out(w), ftw_out_len(w))) return 1;
-  sscanf(ftw_text(w), "proxy=%u %u\nppi=%u", &width, &height, &ppi);
-  printf("proxy %u %u %u %lu\n", width, height, ppi,
+  sscanf(ftw_text(w), "preview=%u %u\nppi=%lf", &width, &height, &ppi);
+  printf("preview %u %u %g %lu\n", width, height, ppi,
          (unsigned long)ftw_out_len(w));
   return 0;
 }
@@ -291,8 +291,8 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
   if(o->strip_rgba_path_or_null &&
      write_strip_print(w, o->strip_print_px_along, o->strip_rgba_path_or_null))
     goto out;
-  if(o->proxy_dng_path_or_null &&
-     write_strip_proxy_dng(w, base, o->proxy_dng_path_or_null))
+  if(o->preview_dng_path_or_null &&
+     write_preview_dng(w, base, o->preview_dng_path_or_null))
     goto out;
   rc = 0;
 out:
@@ -311,20 +311,6 @@ static int pass_text_file_to(ftw* w, const char* path,
   }
   rc = call(w, t, n);
   free(t);
-  return rc < 0 ? report_engine_error(w) : 0;
-}
-
-static int pass_file_bytes_to(ftw* w, const char* path,
-                              int (*call)(ftw*, const unsigned char*, size_t)) {
-  size_t n;
-  unsigned char* b = read_whole_file_or_null(path, &n);
-  int rc;
-  if(!b) {
-    fprintf(stderr, "ftdev: %s: cannot read\n", path);
-    return 1;
-  }
-  rc = call(w, b, n);
-  free(b);
   return rc < 0 ? report_engine_error(w) : 0;
 }
 
@@ -521,9 +507,8 @@ out:
   return rc;
 }
 
-static int quick_scan(ftw* w, const char* base, const char* proxy_path_or_null,
-                      int raw_holds_sqrt1_codes, const window_options* o,
-                      int nw, const char** wins) {
+static int quick_scan(ftw* w, const char* base, int raw_holds_sqrt1_codes,
+                      const window_options* o, int nw, const char** wins) {
   char raw_path[1024];
   size_t row = (size_t)ftw_preview_px() * 6;
   scan_files files;
@@ -541,8 +526,7 @@ static int quick_scan(ftw* w, const char* base, const char* proxy_path_or_null,
                             files.raw_bytes / row * row) < 0 ||
             ftw_stream_end(w) < 0) {
     report_engine_error(w);
-  } else if(proxy_path_or_null == NULL ||
-            pass_file_bytes_to(w, proxy_path_or_null, ftw_proxy_load) == 0) {
+  } else {
     rc = 0;
   }
   for(i = 0; rc == 0 && i < nw; i++) rc = write_window_frames(w, wins[i], o);
@@ -551,7 +535,7 @@ static int quick_scan(ftw* w, const char* base, const char* proxy_path_or_null,
 }
 
 typedef struct {
-  const char *strip_print_path, *proxy_dng_path_or_null, *job_path_or_null;
+  const char *strip_print_path, *job_path_or_null;
   int frame, rows_per_call_or_0_for_random, thumb_long_side_px_or_0;
 } render_options;
 
@@ -589,9 +573,7 @@ static int render(ftw* w, const char* raw, const render_options* o,
   }
   if(load_strip_print_into_engine(w, o->strip_print_path) ||
      (o->job_path_or_null &&
-      pass_text_file_to(w, o->job_path_or_null, ftw_job_load)) ||
-     (o->proxy_dng_path_or_null &&
-      pass_file_bytes_to(w, o->proxy_dng_path_or_null, ftw_proxy_load)))
+      pass_text_file_to(w, o->job_path_or_null, ftw_job_load)))
     goto out;
   head = n < (size_t)ftw_dng_head_bytes() ? n : (size_t)ftw_dng_head_bytes();
   if(ftw_render_begin(w, o->frame, b, head, n, o->thumb_long_side_px_or_0)) {
@@ -944,14 +926,14 @@ static void usage(void) {
   fprintf(stderr,
           "usage: ftdev --stream <base> [--chunk N] [--slide] [--sqrt1]"
           " [--codes] [--print strip.print --strip-print N out.rgba]"
-          " [--proxy out.dng]\n"
+          " [--preview preview.dng]\n"
           "       ftdev --quick <base> --print strip.print [--chunk N]"
-          " [--codes] [--thumb N] [--proxy strip.dng] -o outdir"
+          " [--codes] [--thumb N] -o outdir"
           " window.raw...\n"
           "       ftdev --dng [--chunk N] [--frame N] [--print strip.print]"
           " -o outdir window.raw...\n"
           "       ftdev --dng [--chunk N] --frame 0 -o outdir window.raw\n"
-          "       ftdev --render [--proxy strip.dng] --print strip.print"
+          "       ftdev --render --print strip.print"
           " --frame N [--job job.txt] [--thumb N] [--chunk N] -o outdir"
           " raw.dng\n"
           "       ftdev --sha256 [--chunk N] file\n"
@@ -1225,7 +1207,7 @@ static const struct {
 int main(int argc, char** argv) {
   const char *print = NULL, *outdir = NULL;
   const char *strm = NULL, *quick = NULL;
-  const char *strip_out = NULL, *proxy = NULL, *job = NULL;
+  const char *strip_out = NULL, *preview = NULL, *job = NULL;
   int chunk = 0, slide = 0, thumb = 0;
   int dng = 0, dng_frame_only = -1, is_render = 0, is_sha256 = 0;
   int is_sqrt1 = 0, is_codes = 0, strip_px = 0;
@@ -1281,8 +1263,8 @@ int main(int argc, char** argv) {
       job = argv[++i];
     else if(strcmp(argv[i], "--frame") == 0 && i + 1 < argc)
       dng_frame_only = atoi(argv[++i]);
-    else if(strcmp(argv[i], "--proxy") == 0 && i + 1 < argc)
-      proxy = argv[++i];
+    else if(strcmp(argv[i], "--preview") == 0 && i + 1 < argc)
+      preview = argv[++i];
     else if(strcmp(argv[i], "--thumb") == 0 && i + 1 < argc)
       thumb = atoi(argv[++i]);
     else if(argv[i][0] != '-' && nw < 64)
@@ -1302,7 +1284,7 @@ int main(int argc, char** argv) {
     o.strip_print_path_or_null = print;
     o.strip_print_px_along = strip_px;
     o.strip_rgba_path_or_null = strip_out;
-    o.proxy_dng_path_or_null = proxy;
+    o.preview_dng_path_or_null = preview;
     rc = stream(w, strm, &o);
     goto out;
   }
@@ -1321,7 +1303,6 @@ int main(int argc, char** argv) {
       return EXIT_BAD_COMMAND_LINE;
     }
     o.strip_print_path = print;
-    o.proxy_dng_path_or_null = proxy;
     o.job_path_or_null = job;
     o.frame = dng_frame_only;
     o.rows_per_call_or_0_for_random = chunk;
@@ -1355,7 +1336,7 @@ int main(int argc, char** argv) {
                         .thumb_long_side_px_or_0 = thumb,
                         .only_frame_or_minus_1 = -1,
                         .outdir = outdir};
-    rc = quick_scan(w, quick, proxy, is_codes, &o, nw, wins);
+    rc = quick_scan(w, quick, is_codes, &o, nw, wins);
   }
 out:
   ftw_free(w);

@@ -15,7 +15,7 @@
 
 typedef struct ft_dng_stream_info {
   uint32_t width, height;
-  uint32_t ppi;
+  double ppi;
   const char* description_or_empty;
   const char* date_time_exif_or_empty;
   uint16_t orientation;

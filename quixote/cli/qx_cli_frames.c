@@ -133,8 +133,8 @@ void qx_cli_frames_write_plan_spec(const qx_cli_frames_plan* plan,
   ft_append_text(out, "}");
 }
 
-static int32_t write_proxy_facts(const void* context, ft_text_buffer* out,
-                                 ft_err* error) {
+static int32_t write_preview_facts(const void* context, ft_text_buffer* out,
+                                   ft_err* error) {
   (void)error;
   const qx_cli_scan_file* scan = context;
   ft_append_text(out, "{\"scan\":");
@@ -167,9 +167,9 @@ static int32_t write_bytes_into_the_scan(const qx_cli_scan_file* scan,
   return 0;
 }
 
-static int32_t make_strip_proxy(ftw* engine, const qx_json* proxy,
+static int32_t make_preview_dng(ftw* engine, const qx_json* preview,
                                 ft_err* error) {
-  char* words = qx_json_to_text(qx_json_get(proxy, "words"));
+  char* words = qx_json_to_text(qx_json_get(preview, "words"));
   if(words == NULL) return ft_fail(error, "out of memory");
   int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS];
   qx_cli_engine_local_clock(clock);
@@ -180,7 +180,7 @@ static int32_t make_strip_proxy(ftw* engine, const qx_json* proxy,
   if(text == NULL) return -1;
   const qx_json* description = qx_json_get(text, "description");
   const qx_json* date = qx_json_get(text, "date");
-  status = ftw_strip_proxy(
+  status = ftw_preview_dng(
     engine, description != NULL ? description->string : NULL,
     description != NULL ? description->string_length : 0,
     date != NULL ? date->string : NULL, date != NULL ? date->string_length : 0);
@@ -189,31 +189,33 @@ static int32_t make_strip_proxy(ftw* engine, const qx_json* proxy,
   return 0;
 }
 
-static int32_t write_the_strip_proxy(ftw* engine, qx_cli_scan_file* scan,
-                                     ft_err* error) {
-  qx_json* proxy =
-    qx_cli_engine_rule(engine, "proxy", write_proxy_facts, scan, error);
-  if(proxy == NULL) return -1;
-  const qx_json* file = qx_json_get(proxy, "file");
-  const qx_json* named = qx_json_get(proxy, "proxy");
+static int32_t write_the_strip_preview(ftw* engine, qx_cli_scan_file* scan,
+                                       ft_err* error) {
+  qx_json* preview =
+    qx_cli_engine_rule(engine, "proxy", write_preview_facts, scan, error);
+  if(preview == NULL) return -1;
+  const qx_json* file = qx_json_get(preview, "file");
+  const qx_json* named = qx_json_get(preview, "proxy");
   char inside[QX_CLI_LIBRARY_PATH_BYTES];
   snprintf(inside, sizeof inside, "raw/%s",
            file != NULL && file->type == QX_JSON_STRING ? file->string : "");
-  int32_t result = make_strip_proxy(engine, proxy, error);
+  int32_t result = make_preview_dng(engine, preview, error);
   if(result == 0) {
     result = write_bytes_into_the_scan(scan, inside, ftw_out(engine),
                                        ftw_out_len(engine), error);
+    ftw_out_release(engine);
   }
   if(result == 0)
     result = qx_cli_scan_file_set_json(scan, "proxy", named, error);
   if(result == 0) result = qx_cli_scan_file_save(scan, error);
   if(result != 0) {
     ft_fail(error, "%s: %s",
-            named != NULL && named->type == QX_JSON_STRING ? named->string
-                                                           : "the strip proxy",
+            named != NULL && named->type == QX_JSON_STRING
+              ? named->string
+              : "the strip's preview",
             error->message);
   }
-  qx_json_free(proxy);
+  qx_json_free(preview);
   return result;
 }
 
@@ -512,7 +514,7 @@ int32_t qx_cli_frames_set_up(ftw* engine, qx_cli_scan_file* scan,
   frames->is_probe_on = choice->is_probe_on;
   frames->is_dust_removed = choice->is_dust_removed;
   frames->scan_ppi = choice->scan_ppi;
-  if(write_the_strip_proxy(engine, scan, error) != 0) return -1;
+  if(write_the_strip_preview(engine, scan, error) != 0) return -1;
   if(choice->job_file_or_null != NULL &&
      set_the_given_job(engine, choice->job_file_or_null, error) != 0) {
     return -1;

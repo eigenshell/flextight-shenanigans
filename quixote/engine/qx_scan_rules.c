@@ -111,8 +111,8 @@ static int32_t call_proxy(const qx_json* in, ft_text_buffer* out) {
   ft_append_text(out, ",\"emulsion\":");
   qx_json_write_string(stock_of(scan), out);
   ft_append_text(
-    out, ",\"proxy\":\"strip\"},\"file\":\"" QX_SCAN_RULES_STRIP_PROXY_FILE
-         "\",\"proxy\":\"raw/" QX_SCAN_RULES_STRIP_PROXY_FILE "\"}");
+    out, ",\"preview\":\"strip\"},\"file\":\"" QX_SCAN_RULES_PREVIEW_FILE
+         "\",\"proxy\":\"raw/" QX_SCAN_RULES_PREVIEW_FILE "\"}");
   return 0;
 }
 

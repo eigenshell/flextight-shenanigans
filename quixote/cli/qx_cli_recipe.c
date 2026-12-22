@@ -15,7 +15,6 @@
 #include "qx_cli_viewer.h"
 #include "qx_text.h"
 
-#define PROXY_BYTES_MAX (256 * 1024 * 1024)
 #define CMYD_CLICK_COUNT 4
 
 typedef struct frame_question {
@@ -195,26 +194,6 @@ int32_t qx_cli_recipe_set(ftw* target, int32_t frame,
     result = engine_step(
       target, ftw_job_load(target, job->string, job->string_length), error);
   }
-  return result;
-}
-
-int32_t qx_cli_recipe_load_proxy(const qx_cli_recipe_frame* opened, ftw* target,
-                                 ft_err* error) {
-  const char* proxy = qx_cli_recipe_checked(opened, "proxy");
-  uint64_t bytes = 0;
-  FILE* file = open_scan_file(opened, proxy, &bytes, error);
-  if(file == NULL) return -1;
-  uint8_t* proxy_bytes =
-    bytes <= PROXY_BYTES_MAX ? malloc(bytes > 0 ? (size_t)bytes : 1) : NULL;
-  bool is_read =
-    proxy_bytes != NULL && fread(proxy_bytes, 1, (size_t)bytes, file) == bytes;
-  fclose(file);
-  int32_t result =
-    is_read
-      ? engine_step(target, ftw_proxy_load(target, proxy_bytes, (size_t)bytes),
-                    error)
-      : ft_fail(error, "%s: cannot be read whole", proxy);
-  free(proxy_bytes);
   return result;
 }
 

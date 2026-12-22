@@ -108,10 +108,8 @@ static int32_t begin_the_render(render_run* run, ft_err* error) {
   }
   qx_cli_recipe recipe;
   qx_cli_recipe_of_the_frame(run->opened.scan, run->opened.entry, &recipe);
-  if(qx_cli_recipe_set(run->render_engine, run->frame, &recipe, error) != 0 ||
-     qx_cli_recipe_load_proxy(&run->opened, run->render_engine, error) != 0) {
+  if(qx_cli_recipe_set(run->render_engine, run->frame, &recipe, error) != 0)
     return -1;
-  }
   size_t head_bytes = 0;
   uint8_t* head = qx_cli_recipe_read_head(&run->opened, &head_bytes, error);
   if(head == NULL) return -1;
