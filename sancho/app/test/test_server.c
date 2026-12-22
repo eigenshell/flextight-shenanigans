@@ -130,8 +130,6 @@ static sc_events g_events;
 static sc_data g_data;
 
 static sc_server_slot g_slots[SLOTS];
-static char g_in_buffers[SLOTS][CONNECTION_IN_BYTES];
-static char g_out_buffers[SLOTS][CONNECTION_OUT_BYTES];
 static sc_net_handle g_waiting[WAITING];
 static sc_server_config g_server_config;
 static sc_server g_server;
@@ -388,11 +386,22 @@ static int32_t refuse_websockets(const char* key, char* out, size_t capacity) {
   return -1;
 }
 
+static void* take_from_the_heap(void* context, size_t bytes) {
+  (void)context;
+  return malloc(bytes);
+}
+
+static void give_back_to_the_heap(void* context, void* bytes) {
+  (void)context;
+  free(bytes);
+}
+
 static const sc_conn_config g_connection = {
   .api = &g_api,
   .route = route_for_the_test,
   .choose_the_body_destination = take_every_body_in_memory,
   .give_body_memory = give_body_memory,
+  .memory = {take_from_the_heap, give_back_to_the_heap, NULL},
   .websocket_reply = refuse_websockets,
   .idle_close_ms = IDLE_CLOSE_MS,
 };
@@ -499,10 +508,8 @@ static void start_a_server_with_slots(bool is_tls, uint32_t slot_count) {
   g_server_config.waiting = g_waiting;
   g_server_config.waiting_capacity = WAITING;
   g_server_config.platform = &g_platform;
-  g_server_config.in_buffers = &g_in_buffers[0][0];
-  g_server_config.in_bytes_per_slot = CONNECTION_IN_BYTES;
-  g_server_config.out_buffers = &g_out_buffers[0][0];
-  g_server_config.out_bytes_per_slot = CONNECTION_OUT_BYTES;
+  g_server_config.sizes.in_bytes = CONNECTION_IN_BYTES;
+  g_server_config.sizes.out_bytes = CONNECTION_OUT_BYTES;
   g_server_config.silent_slot_yields_after_ms =
     SC_APP_SILENT_CONNECTION_YIELDS_AFTER_MS;
   sc_server_init(&g_server, &g_server_config);

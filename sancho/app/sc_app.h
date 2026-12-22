@@ -53,6 +53,10 @@ typedef struct sc_app_config {
 
 int32_t sc_app_start(const sc_app_config* config_outliving_the_run);
 
+void* sc_app_take_heap_memory_or_null(void* context, size_t bytes);
+
+void sc_app_give_back_heap_memory(void* context, void* bytes);
+
 const sc_conn_config* sc_app_conn_config(void);
 
 uint32_t sc_app_poll(uint32_t now_ms);

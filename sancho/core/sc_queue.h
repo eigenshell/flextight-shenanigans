@@ -164,12 +164,8 @@ typedef struct sc_queue_slot {
   sc_task_state state;
   sc_end_reason reason;
   sc_task_phase phase;
-  int64_t pending_sweep_offsets[SC_FOCUS_CROPS_MAX];
-  uint32_t pending_sweep_count;
   uint32_t crops_done;
-  int64_t window_focus_offset;
   bool is_window_whole;
-  uint32_t waiting_since_ms;
   bool is_delete_asked;
   bool has_run;
   bool is_parked_whatever_then;
@@ -185,6 +181,10 @@ typedef struct sc_queue_strip {
 typedef struct sc_queue {
   sc_queue_config config;
   sc_queue_slot slots[SC_QUEUE_SLOTS];
+  int64_t pending_sweep_offsets[SC_FOCUS_CROPS_MAX];
+  uint32_t pending_sweep_count;
+  int64_t window_focus_offset;
+  uint32_t waiting_since_ms;
   uint32_t next_id;
   uint64_t revision;
   uint64_t ended_count;

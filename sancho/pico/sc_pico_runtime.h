@@ -6,8 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SC_PICO_CORE0_STACK_BYTES (24 * 1024)
-#define SC_PICO_CORE1_STACK_BYTES (16 * 1024)
+#define SC_PICO_CORE0_STACK_BYTES (12 * 1024)
+#define SC_PICO_CORE1_STACK_BYTES (8 * 1024)
 
 void sc_pico_run_on_core0_stack(void (*function)(void))
   __attribute__((noreturn));

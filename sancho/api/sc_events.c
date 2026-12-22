@@ -18,6 +18,63 @@ typedef char
                                       ? 1
                                       : -1];
 
+typedef char the_text_ring_holds_64_lines_of_the_fullest_scan
+  [SC_EVENTS_TEXT_RING_BYTES >=
+         SC_EVENTS_TEXT_OF_64_LINES_IN_THE_FULLEST_SCAN_MEASURED_BYTES &&
+       SC_EVENTS_TEXT_RING_BYTES <= UINT16_MAX &&
+       SC_EVENTS_TEXT_RING_BYTES >= SC_EVENTS_LINE_MAX
+     ? 1
+     : -1];
+
+static void forget_the_oldest_line(sc_events* events) {
+  events->text_bytes_used -= events->lines[events->first].text_length;
+  events->first = (events->first + 1) % SC_EVENTS_RING;
+  events->count--;
+}
+
+static uint16_t get_place_after_the_newest_text(const sc_events* events) {
+  if(events->count == 0) return 0;
+  const sc_line_event* newest =
+    &events->lines[(events->first + events->count - 1) % SC_EVENTS_RING];
+  uint32_t place_within_the_ring =
+    ((uint32_t)newest->text_at + newest->text_length) %
+    SC_EVENTS_TEXT_RING_BYTES;
+  return (uint16_t)place_within_the_ring;
+}
+
+static uint16_t measure_the_text_cut_to_a_line(const char* text) {
+  uint32_t length = 0;
+  while(length < SC_EVENTS_LINE_MAX - 1 && text[length] != 0) length++;
+  uint32_t length_under_a_line = length;
+  return (uint16_t)length_under_a_line;
+}
+
+static void keep_line(sc_events* events, uint32_t task_id, const char* text) {
+  uint16_t length = measure_the_text_cut_to_a_line(text);
+  while(events->count == SC_EVENTS_RING ||
+        events->text_bytes_used + length > SC_EVENTS_TEXT_RING_BYTES) {
+    forget_the_oldest_line(events);
+  }
+  sc_line_event line = {events->top, task_id,
+                        get_place_after_the_newest_text(events), length};
+  for(uint32_t at = 0; at < length; at++) {
+    events->text_ring[(line.text_at + at) % SC_EVENTS_TEXT_RING_BYTES] =
+      text[at];
+  }
+  events->lines[(events->first + events->count) % SC_EVENTS_RING] = line;
+  events->count++;
+  events->text_bytes_used += length;
+}
+
+static void copy_text(const sc_events* events, const sc_line_event* line,
+                      char out[SC_EVENTS_LINE_MAX]) {
+  for(uint32_t at = 0; at < line->text_length; at++) {
+    out[at] =
+      events->text_ring[(line->text_at + at) % SC_EVENTS_TEXT_RING_BYTES];
+  }
+  out[line->text_length] = 0;
+}
+
 static void wake(sc_events* events) {
   sc_lock_wake(&events->lock);
   if(events->wake != NULL) events->wake(events->wake_context);
@@ -42,18 +99,7 @@ uint32_t sc_events_boot(sc_events* events) { return events->boot; }
 uint64_t sc_events_line(sc_events* events, uint32_t task_id, const char* text) {
   sc_lock_take(&events->lock);
   events->top++;
-  uint32_t index;
-  if(events->count < SC_EVENTS_RING) {
-    index = (events->first + events->count) % SC_EVENTS_RING;
-    events->count++;
-  } else {
-    index = events->first;
-    events->first = (events->first + 1) % SC_EVENTS_RING;
-  }
-  sc_line_event* line = &events->lines[index];
-  line->number = events->top;
-  line->task_id = task_id;
-  snprintf(line->text, sizeof line->text, "%s", text);
+  keep_line(events, task_id, text);
   uint64_t number = events->top;
   wake(events);
   sc_lock_give(&events->lock);
@@ -166,18 +212,30 @@ static const char* find_changed_part_name_with_lock_held(
   return "";
 }
 
+static int write_line_event(const sc_events* events, const sc_line_event* line,
+                            char out[SC_EVENTS_TEXT_MAX]) {
+  static const char END[] = "}\n\n";
+  char text[SC_EVENTS_LINE_MAX];
+  copy_text(events, line, text);
+  int length = snprintf(out, SC_EVENTS_SSE_FRAME_MAX,
+                        "id: %" PRIu64 "\nevent: line\ndata: {\"id\":%" PRIu32
+                        ",\"text\":",
+                        line->number, line->task_id);
+  if(length < 0) return length;
+  int32_t escaped = sc_body_write_string(text, out + length, LINE_ESCAPED_MAX);
+  if(escaped < 0) return -1;
+  length += (int)escaped;
+  memcpy(out + length, END, sizeof END);
+  return length + (int)(sizeof END - 1);
+}
+
 static int32_t write_event_sse_text_with_lock_held(
   const sc_events* events, sc_event_kind kind, uint64_t number,
   const sc_line_event* line, char out[SC_EVENTS_TEXT_MAX]) {
-  char escaped[LINE_ESCAPED_MAX];
   int written = 0;
   switch(kind) {
     case SC_EVENT_LINE:
-      sc_body_write_string(line->text, escaped, sizeof escaped);
-      written = snprintf(out, SC_EVENTS_TEXT_MAX,
-                         "id: %" PRIu64 "\nevent: line\ndata: {\"id\":%" PRIu32
-                         ",\"text\":%s}\n\n",
-                         number, line->task_id, escaped);
+      written = write_line_event(events, line, out);
       break;
     case SC_EVENT_QUEUE:
       written = snprintf(out, SC_EVENTS_TEXT_MAX,

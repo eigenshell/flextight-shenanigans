@@ -40,6 +40,7 @@ add_custom_command(
 
 set(HOLDERS_EMBEDDED_C "${CMAKE_CURRENT_BINARY_DIR}/sc_holders_embedded.c")
 file(GLOB HOLDER_FILES CONFIGURE_DEPENDS "${SANCHO_DIR}/../holders/*")
+list(LENGTH HOLDER_FILES EMBEDDED_HOLDER_COUNT)
 add_custom_command(
   OUTPUT ${HOLDERS_EMBEDDED_C}
   COMMAND ${Python3_EXECUTABLE} ${SANCHO_DIR}/holders/embed_holders.py
@@ -79,6 +80,8 @@ math(EXPR PAGE_MARGIN_UNDER_THE_HARD_LIMIT_BYTES "100 * 1024")
 math(EXPR PAGE_SOFT_LIMIT_GZIPPED_BYTES
   "${PAGE_HARD_LIMIT_GZIPPED_BYTES} - ${PAGE_MARGIN_UNDER_THE_HARD_LIMIT_BYTES}")
 set(FLASH_BUDGET_REPORT "${CMAKE_CURRENT_BINARY_DIR}/flash_budget.json")
+
+math(EXPR DATA_RING_OF_THREE_WAITING_6_CM_LINES_BYTES "192 * 1024")
 
 find_program(MAKE_PROGRAM NAMES make gmake REQUIRED)
 add_custom_target(sancho_page_wasm
@@ -154,6 +157,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/app/sc_microcode.c
   ${SANCHO_DIR}/app/sc_app.c
   ${SANCHO_DIR}/app/sc_tls.c
+  ${SANCHO_DIR}/app/sc_tls_buffers.c
   ${SANCHO_DIR}/app/sc_server.c
   ${SANCHO_DIR}/app/sc_machine_names.c
   ${SANCHO_DIR}/app/sc_portal.c
@@ -211,9 +215,11 @@ target_include_directories(sancho_pico PRIVATE
 )
 target_compile_definitions(sancho_pico PRIVATE
   SC_THREAD_PICO=1
-  SC_DATA_RING_BYTES=98304
+  SC_DATA_RING_BYTES=${DATA_RING_OF_THREE_WAITING_6_CM_LINES_BYTES}
+  FT_HOLDER_COUNT_MAX=${EMBEDDED_HOLDER_COUNT}
   SC_SAY_TEXT_ON_THE_STACK_BYTES_LONGER_IS_CUT=1024
   PICO_STACK_SIZE=0x800
+  PICO_USE_STACK_GUARDS=1
   PICO_MALLOC_PANIC=0
 )
 target_link_libraries(sancho_pico PRIVATE
@@ -229,7 +235,10 @@ target_link_libraries(sancho_pico PRIVATE
   hardware_flash
   hardware_watchdog
   tinyusb_device
+  ${CMAKE_CURRENT_SOURCE_DIR}/ram_limits.ld
 )
+set_target_properties(sancho_pico PROPERTIES
+  LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ram_limits.ld)
 pico_enable_stdio_uart(sancho_pico 0)
 pico_enable_stdio_usb(sancho_pico 0)
 pico_add_extra_outputs(sancho_pico)

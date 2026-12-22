@@ -63,8 +63,6 @@ static sc_flash g_flash;
 static sc_portal_wifi g_wifi;
 static client g_client;
 static sc_conn g_conn;
-static char g_in[PORT_80_IN_BYTES];
-static char g_out[PORT_80_OUT_BYTES];
 
 static int32_t scan_start(void* ctx) {
   radio_script* script = ctx;
@@ -195,11 +193,14 @@ static void begin_a_connection(uint32_t local, const char* request,
   memcpy(g_client.request, request, request_length);
   g_client.request_length = request_length;
   g_client.local_ipv4_network_order = local;
-  sc_conn_io io = {read_what_the_client_sent, write_to_the_client, NULL,
-                   the_local_address, &g_client};
-  sc_conn_buffers buffers = {g_in, sizeof g_in, g_out, sizeof g_out};
-  sc_conn_begin(&g_conn, sc_portal_conn_config(), &io, &buffers, false,
-                START_MS);
+  sc_conn_io io = {read_what_the_client_sent,
+                   write_to_the_client,
+                   NULL,
+                   the_local_address,
+                   NULL,
+                   &g_client};
+  sc_conn_sizes sizes = {PORT_80_IN_BYTES, PORT_80_OUT_BYTES};
+  sc_conn_begin(&g_conn, sc_portal_conn_config(), &io, &sizes, false, START_MS);
 }
 
 static const char* send_and_read_until_closed(uint32_t local,

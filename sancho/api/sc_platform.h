@@ -7,6 +7,9 @@
 
 #include "sc_api_reply.h"
 
+#define SC_PLATFORM_LONGEST_STATUS_LINE_START "status as the page fell behind: "
+#define SC_PLATFORM_STATUS_LINE_MAX 230
+
 typedef struct sc_platform {
   void* context;
   uint32_t (*now_ms)(void* context);

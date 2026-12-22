@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sc_conn.h"
@@ -40,14 +41,36 @@ typedef struct client {
 static client g_client;
 static size_t g_read_piece_bytes;
 static sc_conn g_conn;
-static char g_in[IN_BYTES];
-static char g_out[OUT_BYTES];
+static uint32_t g_blocks_held;
+static bool g_is_out_of_memory;
+static uint32_t g_reads;
 static uint32_t g_routed;
 static bool g_has_room_for_bodies;
 static char g_body_memory[A_BODY_UNDER_THE_LIMIT_BYTES + 1];
 
+static void* take_counted(void* context, size_t bytes) {
+  (void)context;
+  if(g_is_out_of_memory) return NULL;
+  g_blocks_held++;
+  return malloc(bytes);
+}
+
+static void give_back_counted(void* context, void* bytes) {
+  (void)context;
+  CHECK(bytes != NULL && g_blocks_held > 0);
+  g_blocks_held--;
+  free(bytes);
+}
+
+static bool has_the_client_sent_or_closed(void* context) {
+  const client* from = context;
+  return from->bytes_sent_so_far > from->read_at ||
+         from->has_closed_after_sending;
+}
+
 static int32_t read_what_the_client_sent(void* context, char* bytes, size_t n) {
   client* from = context;
+  g_reads++;
   size_t left = from->bytes_sent_so_far - from->read_at;
   if(left == 0)
     return from->has_closed_after_sending ? SC_CONN_PEER_CLOSED : SC_CONN_AGAIN;
@@ -119,6 +142,7 @@ static const sc_conn_config g_config_with_a_limit = {
   .route = route,
   .choose_the_body_destination = refuse_bodies_over_the_limit,
   .give_body_memory = give_body_memory,
+  .memory = {take_counted, give_back_counted, NULL},
   .idle_close_ms = IDLE_CLOSE_MS,
 };
 
@@ -126,6 +150,7 @@ static const sc_conn_config g_config_without_a_limit = {
   .route = route,
   .choose_the_body_destination = take_every_body,
   .give_body_memory = give_body_memory,
+  .memory = {take_counted, give_back_counted, NULL},
   .idle_close_ms = IDLE_CLOSE_MS,
 };
 
@@ -142,10 +167,11 @@ static void begin_a_post(const sc_conn_config* config, size_t body_length,
   memset(g_client.request + head, BODY_BYTE, body_bytes_written);
   g_client.head_length = (size_t)head;
   g_client.request_length = (size_t)head + body_bytes_written;
-  sc_conn_io io = {read_what_the_client_sent, write_to_the_client, NULL,
-                   no_local_address, &g_client};
-  sc_conn_buffers buffers = {g_in, sizeof g_in, g_out, sizeof g_out};
-  sc_conn_begin(&g_conn, config, &io, &buffers, false, START_MS);
+  sc_conn_io io = {
+    read_what_the_client_sent, write_to_the_client,           NULL,
+    no_local_address,          has_the_client_sent_or_closed, &g_client};
+  sc_conn_sizes sizes = {IN_BYTES, OUT_BYTES};
+  sc_conn_begin(&g_conn, config, &io, &sizes, false, START_MS);
 }
 
 static void step_at(uint32_t now_ms) {
@@ -215,6 +241,67 @@ static void test_a_refused_head_replies_then_drains(void) {
   g_client.request_length = head + A_BODY_UNDER_THE_LIMIT_BYTES;
   send_the_head_and_see_the_refusal(400);
   send_the_rest_then_close();
+}
+
+static void begin_two_gets_in_a_row(void) {
+  static const char TWO_GETS[] =
+    "GET /one HTTP/1.1\r\nHost: scanner\r\n\r\n"
+    "GET /two HTTP/1.1\r\nHost: scanner\r\n\r\n";
+  begin_a_post(&g_config_without_a_limit, 0, 0);
+  memcpy(g_client.request, TWO_GETS, sizeof TWO_GETS);
+  g_client.request_length = sizeof TWO_GETS - 1;
+}
+
+static void test_a_connection_between_requests_holds_no_memory(void) {
+  begin_two_gets_in_a_row();
+  uint32_t blocks_before = g_blocks_held;
+  uint32_t reads_before = g_reads;
+  step_at(START_MS);
+  CHECK(g_blocks_held == blocks_before && g_reads == reads_before);
+  g_client.bytes_sent_so_far = 10;
+  step_at(START_MS);
+  CHECK(g_blocks_held == blocks_before + 1 && g_routed == 0);
+  g_client.bytes_sent_so_far = g_client.request_length;
+  step_at(START_MS);
+  CHECK(g_routed == 2);
+  CHECK(g_conn.state == SC_CONN_HEAD && g_blocks_held == blocks_before);
+  sc_conn_close(&g_conn);
+}
+
+static void test_a_request_waits_for_memory_and_is_then_answered(void) {
+  begin_two_gets_in_a_row();
+  g_client.bytes_sent_so_far = g_client.request_length;
+  g_is_out_of_memory = true;
+  step_at(START_MS);
+  CHECK(g_routed == 0 && g_client.read_at == 0);
+  CHECK(g_conn.state == SC_CONN_HEAD);
+  g_is_out_of_memory = false;
+  step_at(START_MS);
+  CHECK(g_routed == 2);
+  sc_conn_close(&g_conn);
+}
+
+static void test_a_reply_waits_for_memory_and_is_then_sent(void) {
+  begin_two_gets_in_a_row();
+  g_client.bytes_sent_so_far = g_client.request_length;
+  sc_conn_input(&g_conn, START_MS);
+  CHECK(g_conn.state == SC_CONN_REPLY);
+  g_is_out_of_memory = true;
+  sc_conn_output(&g_conn, START_MS);
+  CHECK(g_client.reply_length == 0 && g_conn.state == SC_CONN_REPLY);
+  g_is_out_of_memory = false;
+  step_at(START_MS);
+  CHECK(g_routed == 2 && status_of_the_reply() == 200);
+  sc_conn_close(&g_conn);
+}
+
+static void test_closing_mid_request_gives_the_memory_back(void) {
+  uint32_t blocks_before = g_blocks_held;
+  begin_two_gets_in_a_row();
+  g_client.bytes_sent_so_far = 10;
+  step_at(START_MS);
+  sc_conn_close(&g_conn);
+  CHECK(g_blocks_held == blocks_before);
 }
 
 static void test_an_accepted_body_is_not_drained(void) {
@@ -307,6 +394,7 @@ static const sc_conn_config g_config_with_a_writer = {
   .route = route,
   .choose_the_body_destination = write_the_writer_path,
   .give_body_memory = give_body_memory,
+  .memory = {take_counted, give_back_counted, NULL},
   .idle_close_ms = IDLE_CLOSE_MS,
 };
 
@@ -330,11 +418,11 @@ static void begin_posts_with_a_writer(void) {
   g_client.read_at_the_first_reply_byte = NOT_WRITTEN_YET;
   g_routed = 0;
   g_has_room_for_bodies = true;
-  sc_conn_io io = {read_what_the_client_sent, write_to_the_client, NULL,
-                   no_local_address, &g_client};
-  sc_conn_buffers buffers = {g_in, sizeof g_in, g_out, sizeof g_out};
-  sc_conn_begin(&g_conn, &g_config_with_a_writer, &io, &buffers, false,
-                START_MS);
+  sc_conn_io io = {
+    read_what_the_client_sent, write_to_the_client,           NULL,
+    no_local_address,          has_the_client_sent_or_closed, &g_client};
+  sc_conn_sizes sizes = {IN_BYTES, OUT_BYTES};
+  sc_conn_begin(&g_conn, &g_config_with_a_writer, &io, &sizes, false, START_MS);
 }
 
 static bool is_the_written_body_the_pattern(size_t length) {
@@ -410,6 +498,10 @@ static void test_a_body_cut_short_is_abandoned_exactly_once(void) {
 }
 
 int main(void) {
+  test_a_connection_between_requests_holds_no_memory();
+  test_a_request_waits_for_memory_and_is_then_answered();
+  test_a_reply_waits_for_memory_and_is_then_sent();
+  test_closing_mid_request_gives_the_memory_back();
   test_no_room_for_the_body_replies_503_then_drains_it();
   test_a_body_over_the_limit_replies_413_then_drains_it();
   test_a_refused_head_replies_then_drains();

@@ -90,6 +90,7 @@ typedef struct sc_scan_sinks {
   sc_image_end* image_end;
   sc_flood_hook* hook;
   sc_scan_begin* scan_begin;
+  void* preview_memory_or_null;
 } sc_scan_sinks;
 
 typedef struct sc_scan_result {

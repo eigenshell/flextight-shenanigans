@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef MBEDTLS_TEST_CONFIG_H
+#define MBEDTLS_TEST_CONFIG_H
+
+#include "../../mbedtls_config.h"
+
+#define MBEDTLS_SSL_CLI_C
+#define RECORD_A_BROWSER_SENDS_MAX_BYTES 16384
+#undef MBEDTLS_SSL_OUT_CONTENT_LEN
+#define MBEDTLS_SSL_OUT_CONTENT_LEN RECORD_A_BROWSER_SENDS_MAX_BYTES
+
+#endif

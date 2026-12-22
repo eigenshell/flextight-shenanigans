@@ -56,8 +56,8 @@ ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
                                      char reason[SC_FOCUSMAP_REASON_MAX]);
 
 typedef struct sc_focusmap_buffer {
-  char* (*allocate_or_null)(void* context, size_t bytes);
-  void (*release)(void* context, char* bytes);
+  void* (*allocate_or_null)(void* context, size_t bytes);
+  void (*release)(void* context, void* bytes);
   void* context;
 } sc_focusmap_buffer;
 

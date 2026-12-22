@@ -24,7 +24,6 @@
 #define INQUIRY_VENDOR_OFFSET 8
 #define INQUIRY_PRODUCT_OFFSET 16
 #define INQUIRY_VERSION_OFFSET 32
-#define CHUNK_HEADER_BYTES 10
 #define CHUNK_FIRST_SEGMENT_HIGH_BYTE 0x30
 
 bool sc_has_sent_scan_descriptor_since_the_microcode_started;
@@ -152,9 +151,9 @@ static int32_t send_chunks_or_fail_before_any_trailer(
 
 sc_upload_result sc_upload_microcode(io_scanner_handle* scanner,
                                      const uint8_t* image, size_t length,
+                                     uint8_t packet[SC_UPLOAD_PACKET_BYTES],
                                      const sc_message_target* message,
                                      sc_inquiry_report* report) {
-  static uint8_t packet[FT_UPLOAD_CHUNK_BYTES + CHUNK_HEADER_BYTES];
   uint8_t inquiry_response[SC_INQUIRY_LENGTH];
 
   io_scanner_handle loader = *scanner;
@@ -180,15 +179,15 @@ sc_upload_result sc_upload_microcode(io_scanner_handle* scanner,
   read_loader_page_d800_before_chunks_as_flexcolor_does(loader, packet,
                                                         message);
 
-  if(send_chunks_or_fail_before_any_trailer(loader, image, packet,
-                                            sizeof packet, message) != 0) {
+  if(send_chunks_or_fail_before_any_trailer(
+       loader, image, packet, SC_UPLOAD_PACKET_BYTES, message) != 0) {
     return SC_UPLOAD_FAILED;
   }
 
   uint8_t command[10];
   ft_err error;
-  int32_t trailer_length =
-    ft_build_upload_run_trailer(command, packet, sizeof packet, &error);
+  int32_t trailer_length = ft_build_upload_run_trailer(
+    command, packet, SC_UPLOAD_PACKET_BYTES, &error);
   if(trailer_length < 0) {
     sc_say(message, SC_MESSAGE_ERROR, "%s\n", error.message);
     return SC_UPLOAD_FAILED;

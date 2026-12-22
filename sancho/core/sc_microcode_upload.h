@@ -5,7 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ft_upload.h"
 #include "sancho.h"
+
+#define SC_UPLOAD_CHUNK_HEADER_BYTES 10
+#define SC_UPLOAD_PACKET_BYTES \
+  (FT_UPLOAD_CHUNK_BYTES + SC_UPLOAD_CHUNK_HEADER_BYTES)
 
 typedef enum {
   SC_UPLOAD_DONE = 0,
@@ -17,6 +22,7 @@ typedef enum {
 sc_upload_result sc_upload_microcode(io_scanner_handle* scanner_reopened,
                                      const uint8_t* image_or_null,
                                      size_t length,
+                                     uint8_t packet[SC_UPLOAD_PACKET_BYTES],
                                      const sc_message_target* message_or_null,
                                      sc_inquiry_report* report);
 

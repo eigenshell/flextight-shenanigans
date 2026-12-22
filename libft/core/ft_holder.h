@@ -9,7 +9,9 @@
 #define FT_HOLDER_ID_MAX 32
 #define FT_HOLDER_LABEL_MAX 64
 #define FT_HOLDER_REASON_MAX 160
+#ifndef FT_HOLDER_COUNT_MAX
 #define FT_HOLDER_COUNT_MAX 16
+#endif
 #define FT_HOLDER_CENTRE_LINE_ACROSS_MM 16.0
 
 typedef struct ft_holder {

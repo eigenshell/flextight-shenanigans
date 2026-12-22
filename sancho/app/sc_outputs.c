@@ -49,10 +49,10 @@ typedef struct scan_stream {
   ft_companding_dark dark_from_calibration_lines;
   uint16_t dark_offsets_rgb[FT_COMPANDING_RGB_CHANNELS];
   bool has_dark_offsets;
+  uint8_t* companded_line_or_null;
 } scan_stream;
 
 static scan_stream g_stream;
-static uint8_t g_companded_line[COMPANDED_LINE_MAX_BYTES];
 
 static size_t get_line_length(const char* text) {
   size_t length = 0;
@@ -125,7 +125,7 @@ uint8_t* sc_borrow_line_or_null(uint16_t bytes) {
     SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST);
 }
 
-void sc_give_back_line(void) { sc_data_give_back_tail(&g_data); }
+void sc_give_back_line(void) { sc_data_give_back_tail_lent_last(&g_data); }
 
 static void fake_auto_ack(uint32_t id) {
   if(g_config.test_knobs.is_every_record_acked_at_once) {
@@ -318,7 +318,7 @@ static int32_t take_image_line(void* context, const uint8_t* line,
              : 0;
   }
   uint32_t sample_count = length / 2;
-  if(length % 2 != 0 || sample_count > sizeof g_companded_line) {
+  if(length % 2 != 0 || sample_count > COMPANDED_LINE_MAX_BYTES) {
     char text[128];
     snprintf(text, sizeof text,
              "task %" PRIu32 ": a %" PRIu32
@@ -330,8 +330,9 @@ static int32_t take_image_line(void* context, const uint8_t* line,
   }
   settle_dark_offsets_after_the_last_calibration_line(stream);
   ft_encode_sqrt1(line, sample_count, stream->dark_offsets_rgb,
-                  g_companded_line);
-  return push_waiting_while_full(stream, SC_DATA_IMAGE, g_companded_line,
+                  stream->companded_line_or_null);
+  return push_waiting_while_full(stream, SC_DATA_IMAGE,
+                                 stream->companded_line_or_null,
                                  sample_count) != 0
            ? 1
            : 0;
@@ -372,6 +373,13 @@ static const char* preset_name(const sc_task* task) {
   return task->kind == SC_TASK_PREVIEW ? "preview" : "crop";
 }
 
+static uint8_t* borrow_from_the_ring_a_preview_leaves_nearly_empty(void) {
+  return sc_data_borrow_tail_or_null(
+    &g_data, sc_get_preview_memory_bytes() + COMPANDED_LINE_MAX_BYTES,
+    g_config.running_scan_abort_flag,
+    SCANNER_WAITS_FOR_THE_PAGE_AT_MOST_MS_IN_THE_CALIBRATION_BURST);
+}
+
 static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
                            sc_scan_sinks* sinks) {
   memset(&g_stream, 0, sizeof g_stream);
@@ -383,6 +391,16 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
   ft_companding_dark_begin(&g_stream.dark_from_calibration_lines);
   g_stream.next_record_index =
     sc_data_begin(&g_data, id, g_config.running_scan_abort_flag);
+  if(g_stream.next_record_index >= 0 && g_stream.is_companded) {
+    uint8_t* memory = borrow_from_the_ring_a_preview_leaves_nearly_empty();
+    if(memory == NULL) {
+      sc_data_close(&g_data, id);
+      g_stream.next_record_index = -1;
+    } else {
+      sinks->preview_memory_or_null = memory;
+      g_stream.companded_line_or_null = memory + sc_get_preview_memory_bytes();
+    }
+  }
   if(g_stream.next_record_index < 0) {
     g_stream.id = 0;
     char text[64];
@@ -435,6 +453,9 @@ static sc_output_kept close_stream(uint32_t id, uint32_t crop,
     write_end_or_failure(id, crop, result, keep);
   }
   bool is_dropped = g_stream.is_dropping_lines_the_page_fell_behind_on;
+  if(g_stream.companded_line_or_null != NULL)
+    sc_data_give_back_tail_lent_last(&g_data);
+  g_stream.companded_line_or_null = NULL;
   sc_data_close(&g_data, id);
   g_stream.id = 0;
   if(is_dropped) return SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND;

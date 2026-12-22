@@ -96,6 +96,69 @@ static void test_ring_drops_its_oldest_lines(void) {
   CHECK(lines == SC_EVENTS_RING && last == SC_EVENTS_RING + 3);
 }
 
+#define MODEL_LINES 3000
+#define MODEL_LINE_MAX 300
+
+static uint32_t next_model_number(void) {
+  static uint32_t state = 12345;
+  state = state * 1103515245u + 12345u;
+  return state >> 16;
+}
+
+static char model_letter(uint32_t line, uint32_t at) {
+  return (char)('a' + (line * 7u + at) % 26u);
+}
+
+static uint32_t count_replayed_checking_text(const uint16_t* lengths,
+                                             uint32_t written) {
+  sc_events_cursor cursor;
+  sc_event_kind kind;
+  uint64_t number;
+  uint32_t replayed = 0;
+  uint64_t expected = 0;
+  sc_events_start(&g_events, &cursor, 0);
+  while(next(&cursor, &kind, &number) > 0) {
+    CHECK(kind == SC_EVENT_LINE);
+    CHECK(expected == 0 || number == expected);
+    expected = number + 1;
+    uint32_t line = (uint32_t)number - 1;
+    const char* text = strstr(g_out, "\"text\":\"");
+    CHECK(text != NULL);
+    text += strlen("\"text\":\"");
+    uint32_t kept = lengths[line] < SC_EVENTS_LINE_MAX - 1
+                      ? lengths[line]
+                      : SC_EVENTS_LINE_MAX - 1;
+    for(uint32_t at = 0; at < kept; at++)
+      CHECK(text[at] == model_letter(line, at));
+    CHECK(strcmp(text + kept, "\"}\n\n") == 0);
+    replayed++;
+  }
+  CHECK(expected == (uint64_t)written + 1);
+  return replayed;
+}
+
+static void test_lines_of_any_length_replay_as_the_newest_without_a_gap(void) {
+  static uint16_t lengths[MODEL_LINES];
+  char text[MODEL_LINE_MAX + 1];
+  sc_events_init(&g_events, 1);
+  for(uint32_t line = 0; line < MODEL_LINES; line++) {
+    bool is_a_short_stretch = line / 200 % 2 == 0;
+    uint32_t most = is_a_short_stretch ? 60 : MODEL_LINE_MAX;
+    uint32_t length = next_model_number() % (most + 1);
+    lengths[line] = (uint16_t)length;
+    for(uint32_t at = 0; at < length; at++) text[at] = model_letter(line, at);
+    text[length] = 0;
+    CHECK(sc_events_line(&g_events, 5, text) == line + 1);
+    uint32_t replayed = count_replayed_checking_text(lengths, line + 1);
+    CHECK(replayed <= SC_EVENTS_RING);
+    bool has_64_short_lines =
+      is_a_short_stretch && line % 200 >= SC_EVENTS_RING;
+    if(has_64_short_lines) CHECK(replayed == SC_EVENTS_RING);
+    if(line >= SC_EVENTS_RING)
+      CHECK(replayed >= SC_EVENTS_TEXT_RING_BYTES / SC_EVENTS_LINE_MAX);
+  }
+}
+
 static void test_a_longest_line_of_escapes_is_cut_and_fits(void) {
   sc_events_cursor cursor;
   sc_event_kind kind;
@@ -199,6 +262,7 @@ int main(void) {
   test_texts_in_number_order_and_a_newer_queue_event_replaces();
   test_fresh_gets_latest_then_new_lines_resume_after_since();
   test_ring_drops_its_oldest_lines();
+  test_lines_of_any_length_replay_as_the_newest_without_a_gap();
   test_a_longest_line_of_escapes_is_cut_and_fits();
   test_stop_ends_every_reader_after_a_wait();
   test_a_changed_event_names_its_part();

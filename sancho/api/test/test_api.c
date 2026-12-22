@@ -750,12 +750,12 @@ static int32_t keep_the_focusmap(void* context, const char* text,
 
 static char g_focusmap_text[1024];
 
-static char* lend_the_focusmap_text(void* context, size_t bytes) {
+static void* lend_the_focusmap_text(void* context, size_t bytes) {
   (void)context;
   return bytes <= sizeof g_focusmap_text ? g_focusmap_text : NULL;
 }
 
-static void take_back_the_focusmap_text(void* context, char* bytes) {
+static void take_back_the_focusmap_text(void* context, void* bytes) {
   (void)context;
   (void)bytes;
 }

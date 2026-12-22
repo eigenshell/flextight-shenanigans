@@ -24,12 +24,10 @@
 #define KEY_MAX 24
 
 typedef struct holder_entry {
-  char id[FT_HOLDER_ID_MAX];
   const uint8_t* bytes;
   size_t length;
   bool is_valid;
-  ft_holder holder;
-  char reason[FT_HOLDER_REASON_MAX];
+  ft_holder holder_with_only_its_id_when_invalid;
 } holder_entry;
 
 static holder_entry registry[FT_HOLDER_COUNT_MAX];
@@ -321,14 +319,22 @@ static size_t get_id_length(const char* name) {
 }
 
 static void fill_entry(holder_entry* entry, const ft_holder_file* file) {
+  char reason[FT_HOLDER_REASON_MAX];
+  char id[FT_HOLDER_ID_MAX];
   memset(entry, 0, sizeof *entry);
-  size_t id_length = get_id_length(file->name);
-  memcpy(entry->id, file->name, id_length);
+  memset(id, 0, sizeof id);
+  memcpy(id, file->name, get_id_length(file->name));
   entry->bytes = file->bytes;
   entry->length = file->length;
   entry->is_valid =
-    ft_read_holder_definition(entry->id, (const char*)file->bytes, file->length,
-                              &entry->holder, entry->reason) == 0;
+    ft_read_holder_definition(id, (const char*)file->bytes, file->length,
+                              &entry->holder_with_only_its_id_when_invalid,
+                              reason) == 0;
+  memcpy(entry->holder_with_only_its_id_when_invalid.id, id, sizeof id);
+}
+
+static const char* get_entry_id(const holder_entry* entry) {
+  return entry->holder_with_only_its_id_when_invalid.id;
 }
 
 static bool is_name_taken_before(const ft_holder_file* files, uint32_t index) {
@@ -360,7 +366,8 @@ int32_t ft_load_holders(const ft_holder_file* files, uint32_t count) {
     holder_entry entry;
     fill_entry(&entry, &files[index]);
     uint32_t place = registry_count;
-    while(place > 0 && strcmp(registry[place - 1].id, entry.id) > 0) {
+    while(place > 0 && strcmp(get_entry_id(&registry[place - 1]),
+                              get_entry_id(&entry)) > 0) {
       registry[place] = registry[place - 1];
       place--;
     }
@@ -372,13 +379,13 @@ int32_t ft_load_holders(const ft_holder_file* files, uint32_t count) {
 
 const char* ft_get_holder_id_at(uint32_t index) {
   if(index >= registry_count) return NULL;
-  return registry[index].id;
+  return get_entry_id(&registry[index]);
 }
 
 static const holder_entry* find_entry(const char* id) {
   if(id == NULL) return NULL;
   for(uint32_t index = 0; index < registry_count; index++) {
-    if(strcmp(registry[index].id, id) == 0) return &registry[index];
+    if(strcmp(get_entry_id(&registry[index]), id) == 0) return &registry[index];
   }
   return NULL;
 }
@@ -386,7 +393,7 @@ static const holder_entry* find_entry(const char* id) {
 const ft_holder* ft_find_holder(const char* id) {
   const holder_entry* entry = find_entry(id);
   if(entry == NULL || !entry->is_valid) return NULL;
-  return &entry->holder;
+  return &entry->holder_with_only_its_id_when_invalid;
 }
 
 int32_t ft_check_holder(const char* id, char reason[FT_HOLDER_REASON_MAX]) {
@@ -396,8 +403,9 @@ int32_t ft_check_holder(const char* id, char reason[FT_HOLDER_REASON_MAX]) {
     return -1;
   }
   if(!entry->is_valid) {
-    memcpy(reason, entry->reason, FT_HOLDER_REASON_MAX);
-    return -1;
+    ft_holder refused_again;
+    return ft_read_holder_definition(id, (const char*)entry->bytes,
+                                     entry->length, &refused_again, reason);
   }
   reason[0] = 0;
   return 0;

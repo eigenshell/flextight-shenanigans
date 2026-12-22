@@ -364,6 +364,8 @@ static const sc_conn_config g_conn = {
   .route = route_port_80,
   .choose_the_body_destination = take_body_memory_up_to_the_setup_limit,
   .give_body_memory = give_body_memory,
+  .memory = {sc_app_take_heap_memory_or_null, sc_app_give_back_heap_memory,
+             NULL},
   .idle_close_ms = SC_PORTAL_IDLE_CLOSE_MS,
   .exchange_max_ms_or_0 = SC_PORTAL_EXCHANGE_MAX_MS,
 };

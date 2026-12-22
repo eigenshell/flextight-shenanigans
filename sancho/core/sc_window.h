@@ -3,6 +3,7 @@
 #define SC_WINDOW_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ft_focus.h"
@@ -89,6 +90,8 @@ sc_window_outcome sc_scan_window(io_scanner_handle scanner,
                                  uint32_t hold_ms,
                                  const sc_task_context* context,
                                  sc_scan_result* result);
+
+size_t sc_get_preview_memory_bytes(void);
 
 sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
                                   uint32_t hold_ms,

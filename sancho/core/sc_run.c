@@ -156,18 +156,26 @@ void sc_copy_scan_template(sc_scan_template which,
   }
 }
 
+static SC_NOT_INLINED_SO_ITS_BUFFERS_LEAVE_THE_STACK_WITH_IT int32_t
+read_page_keeping_a_scanner_id(io_scanner_handle scanner,
+                               const sc_read_buffer_page* page) {
+  uint8_t buffer[PAGE_BUFFER_LENGTH];
+  int32_t response = sc_read_page(scanner, page, buffer);
+  if(page->offset == SC_SCANNER_ID_FLASH_OFFSET &&
+     response >= SC_SCANNER_ID_LENGTH) {
+    sc_keep_scanner_id_from_flash(buffer);
+  }
+  return response;
+}
+
 static void read_page_burst(io_scanner_handle scanner,
                             const sc_message_target* message) {
   for(uint32_t i = 0; i < SC_FLEXCOLOR_PAGE_BURST_COUNT; i++) {
     const sc_read_buffer_page* page = &sc_flexcolor_page_burst[i];
-    uint8_t buffer[PAGE_BUFFER_LENGTH];
-    int32_t response = sc_read_page(scanner, page, buffer);
+    int32_t response = read_page_keeping_a_scanner_id(scanner, page);
     if(response < 0) {
       sc_say(message, SC_MESSAGE_OUT, "%s: %s\n", page->name,
              io_describe_last_failure(response));
-    } else if(page->offset == SC_SCANNER_ID_FLASH_OFFSET &&
-              response >= SC_SCANNER_ID_LENGTH) {
-      sc_keep_scanner_id_from_flash(buffer);
     }
   }
 }

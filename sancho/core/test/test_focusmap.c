@@ -64,7 +64,7 @@ static uint32_t g_allocations;
 static uint32_t g_releases;
 static size_t g_asked_bytes;
 
-static char* allocate_the_flush_text(void* context, size_t bytes) {
+static void* allocate_the_flush_text(void* context, size_t bytes) {
   (void)context;
   g_asked_bytes = bytes;
   if(g_is_out_of_memory || bytes > sizeof g_flush_text) return NULL;
@@ -72,7 +72,7 @@ static char* allocate_the_flush_text(void* context, size_t bytes) {
   return g_flush_text;
 }
 
-static void release_the_flush_text(void* context, char* bytes) {
+static void release_the_flush_text(void* context, void* bytes) {
   (void)context;
   CHECK(bytes == g_flush_text);
   g_releases++;
