@@ -1533,6 +1533,16 @@ def test_page_frame_edits_end_to_end(built, edits):
     assert out["blockerBeforeDelete"] == "waiting", out["blockerBeforeDelete"]
     assert out["draw"]["n"] == 7 and out["draw"]["type"] == "user"
     assert "under the minimum" in out["draw"]["small"]
+    not_drawn = "the frame could not be drawn: reload the page"
+    assert out["draw"]["redrawFailsAfterRefusal"] == \
+        [out["draw"]["small"], not_drawn], out["draw"]
+    assert out["draw"]["cropOfUndrawableFrame"] == [1, "", not_drawn], \
+        out["draw"]
+    assert out["draw"]["pickedWhileUndrawableFrameDraws"] == [True, ""], \
+        out["draw"]
+    assert out["draw"]["noiseReductionRefusedOnce"] == \
+        [True, "kept", "noise reduction on the preview: it could not run: "
+         "the preview shows the frame without it", ""], out["draw"]
     assert out["split"]["n"] == 8 and out["split"]["type"] == "user"
     assert out["merge"] == [1, 2, 3, 4, 5, 6, 7], out["merge"]
     assert out["dvorak"] == out["merge"] and out["buttons"] == out["merge"]
