@@ -100,9 +100,9 @@ void qx_cli_frames_write_decisions(const qx_cli_frames* frames,
 }
 
 static void write_fastest(const qx_cli_frames* frames, ft_text_buffer* out) {
+  const bool is_fast = frames->is_fastest || frames->scan_ppi == 1220;
   ft_append_text(out, "{");
-  for(uint32_t index = 0; frames->is_fastest && index < frames->count;
-      index++) {
+  for(uint32_t index = 0; is_fast && index < frames->count; index++) {
     ft_append_format(out, "%s\"%d\":true", index > 0 ? "," : "",
                      (int)frames->numbers[index]);
   }

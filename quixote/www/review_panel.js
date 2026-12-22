@@ -17,7 +17,8 @@ function frameCtrls(n) {
   $("fprobe").title = "a focus probe before its window (" + keyFor("probe-focus") + ")";
   toggleSet($("ffast"), fastestOf(n));
   toggleSet($("fdmax"), !fastestOf(n));
-  $("ffast").disabled = $("fdmax").disabled = locked;
+  $("ffast").disabled = locked;
+  $("fdmax").disabled = locked || dmaxOff(ppiOf(n));
   $("ffast").title = "fastest, a little less shadow detail";
   $("fdmax").title = "most shadow detail, slower";
   toggleSet($("fdust"), dustOf(n));
@@ -58,6 +59,7 @@ async function frameSet(n, ppi, probe) {
   if (!f || started(f)) return;
   framePpiOverride[n] = ppi;
   frameProbeOverride[n] = probe ? 1 : 0;
+  if (dmaxOff(ppi)) frameFastestOverride[n] = 1;
   scanSave();
   frameCtrls(n);
   await putJob();
@@ -76,6 +78,13 @@ async function fastestSet(n, on) {
 async function pick(n) {
   preDrop();
   const f = frame(n);
+  if (f && dmaxOff(ppiOf(n))) {
+    while (qStale()) await qSync();
+    if (!started(f)) {
+      frameFastestOverride[n] = 1;
+      scanSave();
+    }
+  }
   if (!f) return;
   sel = n;
   pickNextSealedFrame = 0;

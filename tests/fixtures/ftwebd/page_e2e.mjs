@@ -2200,6 +2200,40 @@ async function frameresolution(out) {
   out.measured = await ev('dmaxSaid({dmax:3,dmax_scale:6300,dmax_taken:"2026-11-16"})');
   out.tasksPosted = await ev("tasksPosted");
 }
+async function dmaxoff(out) {
+  await landAndPick(out);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev('document.getElementById("scan").click()');
+  await until('location.hash.startsWith("#s=")', "review");
+  await until("frames.length >= 1 && sel === 1", "first frame", 60000);
+  releaseGatedStream();
+  await until("!pvOpen() && scanHasPageJob && frames.length >= 2", "preview end", 90000);
+  await editSettled();
+  await pick(1);
+  await pickFramePpi(1220);
+  await until('ls("ppi") === "1220"', "the pick remembered");
+  await editSettled();
+  out.at1220 = await ev(PANEL_STATE);
+  out.scan = await scanNow();
+  await pickFramePpi(1730);
+  await until('ls("ppi") === "1730"', "the pick moved away");
+  await editSettled();
+  out.back = await ev(PANEL_STATE);
+  out.scan2 = await scanNow();
+}
+async function dmaxoffstart(out) {
+  await landAndPick(out);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev('document.getElementById("scan").click()');
+  await until('location.hash.startsWith("#s=")', "review");
+  await until("frames.length >= 1 && sel === 1", "first frame", 60000);
+  releaseGatedStream();
+  await until("!pvOpen() && scanHasPageJob && frames.length >= 2", "preview end", 90000);
+  await editSettled();
+  await pick(2);
+  out.atstart = await ev(PANEL_STATE);
+  out.scan = await scanNow();
+}
 async function wideframe(out) {
   await landAndPick(out);
   await ev('document.getElementById("scan").click()');
@@ -2278,9 +2312,9 @@ async function oldscan(out) {
   out.said = await ev('document.getElementById("rst").textContent');
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
 }
-const MODES = { wideframe, landingasksnoresolution, frameresolution, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
-  if (!["landing", "library", "libviewer", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
+  if (!["landing", "library", "libviewer", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

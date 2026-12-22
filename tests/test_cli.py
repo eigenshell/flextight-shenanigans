@@ -512,6 +512,31 @@ def scanned(tools, tmp_path_factory):
         s.close()
 
 
+@pytest.fixture(scope="module")
+def scanned_at_1220(tools, tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("scanned1220")
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip"})
+    try:
+        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+        folder = library(tools, tmp_path)
+        r = qx(tools, s, "--json", "scan", "--frames", "1-2",
+               "--emulsion", "generic-neg", "--ppi", "1220", "--library",
+               str(folder), config=tmp_path,
+               env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+        assert r.returncode == 0, r.stderr
+        events = json_lines(r.stdout)
+        [made] = [e for e in events if e["event"] == "scan"]
+        yield folder / "scans" / made["id"]
+    finally:
+        s.close()
+
+
+def test_a_whole_scan_at_1220_records_every_frame_as_fastest(scanned_at_1220):
+    sj = json.loads((scanned_at_1220 / "scan.json").read_text())
+    assert sj["frames"] and all(f["fastest"] for f in sj["frames"])
+
+
 def tiff_ascii(dng, wanted):
     ifd = struct.unpack_from("<I", dng, 4)[0]
     for at in range(struct.unpack_from("<H", dng, ifd)[0]):
