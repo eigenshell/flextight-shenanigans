@@ -8,6 +8,8 @@
 #include "ft_geom.h"
 
 #define PI 3.14159265358979323846
+#define FAINT_MIN_DENSITY 0.01
+#define FAINT_DENSITY_RANGE 0.08
 
 void synth_default(synth_spec* s, ft_film film) {
   memset(s, 0, sizeof *s);
@@ -90,6 +92,17 @@ static int leak_area(const synth_spec* s, double x, double y_tilted) {
        y_tilted < s->dense_light_leaks[i].y1 &&
        x >= s->dense_light_leaks[i].x0 &&
        x < s->dense_light_leaks[i].x1)
+      return 1;
+  return 0;
+}
+
+static int faint_area(const synth_spec* s, double x, double y_tilted) {
+  int i;
+  for(i = 0; i < s->faint_area_count && i < 4; i++)
+    if(y_tilted >= s->faint_areas[i].y0 &&
+       y_tilted < s->faint_areas[i].y1 &&
+       x >= s->faint_areas[i].x0 &&
+       x < s->faint_areas[i].x1)
       return 1;
   return 0;
 }
@@ -298,6 +311,12 @@ float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null) {
                   ? pow(10, -(0.3 + 0.9 * n) * (1 - 0.1 * k))
                   : 0.03 + 0.6 * n;
             if(known) *known = f;
+          }
+          if(faint_area(s, x, y_tilted)) {
+            double n =
+              content(across[c * 3 + k], along_term(y_tilted, k, s->seed), x,
+                      y_tilted, k, s->seed);
+            f = pow(10, -(FAINT_MIN_DENSITY + FAINT_DENSITY_RANGE * n));
           }
           v = s->film == FT_FILM_NEGATIVE ? base[k] * f : f;
         }

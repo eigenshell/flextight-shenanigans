@@ -24,6 +24,10 @@ typedef struct {
   struct {
     double y0, y1, x0, x1;
   } base_like_patches[4];
+  int faint_area_count;
+  struct {
+    double y0, y1, x0, x1;
+  } faint_areas[4];
   int has_base_like_blob;
   double blob_y, blob_x, blob_r;
   unsigned seed;
