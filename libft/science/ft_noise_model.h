@@ -18,6 +18,7 @@ typedef enum ft_calibration_line {
 
 void ft_classify_calibration_lines(const uint16_t* calibration_raw,
                                    uint32_t lines, uint32_t pixels,
+                                   float* scratch_one_per_line,
                                    uint8_t* line_classes_out);
 
 typedef enum ft_noise_result {

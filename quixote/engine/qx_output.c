@@ -639,13 +639,11 @@ int32_t qx_output_dng_begin(qx_output* output, int32_t frame,
   static ft_scan_metadata m;
   char text[FT_DNG_STREAM_DESCRIPTION_MAX],
     stamp[QX_OUTPUT_DNG_DATE_TIME_BYTES];
-  const unsigned char* cb =
-    (const unsigned char*)(const void*)window->calibration;
   ft_dng_stream_info info;
   double profile[6];
   int64_t box[FT_FRAME_BOX_COUNT];
   long px, x, bin, ppi, lines;
-  size_t row, core_n, ring_n, at, hl;
+  size_t row, core_n, ring_n, hl;
   qx_output_dng* d;
   ft_err e;
   int slot;
@@ -721,11 +719,9 @@ int32_t qx_output_dng_begin(qx_output* output, int32_t frame,
     ft_flatfield_faulty_pixels(&d->flatfield,
                                (const uint8_t*)window->faulty_text_or_null,
                                (uint32_t)window->faulty_text_length);
-  for(at = 0; !status && at < window->calibration_bytes; at += row) {
-    if(ft_flatfield_calibration_line(&d->flatfield, cb + at, (uint32_t)row, &e))
-      status = fail_because(error_or_null, &e);
-  }
-  if(!status && ft_flatfield_calibration_done(&d->flatfield, &e))
+  if(!status &&
+     ft_flatfield_calibrate(&d->flatfield, window->calibration,
+                            (uint32_t)(window->calibration_bytes / row), &e))
     status = fail_because(error_or_null, &e);
   if(!status) {
     info.width = (uint32_t)d->column_count;

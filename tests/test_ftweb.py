@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import array
 import collections
 import hashlib
 import json
@@ -5816,6 +5817,57 @@ def test_engine_dng_end_before_the_last_row_refuses_and_ends_the_handle(
     rows = round(36 / 25.4 * SHARE_WINDOW_PPI)
     assert early == [REFUSED, "dng: %d of %d rows" % (rows - left, rows)]
     assert again == [REFUSED, "dng: no such handle"]
+
+
+DARK_LINES_TO_LIGHT = range(3, 6)
+LAMP_BLOCK_PX = 64
+
+
+def scan_with_dark_lines_part_lit(scan, folder, lit_blocks_above_dark_dn):
+    folder.mkdir()
+    base = folder / "job_win01"
+    for ending in (".raw", ".raw.txt"):
+        shutil.copyfile(str(scan) + ending, str(base) + ending)
+    calibration = array.array("H", Path(str(scan) + ".raw.cal").read_bytes())
+    values_per_line = int(window_txt_keys(scan)["px"]) * 3
+    for line in DARK_LINES_TO_LIGHT:
+        for value in range(values_per_line):
+            if value // 3 // LAMP_BLOCK_PX % 2 == 1:
+                calibration[line * values_per_line + value] += \
+                    lit_blocks_above_dark_dn
+    Path(str(base) + ".raw.cal").write_bytes(calibration.tobytes())
+    return base
+
+
+@needs_cc
+@needs_wasm
+@pytest.mark.parametrize("begin, lines, end", [
+    ("dngBegin(1)", "X.ftw_dng_lines", "X.ftw_dng_end"),
+    ("jpegBegin(1, 0)", "X.ftw_jpeg_lines", "X.ftw_jpeg_end")])
+def test_engine_leaves_faintly_lit_calibration_lines_out_like_brightly_lit(
+        wasm, three_frame_preview, synthetic_share_window_scan, tmp_path,
+        begin, lines, end):
+    def file_with_lines_lit(name, lit_blocks_above_dark_dn):
+        scan = scan_with_dark_lines_part_lit(
+            synthetic_share_window_scan, tmp_path / name,
+            lit_blocks_above_dark_dn)
+        ended, pieces = engine_exports(
+            wasm, STREAM_THE_PREVIEW_JS + OPEN_THE_WINDOW_JS + """
+            const handle = %s;
+            const hash = require("crypto").createHash("sha256");
+            const pieces = [hash.copy().update(out()).digest("hex")];
+            for (let at = 0; at < wrawBytes; at += windowLineBytes * 100) {
+                %s(w, handle, wraw + at,
+                   Math.min(windowLineBytes * 100, wrawBytes - at));
+                pieces.push(hash.copy().update(out()).digest("hex"));
+            }
+            return [%s(w, handle), pieces];""" % (begin, lines, end),
+            dict(three_frame_preview, **window_files(scan)))
+        assert ended >= 0
+        return pieces
+    faint_enough_to_pass_for_dark, clearly_not_dark = 100, 1500
+    assert file_with_lines_lit("faint", faint_enough_to_pass_for_dark) == \
+        file_with_lines_lit("bright", clearly_not_dark)
 
 
 @pytest.fixture(scope="module")

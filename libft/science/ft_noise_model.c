@@ -7,7 +7,11 @@
 #include <stdint.h>
 
 #include "ft_calib.h"
+#include "ft_stats.h"
 
+#define DARK_LINE_TOLERANCE_AT_LEAST_DN 1.0
+#define DARK_LINE_TOLERANCE_SIGMAS 6.0
+#define SIGMA_PER_MEDIAN_DEVIATION 1.4826
 #define ONE_DN_STEP_QUANTISATION_FLOOR_DN2 0.25
 
 static double get_line_mean(const uint16_t* calibration, size_t line,
@@ -19,8 +23,49 @@ static double get_line_mean(const uint16_t* calibration, size_t line,
   return sum / values_per_line;
 }
 
+static float get_median(float* values_reordered, uint32_t count_at_least_1) {
+  return ft_select_kth_float(values_reordered, count_at_least_1,
+                             count_at_least_1 / 2);
+}
+
+static void keep_only_dark_lines_near_their_median(const uint16_t* calibration,
+                                                   uint32_t lines,
+                                                   size_t values_per_line,
+                                                   double darkest_line_mean,
+                                                   float* scratch_one_per_line,
+                                                   uint8_t* line_classes) {
+  float* above_darkest_dn = scratch_one_per_line;
+  uint32_t count = 0;
+  for(uint32_t line = 0; line < lines; line++) {
+    if(line_classes[line] != FT_CALIBRATION_DARK) continue;
+    double mean = get_line_mean(calibration, line, values_per_line);
+    above_darkest_dn[count] = (float)(mean - darkest_line_mean);
+    count++;
+  }
+  if(count == 0) return;
+  float median_above_darkest_dn = get_median(above_darkest_dn, count);
+  float* from_median_dn = scratch_one_per_line;
+  for(uint32_t index = 0; index < count; index++) {
+    from_median_dn[index] =
+      fabsf(above_darkest_dn[index] - median_above_darkest_dn);
+  }
+  double sigma_dn =
+    SIGMA_PER_MEDIAN_DEVIATION * get_median(from_median_dn, count);
+  double tolerance_dn = fmax(DARK_LINE_TOLERANCE_AT_LEAST_DN,
+                             DARK_LINE_TOLERANCE_SIGMAS * sigma_dn);
+  double median_dn = darkest_line_mean + median_above_darkest_dn;
+  for(uint32_t line = 0; line < lines; line++) {
+    if(line_classes[line] != FT_CALIBRATION_DARK) continue;
+    double mean = get_line_mean(calibration, line, values_per_line);
+    if(fabs(mean - median_dn) > tolerance_dn) {
+      line_classes[line] = FT_CALIBRATION_NEITHER;
+    }
+  }
+}
+
 void ft_classify_calibration_lines(const uint16_t* calibration_raw,
                                    uint32_t lines, uint32_t pixels,
+                                   float* scratch_one_per_line,
                                    uint8_t* line_classes_out) {
   size_t values_per_line = (size_t)pixels * 3;
   double darkest = 0;
@@ -42,6 +87,9 @@ void ft_classify_calibration_lines(const uint16_t* calibration_raw,
       line_classes_out[line] = FT_CALIBRATION_NEITHER;
     }
   }
+  keep_only_dark_lines_near_their_median(
+    calibration_raw, lines, values_per_line, darkest, scratch_one_per_line,
+    line_classes_out);
 }
 
 ft_noise_result ft_measure_noise_profile(const uint16_t* calibration_raw,
@@ -50,6 +98,7 @@ ft_noise_result ft_measure_noise_profile(const uint16_t* calibration_raw,
                                          ft_err* error) {
   const uint16_t* calibration = calibration_raw;
   uint8_t classes[FT_NOISE_MAX_CALIBRATION_LINES];
+  float scratch[FT_NOISE_MAX_CALIBRATION_LINES];
   double offsets_from_class_mean[FT_NOISE_MAX_CALIBRATION_LINES][3];
   size_t values_per_line = (size_t)pixels * 3;
   bool was_clamped = false;
@@ -58,7 +107,7 @@ ft_noise_result ft_measure_noise_profile(const uint16_t* calibration_raw,
     ft_fail(error, "noise profile: %u calibration lines", (unsigned)lines);
     return FT_NOISE_NONE;
   }
-  ft_classify_calibration_lines(calibration, lines, pixels, classes);
+  ft_classify_calibration_lines(calibration, lines, pixels, scratch, classes);
   uint32_t dark_count = 0;
   uint32_t white_count = 0;
   for(uint32_t line = 0; line < lines; line++) {

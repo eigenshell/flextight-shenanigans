@@ -8,7 +8,6 @@
 #include "ft_develop.h"
 #include "ft_dng.h"
 #include "ft_flatfield.h"
-#include "ft_noise_model.h"
 #include "ft_stream.h"
 #include "test/ftest.h"
 
@@ -24,21 +23,7 @@ static void check_flatfield_matches_split_calibration(const uint16_t* cal,
   ft_err reason;
   uint32_t values = pixels * 3;
   CHECK(ft_flatfield_init(&f, MEMORY, pixels, bin, 0, &reason) == 0);
-  uint8_t* bytes = malloc((size_t)values * 2);
-  for(uint32_t l = 0; l < lines; l++) {
-    for(uint32_t i = 0; i < values; i++) {
-      uint16_t v = cal[(size_t)l * values + i];
-      bytes[2 * i] = (uint8_t)(v & 0xff);
-      bytes[2 * i + 1] = (uint8_t)(v >> 8);
-    }
-    CHECK(ft_flatfield_calibration_line(&f, bytes, values * 2, &reason) == 0);
-  }
-  free(bytes);
-  CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
-  uint8_t* want = malloc(lines);
-  ft_classify_calibration_lines(cal, lines, pixels, want);
-  CHECK(memcmp(f.calibration_line_classes, want, lines) == 0);
-  free(want);
+  CHECK(ft_flatfield_calibrate(&f, cal, lines, &reason) == 0);
   float* dark = malloc(values * sizeof *dark);
   float* white = malloc(values * sizeof *white);
   ft_err e;
@@ -107,14 +92,7 @@ static void check_flatfield_matches_stream_within_1_dn(uint32_t bin) {
   uint8_t bytes[37 * 6];
   memset(bytes, 0, sizeof bytes);
   CHECK(ft_flatfield_image_line(&f, bytes, values * 2, &reason) == -1);
-  for(uint32_t l = 0; l < 250; l++) {
-    for(uint32_t i = 0; i < values; i++) {
-      bytes[2 * i] = (uint8_t)(cal[l * values + i] & 0xff);
-      bytes[2 * i + 1] = (uint8_t)(cal[l * values + i] >> 8);
-    }
-    CHECK(ft_flatfield_calibration_line(&f, bytes, values * 2, &reason) == 0);
-  }
-  CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
+  CHECK(ft_flatfield_calibrate(&f, cal, 250, &reason) == 0);
   float out[37 * 3];
   uint16_t raw[37 * 3];
   uint32_t rows = 0;
@@ -174,37 +152,18 @@ static void check_every_real_cal_in_list(const char* list_one_path_per_line) {
   printf("test_flatfield: %u real .cal files match\n", (unsigned)checked);
 }
 
-static void test_lines_20_dn_above_dark_are_not_white_before_a_lit_line(void) {
-  const uint32_t pixels = 40, values = pixels * 3;
-  uint8_t line[240];
+static void test_a_line_lit_by_40_dn_in_a_block_leaves_the_dng_dark_reference(
+  void) {
+  uint16_t* cal = synth_cal_with_lit_rise_and_half_lit_fall(40, 185, 0);
+  uint16_t* half_lit_line = cal + (size_t)184 * 120;
+  for(uint32_t i = 0; i < 60; i++) half_lit_line[i] += 80;
   ft_flatfield f;
   ft_err reason;
-  CHECK(ft_flatfield_init(&f, MEMORY, pixels, 1, 0, &reason) == 0);
-  for(uint32_t l = 0; l < 3; l++) {
-    uint16_t v = (uint16_t)(l == 0 ? 300 : 320);
-    for(uint32_t i = 0; i < values; i++) {
-      line[2 * i] = (uint8_t)(v & 0xff);
-      line[2 * i + 1] = (uint8_t)(v >> 8);
-    }
-    CHECK(ft_flatfield_calibration_line(&f, line, values * 2, &reason) == 0);
-  }
-  (void)ft_flatfield_calibration_done(&f, &reason);
-  CHECK(f.white_count == 0);
-  for(uint32_t l = 0; l < 3; l++)
-    CHECK(f.calibration_line_classes[l] != FT_FLATFIELD_LINE_WHITE);
-  CHECK(f.calibration_line_classes[0] == FT_FLATFIELD_LINE_DARK);
-}
-
-static void load_calibration(ft_flatfield* f, const uint16_t* cal) {
-  ft_err reason;
-  uint8_t line[240];
-  for(uint32_t l = 0; l < 250; l++) {
-    for(uint32_t i = 0; i < 120; i++) {
-      line[2 * i] = (uint8_t)(cal[l * 120 + i] & 0xff);
-      line[2 * i + 1] = (uint8_t)(cal[l * 120 + i] >> 8);
-    }
-    CHECK(ft_flatfield_calibration_line(f, line, 240, &reason) == 0);
-  }
+  CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
+  CHECK(ft_flatfield_calibrate(&f, cal, 250, &reason) == 0);
+  for(uint32_t i = 0; i < 120; i++)
+    CHECK_NEAR(f.dark[i], 300.5 + (i * 7) % 40, 1e-3);
+  free(cal);
 }
 
 static void test_too_few_white_lines_are_refused_with_the_counts(void) {
@@ -212,53 +171,20 @@ static void test_too_few_white_lines_are_refused_with_the_counts(void) {
   ft_flatfield f;
   ft_err reason;
   CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
-  load_calibration(&f, cal);
-  CHECK(ft_flatfield_calibration_done(&f, &reason) == -1);
+  CHECK(ft_flatfield_calibrate(&f, cal, 250, &reason) == -1);
   CHECK(strcmp(reason.message, "calibration: 245 dark / 4 white lines") == 0);
   free(cal);
 }
 
-static void test_the_sums_become_dark_and_gain_once_calibration_is_done(void) {
+static void test_a_second_calibration_is_refused(void) {
   uint16_t* cal = synth_cal_with_lit_rise_and_half_lit_fall(40, 185, 0);
   ft_flatfield f;
   ft_err reason;
-  uint8_t line[240];
-  memset(line, 0, sizeof line);
   CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
-  CHECK(f.dark == NULL && f.gain == NULL && f.corrected_line == NULL);
-  CHECK(f.dark_sums != NULL && f.white_sums != NULL && f.held_line != NULL);
-  float* sums_region = f.dark_sums;
-  load_calibration(&f, cal);
-  CHECK(ft_flatfield_calibration_done(&f, &reason) == 0);
-  CHECK(f.dark_sums == NULL && f.white_sums == NULL && f.held_line == NULL);
-  CHECK(f.dark == sums_region && f.gain != NULL && f.corrected_line != NULL);
-  CHECK(ft_flatfield_calibration_line(&f, line, 240, &reason) == -1);
-  CHECK(strcmp(reason.message, "calibration: already done") == 0);
-  CHECK(ft_flatfield_calibration_done(&f, &reason) == -1);
+  CHECK(ft_flatfield_calibrate(&f, cal, 250, &reason) == 0);
+  CHECK(ft_flatfield_calibrate(&f, cal, 250, &reason) == -1);
   CHECK(strcmp(reason.message, "calibration: already done") == 0);
   free(cal);
-}
-
-static void test_calibration_line_of_a_wrong_length_is_refused(void) {
-  ft_flatfield f;
-  ft_err reason;
-  uint8_t line[240];
-  memset(line, 0, sizeof line);
-  CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
-  CHECK(ft_flatfield_calibration_line(&f, line, 238, &reason) == -1);
-}
-
-static void test_calibration_line_past_256_is_refused(void) {
-  ft_flatfield f;
-  ft_err reason;
-  uint8_t line[240];
-  memset(line, 0, sizeof line);
-  CHECK(ft_flatfield_init(&f, MEMORY, 40, 1, 0, &reason) == 0);
-  for(uint32_t l = 0; l < FT_FLATFIELD_CALIBRATION_LINES_MAX; l++) {
-    CHECK(ft_flatfield_calibration_line(&f, line, 240, &reason) == 0);
-  }
-  CHECK(ft_flatfield_calibration_line(&f, line, 240, &reason) == -1);
-  CHECK(strstr(reason.message, "over 256 lines") != NULL);
 }
 
 static void test_too_small_core_or_a_bad_bin_is_refused(void) {
@@ -313,9 +239,9 @@ int main(int argc, char** argv) {
   cal = synth_cal_with_lit_rise_and_half_lit_fall(40, 120, 244);
   check_flatfield_matches_split_calibration(cal, 250, 40, 2);
   free(cal);
+  test_a_line_lit_by_40_dn_in_a_block_leaves_the_dng_dark_reference();
   test_too_few_white_lines_are_refused_with_the_counts();
-  test_the_sums_become_dark_and_gain_once_calibration_is_done();
-  test_calibration_line_of_a_wrong_length_is_refused();
+  test_a_second_calibration_is_refused();
   test_too_small_core_or_a_bad_bin_is_refused();
   test_ring_too_small_or_missing_is_refused();
   test_bytes_are_0_for_a_bad_bin_or_width();
@@ -325,8 +251,6 @@ int main(int argc, char** argv) {
   check_flatfield_matches_stream_within_1_dn(3);
   check_flatfield_matches_stream_within_1_dn(12);
   print_ram_of_a_26_mm_frame_window();
-  test_lines_20_dn_above_dark_are_not_white_before_a_lit_line();
-  test_calibration_line_past_256_is_refused();
   test_flatfield_keeps_as_many_faulty_pixels_as_ft_calib();
   if(argc > 1) check_every_real_cal_in_list(argv[1]);
   return TEST_DONE();

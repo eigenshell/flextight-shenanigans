@@ -25,15 +25,20 @@ int32_t ft_split_calibration(const uint16_t* calibration_raw, uint32_t lines,
   }
   size_t values_per_line = (size_t)pixels * 3;
   uint8_t* levels = malloc(lines);
+  float* scratch = malloc(lines * sizeof *scratch);
   double* dark_sums = calloc(values_per_line, sizeof *dark_sums);
   double* white_sums = calloc(values_per_line, sizeof *white_sums);
   int32_t result = 0;
 
-  if(levels == NULL || dark_sums == NULL || white_sums == NULL) {
+  if(levels == NULL ||
+     scratch == NULL ||
+     dark_sums == NULL ||
+     white_sums == NULL) {
     result = ft_fail(error, "calibration: out of memory");
     goto cleanup;
   }
-  ft_classify_calibration_lines(calibration_raw, lines, pixels, levels);
+  ft_classify_calibration_lines(calibration_raw, lines, pixels, scratch,
+                                levels);
 
   uint32_t dark_count = 0;
   uint32_t white_count = 0;
@@ -69,6 +74,7 @@ int32_t ft_split_calibration(const uint16_t* calibration_raw, uint32_t lines,
 
 cleanup:
   free(levels);
+  free(scratch);
   free(dark_sums);
   free(white_sums);
   return result;
@@ -96,11 +102,15 @@ int32_t ft_measure_neighbour_difference_noise(
   size_t values_per_line = (size_t)pixels * 3;
   double* pair_sums = calloc((size_t)pixels * 4, sizeof *pair_sums);
   double* inverse_spans = malloc((size_t)pixels * sizeof *inverse_spans);
-  size_t levels_bytes_at_least_1 = lines > 0 ? lines : 1;
-  uint8_t* levels = malloc(levels_bytes_at_least_1);
+  size_t lines_at_least_1 = lines > 0 ? lines : 1;
+  uint8_t* levels = malloc(lines_at_least_1);
+  float* scratch = malloc(lines_at_least_1 * sizeof *scratch);
   int32_t result = -1;
 
-  if(pair_sums == NULL || inverse_spans == NULL || levels == NULL) {
+  if(pair_sums == NULL ||
+     inverse_spans == NULL ||
+     levels == NULL ||
+     scratch == NULL) {
     ft_fail(error, "calibration: out of memory");
     goto cleanup;
   }
@@ -109,7 +119,7 @@ int32_t ft_measure_neighbour_difference_noise(
     double span = white[at] - dark[at];
     inverse_spans[pixel] = 1.0 / (span < MIN_SPAN_DN ? MIN_SPAN_DN : span);
   }
-  ft_classify_calibration_lines(calibration, lines, pixels, levels);
+  ft_classify_calibration_lines(calibration, lines, pixels, scratch, levels);
 
   uint32_t counts[2] = {0, 0};
   for(size_t line = 0; line < lines; line++) {
@@ -162,6 +172,7 @@ cleanup:
   free(pair_sums);
   free(inverse_spans);
   free(levels);
+  free(scratch);
   return result;
 }
 
