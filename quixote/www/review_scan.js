@@ -54,6 +54,8 @@ function scanDecode() {
   });
 }
 function scanSync() {
+  for (const f of frames)
+    if (!started(f) && dmaxOff(ppiOf(f.n))) frameFastestOverride[f.n] = 1;
   const change = scanRule("sync", {
     frames: frames.map((f) => f.n),
     decision: dec,

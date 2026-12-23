@@ -34,7 +34,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Film and paper | "Film" and "Paper" selects in the review | every frame reprints with that film/paper (strip-wide) |
 | Resolution | Per frame only: the list beside 1:1 (`#fppi`), or resolution up/down (keymap); it holds what the holder can scan (24x217: 1220-6300 ppi, 3x6x6: 1220-3460), its tooltip the measured Dmax | a frame starts on the last resolution picked in this browser (1730 before any pick), or the nearest lower one the holder can scan; a pick changes that frame alone |
 | Focus peek | m, per frame | the peek shows a focus crop before its window |
-| Fast or Dmax | "Fast \| Dmax" switch (`#ffast`, `#fdmax`) per frame; Dmax by default | Fast: the frame scans binned on the sensor (fastest, less Dmax) in a window of its own; Dmax: on the fewest pixels the optics allow (most Dmax) |
+| Fast or Dmax | "Fast \| Dmax" switch (`#ffast`, `#fdmax`) per frame; Dmax by default | Fast: the frame scans binned on the sensor (fastest, less Dmax) in a window of its own; Dmax: on the fewest pixels the optics allow (most Dmax). At 1220 ppi the frame is always Fast |
 | HDR | "HDR" (`#fhdr`) per frame; off by default; greyed with its reason when not needed or not possible | on: the frame scans in a window of its own at the longer exposure its preview advises for the picked side |
 | Scan time estimate | "est" above Confirm (`#fest`) | the frame's scan time with its switch, HDR, resolution and focus peek; #N/A when an input is missing |
 | Dust removal | Automatic on the preview and every full scan | dust gone from the preview; Base / current in the library editor |

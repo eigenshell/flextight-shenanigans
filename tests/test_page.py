@@ -1006,6 +1006,40 @@ def test_page_forgets_the_resolutions_it_could_not_read(resauto3x6x6):
         "the frame sizes could not be worked out: reload the page"
 
 
+dmaxoff1220 = run_fixture("dmaxoff1220", "dmaxoff", holder="3x6x6", ppi=4000,
+                          gate="preview",
+                          env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+
+
+@needs_chrome
+def test_page_a_1220_ppi_frame_greys_out_dmax_and_runs_fastest(dmaxoff1220):
+    out = dmaxoff1220[0]
+    at = out["at1220"]
+    assert at["fast"] is True and at["dmax"] is False, at
+    assert at["switchOff"] == [False, True], at
+    assert by_frame(out["scan"])[1]["fastest"] is True
+    back = out["back"]
+    assert back["fast"] is True and back["dmax"] is False, back
+    assert back["switchOff"] == [False, False], back
+    assert by_frame(out["scan2"])[1]["fastest"] is True
+
+
+dmaxoffstart1220 = run_fixture(
+    "dmaxoffstart1220", "dmaxoffstart", holder="3x6x6", ppi=1220,
+    gate="preview", env={"FTIO_FAKE_HOLDER_CODE": "770B"})
+
+
+@needs_chrome
+def test_page_a_strip_that_starts_at_1220_moves_the_switch_and_the_record(
+        dmaxoffstart1220):
+    out = dmaxoffstart1220[0]
+    at = out["atstart"]
+    assert at["fast"] is True and at["dmax"] is False, at
+    assert at["switchOff"] == [False, True], at
+    frames = by_frame(out["scan"])
+    assert frames and all(f["fastest"] for f in frames.values()), out["scan"]
+
+
 wideframe = run_fixture("wideframe", "wideframe", holder="3x6x6", ppi=3000)
 
 

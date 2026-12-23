@@ -189,6 +189,8 @@ int qx_plan_sizes_read(const char* text, size_t length,
       qx_plan_js_to_int32(number_as_passed_to_wasm(probe));
     sizes->speed_over_dmax[sizes->count] = qx_json_is_js_truthy(
       member_named_by_number(qx_json_get(spec, "fastest"), n));
+    if(ppi != NULL && ppi->type == QX_JSON_NUMBER && ppi->number == 1220)
+      sizes->speed_over_dmax[sizes->count] = true;
     sizes->wants_hdr[sizes->count] =
       qx_json_is_js_truthy(member_named_by_number(qx_json_get(spec, "hdr"), n));
     sizes->count++;
