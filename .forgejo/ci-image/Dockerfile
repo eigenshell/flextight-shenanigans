@@ -69,3 +69,5 @@ RUN dir="/opt/wgpu-native-$WGPU_NATIVE_VERSION" \
  && python3 -m zipfile -e /tmp/wgpu-native.zip "$dir" \
  && rm /tmp/wgpu-native.zip "$dir/lib/libwgpu_native.so" \
  && grep -qx "$WGPU_NATIVE_VERSION" "$dir/wgpu-native-meta/wgpu-native-git-tag"
+
+COPY .forgejo/ci-image/ft-checkout /usr/local/bin/ft-checkout

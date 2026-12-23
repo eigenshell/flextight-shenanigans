@@ -13,11 +13,14 @@ jobs:
     if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
-      image: ft-ci:a699dca306fd
+      image: ft-ci:f8cb81ed2d9a
     env:
       FT_TEST_GPU: "1"
     steps:
-      - uses: https://github.com/actions/checkout@v7
+      - name: Check out from this forge
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
       - run: uv sync --extra test
       - name: The iGPU's WebGPU adapter, never SwiftShader, matches libft's C
         run: uv run --extra test pytest -n 0 tests/test_gpu.py
