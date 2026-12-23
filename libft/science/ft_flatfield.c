@@ -9,11 +9,6 @@
 
 #define SAMPLE_MAX_DN 65535.0f
 #define MIN_SPAN_DN 1.0f
-#define CHANNEL_MARKER_PIXEL 100
-#define CHANNEL_MARKER_VALUE "0"
-#define FAULTY_PIXEL_VALUE "+999"
-#define NO_CHANNEL_YET -1
-#define FARTHEST_FAULTY_PIXEL_BOUND 100000000
 
 static bool is_bin_ok(uint32_t bin) {
   return bin == 1 || bin == 2 || bin == 3 || bin == 4 || bin == 6 || bin == 12;
@@ -113,8 +108,8 @@ static void plan_channel_repairs(ft_flatfield* flatfield, uint32_t channel) {
   uint8_t bad_pixel_bitmap[(FT_FLATFIELD_WINDOW_PIXELS_MAX + 7) / 8];
   int32_t pixels = (int32_t)flatfield->pixels;
   memset(bad_pixel_bitmap, 0, sizeof bad_pixel_bitmap);
-  for(uint32_t i = 0; i < flatfield->faulty_count[channel]; i++) {
-    int64_t from_first = flatfield->faulty_ccd_pixels[channel][i] -
+  for(uint32_t i = 0; i < flatfield->faulty.count_per_channel[channel]; i++) {
+    int64_t from_first = flatfield->faulty.ccd_pixels[channel][i] -
                          (int64_t)FT_CCD_PIXEL_AT_WINDOW_X_0;
     int64_t pixel = divide_rounding_down(from_first, flatfield->bin) -
                     flatfield->window_first_pixel;
@@ -123,9 +118,8 @@ static void plan_channel_repairs(ft_flatfield* flatfield, uint32_t channel) {
     }
   }
   flatfield->repair_count[channel] = 0;
-  for(int32_t pixel = 0;
-      pixel < pixels && flatfield->repair_count[channel] <
-                          FT_FLATFIELD_FAULTY_PIXELS_PER_CHANNEL_MAX;
+  for(int32_t pixel = 0; pixel < pixels && flatfield->repair_count[channel] <
+                                             FT_FAULTY_PIXELS_PER_CHANNEL_MAX;
       pixel++) {
     if(is_bit(bad_pixel_bitmap, pixel) == false) continue;
     int32_t left = pixel - 1;
@@ -143,83 +137,13 @@ static void plan_channel_repairs(ft_flatfield* flatfield, uint32_t channel) {
   }
 }
 
-static bool read_number_and_word(const char* line, long* number,
-                                 char word[16]) {
-  const char* at = line;
-  while(*at == ' ' || *at == '\t') at++;
-  bool is_negative = *at == '-';
-  if(*at == '-' || *at == '+') at++;
-  if(*at < '0' || *at > '9') return false;
-  long value = 0;
-  while(*at >= '0' && *at <= '9') {
-    if(value < FARTHEST_FAULTY_PIXEL_BOUND) value = value * 10 + (*at - '0');
-    at++;
-  }
-  *number = is_negative ? -value : value;
-  while(*at == ' ' || *at == '\t') at++;
-  size_t length = 0;
-  while(
-    at[length] != 0 && at[length] != ' ' && at[length] != '\t' && length < 15) {
-    word[length] = at[length];
-    length++;
-  }
-  word[length] = 0;
-  return length > 0;
-}
-
-static void copy_line_cut_to_fit(const uint8_t* table, uint32_t length,
-                                 uint32_t* position, char* line,
-                                 size_t line_capacity) {
-  size_t line_length = 0;
-  while(*position < length &&
-        table[*position] != '\n' &&
-        table[*position] != '\r' &&
-        table[*position] != 0) {
-    if(line_length < line_capacity - 1) {
-      line[line_length++] = (char)table[*position];
-    }
-    (*position)++;
-  }
-  (*position)++;
-  line[line_length] = 0;
-}
-
 uint32_t ft_flatfield_faulty_pixels(ft_flatfield* flatfield,
                                     const uint8_t* faul_pixs_text,
                                     uint32_t length_bytes) {
-  int32_t channel = NO_CHANNEL_YET;
-  bool is_header = true;
-  uint32_t position = 0;
-  memset(flatfield->faulty_count, 0, sizeof flatfield->faulty_count);
-  while(position < length_bytes) {
-    char line[64];
-    copy_line_cut_to_fit(faul_pixs_text, length_bytes, &position, line,
-                         sizeof line);
-    if(is_header) {
-      is_header = false;
-      continue;
-    }
-    long pixel;
-    char word[16];
-    if(read_number_and_word(line, &pixel, word) == false) continue;
-    if(pixel == CHANNEL_MARKER_PIXEL &&
-       strcmp(word, CHANNEL_MARKER_VALUE) == 0) {
-      channel++;
-      continue;
-    }
-    bool is_faulty =
-      channel >= 0 && channel < 3 && strcmp(word, FAULTY_PIXEL_VALUE) == 0;
-    if(is_faulty && flatfield->faulty_count[channel] <
-                      FT_FLATFIELD_FAULTY_PIXELS_PER_CHANNEL_MAX) {
-      flatfield
-        ->faulty_ccd_pixels[channel][flatfield->faulty_count[channel]++] =
-        (int32_t)pixel;
-    }
-  }
+  uint32_t count = ft_parse_faulty_pixels((const char*)faul_pixs_text,
+                                          length_bytes, &flatfield->faulty);
   for(uint32_t c = 0; c < 3; c++) plan_channel_repairs(flatfield, c);
-  return flatfield->faulty_count[0] +
-         flatfield->faulty_count[1] +
-         flatfield->faulty_count[2];
+  return count;
 }
 
 static uint16_t round_to_clamped_u16_sample(float value) {

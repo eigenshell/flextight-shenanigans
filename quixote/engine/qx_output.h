@@ -54,7 +54,6 @@ uint32_t qx_output_exif_orientation_after_turn(uint16_t stored_orientation,
 
 int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
                              const qx_output_window* window,
-                             const char* defects_or_null, size_t defects_length,
                              const qx_frame_print* print, const ft_output* srgb,
                              int32_t thumb_long_edge, qx_out* reply,
                              ft_err* error_or_null);

@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "ft_faulty_pixels.h"
 #include "io_scsi.h"
 #include "sc_outputs.h"
 #include "sc_thread.h"
@@ -327,7 +328,117 @@ static void test_a_preview_without_memory_in_the_ring_says_it_stopped(void) {
         strstr(g_fake_log[0], "stopped before its scan") != NULL);
 }
 
+static const char SCANNERS_OWN_TABLE[] =
+  "Faul Pixs\n100\t0\n125\t+999\n100\t0\n1885\t+999\n100\t0\n";
+#define SCANNERS_OWN_TABLE_BYTES (sizeof SCANNERS_OWN_TABLE - 1)
+
+static void store_faulty_pixels(const char* list) {
+  ft_defects stored;
+  ft_err error;
+  CHECK(ft_parse_defects(list, strlen(list), &stored, &error) == 0);
+  sc_outputs_change_faulty_pixels(&stored);
+}
+
+static const char* faulty_record_of_a_crop(uint32_t task, uint32_t crop,
+                                           const char* table_or_null,
+                                           size_t table_bytes) {
+  static uint8_t record[SC_DATA_HEAD_BYTES +
+                        SCANNERS_OWN_TABLE_BYTES +
+                        FT_FAULTY_TABLE_GROWS_AT_MOST_BYTES +
+                        1];
+  sc_queue_outputs outputs = sc_outputs_for_queue();
+  sc_scan_sinks sinks;
+  sc_task scan;
+  sc_scan_result result;
+  memset(&sinks, 0, sizeof sinks);
+  memset(&scan, 0, sizeof scan);
+  memset(&result, 0, sizeof result);
+  memset(record, 0, sizeof record);
+  scan.kind = SC_TASK_SCAN;
+  CHECK(outputs.open(outputs.context, task, &scan, crop, &sinks) == 0);
+  sinks.faulty_pixels(sinks.context, (const uint8_t*)table_or_null,
+                      (uint32_t)table_bytes);
+  sc_data* ring = sc_outputs_data_ring();
+  uint32_t reader = sc_data_attach(ring, task, 0);
+  uint32_t cursor = 0;
+  size_t record_bytes = 0;
+  CHECK(sc_data_read(ring, task, reader, &cursor, record, sizeof record - 1,
+                     &record_bytes, 0) == SC_DATA_GOT);
+  CHECK(record[0] == SC_DATA_FAUL);
+  outputs.close(outputs.context, task, &scan, crop, &result, true);
+  sc_data_ack(ring, task, UINT32_MAX);
+  CHECK(ring->lent_count == 0);
+  return (const char*)record + SC_DATA_HEAD_BYTES;
+}
+
+static void test_a_scan_sends_the_stored_faulty_pixels_with_the_scanners(void) {
+  start_outputs();
+  CHECK(strcmp(faulty_record_of_a_crop(1, CROP, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               SCANNERS_OWN_TABLE) == 0);
+  store_faulty_pixels("2710 g\n1885 g\n");
+  CHECK(strcmp(faulty_record_of_a_crop(2, CROP, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               "Faul Pixs\n100\t0\n125\t+999\n100\t0\n2710\t+999\n"
+               "1885\t+999\n100\t0\n") == 0);
+  CHECK(strcmp(faulty_record_of_a_crop(3, CROP, NULL, 0),
+               "Faul Pixs\n100\t0\n100\t0\n2710\t+999\n1885\t+999\n"
+               "100\t0\n") == 0);
+  CHECK(is_logged_starting("faulty.txt") == false);
+}
+
+static void test_a_new_list_waits_for_the_next_task(void) {
+  start_outputs();
+  store_faulty_pixels("2710 g\n");
+  CHECK(strstr(faulty_record_of_a_crop(1, 1, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               "2710") != NULL);
+  store_faulty_pixels("");
+  CHECK(strstr(faulty_record_of_a_crop(1, 2, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               "2710") != NULL);
+  CHECK(strstr(faulty_record_of_a_crop(2, 1, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               "2710") == NULL);
+}
+
+static void test_pixels_a_full_channel_leaves_out_are_logged(void) {
+  char list[FT_DEFECT_MAP_ENTRIES_MAX * sizeof "3000 g\n"];
+  size_t used = 0;
+  for(int pixel = 0; pixel < FT_DEFECT_MAP_ENTRIES_MAX; pixel++) {
+    used +=
+      (size_t)snprintf(list + used, sizeof list - used, "%d g\n", 3000 + pixel);
+  }
+  start_outputs();
+  store_faulty_pixels(list);
+  faulty_record_of_a_crop(1, CROP, SCANNERS_OWN_TABLE,
+                          SCANNERS_OWN_TABLE_BYTES);
+  CHECK(is_logged_starting(
+    "faulty.txt: 1 left out: a channel holds 64 with the scanner's own"));
+}
+
+static void test_a_scan_without_room_for_the_stored_pixels_fails(void) {
+  start_outputs();
+  store_faulty_pixels("2710 g\n");
+  for(uint32_t lent = 0; lent < SC_DATA_TAILS_LENT_MAX; lent++) {
+    CHECK(sc_borrow_line_or_null(8) != NULL);
+  }
+  static line_pusher pusher;
+  memset(&pusher, 0, sizeof pusher);
+  open_a_crop_scan(&pusher);
+  pusher.sinks.faulty_pixels(pusher.sinks.context,
+                             (const uint8_t*)SCANNERS_OWN_TABLE,
+                             SCANNERS_OWN_TABLE_BYTES);
+  CHECK(sc_atomic_flag_is_set(&g_abort));
+  CHECK(sc_outputs_data_ring()->lent_count == SC_DATA_TAILS_LENT_MAX);
+  CHECK(close_the_crop_scan(false) == SC_OUTPUT_DROPPED_THE_PAGE_FELL_BEHIND);
+}
+
 int main(void) {
+  test_a_scan_sends_the_stored_faulty_pixels_with_the_scanners();
+  test_a_new_list_waits_for_the_next_task();
+  test_pixels_a_full_channel_leaves_out_are_logged();
+  test_a_scan_without_room_for_the_stored_pixels_fails();
   test_a_preview_without_memory_in_the_ring_says_it_stopped();
   test_the_line_being_read_lies_in_the_data_ring();
   test_a_preview_works_in_the_rings_tail_and_gives_it_back();

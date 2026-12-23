@@ -24,7 +24,7 @@ typedef struct sc_platform {
                             const char* if_none_match_or_empty);
   const char* (*borrow_record_or_null)(void* context, const char* name,
                                        size_t* length_bytes);
-  void (*give_back_record)(void* context, const char* bytes);
+  void (*give_back_record_or_null)(void* context, const char* bytes);
   void (*set_aside_record_or_null)(void* context, const char* name);
   void (*wake)(void* context);
   void (*append_status)(void* context, char* out, size_t capacity);

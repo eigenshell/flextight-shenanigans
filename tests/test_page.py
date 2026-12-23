@@ -2,6 +2,7 @@
 import base64
 import collections
 import hashlib
+import io
 import json
 import math
 import os
@@ -758,9 +759,11 @@ def fake_scanner_preview_raw(tmp):
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
              make_library_in=None, is_orientation_served=False,
-             holder="24x217", ppi=0):
+             holder="24x217", ppi=0, faulty_txt=None):
     box = tmp_path / "box"
     box.mkdir()
+    if faulty_txt:
+        (box / "faulty.txt").write_text(faulty_txt)
     dl = tmp_path / "dl"
     dl.mkdir()
     hold = tmp_path / "hold"
@@ -2886,6 +2889,46 @@ def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     assert "browser is not supported" in out["noapi"]["said"], out["noapi"]
     assert out["noapi"]["disabled"] is True
     assert list(dl.iterdir()) == []
+
+
+FAULTY_GREEN_CCD_PIXELS = range(4000, 4480, 12)
+faulty = run_fixture(
+    "faulty", "folder", gate="window", end_gate=True,
+    faulty_txt="".join("%d g\n" % p for p in FAULTY_GREEN_CCD_PIXELS))
+
+
+def page_dng_and_jpeg(run):
+    np = pytest.importorskip("numpy")
+    Image = pytest.importorskip("PIL.Image")
+    width, height, samples = dng_pixels(base64.b64decode(run[0]["liveDng"]))
+    jpeg = Image.open(io.BytesIO(base64.b64decode(run[0]["liveJpeg"])))
+    return (np.frombuffer(samples, "<u2").reshape(height, width, 3)
+            .astype(int), np.asarray(jpeg).astype(int))
+
+
+JPEG_COLUMNS_A_CHANGE_MAY_SPREAD = 24
+
+
+@needs_chrome
+def test_page_scan_repairs_the_scan_servers_stored_pixels(folder, faulty):
+    np = pytest.importorskip("numpy")
+    dng_without, jpeg_without = page_dng_and_jpeg(folder)
+    dng, jpeg = page_dng_and_jpeg(faulty)
+    changed = (dng != dng_without).any(axis=0)
+    columns = np.flatnonzero(changed[:, 1])
+    output_pixels_apart = FAULTY_GREEN_CCD_PIXELS.step // \
+        faulty[0]["task"]["bin"]
+    assert len(columns) == len(FAULTY_GREEN_CCD_PIXELS)
+    assert set(np.diff(columns)) == {output_pixels_apart}
+    assert not changed[:, [0, 2]].any()
+    green = dng[:, :, 1]
+    neighbours_mix = (green[:, columns - 1] + green[:, columns + 1]) / 2
+    assert np.abs(green[:, columns] - neighbours_mix).max() <= 1
+    assert np.abs(green[:, columns - 1] - green[:, columns + 1]).max() > 1000
+    in_the_jpeg = np.flatnonzero((jpeg != jpeg_without).any(axis=(0, 2)))
+    assert in_the_jpeg.size > 0
+    assert in_the_jpeg[0] >= columns[0] - JPEG_COLUMNS_A_CHANGE_MAY_SPREAD
+    assert in_the_jpeg[-1] <= columns[-1] + JPEG_COLUMNS_A_CHANGE_MAY_SPREAD
 
 
 livestop = run_fixture("livestop", "livestop", gate="window", gate_at=0.25)

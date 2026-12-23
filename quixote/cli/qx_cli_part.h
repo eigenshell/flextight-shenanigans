@@ -8,6 +8,7 @@
 
 #include "ft.h"
 #include "ft_companding.h"
+#include "ft_faulty_pixels.h"
 #include "ftweb.h"
 #include "qx_cli_record.h"
 
@@ -34,6 +35,7 @@ typedef struct qx_cli_part {
 
 typedef struct qx_cli_parts {
   ftw* engine;
+  const ft_defects* more_faulty_pixels_or_null;
   qx_cli_part parts[QX_CLI_PART_CROPS];
   int32_t current_crop;
   int32_t lines_crop;
@@ -48,6 +50,9 @@ typedef struct qx_cli_parts {
 } qx_cli_parts;
 
 void qx_cli_parts_begin(qx_cli_parts* parts, ftw* engine);
+
+void qx_cli_parts_repair_too(qx_cli_parts* parts,
+                             const ft_defects* more_faulty_pixels_or_null);
 
 void qx_cli_parts_keep_lines_of(qx_cli_parts* parts, int32_t crop);
 

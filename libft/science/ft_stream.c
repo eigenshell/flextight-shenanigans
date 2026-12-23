@@ -21,8 +21,6 @@ struct ft_stream {
   float* flat_fielded_ring;
   char* faul_pixs_dump_copy_or_null;
   size_t faul_pixs_dump_length_bytes;
-  ft_defects user_defects_copy;
-  bool has_user_defects;
   int32_t window_first_pixel;
   int32_t bin;
 };
@@ -67,10 +65,6 @@ ft_stream* ft_open_stream(uint32_t pixels, const uint16_t* calibration_raw,
   stream->ring_lines = 2 * stream->row_spacing_lines + 1;
   stream->window_first_pixel = options->window_first_pixel;
   stream->bin = options->bin;
-  if(options->user_defects_or_null != NULL) {
-    stream->user_defects_copy = *options->user_defects_or_null;
-    stream->has_user_defects = true;
-  }
   stream->dark = malloc(line_values * sizeof *stream->dark);
   stream->white = malloc(line_values * sizeof *stream->white);
   stream->flat_fielded_ring = malloc(
@@ -96,12 +90,6 @@ ft_stream* ft_open_stream(uint32_t pixels, const uint16_t* calibration_raw,
                           stream->dark, stream->white, error) != 0) {
     goto fail;
   }
-  if(ft_check_defects(
-       stream->faul_pixs_dump_copy_or_null, stream->faul_pixs_dump_length_bytes,
-       stream->has_user_defects ? &stream->user_defects_copy : NULL,
-       error) != 0) {
-    goto fail;
-  }
   return stream;
 
 fail:
@@ -123,11 +111,10 @@ int32_t ft_push_stream_line(ft_stream* stream, const uint16_t* raw,
   float* newest = get_ring_line(stream, line, line_values);
   ft_apply_flat_field(raw, 1, stream->pixels, stream->dark, stream->white,
                       newest);
-  if(ft_repair_defects(
-       newest, 1, stream->pixels, stream->faul_pixs_dump_copy_or_null,
-       stream->faul_pixs_dump_length_bytes,
-       stream->has_user_defects ? &stream->user_defects_copy : NULL,
-       stream->window_first_pixel, stream->bin, error) != 0) {
+  if(ft_repair_defects(newest, 1, stream->pixels,
+                       stream->faul_pixs_dump_copy_or_null,
+                       stream->faul_pixs_dump_length_bytes,
+                       stream->window_first_pixel, stream->bin, error) != 0) {
     return -1;
   }
   stream->lines_pushed++;

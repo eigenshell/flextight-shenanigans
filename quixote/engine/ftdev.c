@@ -448,7 +448,7 @@ static int write_window_frames(ftw* w, const char* win,
     } else {
       q[n].handle = ftw_jpeg_begin(
         w, frames[i], files.cal, files.cal_bytes, files.faul, files.faul_bytes,
-        files.meta, files.meta_bytes, NULL, 0, o->thumb_long_side_px_or_0);
+        files.meta, files.meta_bytes, o->thumb_long_side_px_or_0);
     }
     if(q[n].handle < 0) {
       report_engine_error(w);

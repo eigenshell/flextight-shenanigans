@@ -17,7 +17,6 @@
 #include "sc_api.h"
 #include "sc_app.h"
 #include "sc_fiber.h"
-#include "sc_microcode_store.h"
 #include "sc_server.h"
 #include "sc_session.h"
 #include "sc_tls.h"
@@ -33,13 +32,9 @@
 #define CONNECTION_OUT_BYTES 16384
 #define FLASH_SECTOR_BYTES_AS_ON_THE_PICO 4096u
 #define FLASH_PAGE_BYTES_AS_ON_THE_PICO 256u
-#define MICROCODE_RECORD_COPIES 2u
-#define MICROCODE_RECORD_END_BYTES \
-  (SC_MICROCODE_STORE_OFFSET +     \
-   MICROCODE_RECORD_COPIES * SC_MICROCODE_STORE_COPY_BYTES)
-#define MICROCODE_FLASH_BYTES                                              \
-  ((MICROCODE_RECORD_END_BYTES + FLASH_SECTOR_BYTES_AS_ON_THE_PICO - 1u) / \
-   FLASH_SECTOR_BYTES_AS_ON_THE_PICO *                                     \
+#define MICROCODE_FLASH_BYTES                                        \
+  ((SC_APP_MICROCODE_END + FLASH_SECTOR_BYTES_AS_ON_THE_PICO - 1u) / \
+   FLASH_SECTOR_BYTES_AS_ON_THE_PICO *                               \
    FLASH_SECTOR_BYTES_AS_ON_THE_PICO)
 #define NO_FALLBACK_HOST_IN_A_BROWSER ""
 #define LOOK_AT_ONCE_MS 0

@@ -7,36 +7,42 @@
 #include <string.h>
 
 #include "sc_api.h"
+#include "sc_app.h"
 #include "sc_flash.h"
 #include "sc_pico_flash.h"
 #include "sc_record.h"
 
+static sc_flash store_flash, data_flash;
+
 typedef struct place {
   const char* name;
+  const sc_flash* flash;
   uint32_t offset;
   uint32_t copy_bytes;
 } place;
 
 static const place places[] = {
-  {"focusmap", 0x00000u, 0xA000u},
-  {"focus.txt", 0x14000u, 0x2000u},
-  {"dmax.txt", 0x18000u, 0x2000u},
-  {"tls", 0x1C000u, 0x1000u},
-  {SC_API_WEDGE_RECORD_NAME, 0x1E000u, 0x1000u},
+  {"focusmap", &store_flash, 0x00000u, 0xA000u},
+  {"focus.txt", &store_flash, 0x14000u, 0x2000u},
+  {"dmax.txt", &store_flash, 0x18000u, 0x2000u},
+  {"tls", &store_flash, 0x1C000u, 0x1000u},
+  {SC_API_WEDGE_RECORD_NAME, &store_flash, 0x1E000u, 0x1000u},
+  {"faulty.txt", &data_flash, SC_APP_MICROCODE_END, 0x2000u},
 };
 
 #define PLACE_COUNT (sizeof places / sizeof places[0])
 
 typedef char wedge_place_ends_inside_store_partition
   [0x1E000u + 2u * 0x1000u <= SC_PICO_STORE_PARTITION_BYTES ? 1 : -1];
+typedef char faulty_place_ends_inside_data_partition
+  [SC_APP_MICROCODE_END + 0x4000u <= SC_PICO_DATA_PARTITION_BYTES ? 1 : -1];
 
-static sc_flash store_flash;
 static bool is_open;
 
 static bool find_place(const char* name, sc_record* record) {
   for(size_t index = 0; index < PLACE_COUNT; index++) {
     if(strcmp(places[index].name, name) != 0) continue;
-    record->flash = &store_flash;
+    record->flash = places[index].flash;
     record->offset = places[index].offset;
     record->copy_bytes = places[index].copy_bytes;
     return true;
@@ -45,7 +51,8 @@ static bool find_place(const char* name, sc_record* record) {
 }
 
 int32_t sc_pico_store_open(void) {
-  is_open = sc_pico_flash_open_store(&store_flash) == 0;
+  is_open = sc_pico_flash_open_store(&store_flash) == 0 &&
+            sc_pico_flash_open_data_partition(&data_flash) == 0;
   return is_open ? 0 : -1;
 }
 
@@ -55,7 +62,7 @@ const uint8_t* sc_pico_store_find(const char* name, uint32_t* length) {
   *length = 0;
   if(is_open == false || find_place(name, &record) == false) return NULL;
   if(sc_record_locate(&record, &at, length) != SC_RECORD_FOUND) return NULL;
-  return sc_pico_flash_mapped_address(&store_flash, at);
+  return sc_pico_flash_mapped_address(record.flash, at);
 }
 
 int32_t sc_pico_store_write_pausing_core1(const char* name,

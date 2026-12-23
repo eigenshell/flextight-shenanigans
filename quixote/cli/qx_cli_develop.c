@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "qx_cli_engine.h"
+#include "qx_cli_faulty.h"
 #include "qx_cli_preview.h"
 #include "qx_cli_render.h"
 #include "qx_cli_spool.h"
@@ -37,6 +38,7 @@ typedef struct develop_run {
   qx_cli_spool_named named;
   char strip_spool[QX_CLI_SPOOL_PATH_BYTES];
   qx_cli_posted_task task;
+  ft_defects more_faulty_pixels;
 } develop_run;
 
 void qx_cli_develop_tell(bool is_json, int32_t frame, const char* text,
@@ -220,10 +222,17 @@ static int32_t find_the_preview_spool(develop_run* run, ft_err* error) {
   return 0;
 }
 
+static void repair_the_listed_pixels_too(const develop_run* run,
+                                         qx_cli_parts* parts) {
+  if(run->options->faulty_file_or_null == NULL) return;
+  qx_cli_parts_repair_too(parts, &run->more_faulty_pixels);
+}
+
 static int32_t restream_the_preview(develop_run* run, ft_err* error) {
   qx_cli_preview preview;
   qx_cli_preview_begin(&preview, run->engine, run->is_slide, NULL, NULL);
   qx_cli_preview_set_holder(&preview, run->holder);
+  repair_the_listed_pixels_too(run, &preview.parts);
   qx_cli_replay_outcome outcome =
     qx_cli_preview_replay(&preview, NULL, run->strip_spool, NULL, error);
   int32_t result = 0;
@@ -342,6 +351,7 @@ static qx_cli_exit write_the_window(develop_run* run) {
     return QX_CLI_EXIT_FAILED;
   }
   qx_cli_writer_begin(writer, run->engine, &run->scan, &task, &hooks);
+  repair_the_listed_pixels_too(run, &writer->parts);
   ft_err lost = {"the spool ends before the window's end"};
   qx_cli_writer_write_spool(writer, NULL, run->options->spool_path, NULL,
                             &lost);
@@ -364,6 +374,11 @@ static qx_cli_exit write_the_window(develop_run* run) {
 }
 
 static int32_t prepare(develop_run* run, ft_err* error) {
+  if(run->options->faulty_file_or_null != NULL &&
+     qx_cli_faulty_read_file(run->options->faulty_file_or_null,
+                             &run->more_faulty_pixels, error) != 0) {
+    return -1;
+  }
   if(qx_cli_spool_parse_path(run->options->spool_path, &run->named, error) !=
      0) {
     return -1;

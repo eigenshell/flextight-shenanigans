@@ -14,6 +14,7 @@
 typedef struct qx_cli_develop_options {
   const char* spool_path;
   const char* library_folder;
+  const char* faulty_file_or_null;
   bool is_spool_kept;
   bool is_json;
 } qx_cli_develop_options;

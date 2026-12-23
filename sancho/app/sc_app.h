@@ -15,6 +15,7 @@
 #include "sc_events.h"
 #include "sc_flash.h"
 #include "sc_machine_names.h"
+#include "sc_microcode_store.h"
 #include "sc_outputs.h"
 #include "sc_platform.h"
 #include "sc_portal.h"
@@ -29,6 +30,7 @@
 #define SC_APP_NAMES_LOOK_PERIOD_MS 1000
 #define SC_APP_NAMES_LOOK_PERIOD_AFTER_FAILED_REMAKES_MAX_MS 60000
 #define SC_APP_MICROCODE_PATH "/setup/microcode"
+#define SC_APP_MICROCODE_END SC_MICROCODE_STORE_END
 #define SC_APP_NO_HOST_ERROR "no Host: use https://"
 #define SC_APP_NOT_A_PATH_ERROR "the address is not a path"
 #define SC_APP_TOO_LONG_TO_REDIRECT_ERROR "the address is too long to redirect"

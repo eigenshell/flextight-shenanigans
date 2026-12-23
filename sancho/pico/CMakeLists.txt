@@ -185,6 +185,7 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_progress.c
   ${LIBFT_DIR}/core/ft_focus_text.c
   ${LIBFT_DIR}/core/ft_text.c
+  ${LIBFT_DIR}/science/ft_faulty_pixels.c
   ${LIBFT_DIR}/science/ft_dmax_text.c
   ${LIBFT_DIR}/science/ft_dmax_cal.c
   ${LIBFT_DIR}/science/ft_noise_model.c

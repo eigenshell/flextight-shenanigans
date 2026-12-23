@@ -41,9 +41,8 @@ typedef struct record_file {
 } record_file;
 
 static record_file g_record_files[] = {
-  {"focus.txt", "focus.txt", false},
-  {"dmax.txt", "dmax.txt", false},
-  {"focusmap", "focusmap.txt", false},
+  {"focus.txt", "focus.txt", false},   {"dmax.txt", "dmax.txt", false},
+  {"faulty.txt", "faulty.txt", false}, {"focusmap", "focusmap.txt", false},
   {SC_TLS_RECORD_NAME, NULL, false},
 };
 
@@ -237,7 +236,7 @@ static const sc_platform PLATFORM = {
   .reply_record_no_store_or_404 = reply_record,
   .reply_page_or_404 = reply_page,
   .borrow_record_or_null = borrow_record,
-  .give_back_record = give_back_record,
+  .give_back_record_or_null = give_back_record,
   .set_aside_record_or_null = set_record_aside,
   .wake = net_windows_wake_hook,
   .append_status = append_status,

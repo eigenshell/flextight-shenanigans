@@ -7,8 +7,8 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_faulty_pixels.h"
 
-#define FT_FLATFIELD_FAULTY_PIXELS_PER_CHANNEL_MAX 64
 #define FT_FLATFIELD_WINDOW_PIXELS_MAX 10000
 #define FT_FLATFIELD_CORE_BYTES_MAX \
   ((size_t)FT_FLATFIELD_WINDOW_PIXELS_MAX * (3 * 4 * 2 + 3 * 2))
@@ -28,9 +28,8 @@ typedef struct ft_flatfield {
   uint16_t* corrected_line;
   uint16_t *blue_ring, *green_ring;
   bool is_ready;
-  int32_t faulty_ccd_pixels[3][FT_FLATFIELD_FAULTY_PIXELS_PER_CHANNEL_MAX];
-  uint32_t faulty_count[3];
-  ft_flatfield_repair repairs[3][FT_FLATFIELD_FAULTY_PIXELS_PER_CHANNEL_MAX];
+  ft_faulty_pixels faulty;
+  ft_flatfield_repair repairs[3][FT_FAULTY_PIXELS_PER_CHANNEL_MAX];
   uint32_t repair_count[3];
   uint64_t image_lines_corrected;
 } ft_flatfield;

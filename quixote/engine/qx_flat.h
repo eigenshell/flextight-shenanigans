@@ -28,9 +28,6 @@ int32_t qx_flat_begin(qx_flat* flat, const uint16_t* calibration,
 int32_t qx_flat_flatten_lines(const qx_flat* flat, const uint16_t* raw,
                               size_t lines, float* transmittance_out);
 
-int32_t qx_flat_add_defects(qx_flat* flat, const ft_defects* defects_or_null,
-                            ft_err* error_or_null);
-
 void qx_flat_free(qx_flat* flat);
 
 bool qx_flat_has_noise_profile(const uint16_t* calibration,

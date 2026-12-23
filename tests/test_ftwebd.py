@@ -1407,6 +1407,8 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/focus.txt", "film = 1\n"),
     ("GET", "/api/dmax.txt", None),
     ("PUT", "/api/dmax.txt", "junk\n"),
+    ("GET", "/api/faulty.txt", None),
+    ("PUT", "/api/faulty.txt", "junk\n"),
     ("PUT", "/api/focusmap", "junk\n"),
     ("DELETE", "/api/focusmap", None),
 ])
@@ -2118,6 +2120,63 @@ def test_dmax_txt(ctl):
     assert ctl.req("PUT", "/api/dmax.txt", zero_read_noise)\
         == (422, {"error": "dmax file line 2: values out of range"})
 
+
+
+def faulty_table_of_a_scan(s, name, task=scan_task):
+    tid = s.add(task(name=name))
+    [first, *_] = records_per_scan(sock_all(s, tid)).values()
+    assert s.wait(tid)["state"] == "done"
+    return first["faul"]
+
+
+def stored_pixels_after(scanners_own_table, sent_table):
+    assert sent_table.startswith(scanners_own_table)
+    channels = sent_table[len(scanners_own_table):].decode().split("100\t0\n")
+    return [[int(line.split("\t")[0]) for line in channel.splitlines()
+             if line.endswith("\t+999")] for channel in channels[1:]]
+
+
+def test_faulty_txt_joins_the_table_of_the_next_scan(binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        assert s.req("GET", "/api/faulty.txt", raw=True)[0] == 404
+        scanners_own = faulty_table_of_a_scan(s, "w01")
+        stuck_green = "# stuck\n2710 g\n"
+        assert s.req("PUT", "/api/faulty.txt", stuck_green) == \
+            (200, {"ok": True})
+        assert (s.cwd / "faulty.txt").read_text() == stuck_green
+        assert s.req("GET", "/api/faulty.txt", raw=True) == \
+            (200, stuck_green.encode())
+        for name, task in (("w02", scan_task), ("strip", preview),
+                           ("w03", scan_task)):
+            assert stored_pixels_after(
+                scanners_own, faulty_table_of_a_scan(s, name, task)) == \
+                [[], [2710], []]
+        code, refused = s.req("PUT", "/api/faulty.txt", "2710 g\n40 x\n")
+        assert (code, refused) == (422, {
+            "error": "faulty file line 2: channel 'x' is not r, g or b"})
+        assert (s.cwd / "faulty.txt").read_text() == stuck_green
+        assert s.req("PUT", "/api/faulty.txt", "") == (200, {"ok": True})
+        assert s.req("GET", "/api/faulty.txt", raw=True) == (200, b"")
+        assert faulty_table_of_a_scan(s, "w04") == scanners_own
+    finally:
+        s.close()
+
+
+def test_faulty_txt_survives_a_restart(binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        scanners_own = faulty_table_of_a_scan(s, "w01")
+        assert s.req("PUT", "/api/faulty.txt", "2710 g\n40 rb\n")[0] == 200
+    finally:
+        s.close()
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        assert stored_pixels_after(
+            scanners_own, faulty_table_of_a_scan(s, "w01")) == \
+            [[40], [2710], [40]]
+    finally:
+        s.close()
 
 
 @pytest.mark.parametrize("name, why", [

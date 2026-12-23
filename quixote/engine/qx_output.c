@@ -304,12 +304,10 @@ static int32_t open_frame_jpeg(qx_output_jpeg* j, const qx_frame_print* print,
 
 int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
                              const qx_output_window* window,
-                             const char* defects_or_null, size_t defects_length,
                              const qx_frame_print* print, const ft_output* srgb,
                              int32_t thumb_long_edge, qx_out* reply,
                              ft_err* error_or_null) {
   static ft_scan_metadata m;
-  static ft_defects defects;
   int64_t box[FT_FRAME_BOX_COUNT];
   qx_output_jpeg* j;
   ft_err e;
@@ -320,9 +318,6 @@ int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
   if(thumb_long_edge < 0)
     return ft_fail(error_or_null, "jpeg: a thumb's long edge is >= 0");
   if(ft_parse_scan_metadata(window->meta, window->meta_length, &m, &e))
-    return fail_because(error_or_null, &e);
-  if(defects_or_null &&
-     ft_parse_defects(defects_or_null, defects_length, &defects, &e))
     return fail_because(error_or_null, &e);
   if(ft_locate_scan_frame(&m, (uint32_t)frame, box, &e))
     return fail_because(error_or_null, &e);
@@ -366,10 +361,6 @@ int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
                   window->calibration_bytes / row, window->faulty_text_or_null,
                   window->faulty_text_or_null ? window->faulty_text_length : 0,
                   error_or_null);
-  if(!status &&
-     qx_flat_add_defects(&j->flat, defects_or_null ? &defects : NULL, NULL))
-    status =
-      ft_fail(error_or_null, "jpeg: too many faulty pixels in a channel");
   j->has_noise_profile = qx_flat_has_noise_profile(
     window->calibration, window->calibration_bytes / row,
     (int64_t)m.pixels_per_line, j->noise_profile);

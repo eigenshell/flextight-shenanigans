@@ -63,33 +63,6 @@ static void test_too_few_calibration_lines_is_refused_with_the_reason(void) {
   free(calibration);
 }
 
-static void test_defects_join_the_faulty_pixels_of_their_channels(void) {
-  qx_flat flat = {0};
-  ft_defects defects;
-  memset(&defects, 0, sizeof defects);
-  defects.count = 1;
-  defects.ccd_pixel[0] = 77;
-  defects.channel_bits[0] = FT_DEFECT_RED | FT_DEFECT_BLUE;
-  CHECK(qx_flat_add_defects(&flat, &defects, NULL) == 0);
-  CHECK(flat.faulty.count_per_channel[0] == 1);
-  CHECK(flat.faulty.count_per_channel[1] == 0);
-  CHECK(flat.faulty.count_per_channel[2] == 1);
-  CHECK(flat.faulty.ccd_pixels[2][0] == 77);
-  CHECK(qx_flat_add_defects(&flat, NULL, NULL) == 0);
-}
-
-static void test_a_full_channel_refuses_more_defects(void) {
-  qx_flat flat = {0};
-  ft_defects defects;
-  ft_err error = {""};
-  memset(&defects, 0, sizeof defects);
-  defects.count = 1;
-  defects.channel_bits[0] = FT_DEFECT_GREEN;
-  flat.faulty.count_per_channel[1] = FT_FAULTY_PIXELS_PER_CHANNEL_MAX;
-  CHECK(qx_flat_add_defects(&flat, &defects, &error) == -1);
-  CHECK(strcmp(error.message, "too many faulty pixels in a channel") == 0);
-}
-
 static void test_freeing_twice_is_safe(void) {
   qx_flat flat = {0};
   qx_flat_free(&flat);
@@ -101,8 +74,6 @@ int main(void) {
   test_meta_gives_the_line_geometry();
   test_white_reads_as_one_and_dark_as_zero();
   test_too_few_calibration_lines_is_refused_with_the_reason();
-  test_defects_join_the_faulty_pixels_of_their_channels();
-  test_a_full_channel_refuses_more_defects();
   test_freeing_twice_is_safe();
   return TEST_DONE();
 }

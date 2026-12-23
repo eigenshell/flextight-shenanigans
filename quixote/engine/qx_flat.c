@@ -61,23 +61,6 @@ int32_t qx_flat_flatten_lines(const qx_flat* flat, const uint16_t* raw,
            : 0;
 }
 
-int32_t qx_flat_add_defects(qx_flat* flat, const ft_defects* defects_or_null,
-                            ft_err* error_or_null) {
-  uint32_t i, channel;
-  for(i = 0; defects_or_null && i < defects_or_null->count; i++) {
-    for(channel = 0; channel < RGB_CHANNELS; channel++) {
-      if(!(defects_or_null->channel_bits[i] & (1u << channel))) continue;
-      if(flat->faulty.count_per_channel[channel] ==
-         FT_FAULTY_PIXELS_PER_CHANNEL_MAX)
-        return ft_fail(error_or_null, "too many faulty pixels in a channel");
-      flat->faulty
-        .ccd_pixels[channel][flat->faulty.count_per_channel[channel]++] =
-        defects_or_null->ccd_pixel[i];
-    }
-  }
-  return 0;
-}
-
 bool qx_flat_has_noise_profile(const uint16_t* calibration,
                                size_t calibration_lines,
                                int64_t pixels_per_line,

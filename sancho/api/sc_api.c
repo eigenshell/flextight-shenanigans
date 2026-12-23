@@ -498,7 +498,9 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
     return SC_API_REPLIED;
   }
   if(n == 2 &&
-     (strcmp(name, "focus.txt") == 0 || strcmp(name, "dmax.txt") == 0) &&
+     (strcmp(name, "focus.txt") == 0 ||
+      strcmp(name, "dmax.txt") == 0 ||
+      strcmp(name, "faulty.txt") == 0) &&
      route_scanner_file(api, request, name, m, reply)) {
     return SC_API_REPLIED;
   }
