@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,6 +35,66 @@ static void test_half_lit_transition_line_is_neither_dark_nor_white(void) {
   CHECK(ft_split_calibration(cal, CL, PX, dark, white, &e) == 0);
   CHECK_NEAR(dark[0], 300, 1e-3);
   CHECK_NEAR(white[0], 3600, 1e-3);
+}
+
+enum { WIDE_PX = 256, LAMP_BLOCK_PX = 64, DARK_LINES = 200, WHITE_LINES = 50 };
+static uint16_t wide_cal[(DARK_LINES + WHITE_LINES) * WIDE_PX * 3];
+static float wide_dark[WIDE_PX * 3], wide_white[WIDE_PX * 3];
+
+static void fill_wide_dark_lines_at_300_and_white_at_6300(void) {
+  for(uint32_t i = 0; i < (DARK_LINES + WHITE_LINES) * WIDE_PX * 3; i++)
+    wide_cal[i] = i < DARK_LINES * WIDE_PX * 3 ? 300 : 6300;
+}
+
+static void light_every_other_block_of_a_line(uint32_t line, uint32_t mean_dn) {
+  for(uint32_t i = 0; i < WIDE_PX * 3; i++)
+    if(i / 3 / LAMP_BLOCK_PX % 2 == 1)
+      wide_cal[line * WIDE_PX * 3 + i] += (uint16_t)(2 * mean_dn);
+}
+
+static void check_wide_dark_reference_is_300_everywhere(void) {
+  ft_err e;
+  CHECK(ft_split_calibration(wide_cal, DARK_LINES + WHITE_LINES, WIDE_PX,
+                             wide_dark, wide_white, &e) == 0);
+  for(uint32_t i = 0; i < WIDE_PX * 3; i++) {
+    CHECK_NEAR(wide_dark[i], 300, 1e-3);
+    CHECK_NEAR(wide_white[i], 6300, 1e-3);
+  }
+}
+
+static void test_a_line_lit_by_50_dn_in_blocks_leaves_the_dark_reference(void) {
+  static const uint32_t before_between_after[3] = {0, 100, DARK_LINES - 1};
+  for(uint32_t at = 0; at < 3; at++) {
+    fill_wide_dark_lines_at_300_and_white_at_6300();
+    light_every_other_block_of_a_line(before_between_after[at], 50);
+    check_wide_dark_reference_is_300_everywhere();
+  }
+}
+
+static void test_a_lamp_fading_out_leaves_the_dark_reference(void) {
+  static const uint32_t before_between_after[3] = {0, 100, DARK_LINES - 4};
+  for(uint32_t at = 0; at < 3; at++) {
+    fill_wide_dark_lines_at_300_and_white_at_6300();
+    for(uint32_t step = 0; step < 4; step++)
+      light_every_other_block_of_a_line(before_between_after[at] + step,
+                                        8 - 2 * step);
+    check_wide_dark_reference_is_300_everywhere();
+  }
+}
+
+static void test_noisy_slowly_drifting_dark_lines_are_all_kept(void) {
+  ft_err e;
+  fill_wide_dark_lines_at_300_and_white_at_6300();
+  for(uint32_t line = 0; line < DARK_LINES; line++) {
+    uint32_t noise_0_to_4 = line * 7 % 5;
+    uint32_t drift_0_to_3 = line / 50;
+    for(uint32_t i = 0; i < WIDE_PX * 3; i++)
+      wide_cal[line * WIDE_PX * 3 + i] +=
+        (uint16_t)(noise_0_to_4 + drift_0_to_3);
+  }
+  CHECK(ft_split_calibration(wide_cal, DARK_LINES + WHITE_LINES, WIDE_PX,
+                             wide_dark, wide_white, &e) == 0);
+  CHECK_NEAR(wide_dark[0], 303.5, 1e-3);
 }
 
 static void test_split_of_a_flat_calibration_fails(void) {
@@ -242,6 +303,9 @@ static void test_split_of_0_lines_fails(void) {
 int main(void) {
   test_split_of_a_3150_ppi_calibration();
   test_half_lit_transition_line_is_neither_dark_nor_white();
+  test_a_line_lit_by_50_dn_in_blocks_leaves_the_dark_reference();
+  test_a_lamp_fading_out_leaves_the_dark_reference();
+  test_noisy_slowly_drifting_dark_lines_are_all_kept();
   test_split_of_a_flat_calibration_fails();
   test_split_needs_10_dark_and_10_white_lines();
   test_flat_field_is_raw_less_dark_over_span_clipped_to_0_1();

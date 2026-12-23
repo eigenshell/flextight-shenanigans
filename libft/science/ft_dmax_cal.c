@@ -26,7 +26,8 @@ static double get_channel_mean(const uint16_t* calibration, uint32_t line,
 static void classify_lines_with_dark_after_white_as_neither(
   const uint16_t* calibration, uint32_t lines, uint32_t pixels, uint8_t* uses,
   uint32_t* dark_count, uint32_t* white_count) {
-  ft_classify_calibration_lines(calibration, lines, pixels, uses);
+  float scratch[FT_NOISE_MAX_CALIBRATION_LINES];
+  ft_classify_calibration_lines(calibration, lines, pixels, scratch, uses);
   bool seen_white = false;
   *dark_count = 0;
   *white_count = 0;

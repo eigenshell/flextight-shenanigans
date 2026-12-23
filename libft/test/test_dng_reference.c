@@ -110,17 +110,16 @@ static void test_window_dng_matches_the_archive_bytes(uint32_t bin,
         (size_t)faulty_length < sizeof faulty_pixels_table);
   ft_flatfield_faulty_pixels(&flatfield, (const uint8_t*)faulty_pixels_table,
                              (uint32_t)faulty_length);
-  uint8_t line_bytes[LINE_BYTES];
+  static uint16_t calibration[CALIBRATION_LINES * LINE_VALUES];
   for(uint32_t l = 0; l < CALIBRATION_LINES; l++) {
     for(uint32_t i = 0; i < LINE_VALUES; i++) {
-      put_little_endian16(line_bytes + SAMPLE_BYTES * i,
-                          calibration_value(l, i));
+      calibration[l * LINE_VALUES + i] = calibration_value(l, i);
     }
-    CHECK(ft_flatfield_calibration_line(&flatfield, line_bytes, LINE_BYTES,
-                                        &error) == 0);
   }
-  CHECK(ft_flatfield_calibration_done(&flatfield, &error) == 0);
+  CHECK(ft_flatfield_calibrate(&flatfield, calibration, CALIBRATION_LINES,
+                               &error) == 0);
 
+  uint8_t line_bytes[LINE_BYTES];
   uint32_t withheld_by_realign = 2 * (FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / bin);
   ft_dng_stream_info info = {PIXELS_PER_LINE,
                              scanned_lines - withheld_by_realign,

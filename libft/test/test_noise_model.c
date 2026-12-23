@@ -141,9 +141,10 @@ static void test_pixel_without_white_dark_span_gives_no_profile(void) {
 
 static void test_lines_of_a_flat_calibration_are_neither_dark_nor_white(void) {
   static uint8_t classes[ND + NW];
+  static float scratch[ND + NW];
   int i;
   for(i = 0; i < (ND + NW) * PX * 3; i++) cal[i] = 300;
-  ft_classify_calibration_lines(cal, ND + NW, PX, classes);
+  ft_classify_calibration_lines(cal, ND + NW, PX, scratch, classes);
   for(i = 0; i < ND + NW; i++) CHECK(classes[i] == FT_CALIBRATION_NEITHER);
 }
 

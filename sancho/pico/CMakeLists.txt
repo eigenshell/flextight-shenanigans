@@ -188,6 +188,7 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/science/ft_dmax_text.c
   ${LIBFT_DIR}/science/ft_dmax_cal.c
   ${LIBFT_DIR}/science/ft_noise_model.c
+  ${LIBFT_DIR}/core/ft_stats.c
 )
 
 set(MBEDTLS_3_6_SUBJECT_ALT_NAME_WRITER_LEFT_OUT_OF_PICO_SDK_2_2_LIST
