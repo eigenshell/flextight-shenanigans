@@ -46,7 +46,9 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `scan --window x,y,w,h --ppi N --holder H` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
 | `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
 | `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
-| `develop SPOOL` | none | a kept window spool's frames written into its scan again, on the holders in `holders.json` beside the spool (`scan` keeps the scan server's `GET /api/holders` there; for a spool kept before that, save it there by hand) |
+| `faulty get` | `POST /api/session`, `GET /api/faulty.txt`, `DELETE /api/session` | the faulty CCD pixels the scan server repairs beside the scanner's own |
+| `faulty put FILE` | `POST /api/session`, `PUT /api/faulty.txt`, `DELETE /api/session` | FILE stored in their place; an empty FILE clears them |
+| `develop SPOOL [--faulty FILE]` | none | a kept window spool's frames written into its scan again, on the holders in `holders.json` beside the spool (`scan` keeps the scan server's `GET /api/holders` there; for a spool kept before that, save it there by hand) |
 | `ls` | none | the library's scans, newest first, each frame as the page's Library tiles it |
 | `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
 | `rm SCAN` | `GET /api/tasks` when a scanner is named | the scan's folder, as the page's Delete scan removes it |
@@ -151,12 +153,21 @@ frame 0). A window is not a frame, so it gets no
 not have yet, from the preview spool kept beside it, the scan's job and
 its print; nothing goes to the scanner. A window whose name changed
 since (new Dmax advice changes the plan) is found by its frames.
+`--faulty FILE` repairs FILE's CCD pixels too, in the preview and the
+frames, for a spool scanned before they were stored in the scan server.
 
 `focusmap get` writes the scanner's focus map to stdout; `focusmap put
 FILE` merges FILE's lines into it (a backup put back, or another
 scanner's map), as the scanner merges the lines a scan learns.
 
-`stop`, `scan` and `focusmap` hold a session for as long as they run: each claims
+`faulty put FILE` stores a list of faulty CCD pixels in the scan server,
+in place of the one it holds: one a line, the CCD pixel, then its
+channels (`2710 g`; none: all three), `#` starts a comment. Every task
+from the next one on repairs them in its DNGs and JPEGs. A bad line is
+said with its number and the stored list stays. `faulty get` writes the
+stored list to stdout.
+
+`stop`, `scan`, `focusmap` and `faulty` hold a session for as long as they run: each claims
 control (409: another page or client is in control, exit 3, unless
 `--take-over`, which ends that one's job as the page's Take over does),
 and releases it at the end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks

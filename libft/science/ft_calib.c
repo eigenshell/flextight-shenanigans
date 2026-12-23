@@ -12,10 +12,6 @@
 
 #define MIN_LINES_PER_REFERENCE 10
 #define MIN_SPAN_DN 1
-#define CHANNEL_MARKER_PIXEL 100
-#define CHANNEL_MARKER_VALUE "0"
-#define FAULTY_PIXEL_VALUE "+999"
-#define NO_CHANNEL_YET -1
 
 int32_t ft_split_calibration(const uint16_t* calibration_raw, uint32_t lines,
                              uint32_t pixels, float* dark_reference_out,
@@ -192,63 +188,6 @@ void ft_apply_flat_field(const uint16_t* raw, uint32_t lines, uint32_t pixels,
       transmittance_out[at] = value;
     }
   }
-}
-
-static size_t copy_line_cut_to_fit(const char* text, size_t text_length,
-                                   size_t* position, char* line,
-                                   size_t line_capacity) {
-  size_t line_length = 0;
-  while(*position < text_length &&
-        text[*position] != '\n' &&
-        text[*position] != '\r' &&
-        text[*position] != '\0') {
-    if(line_length < line_capacity - 1) {
-      line[line_length] = text[*position];
-      line_length++;
-    }
-    (*position)++;
-  }
-  (*position)++;
-  line[line_length] = '\0';
-  return line_length;
-}
-
-uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
-                                size_t text_length_bytes,
-                                ft_faulty_pixels* faulty_out) {
-  int32_t channel = NO_CHANNEL_YET;
-  bool is_header = true;
-  size_t position = 0;
-  uint32_t* count = faulty_out->count_per_channel;
-  count[0] = 0;
-  count[1] = 0;
-  count[2] = 0;
-
-  while(position < text_length_bytes) {
-    char line[64];
-    copy_line_cut_to_fit(faul_pixs_text, text_length_bytes, &position, line,
-                         sizeof line);
-    if(is_header) {
-      is_header = false;
-      continue;
-    }
-
-    long pixel;
-    char value[16];
-    if(sscanf(line, " %ld %15s", &pixel, value) != 2) continue;
-    if(pixel == CHANNEL_MARKER_PIXEL &&
-       strcmp(value, CHANNEL_MARKER_VALUE) == 0) {
-      channel++;
-      continue;
-    }
-    bool is_faulty =
-      channel >= 0 && channel < 3 && strcmp(value, FAULTY_PIXEL_VALUE) == 0;
-    if(is_faulty && count[channel] < FT_FAULTY_PIXELS_PER_CHANNEL_MAX) {
-      faulty_out->ccd_pixels[channel][count[channel]] = (int32_t)pixel;
-      count[channel]++;
-    }
-  }
-  return count[0] + count[1] + count[2];
 }
 
 static int64_t divide_rounding_toward_minus_infinity(int64_t numerator,

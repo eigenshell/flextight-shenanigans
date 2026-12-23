@@ -5,7 +5,6 @@ include browser/main_browser.c ft_microcode.h
 include browser/main_browser.c ft_version.h
 include browser/main_browser.c io_host.h
 include browser/main_browser.c sc_api.h
-include browser/main_browser.c sc_microcode_store.h
 include browser/main_browser.c sc_server.h
 include browser/main_browser.c sc_session.h
 include browser/main_browser.c sc_ws.h
@@ -40,7 +39,6 @@ include posix/ftwebd.c io_host.h
 include posix/ftwebd.c sc_api.h
 include posix/ftwebd.c sc_flash.h
 include posix/ftwebd.c sc_microcode.h
-include posix/ftwebd.c sc_microcode_store.h
 include posix/ftwebd.c sc_server.h
 include posix/ftwebd.c sc_ws.h
 include posix/ftwebd.h sc_machine_names.h
@@ -69,14 +67,13 @@ include windows/main_windows.c ft_version.h
 include windows/main_windows.c sc_api.h
 include windows/main_windows.c sc_flash.h
 include windows/main_windows.c sc_microcode.h
-include windows/main_windows.c sc_microcode_store.h
 include windows/main_windows.c sc_server.h
 include windows/main_windows.c sc_ws.h
 include windows/platform_windows.c sc_api_reply.h
 include windows/platform_windows.c sc_server.h
 include windows/platform_windows.h sc_server.h
 include windows/sc_thread_windows.c sc_thread.h
-lines posix 2620
+lines posix 2616
 lines pico 5004
-lines browser 1181
-lines windows 2014
+lines browser 1177
+lines windows 2008

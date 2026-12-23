@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ft_faulty_pixels.h"
 #include "sancho.h"
 #include "sc_data.h"
 #include "sc_events.h"
@@ -26,6 +27,8 @@ typedef struct sc_outputs_config {
 } sc_outputs_config;
 
 void sc_outputs_init(const sc_outputs_config* config);
+
+void sc_outputs_change_faulty_pixels(const ft_defects* for_the_next_task);
 
 sc_data* sc_outputs_data_ring(void);
 

@@ -7,6 +7,7 @@
 #include "qx_text.h"
 
 #define RELEASE_WAITS_FOR_A_STOPPING_TASK_MS 10000
+#define TEXT_FILE_BYTES_MAX ((size_t)1024 * 1024)
 
 typedef struct json_line {
   const char* event;
@@ -90,6 +91,27 @@ qx_cli_exit qx_cli_say_unexpected_reply(const char* request,
                                         const qx_cli_reply* reply) {
   fprintf(stderr, "qx: %s: %d %s\n", request, reply->status_code, reply->body);
   return QX_CLI_EXIT_FAILED;
+}
+
+char* qx_cli_read_text_file_or_null(const char* path, ft_err* error) {
+  FILE* file = fopen(path, "rb");
+  if(file == NULL) {
+    ft_fail(error, "%s: cannot be read", path);
+    return NULL;
+  }
+  char* text = malloc(TEXT_FILE_BYTES_MAX + 1);
+  size_t length =
+    text != NULL ? fread(text, 1, TEXT_FILE_BYTES_MAX + 1, file) : 0;
+  bool is_read_whole = text != NULL && ferror(file) == 0;
+  fclose(file);
+  if(is_read_whole == false || length > TEXT_FILE_BYTES_MAX) {
+    free(text);
+    ft_fail(error, "%s: not read, or larger than %lu bytes", path,
+            (unsigned long)TEXT_FILE_BYTES_MAX);
+    return NULL;
+  }
+  text[length] = '\0';
+  return text;
 }
 
 qx_cli_exit qx_cli_claim_control(qx_cli_client* client, bool is_take_over,

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qx_cli_part.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,6 +69,29 @@ static int32_t read_sample_encoding(qx_cli_parts* parts, qx_cli_part* part,
   return 0;
 }
 
+static int32_t take_faul(const qx_cli_parts* parts, qx_cli_part* part,
+                         const uint8_t* table_or_null, size_t length,
+                         ft_err* error) {
+  static const ft_defects NO_MORE = {0};
+  const ft_defects* more = parts->more_faulty_pixels_or_null != NULL
+                             ? parts->more_faulty_pixels_or_null
+                             : &NO_MORE;
+  free(part->faul);
+  part->faul = malloc(length + FT_FAULTY_TABLE_GROWS_AT_MOST_BYTES);
+  if(part->faul == NULL) return ft_fail(error, "out of memory");
+  uint32_t left_out =
+    ft_add_defects_to_faulty_table((const char*)table_or_null, length, more,
+                                   (char*)part->faul, &part->faul_length);
+  if(left_out > 0) {
+    fprintf(stderr,
+            "qx: %u faulty pixels left out: a channel holds %d with the "
+            "scanner's own\n",
+            (unsigned)left_out, FT_FAULTY_PIXELS_PER_CHANNEL_MAX);
+  }
+  part->has_faul = true;
+  return 0;
+}
+
 static int32_t take_header(qx_cli_parts* parts, const qx_cli_record* record,
                            ft_err* error) {
   const char* text = (const char*)record->body;
@@ -90,6 +114,10 @@ static int32_t take_header(qx_cli_parts* parts, const qx_cli_record* record,
     qx_cli_record_header_number_or_0(text, record->length, "px") *
     FT_COMPANDING_RGB_CHANNELS;
   parts->current_crop = (int32_t)crop;
+  if(parts->more_faulty_pixels_or_null != NULL &&
+     take_faul(parts, part, NULL, 0, error) != 0) {
+    return -1;
+  }
   return read_sample_encoding(parts, part, error);
 }
 
@@ -168,22 +196,16 @@ static void take_error(qx_cli_parts* parts, const qx_cli_record* record) {
   }
 }
 
-static int32_t take_faul(qx_cli_part* part, const qx_cli_record* record,
-                         ft_err* error) {
-  free(part->faul);
-  part->faul = malloc(record->length == 0 ? 1 : record->length);
-  if(part->faul == NULL) return ft_fail(error, "out of memory");
-  memcpy(part->faul, record->body, record->length);
-  part->faul_length = record->length;
-  part->has_faul = true;
-  return 0;
-}
-
 void qx_cli_parts_begin(qx_cli_parts* parts, ftw* engine) {
   memset(parts, 0, sizeof *parts);
   parts->engine = engine;
   parts->current_crop = NO_CROP;
   parts->lines_crop = QX_CLI_PART_WINDOW_CROP;
+}
+
+void qx_cli_parts_repair_too(qx_cli_parts* parts,
+                             const ft_defects* more_faulty_pixels_or_null) {
+  parts->more_faulty_pixels_or_null = more_faulty_pixels_or_null;
 }
 
 void qx_cli_parts_keep_lines_of(qx_cli_parts* parts, int32_t crop) {
@@ -208,7 +230,7 @@ int32_t qx_cli_parts_take(qx_cli_parts* parts, const qx_cli_record* record,
                           record->body, record->length, error);
     case QX_CLI_RECORD_FAUL:
       if(part == NULL) return 0;
-      return take_faul(part, record, error);
+      return take_faul(parts, part, record->body, record->length, error);
     case QX_CLI_RECORD_IMAGE:
       return take_image(parts, record, error);
     case QX_CLI_RECORD_END:

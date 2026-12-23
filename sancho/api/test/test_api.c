@@ -668,6 +668,12 @@ static void test_routes(void) {
         g_checks == 3 &&
         g_files_stored == 2 &&
         strcmp(g_last_file_stored, "dmax.txt") == 0);
+  route("PUT", "/api/faulty.txt", token, "", false);
+  CHECK(code() == 200 &&
+        strcmp(g_stored_name, "faulty.txt") == 0 &&
+        strcmp(g_stored, "") == 0 &&
+        g_checks == 4 &&
+        strcmp(g_last_file_stored, "faulty.txt") == 0);
   route("GET", "/api/focus.txt", token, "", false);
   CHECK(code() == 200 && strcmp(body(), "focus.txt") == 0);
   route("POST", "/api/focus.txt", token, "", false);

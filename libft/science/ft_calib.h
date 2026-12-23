@@ -6,13 +6,7 @@
 #include <stdint.h>
 
 #include "ft.h"
-
-#define FT_FAULTY_PIXELS_PER_CHANNEL_MAX 64
-
-typedef struct ft_faulty_pixels {
-  int32_t ccd_pixels[3][FT_FAULTY_PIXELS_PER_CHANNEL_MAX];
-  uint32_t count_per_channel[3];
-} ft_faulty_pixels;
+#include "ft_faulty_pixels.h"
 
 #define FT_CALIBRATION_LEVEL_TOLERANCE_SHARE_OF_RANGE 0.02
 
@@ -30,10 +24,6 @@ void ft_apply_flat_field(const uint16_t* raw, uint32_t lines, uint32_t pixels,
                          const float* dark_reference,
                          const float* white_reference,
                          float* transmittance_out);
-
-uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
-                                size_t text_length_bytes,
-                                ft_faulty_pixels* faulty_out);
 
 int32_t ft_repair_faulty_pixels(float* transmittance_in_place, uint32_t lines,
                                 uint32_t pixels, const ft_faulty_pixels* faulty,

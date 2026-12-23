@@ -374,8 +374,8 @@ const ops = {
   regionSharp: (raw, cal, meta, faul, x0, nx) =>
     withPut([raw, cal, faul, meta], (...a) =>
       (ok(X.ftw_region_sharpness(w, ...a, x0, nx)), JSON.parse(text()))),
-  jpegBegin: (frame, cal, meta, faul, defects, thumbEdgePx) =>
-    withPut([cal, faul || null, meta, defects || null], (...a) =>
+  jpegBegin: (frame, cal, meta, faul, thumbEdgePx) =>
+    withPut([cal, faul || null, meta], (...a) =>
       ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumbEdgePx || 0)), jpg: out() })),
   feed: (dngHandles, jpegHandles, raw) => withPutWaiting([raw], async (p, n) => {
     const each = async (hs, f, key) => {

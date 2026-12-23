@@ -14,6 +14,7 @@
 #include "qx_cli_develop.h"
 #include "qx_cli_dust_frames.h"
 #include "qx_cli_engine.h"
+#include "qx_cli_faulty.h"
 #include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
 #include "qx_cli_look.h"
@@ -57,6 +58,7 @@ typedef enum command {
   COMMAND_LOOK,
   COMMAND_DUST,
   COMMAND_FOCUSMAP,
+  COMMAND_FAULTY,
   COMMAND_MICROCODE,
   COMMAND_SETUP,
   COMMAND_HELP
@@ -86,6 +88,8 @@ typedef struct options {
   const char* dust_or_null;
   const char* focusmap_action_or_null;
   const char* focusmap_file_or_null;
+  const char* faulty_action_or_null;
+  const char* faulty_file_or_null;
   const char* window_or_null;
   const char* bin_or_null;
   const char* microcode_action_or_null;
@@ -147,7 +151,9 @@ static void print_usage(FILE* out) {
           "--holder H\n"
           "              [--bin B] [--keep-spool]\n"
           "       qx [options] [--take-over] focusmap get | put FILE\n"
-          "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL\n"
+          "       qx [options] [--take-over] faulty get | put FILE\n"
+          "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL "
+          "[--faulty FILE]\n"
           "       qx [--library DIR] [--json] ls\n"
           "       qx [--library DIR] [--json] render SCAN [--frame N]\n"
           "       qx [--library DIR] [--json] [options] rm SCAN\n"
@@ -210,8 +216,17 @@ static void print_usage(FILE* out) {
           "focusmap put FILE  merge FILE's focus map lines into the "
           "scanner's map\n"
           "         (untested: see #258)\n"
+          "faulty get    the faulty CCD pixels the scan server repairs beside "
+          "the\n"
+          "         scanner's own\n"
+          "faulty put FILE  store FILE in their place, for the next task on: "
+          "a CCD pixel\n"
+          "         a line, then its channels (\"2710 g\"; none: all three); "
+          "an empty\n"
+          "         FILE clears them\n"
           "develop  write a kept window spool's frames into its scan "
-          "again\n"
+          "again;\n"
+          "         --faulty FILE repairs FILE's CCD pixels in them too\n"
           "ls       the library's scans and frames, as the page's Library "
           "lists them\n"
           "render   the JPEG and thumb of each frame that has none (or of "
@@ -285,6 +300,7 @@ static command command_named(const char* name) {
   if(strcmp(name, "look") == 0) return COMMAND_LOOK;
   if(strcmp(name, "dust") == 0) return COMMAND_DUST;
   if(strcmp(name, "focusmap") == 0) return COMMAND_FOCUSMAP;
+  if(strcmp(name, "faulty") == 0) return COMMAND_FAULTY;
   if(strcmp(name, "microcode") == 0) return COMMAND_MICROCODE;
   if(strcmp(name, "setup") == 0) return COMMAND_SETUP;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
@@ -349,6 +365,15 @@ static bool takes_positional(const char* argument, options* chosen) {
   if(chosen->chosen == COMMAND_FOCUSMAP &&
      chosen->focusmap_file_or_null == NULL) {
     chosen->focusmap_file_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_FAULTY &&
+     chosen->faulty_action_or_null == NULL) {
+    chosen->faulty_action_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_FAULTY && chosen->faulty_file_or_null == NULL) {
+    chosen->faulty_file_or_null = argument;
     return true;
   }
   if(chosen->chosen == COMMAND_MICROCODE &&
@@ -478,6 +503,20 @@ static const char* focusmap_mistake_or_null(const options* chosen) {
   if(is_get && chosen->focusmap_file_or_null == NULL) return NULL;
   if(is_put && chosen->focusmap_file_or_null != NULL) return NULL;
   return "focusmap get, or focusmap put FILE";
+}
+
+static const char* faulty_mistake_or_null(const options* chosen) {
+  if(chosen->chosen == COMMAND_DEVELOP) return NULL;
+  if(chosen->chosen != COMMAND_FAULTY) {
+    return chosen->faulty_file_or_null != NULL ? "--faulty is for develop"
+                                               : NULL;
+  }
+  const char* action = chosen->faulty_action_or_null;
+  bool is_get = action != NULL && strcmp(action, "get") == 0;
+  bool is_put = action != NULL && strcmp(action, "put") == 0;
+  if(is_get && chosen->faulty_file_or_null == NULL) return NULL;
+  if(is_put && chosen->faulty_file_or_null != NULL) return NULL;
+  return "faulty get, or faulty put FILE";
 }
 
 static const char* microcode_mistake_or_null(const options* chosen) {
@@ -628,14 +667,16 @@ static const char* command_line_mistake_or_null(const options* chosen) {
      chosen->chosen != COMMAND_STOP &&
      chosen->chosen != COMMAND_SCAN &&
      chosen->chosen != COMMAND_FOCUSMAP &&
+     chosen->chosen != COMMAND_FAULTY &&
      chosen->chosen != COMMAND_MICROCODE) {
     return "--take-over is for commands that take control (stop, scan, "
-           "focusmap, microcode send)";
+           "focusmap, faulty, microcode send)";
   }
   const char* mistake = library_mistake_or_null(chosen);
   if(mistake == NULL) mistake = microcode_mistake_or_null(chosen);
   if(mistake == NULL) mistake = setup_mistake_or_null(chosen);
   if(mistake == NULL) mistake = focusmap_mistake_or_null(chosen);
+  if(mistake == NULL) mistake = faulty_mistake_or_null(chosen);
   if(mistake == NULL) mistake = scan_mistake_or_null(chosen);
   if(mistake == NULL) mistake = viewer_mistake_or_null(chosen);
   if(mistake != NULL) return mistake;
@@ -687,6 +728,8 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_option_value(argc, argv, &at, "--window",
                          &chosen->window_or_null) ||
       takes_option_value(argc, argv, &at, "--bin", &chosen->bin_or_null) ||
+      takes_option_value(argc, argv, &at, "--faulty",
+                         &chosen->faulty_file_or_null) ||
       takes_flag(argument, "--preview-only", &chosen->is_preview_only) ||
       takes_flag(argument, "--keep-spool", &chosen->is_spool_kept) ||
       takes_flag(argument, "--no-jpeg", &chosen->is_jpeg_skipped) ||
@@ -1123,7 +1166,7 @@ static uint32_t milliseconds_from_the_environment(const char* name) {
 static qx_cli_exit develop(const options* chosen) {
   qx_cli_develop_options develop_options = {
     chosen->spool_or_null, chosen->library_folder_or_null,
-    chosen->is_spool_kept, chosen->is_json};
+    chosen->faulty_file_or_null, chosen->is_spool_kept, chosen->is_json};
   return qx_cli_develop(&develop_options);
 }
 
@@ -1337,6 +1380,7 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
     case COMMAND_SCAN:
     case COMMAND_DEVELOP:
     case COMMAND_FOCUSMAP:
+    case COMMAND_FAULTY:
     case COMMAND_MICROCODE:
     case COMMAND_SETUP:
     case COMMAND_HELP:
@@ -1352,6 +1396,15 @@ static qx_cli_exit exchange_the_focus_map(qx_cli_client* client,
                                                         : QX_CLI_FOCUSMAP_GET,
     chosen->focusmap_file_or_null, chosen->is_take_over, chosen->is_json};
   return qx_cli_focusmap(client, &focusmap);
+}
+
+static qx_cli_exit exchange_the_faulty_pixels(qx_cli_client* client,
+                                              const options* chosen) {
+  qx_cli_faulty_options faulty = {
+    strcmp(chosen->faulty_action_or_null, "put") == 0 ? QX_CLI_FAULTY_PUT
+                                                      : QX_CLI_FAULTY_GET,
+    chosen->faulty_file_or_null, chosen->is_take_over, chosen->is_json};
+  return qx_cli_faulty(client, &faulty);
 }
 
 static qx_cli_exit run_the_microcode_step(qx_cli_client* client,
@@ -1384,6 +1437,8 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
       return scan(client, chosen);
     case COMMAND_FOCUSMAP:
       return exchange_the_focus_map(client, chosen);
+    case COMMAND_FAULTY:
+      return exchange_the_faulty_pixels(client, chosen);
     case COMMAND_MICROCODE:
       return run_the_microcode_step(client, chosen);
     case COMMAND_SETUP:

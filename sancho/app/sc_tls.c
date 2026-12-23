@@ -361,7 +361,9 @@ static found take_the_stored_record(void) {
                                             OLD_PICO_HEAD_BYTES)) {
     origin = FOUND_AN_OLD_PICO_RECORD;
   }
-  platform->give_back_record(platform->context, text);
+  if(platform->give_back_record_or_null != NULL) {
+    platform->give_back_record_or_null(platform->context, text);
+  }
   if(origin == FOUND_NO_KEY) forget_the_certificate();
   return origin;
 }

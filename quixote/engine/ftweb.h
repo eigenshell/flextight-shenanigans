@@ -98,8 +98,7 @@ int ftw_stream_windows(ftw* w, const char* job_text, size_t job_text_bytes);
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal,
                    size_t cal_bytes, const char* faul_or_null,
                    size_t faul_bytes, const char* window_txt,
-                   size_t window_txt_bytes, const char* defects_or_null,
-                   size_t defects_bytes, int thumb_long_edge_px_or_0);
+                   size_t window_txt_bytes, int thumb_long_edge_px_or_0);
 int ftw_jpeg_lines(ftw* w, int handle, const unsigned short* raw,
                    size_t raw_bytes);
 int ftw_jpeg_end(ftw* w, int handle);

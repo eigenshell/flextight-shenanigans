@@ -194,7 +194,7 @@ The scan server keeps no scan data (and no image in memory past the page's
 ack): a preview or scan task's lines go to the page through its data
 stream (below), and the page writes them into its library. A task's
 `strip` is the page's scan id, a label only. Its own files are the
-scanner's: `focus.txt`, `dmax.txt` and `focusmap.txt`. Every file
+scanner's: `focus.txt`, `dmax.txt`, `faulty.txt` and `focusmap.txt`. Every file
 ftwebd writes goes to `<file>.tmp` and is renamed over it: a GET racing
 a write gets the old file or the new one, whole.
 
@@ -243,7 +243,7 @@ a reconnect at `from=N` loses nothing and repeats nothing. Each scan:
 | type | | index | bytes |
 |---|---|---|---|
 | 1 | HEADER | i | text `key=value\n`: `crop`, `preset` (preview\|crop), `ppi`, `px` (pixels per line), `x`, `lines` (image lines expected), `y`, `bin`, `blklen` (bytes per line, px x 6), `cal_lines` (250), `ccd`, `optic`, `lamp`, `image_base` |
-| 3 | FAUL | i + 1 | the Faul Pixs table as the scanner sent it (the old `.raw.faul`); empty when its read failed |
+| 3 | FAUL | i + 1 | the Faul Pixs table as the scanner sent it (the old `.raw.faul`), the pixels of `faulty.txt` the scanner does not list added to their channels as `<CCD pixel>\t+999`. When its read failed: a table of `faulty.txt`'s pixels alone, empty without any. A channel holds 64; how many did not fit is logged |
 | 2 | CAL | i + 2 .. i + 251 | one calibration line each (200 dark, then 50 white; the old `.raw.cal`) |
 | 4 | IMAGE | image_base = i + 252 on | one image line each (the old `.raw`); its line number is index − image_base |
 | 5 | END | after the last line | text `crop=K kept=N wanted=M`: the scan is whole; a preview that read the holder's barcode adds ` holder_code=770C` (4 hex digits), ` holder_code=none` (no code read) or ` holder_code=unclear` (lines disagreed), then ` holder=24x217`, the holder id the preview ran on: the page decides the holder (libft `ft_decide_holder`) |
@@ -349,6 +349,7 @@ TLS runs on the loop only.
 | `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
 | `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next task on (a running task keeps its curve); GET 404: none (the built-in curve) |
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
+| `GET\|PUT /api/faulty.txt` | faulty CCD pixels the scanner does not list itself: one a line, the CCD pixel and then its channels (`2710 g`; `r`, `g`, `b`, several as `gb`, none for all three), `#` starts a comment, 64 at most (`libft/science/ft_faulty_pixels.h`); PUT checked with libft (422 with the line's number, the stored list stays), an empty body clears it, used from the next task on (a running task keeps its list); GET 404: none stored |
 | `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"scan","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
 | `GET\|PUT /api/focusmap[?store=1]` | the focus map, text (chunked: a record a piece; `focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop; `store=1` (a restore) writes it at once too: 500 when that store fails (still merged; `dirty` and `store_failed` set) |
 | `DELETE /api/focusmap` | empties the focus map and writes it to `focusmap.txt` at once: 200 `{"ok":true}`; 500 when the store fails (empty in RAM; `dirty` and `store_failed` set) |

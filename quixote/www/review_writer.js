@@ -158,7 +158,7 @@ async function wrBegin(q, p) {
                               paper: film ? film.paper : openScan.paper, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
       await ft("detail", n, nr);
       f.recipe = await rec;
-      const r = await ft("jpegBegin", n, cal, mt, p.faul, null, await thumbLongSidePx());
+      const r = await ft("jpegBegin", n, cal, mt, p.faul, await thumbLongSidePx());
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await letGoIfWriterDied(q, f)) return;
       f.jpg.sink = await fileSink(q.dir.out, f.base + ".jpg");

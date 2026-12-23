@@ -312,7 +312,7 @@ static const sc_platform g_platform = {
   .log = keep_log_line,
   .store_write_atomically = write_record,
   .borrow_record_or_null = borrow_record,
-  .give_back_record = give_back_record,
+  .give_back_record_or_null = give_back_record,
 };
 
 static uint32_t times_logged(const char* line) {

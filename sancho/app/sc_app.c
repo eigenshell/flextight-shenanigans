@@ -12,6 +12,7 @@
 
 #include "ft.h"
 #include "ft_dmax_text.h"
+#include "ft_faulty_pixels.h"
 #include "ft_focus.h"
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
@@ -36,6 +37,7 @@
 #define LOG_LINE_BYTES 256
 #define STATUS_LINE_START "status: "
 #define LENS_RECORD "focus.txt"
+#define FAULTY_PIXELS_RECORD "faulty.txt"
 #define FOCUSMAP_RECORD "focusmap"
 #define HTTPS_SCHEME "https://"
 #define NOTHING_DUE_MS UINT32_MAX
@@ -85,8 +87,10 @@ static const char* borrow_record_or_null(const char* name,
 
 static void give_back_record(const char* bytes_or_null) {
   const sc_platform* platform = g_config->platform;
-  if(bytes_or_null == NULL) return;
-  platform->give_back_record(platform->context, bytes_or_null);
+  if(bytes_or_null == NULL || platform->give_back_record_or_null == NULL) {
+    return;
+  }
+  platform->give_back_record_or_null(platform->context, bytes_or_null);
 }
 
 static ft_lens load_the_lens_or_the_built_in_curve(void) {
@@ -106,6 +110,23 @@ static ft_lens load_the_lens_or_the_built_in_curve(void) {
   }
   log_line("focus.txt: this scanner's fit");
   return lens;
+}
+
+static void load_the_stored_faulty_pixels_for_the_next_task(void) {
+  size_t length = 0;
+  ft_defects stored;
+  ft_err error;
+  const char* text = borrow_record_or_null(FAULTY_PIXELS_RECORD, &length);
+  int32_t parsed = ft_parse_defects(text, length, &stored, &error);
+  give_back_record(text);
+  if(parsed != 0) {
+    log_line("faulty.txt: %s; only the scanner's own table", error.message);
+    stored.count = 0;
+  } else if(stored.count > 0) {
+    log_line("faulty.txt: %" PRIu32 " added to the scanner's own table",
+             stored.count);
+  }
+  sc_outputs_change_faulty_pixels(&stored);
 }
 
 static int32_t store_the_focus_map(void* context, const char* text,
@@ -166,15 +187,18 @@ static void load_the_focus_map_or_an_empty_one(void) {
   }
 }
 
-static int32_t check_focus_or_dmax_text(void* context, const char* name,
-                                        const char* text, size_t length,
-                                        char reason[SC_API_REASON_MAX]) {
+static int32_t check_scanner_file(void* context, const char* name,
+                                  const char* text, size_t length,
+                                  char reason[SC_API_REASON_MAX]) {
   ft_err error;
   int32_t result;
   (void)context;
   if(strcmp(name, LENS_RECORD) == 0) {
     ft_lens lens;
     result = ft_parse_lens(&lens, text, length, &error);
+  } else if(strcmp(name, FAULTY_PIXELS_RECORD) == 0) {
+    ft_defects faulty;
+    result = ft_parse_defects(text, length, &faulty, &error);
   } else {
     ft_dmax_table table;
     result = ft_parse_dmax_table(&table, text, length, &error);
@@ -183,9 +207,12 @@ static int32_t check_focus_or_dmax_text(void* context, const char* name,
   return result != 0 ? -1 : 0;
 }
 
-static void load_the_stored_lens_for_the_next_task(void* context,
+static void load_the_stored_file_for_the_next_task(void* context,
                                                    const char* name) {
   (void)context;
+  if(strcmp(name, FAULTY_PIXELS_RECORD) == 0) {
+    load_the_stored_faulty_pixels_for_the_next_task();
+  }
   if(strcmp(name, LENS_RECORD) != 0) return;
   ft_lens lens = load_the_lens_or_the_built_in_curve();
   sc_queue_change_lens(&g_queue, &lens);
@@ -264,8 +291,8 @@ static void start_queue_and_api(const ft_lens* lens) {
   api.platform = platform;
   api.controller_alive_ms = g_config->controller_alive_ms;
   api.version = g_config->version;
-  api.check_file = check_focus_or_dmax_text;
-  api.after_storing_file_or_null = load_the_stored_lens_for_the_next_task;
+  api.check_file = check_scanner_file;
+  api.after_storing_file_or_null = load_the_stored_file_for_the_next_task;
   api.data_ring = sc_outputs_data_ring();
   api.data_socket_ping_ms = g_config->data_socket_ping_ms;
   api.on_no_page_alive_or_null = drop_unsaved_data_when_no_page_is_alive;
@@ -400,6 +427,7 @@ int32_t sc_app_start(const sc_app_config* config_outliving_the_run) {
   ft_lens lens = load_the_lens_or_the_built_in_curve();
   load_the_focus_map_or_an_empty_one();
   start_events_outputs_and_ledger();
+  load_the_stored_faulty_pixels_for_the_next_task();
   start_microcode_and_scanner();
   start_queue_and_api(&lens);
   make_the_connection_config();

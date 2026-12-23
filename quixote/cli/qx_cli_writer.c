@@ -565,7 +565,7 @@ static int32_t begin_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
     writer->engine, frame->n,
     (const unsigned short*)(const void*)calibrated->cal, calibrated->cal_length,
     window->has_faul ? (const char*)window->faul : NULL, window->faul_length,
-    writer->meta, strlen(writer->meta), NULL, 0, ftw_thumb_long_side_px());
+    writer->meta, strlen(writer->meta), ftw_thumb_long_side_px());
   if(handle < 0) return ft_fail(error, "%s", ftw_error(writer->engine));
   frame->jpeg.handle = handle;
   char inside[INSIDE_THE_SCAN_BYTES];

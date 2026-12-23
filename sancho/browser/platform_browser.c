@@ -29,6 +29,7 @@ typedef struct record_in_memory {
 static record_in_memory g_records[] = {
   {"focus.txt", NULL, 0},
   {"dmax.txt", NULL, 0},
+  {"faulty.txt", NULL, 0},
   {"focusmap", NULL, 0},
 };
 
@@ -189,7 +190,7 @@ static const sc_platform PLATFORM = {
   .reply_record_no_store_or_404 = reply_record,
   .reply_page_or_404 = reply_no_page_the_site_serves_it,
   .borrow_record_or_null = borrow_record,
-  .give_back_record = give_back_record,
+  .give_back_record_or_null = give_back_record,
   .set_aside_record_or_null = set_record_aside,
   .wake = wake_every_fiber,
   .append_status = append_status,

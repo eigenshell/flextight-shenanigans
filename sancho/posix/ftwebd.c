@@ -37,7 +37,6 @@
 #include "sc_app.h"
 #include "sc_flash.h"
 #include "sc_microcode.h"
-#include "sc_microcode_store.h"
 #include "sc_server.h"
 #include "sc_tls.h"
 #include "sc_ws.h"
@@ -47,13 +46,9 @@
 #define STATE_PATH_CAPACITY_BYTES 600
 #define FLASH_SECTOR_BYTES_AS_ON_THE_PICO 4096u
 #define FLASH_PAGE_BYTES_AS_ON_THE_PICO 256u
-#define MICROCODE_RECORD_COPIES 2u
-#define MICROCODE_RECORD_END_BYTES \
-  (SC_MICROCODE_STORE_OFFSET +     \
-   MICROCODE_RECORD_COPIES * SC_MICROCODE_STORE_COPY_BYTES)
-#define MICROCODE_FLASH_BYTES                                              \
-  ((MICROCODE_RECORD_END_BYTES + FLASH_SECTOR_BYTES_AS_ON_THE_PICO - 1u) / \
-   FLASH_SECTOR_BYTES_AS_ON_THE_PICO *                                     \
+#define MICROCODE_FLASH_BYTES                                        \
+  ((SC_APP_MICROCODE_END + FLASH_SECTOR_BYTES_AS_ON_THE_PICO - 1u) / \
+   FLASH_SECTOR_BYTES_AS_ON_THE_PICO *                               \
    FLASH_SECTOR_BYTES_AS_ON_THE_PICO)
 #define READ_LIMIT_BYTES_TO_SEE_A_LONGER_FILE (FT_MICROCODE_BYTES + 1)
 #define NO_FALLBACK_HOST_ON_A_MACHINE_OF_MANY_ADDRESSES ""

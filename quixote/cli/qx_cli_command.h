@@ -46,6 +46,8 @@ qx_cli_exit qx_cli_exit_for_exchange(qx_cli_exchange exchange,
 qx_cli_exit qx_cli_say_unexpected_reply(const char* request,
                                         const qx_cli_reply* reply);
 
+char* qx_cli_read_text_file_or_null(const char* path, ft_err* error);
+
 qx_cli_exit qx_cli_claim_control(qx_cli_client* client, bool is_take_over,
                                  qx_cli_session* session);
 

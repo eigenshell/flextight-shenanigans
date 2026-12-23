@@ -20,7 +20,7 @@ import pytest
 
 from tests.conftest import run_make
 from tests.test_ftweb import (NODE, OLD_DUST_JS_GPU_BUFFERS_SHA256,
-                              OLD_DUST_JS_GPU_TRACE_SHA256, needs_wasm, wasm,
+                              OLD_DUST_JS_GPU_TRACE_SHA256, dng_pixels, needs_wasm, wasm,
                               worker_ops)
 from tests.test_ftwebd import (PHOTO_FRAME_COLOURS,
                                SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST, Server,
@@ -143,6 +143,10 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--library", "x", "render", "s", "--frame", "0"],
     ["--sancho", "https://127.0.0.1:1", "focusmap", "put"],
     ["--sancho", "https://127.0.0.1:1", "focusmap", "get", "f"],
+    ["--sancho", "https://127.0.0.1:1", "faulty"],
+    ["--sancho", "https://127.0.0.1:1", "faulty", "put"],
+    ["--sancho", "https://127.0.0.1:1", "faulty", "get", "f"],
+    ["--sancho", "https://127.0.0.1:1", "--faulty", "f", "status"],
     ["--sancho", "https://127.0.0.1:1", "--probe-focus", "status"],
     ["--sancho", "https://127.0.0.1:1", "scan", "--window", "1,2,3",
      "--ppi", "1000", "--holder", "24x217"],
@@ -158,7 +162,8 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
         "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
         "nr-maybe", "reset-for-print",
         "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
-        "probe-for-status", "window-of-three-numbers",
+        "faulty-alone", "faulty-put-no-file", "faulty-get-a-file",
+        "faulty-for-status", "probe-for-status", "window-of-three-numbers",
         "window-without-a-holder", "window-on-autodetect"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
@@ -660,8 +665,8 @@ def test_develop_without_the_holders_beside_the_spool_says_how_to_fix_it(
         "as holders.json\n" in r.stderr, r.stderr
 
 
-def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
-    _, at, _, spools, _ = scanned
+def library_copy_without_its_frames(scanned, tmp_path):
+    _, at, _, _, _ = scanned
     folder = tmp_path / "library"
     shutil.copytree(at.parent.parent, folder)
     again = folder / "scans" / at.name
@@ -675,6 +680,12 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     (again / "scan.json").write_text(json.dumps(sj))
     for p in [*again.glob("raw/0*.dng"), *again.rglob("*.jpg")]:
         p.unlink()
+    return folder, again
+
+
+def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
+    _, at, _, spools, _ = scanned
+    folder, again = library_copy_without_its_frames(scanned, tmp_path)
     [window] = spools.glob("w*@*.rec")
     name, rest = window.name.split("@", 1)
     renamed = tmp_path / "spool" / at.name / (
@@ -702,6 +713,115 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     assert [(f["raw"] and f["raw"]["file"], f["out"]) for f in frames] == \
         [(f["raw"] and f["raw"]["file"], f["out"]) for f in json.loads(
             (at / "scan.json").read_text())["frames"]]
+
+
+RGB_ROW_BYTES = 6
+CCD_PIXEL_AT_WINDOW_X_0 = 144
+STUCK_GREEN_DN = 25
+
+
+def spool_with_a_stuck_green_column(kept, spool, stuck_dn):
+    records = spooled_records(kept)
+    header = next(body for kind, body in records if kind == HEADER).decode()
+    px, first_pixel, binning = (
+        int(re.search(r"(?m)^%s=(\d+)" % key, header)[1])
+        for key in ("px", "x", "bin"))
+    column = px // 2
+    left_neighbour = (column - 1) * RGB_ROW_BYTES
+    image_lines = sum(kind == IMAGE for kind, _ in records)
+    image_line, written = 0, []
+    for index, (kind, body) in enumerate(records):
+        if kind in (IMAGE, CAL):
+            lines = bytearray(body)
+            for line in range(0, len(lines), px * RGB_ROW_BYTES):
+                at = line + left_neighbour
+                lines[at:at + 3 * RGB_ROW_BYTES] = \
+                    lines[at:at + RGB_ROW_BYTES] * 3
+            if kind == IMAGE:
+                assert len(lines) == px * RGB_ROW_BYTES
+                if image_lines // 3 <= image_line < image_lines * 2 // 3:
+                    green = column * RGB_ROW_BYTES + 2
+                    struct.pack_into("<H", lines, green, stuck_dn +
+                                     struct.unpack_from("<H", lines, green)[0])
+                image_line += 1
+            body = bytes(lines)
+        written.append(struct.pack("<BII", kind, index, len(body)) + body)
+    spool.write_bytes(b"".join(written))
+    return (first_pixel + column) * binning + CCD_PIXEL_AT_WINDOW_X_0
+
+
+def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
+    _, at, _, spools, _ = scanned
+
+    def developed(name, stuck_dn, is_listed):
+        work = tmp_path / name
+        folder, again = library_copy_without_its_frames(scanned, work)
+        beside = work / "spool" / at.name
+        shutil.copytree(spools, beside)
+        [window] = beside.glob("w*@*.rec")
+        [kept] = spools.glob("w*@*.rec")
+        ccd_pixel = spool_with_a_stuck_green_column(kept, window, stuck_dn)
+        (work / "faulty.txt").write_text("%d g # sticks\n" % ccd_pixel)
+        r = subprocess.run(
+            [str(tools[1]), "--library", str(folder), "develop", str(window),
+             *(["--faulty", str(work / "faulty.txt")] if is_listed else [])],
+            capture_output=True, text=True, timeout=120,
+            env=environment(work))
+        assert r.returncode == 0, r.stderr
+        files = sorted([*again.glob("raw/0*.dng"), *again.rglob("*.jpg")])
+        assert len(files) == len(SCANNED_FRAMES) * 3
+        return {p.name + p.parent.name: without_the_date(p.read_bytes())
+                for p in files}
+
+    def only_dngs(files):
+        return {name: b for name, b in files.items() if name.endswith("raw")}
+    neighbours_mix = developed("even", 0, False)
+    stuck = developed("stuck", STUCK_GREEN_DN, False)
+    assert all(stuck[name] != neighbours_mix[name] for name in stuck)
+    repaired = developed("listed", STUCK_GREEN_DN, True)
+    assert only_dngs(repaired) == only_dngs(neighbours_mix)
+    balanced_on_the_same_repaired_preview = developed("even-listed", 0, True)
+    assert repaired == balanced_on_the_same_repaired_preview
+
+
+def test_develop_refuses_a_bad_faulty_list_with_its_line(
+        tools, scanned, tmp_path):
+    folder, again = library_copy_without_its_frames(scanned, tmp_path)
+    [window] = scanned[3].glob("w*@*.rec")
+    (tmp_path / "bad.txt").write_text("2710 g\n2711 q\n")
+    r = qx_offline(tools, folder, "develop", str(window), "--faulty",
+                   str(tmp_path / "bad.txt"), config=tmp_path)
+    assert r.returncode == EXIT_FAILED
+    assert "line 2" in r.stderr, r.stderr
+    assert window.exists() and not list(again.glob("raw/0*.dng"))
+
+
+def test_faulty_put_stores_a_list_and_get_shows_it(tools, srv, tmp_path):
+    listed, bad, nothing = (tmp_path / n for n in ("a.txt", "b.txt", "c.txt"))
+    listed.write_text("# the green one\n2710 g\n")
+    bad.write_text("2710 g\n2711 q\n")
+    nothing.write_text("")
+
+    def faulty(*args):
+        return qx(tools, srv, *args, config=tmp_path)
+    none_stored = faulty("faulty", "get")
+    assert (none_stored.returncode, none_stored.stdout) == (0, "")
+    assert "no faulty pixels stored" in none_stored.stderr
+    put = faulty("faulty", "put", str(listed))
+    assert put.returncode == 0, put.stderr
+    assert faulty("faulty", "get").stdout == listed.read_text()
+    assert json_lines(faulty("--json", "faulty", "get").stdout) == \
+        [{"event": "faulty", "text": listed.read_text()}]
+    refused = faulty("faulty", "put", str(bad))
+    assert refused.returncode == EXIT_FAILED
+    assert "line 2" in refused.stderr, refused.stderr
+    assert faulty("faulty", "get").stdout == listed.read_text()
+    cleared = faulty("faulty", "put", str(nothing))
+    assert cleared.returncode == 0, cleared.stderr
+    assert faulty("faulty", "get").stdout == ""
+    missing = faulty("faulty", "put", str(tmp_path / "missing.txt"))
+    assert missing.returncode == EXIT_FAILED
+    assert "missing.txt" in missing.stderr
 
 
 def is_running(s, task_id):
@@ -1011,6 +1131,36 @@ def one_frame_scan(tools, tmp_path, server_env, *args, untested=""):
            config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache"),
                                  "QX_UNTESTED": untested})
     return s, r, folder
+
+
+def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, tmp_path):
+    np = pytest.importorskip("numpy")
+    faulty_ccd_pixels = range(4000, 4480, 12)
+
+    def scanned_dng_and_jpeg(name, faulty_txt):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "faulty.txt").write_text(faulty_txt)
+        s, r, folder = one_frame_scan(tools, tmp_path / name, {})
+        s.close()
+        assert r.returncode == 0, r.stderr
+        [dng] = folder.glob("scans/*/raw/01.dng")
+        [jpeg] = folder.glob("scans/*/out/01.jpg")
+        width, height, samples = dng_pixels(dng.read_bytes())
+        return (np.frombuffer(samples, "<u2").reshape(height, width, 3)
+                .astype(int), jpeg.read_bytes())
+    dng_without, jpeg_without = scanned_dng_and_jpeg("without", "")
+    dng, jpeg = scanned_dng_and_jpeg(
+        "stored", "".join("%d g\n" % p for p in faulty_ccd_pixels))
+    changed = (dng != dng_without).any(axis=0)
+    changed_columns = np.flatnonzero(changed[:, 1])
+    assert not changed[:, [0, 2]].any()
+    columns = changed_columns[0] + np.arange(0, 480, 12)
+    assert changed_columns[-1] == columns[-1]
+    assert set(changed_columns) <= set(columns)
+    green = dng[:, :, 1]
+    neighbours_mix = (green[:, columns - 1] + green[:, columns + 1]) / 2
+    assert np.abs(green[:, columns] - neighbours_mix).max() <= 1
+    assert jpeg != jpeg_without
 
 
 def the_focus_map(tools, s, tmp_path):

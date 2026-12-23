@@ -1268,8 +1268,7 @@ int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
 
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    const char* faul, size_t faul_n, const char* meta,
-                   size_t meta_n, const char* defects, size_t defects_n,
-                   int thumb_long_edge) {
+                   size_t meta_n, int thumb_long_edge) {
   qx_output_window window = {cal, cal_n, faul, faul_n, meta, meta_n};
   qx_frame_print print;
   const ft_output* srgb;
@@ -1284,8 +1283,8 @@ int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
   if(srgb == NULL) return fail_e(w, &error);
   return status_or_fail(
     w,
-    qx_output_jpeg_begin(&w->output, frame, &window, defects, defects_n, &print,
-                         srgb, thumb_long_edge, &w->out, &error),
+    qx_output_jpeg_begin(&w->output, frame, &window, &print, srgb,
+                         thumb_long_edge, &w->out, &error),
     &error);
 }
 

@@ -9,6 +9,7 @@
 
 #include "ft_companding.h"
 #include "ft_endian.h"
+#include "ft_faulty_pixels.h"
 #include "ft_geom.h"
 #include "ft_holder_code.h"
 #include "ft_preview.h"
@@ -53,6 +54,15 @@ typedef struct scan_stream {
 } scan_stream;
 
 static scan_stream g_stream;
+
+typedef struct stored_faulty_pixels {
+  sc_lock lock;
+  ft_defects for_the_next_task;
+  ft_defects of_the_running_task;
+  uint32_t running_task;
+} stored_faulty_pixels;
+
+static stored_faulty_pixels g_stored_faulty_pixels;
 
 static size_t get_line_length(const char* text) {
   size_t length = 0;
@@ -108,6 +118,25 @@ sc_message_target sc_outputs_message_target(void) {
 void sc_outputs_init(const sc_outputs_config* config) {
   g_config = *config;
   sc_data_init(&g_data);
+  memset(&g_stored_faulty_pixels, 0, sizeof g_stored_faulty_pixels);
+  sc_lock_init(&g_stored_faulty_pixels.lock, "faulty pixels",
+               SC_LOCK_HELD_ALONE);
+}
+
+void sc_outputs_change_faulty_pixels(const ft_defects* for_the_next_task) {
+  stored_faulty_pixels* stored = &g_stored_faulty_pixels;
+  sc_lock_take(&stored->lock);
+  stored->for_the_next_task = *for_the_next_task;
+  sc_lock_give(&stored->lock);
+}
+
+static void keep_the_faulty_pixels_through_every_crop_of(uint32_t task) {
+  stored_faulty_pixels* stored = &g_stored_faulty_pixels;
+  if(stored->running_task == task) return;
+  stored->running_task = task;
+  sc_lock_take(&stored->lock);
+  stored->of_the_running_task = stored->for_the_next_task;
+  sc_lock_give(&stored->lock);
 }
 
 sc_data* sc_outputs_data_ring(void) { return &g_data; }
@@ -180,6 +209,18 @@ bool sc_outputs_take_the_stall_status_wish(void) {
   return is_wished;
 }
 
+static void fail_the_scan_the_page_fell_behind_on(scan_stream* stream,
+                                                  sc_data_type type) {
+  stream->is_dropping_lines_the_page_fell_behind_on = true;
+  sc_atomic_flag_set(g_config.running_scan_abort_flag);
+  say_page_fell_behind(stream, type);
+  wish_core0_logs_the_status_as_the_page_fell_behind();
+  char text[RECORD_TEXT_CAPACITY_BYTES];
+  snprintf(text, sizeof text, "crop %" PRIu32 ": %s",
+           stream->focus_crop_or_zero_for_the_window, PAGE_FELL_BEHIND_TEXT);
+  sc_data_fail(&g_data, stream->id, text);
+}
+
 static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
                                        const uint8_t* bytes, uint32_t length) {
   if(stream->is_broken) return -1;
@@ -188,14 +229,7 @@ static int32_t push_waiting_while_full(scan_stream* stream, sc_data_type type,
     &g_data, stream->id, type, bytes, length, g_config.running_scan_abort_flag,
     get_longest_wait_ms(type));
   if(pushed == SC_DATA_PUSH_GAVE_UP) {
-    stream->is_dropping_lines_the_page_fell_behind_on = true;
-    sc_atomic_flag_set(g_config.running_scan_abort_flag);
-    say_page_fell_behind(stream, type);
-    wish_core0_logs_the_status_as_the_page_fell_behind();
-    char text[RECORD_TEXT_CAPACITY_BYTES];
-    snprintf(text, sizeof text, "crop %" PRIu32 ": %s",
-             stream->focus_crop_or_zero_for_the_window, PAGE_FELL_BEHIND_TEXT);
-    sc_data_fail(&g_data, stream->id, text);
+    fail_the_scan_the_page_fell_behind_on(stream, type);
     return 0;
   }
   if(pushed != stream->next_record_index) {
@@ -268,7 +302,38 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
 static void push_faulty_pixels_record(void* context, const uint8_t* table,
                                       uint32_t length) {
   scan_stream* stream = context;
-  push_waiting_while_full(stream, SC_DATA_FAUL, table, length);
+  const ft_defects* stored = &g_stored_faulty_pixels.of_the_running_task;
+  if(stored->count == 0 ||
+     stream->is_broken ||
+     stream->is_dropping_lines_the_page_fell_behind_on) {
+    push_waiting_while_full(stream, SC_DATA_FAUL, table, length);
+    return;
+  }
+  uint8_t* joined = sc_data_borrow_tail_or_null(
+    &g_data, length + FT_FAULTY_TABLE_GROWS_AT_MOST_BYTES,
+    g_config.running_scan_abort_flag, get_longest_wait_ms(SC_DATA_FAUL));
+  if(joined == NULL) {
+    if(sc_atomic_flag_is_set(g_config.running_scan_abort_flag)) {
+      push_waiting_while_full(stream, SC_DATA_FAUL, table, length);
+    } else {
+      fail_the_scan_the_page_fell_behind_on(stream, SC_DATA_FAUL);
+    }
+    return;
+  }
+  size_t joined_length = 0;
+  uint32_t without_room = ft_add_defects_to_faulty_table(
+    (const char*)table, length, stored, (char*)joined, &joined_length);
+  push_waiting_while_full(stream, SC_DATA_FAUL, joined,
+                          (uint32_t)joined_length);
+  sc_data_give_back_tail_lent_last(&g_data);
+  if(without_room > 0) {
+    char text[128];
+    snprintf(text, sizeof text,
+             "faulty.txt: %" PRIu32
+             " left out: a channel holds %d with the scanner's own\n",
+             without_room, FT_FAULTY_PIXELS_PER_CHANNEL_MAX);
+    say_for_stream(stream, SC_MESSAGE_OUT, text);
+  }
 }
 
 static int32_t begin_calibration(void* context) {
@@ -384,6 +449,7 @@ static int32_t open_stream(uint32_t id, const sc_task* task, uint32_t crop,
                            sc_scan_sinks* sinks) {
   memset(&g_stream, 0, sizeof g_stream);
   count_scan();
+  keep_the_faulty_pixels_through_every_crop_of(id);
   g_stream.id = id;
   g_stream.focus_crop_or_zero_for_the_window = crop;
   g_stream.preset = preset_name(task);

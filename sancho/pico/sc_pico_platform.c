@@ -107,12 +107,6 @@ static const char* borrow_record_mapped_in_flash(void* context,
   return text_of_bytes(bytes);
 }
 
-static void give_back_nothing_a_mapped_record_needs_no_copy(void* context,
-                                                            const char* bytes) {
-  (void)context;
-  (void)bytes;
-}
-
 static int32_t get_signal_dbm_or_0_without_a_station(void) {
   int32_t rssi_dbm = 0;
   if(sc_pico_wifi_addressed_station_or_null() == NULL) return 0;
@@ -144,7 +138,6 @@ static const sc_platform PLATFORM = {
   .reply_record_no_store_or_404 = reply_record,
   .reply_page_or_404 = reply_page,
   .borrow_record_or_null = borrow_record_mapped_in_flash,
-  .give_back_record = give_back_nothing_a_mapped_record_needs_no_copy,
   .set_aside_record_or_null = NULL,
   .wake = sc_pico_runtime_wake,
   .append_status = append_status,

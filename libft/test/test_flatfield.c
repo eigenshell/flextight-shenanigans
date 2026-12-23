@@ -218,11 +218,6 @@ static void test_bin_2_needs_half_the_ring_of_bin_1(void) {
   CHECK(ft_flatfield_ring_bytes(3225, 2) == (size_t)3 * 6 * 3225 * 2);
 }
 
-static void test_flatfield_keeps_as_many_faulty_pixels_as_ft_calib(void) {
-  CHECK(FT_FLATFIELD_FAULTY_PIXELS_PER_CHANNEL_MAX ==
-        FT_FAULTY_PIXELS_PER_CHANNEL_MAX);
-}
-
 static void print_ram_of_a_26_mm_frame_window(void) {
   printf(
     "test_flatfield: state %zu B; 6449 px bin 1: core %zu + ring %zu B;"
@@ -251,7 +246,6 @@ int main(int argc, char** argv) {
   check_flatfield_matches_stream_within_1_dn(3);
   check_flatfield_matches_stream_within_1_dn(12);
   print_ram_of_a_26_mm_frame_window();
-  test_flatfield_keeps_as_many_faulty_pixels_as_ft_calib();
   if(argc > 1) check_every_real_cal_in_list(argv[1]);
   return TEST_DONE();
 }

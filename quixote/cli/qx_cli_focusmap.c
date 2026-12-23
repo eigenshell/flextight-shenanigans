@@ -11,7 +11,6 @@
 #define HTTP_OK 200
 #define FOCUSMAP_PATH "/api/focusmap"
 #define FOCUSMAP_STATUS_PATH "/api/focusmap/status"
-#define FOCUSMAP_FILE_BYTES_MAX ((size_t)1024 * 1024)
 
 static char* get_text_or_null(qx_cli_client* client, const char* path,
                               const char* token, ft_err* error) {
@@ -79,27 +78,6 @@ void qx_cli_focusmap_put_line(qx_cli_client* client, const char* token,
   }
 }
 
-static char* read_file_or_null(const char* path, ft_err* error) {
-  FILE* file = fopen(path, "rb");
-  if(file == NULL) {
-    ft_fail(error, "%s: cannot be read", path);
-    return NULL;
-  }
-  char* text = malloc(FOCUSMAP_FILE_BYTES_MAX + 1);
-  size_t length =
-    text != NULL ? fread(text, 1, FOCUSMAP_FILE_BYTES_MAX + 1, file) : 0;
-  bool is_read_whole = text != NULL && ferror(file) == 0;
-  fclose(file);
-  if(is_read_whole == false || length > FOCUSMAP_FILE_BYTES_MAX) {
-    free(text);
-    ft_fail(error, "%s: not read, or larger than %lu bytes", path,
-            (unsigned long)FOCUSMAP_FILE_BYTES_MAX);
-    return NULL;
-  }
-  text[length] = '\0';
-  return text;
-}
-
 static qx_cli_exit show_the_map(qx_cli_client* client, const char* token,
                                 bool is_json) {
   ft_err error = {""};
@@ -135,7 +113,7 @@ static qx_cli_exit show_the_map(qx_cli_client* client, const char* token,
 static qx_cli_exit merge_the_file(qx_cli_client* client, const char* token,
                                   const char* path, bool is_json) {
   ft_err error = {""};
-  char* text = read_file_or_null(path, &error);
+  char* text = qx_cli_read_text_file_or_null(path, &error);
   if(text == NULL) {
     fprintf(stderr, "qx: %s\n", error.message);
     return QX_CLI_EXIT_FAILED;

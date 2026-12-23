@@ -1415,7 +1415,7 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
   fs.writeFileSync(dir + "/preview.dng", preview);
   await ft("previewLoad", preview);
   const cal = bytes(win + ".cal"), meta = read(win + ".txt");
-  const j = await ft("jpegBegin", 1, cal, meta, null, null, 96);
+  const j = await ft("jpegBegin", 1, cal, meta, null, 96);
   const d = await ft("dngBegin", 1, cal, meta, null, "", "");
   const f = await ft("feed", [d.handle], [j.handle], bytes(win));
   if (f.dng[0].err || f.jpeg[0].err)
@@ -1681,7 +1681,7 @@ LOST_GPU_IN_NODE_JS = r"""
   await ft("streamEnd");
   const cal = bytes(win + ".cal"), meta = read(win + ".txt");
   const scanFrame = async () => {
-    const j = await ft("jpegBegin", 1, cal, meta, null, null, 96);
+    const j = await ft("jpegBegin", 1, cal, meta, null, 96);
     const d = await ft("dngBegin", 1, cal, meta, null, "", "");
     const f = await ft("feed", [d.handle], [j.handle], bytes(win));
     const dngEnd = f.dng[0].err ? null : await ft("dngEnd", d.handle);
@@ -5663,10 +5663,11 @@ OPEN_THE_WINDOW_JS = """
     const [wraw, wrawBytes] = file(data.win);
     const wmeta = s(data.winMeta);
     const windowLineBytes = Number(/^px=(\\d+)$/m.exec(data.winMeta)[1]) * 6;
+    const faul = data.faul ? s(data.faul) : [0, 0];
     const jpegBegin = (frame, thumb) => X.ftw_jpeg_begin(
-        w, frame, wcal, wcalBytes, 0, 0, wmeta[0], wmeta[1], 0, 0, thumb);
+        w, frame, wcal, wcalBytes, ...faul, ...wmeta, thumb);
     const dngBegin = (frame) => X.ftw_dng_begin(
-        w, frame, wcal, wcalBytes, 0, 0, wmeta[0], wmeta[1], 0, 0, 0, 0);
+        w, frame, wcal, wcalBytes, ...faul, ...wmeta, 0, 0, 0, 0);
     const feed = (lines, handle) => {
         const left = [];
         for (let at = 0; at < wrawBytes; at += windowLineBytes * 100)
@@ -5868,6 +5869,85 @@ def test_engine_leaves_faintly_lit_calibration_lines_out_like_brightly_lit(
     faint_enough_to_pass_for_dark, clearly_not_dark = 100, 1500
     assert file_with_lines_lit("faint", faint_enough_to_pass_for_dark) == \
         file_with_lines_lit("bright", clearly_not_dark)
+
+
+STUCK_COLUMN, STUCK_GREEN_DN = 455, 25
+CCD_AXIS_PIXEL = 4118
+
+
+def scan_with_a_stuck_green_column(scan, folder, binning, stuck_dn):
+    folder.mkdir()
+    base = folder / "job_win01"
+    keys = window_txt_keys(scan)
+    values_per_line = int(keys["px"]) * 3
+    left_neighbour = (STUCK_COLUMN - 1) * 3
+    for ending in (".raw", ".raw.cal"):
+        values = array.array("H", Path(str(scan) + ending).read_bytes())
+        for line in range(0, len(values), values_per_line):
+            at = line + left_neighbour
+            values[at:at + 9] = values[at:at + 3] * 3
+        if ending == ".raw":
+            lines = len(values) // values_per_line
+            for line in range(lines // 3, lines * 2 // 3):
+                values[line * values_per_line + STUCK_COLUMN * 3 + 1] += \
+                    stuck_dn
+        Path(str(base) + ending).write_bytes(values.tobytes())
+    axis_at_bin_1 = CCD_AXIS_PIXEL - REF_CCD_LEAD_IN_PIXELS
+    first_pixel = max(0, int(keys["x"]) - axis_at_bin_1 +
+                      axis_at_bin_1 // binning)
+    Path(str(base) + ".raw.txt").write_text(re.sub(
+        r"(?m)^bin=1$", "bin=%d" % binning, re.sub(
+            r"(?m)^x=\d+$", "x=%d" % first_pixel,
+            Path(str(scan) + ".raw.txt").read_text())))
+    first_ccd_pixel = (first_pixel + STUCK_COLUMN) * binning + \
+        REF_CCD_LEAD_IN_PIXELS
+    return base, first_ccd_pixel
+
+
+def green_faulty_table(ccd_pixel):
+    return "Faul Pixs\n100\t0\n100\t0\n%d\t+999\n100\t0\n" % ccd_pixel
+
+
+@needs_cc
+@needs_wasm
+@pytest.mark.parametrize("binning", [1, 2, 12])
+@pytest.mark.parametrize("begin, lines, end", [
+    ("dngBegin(1)", "X.ftw_dng_lines", "X.ftw_dng_end"),
+    ("jpegBegin(1, 0)", "X.ftw_jpeg_lines", "X.ftw_jpeg_end")])
+def test_engine_a_listed_stuck_green_column_becomes_its_neighbours_mix(
+        wasm, three_frame_preview, synthetic_share_window_scan, tmp_path,
+        begin, lines, end, binning):
+    def written(name, stuck_dn, table_from_ccd_pixel=lambda ccd: None):
+        scan, ccd_pixel = scan_with_a_stuck_green_column(
+            synthetic_share_window_scan, tmp_path / name, binning, stuck_dn)
+        ended, sha256 = engine_exports(
+            wasm, STREAM_THE_PREVIEW_JS + OPEN_THE_WINDOW_JS + """
+            const handle = %s;
+            if (handle < 0) return [handle, err()];
+            const hash = require("crypto").createHash("sha256").update(out());
+            for (let at = 0; at < wrawBytes; at += windowLineBytes * 100) {
+                %s(w, handle, wraw + at,
+                   Math.min(windowLineBytes * 100, wrawBytes - at));
+                hash.update(out());
+            }
+            return [%s(w, handle), hash.update(out()).digest("hex")];""" % (
+                begin, lines, end),
+            dict(three_frame_preview, faul=table_from_ccd_pixel(ccd_pixel),
+                 **window_files(scan)))
+        assert ended >= 0, sha256
+        return sha256
+    neighbours_mix = written("even", 0)
+    stuck = written("stuck", STUCK_GREEN_DN)
+    assert stuck != neighbours_mix
+    assert written("listed", STUCK_GREEN_DN,
+                   green_faulty_table) == neighbours_mix
+    assert written("last-of-its-bin", STUCK_GREEN_DN,
+                   lambda ccd: green_faulty_table(ccd + binning - 1)) == \
+        neighbours_mix
+    columns_to_the_windows_end = int(
+        window_txt_keys(synthetic_share_window_scan)["px"]) - STUCK_COLUMN
+    assert written("outside", STUCK_GREEN_DN, lambda ccd: green_faulty_table(
+        ccd + columns_to_the_windows_end * binning)) == stuck
 
 
 @pytest.fixture(scope="module")
