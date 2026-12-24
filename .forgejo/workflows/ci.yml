@@ -82,7 +82,7 @@ jobs:
         run: quixote/lint-timers.sh
       - name: The page reaches Sancho only through its HTTP API
         run: quixote/sancho-only-over-http.sh
-      - name: No internal codename shown to the user
+      - name: No internal codename or old app name shown to the user
         run: python3 .forgejo/codenames.py
 
   lint:

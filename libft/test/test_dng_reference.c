@@ -166,9 +166,9 @@ static void test_window_dng_matches_the_archive_bytes(uint32_t bin,
 }
 
 int main(void) {
-  test_window_dng_matches_the_archive_bytes(1, BIN1_SCANNED_LINES, 11024,
-                                            0xdeae9257, 0xb8f1bd1813130ab4ull);
-  test_window_dng_matches_the_archive_bytes(2, BIN2_SCANNED_LINES, 8720,
-                                            0xab5c92c0, 0xe1e3c85a35837e25ull);
+  test_window_dng_matches_the_archive_bytes(1, BIN1_SCANNED_LINES, 11012,
+                                            0x85d66782, 0x865285620e4e283cull);
+  test_window_dng_matches_the_archive_bytes(2, BIN2_SCANNED_LINES, 8708,
+                                            0x30d15d3b, 0x211a0a6e33584a31ull);
   return TEST_DONE();
 }

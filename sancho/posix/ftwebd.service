@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [Unit]
-Description=ftwebd, the FlexTight scanner's web server (port 8080)
+Description=ftwebd, the vd_stack scan server (port 8080)
 After=network-online.target
 Wants=network-online.target
 

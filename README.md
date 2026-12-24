@@ -1,4 +1,4 @@
-# Virtual Drum Stack (vdstack/VDS)
+# Virtual Drum Stack (vd_stack/VDS)
 
 ## Install
 
