@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ft_geom.h"
 #include "ft_noise_model.h"
 
 #define MIN_LINES_PER_REFERENCE 10
@@ -209,7 +208,7 @@ int32_t ft_repair_faulty_pixels(float* transmittance_in_place, uint32_t lines,
     for(uint32_t index = 0; index < faulty->count_per_channel[channel];
         index++) {
       int64_t from_first = faulty->ccd_pixels[channel][index] -
-                           (int64_t)FT_CCD_PIXEL_AT_WINDOW_X_0;
+                           (int64_t)FT_FAULTY_TABLE_PIXEL_AT_WINDOW_X_0;
       int64_t output_pixel =
         divide_rounding_toward_minus_infinity(from_first, bin) -
         window_first_output_pixel;

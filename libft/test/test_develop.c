@@ -111,7 +111,7 @@ static void test_develop_flat_fields_repairs_a_faulty_pixel_aligns_and_crops(
   void) {
   enum { PX = 6, LN = 20, CL = 250, BIN = 6, K = 12 / BIN };
   enum { DARK_DN = 300, WHITE_DN = 4300, QUARTER_DN = 1300 };
-  enum { FIRST_PIXEL = 10, STUCK_PIXEL = 3, FIRST_CCD_PIXEL = 144 };
+  enum { FIRST_PIXEL = 10, STUCK_PIXEL = 3, FIRST_TABLE_PIXEL = 143 };
   static unsigned short raw[LN * PX * 3], cal[CL * PX * 3];
   ft_develop_options o;
   char faul[100];
@@ -130,7 +130,7 @@ static void test_develop_flat_fields_repairs_a_faulty_pixel_aligns_and_crops(
   memset(&o, 0, sizeof o);
   o.window_first_pixel = FIRST_PIXEL;
   o.bin = BIN;
-  const int stuck = (FIRST_PIXEL + STUCK_PIXEL) * BIN + FIRST_CCD_PIXEL + 2;
+  const int stuck = (FIRST_PIXEL + STUCK_PIXEL) * BIN + FIRST_TABLE_PIXEL + 2;
   snprintf(faul, sizeof faul,
            "Faul Pixs\n100\t0\n%d\t+999\n100\t0\n%d\t+999\n100\t0\n"
            "%d\t+999\n",

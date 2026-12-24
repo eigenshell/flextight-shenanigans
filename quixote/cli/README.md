@@ -195,7 +195,9 @@ scanner's map), as the scanner merges the lines a scan learns.
 
 `faulty put FILE` stores a list of faulty CCD pixels in the scan server,
 in place of the one it holds: one a line, the CCD pixel, then its
-channels (`2710 g`; none: all three), `#` starts a comment. Every task
+channels (`2710 g`; none: all three), `#` starts a comment. Pixels are
+numbered as in the scanner's own Faul Pixs table: column `c` of a window
+at bin 1 that starts at `x` is pixel `x + c + 143`. Every task
 from the next one on repairs them in its DNGs and JPEGs. A bad line is
 said with its number and the stored list stays. `faulty get` writes the
 stored list to stdout.

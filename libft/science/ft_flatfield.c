@@ -110,7 +110,7 @@ static void plan_channel_repairs(ft_flatfield* flatfield, uint32_t channel) {
   memset(bad_pixel_bitmap, 0, sizeof bad_pixel_bitmap);
   for(uint32_t i = 0; i < flatfield->faulty.count_per_channel[channel]; i++) {
     int64_t from_first = flatfield->faulty.ccd_pixels[channel][i] -
-                         (int64_t)FT_CCD_PIXEL_AT_WINDOW_X_0;
+                         (int64_t)FT_FAULTY_TABLE_PIXEL_AT_WINDOW_X_0;
     int64_t pixel = divide_rounding_down(from_first, flatfield->bin) -
                     flatfield->window_first_pixel;
     if(pixel >= 0 && pixel < pixels) {

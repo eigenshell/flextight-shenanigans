@@ -728,7 +728,7 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
 
 
 RGB_ROW_BYTES = 6
-CCD_PIXEL_AT_WINDOW_X_0 = 144
+FAULTY_TABLE_PIXEL_AT_WINDOW_X_0 = 143
 STUCK_GREEN_DN = 25
 
 
@@ -759,7 +759,7 @@ def spool_with_a_stuck_green_column(kept, spool, stuck_dn):
             body = bytes(lines)
         written.append(struct.pack("<BII", kind, index, len(body)) + body)
     spool.write_bytes(b"".join(written))
-    return (first_pixel + column) * binning + CCD_PIXEL_AT_WINDOW_X_0
+    return (first_pixel + column) * binning + FAULTY_TABLE_PIXEL_AT_WINDOW_X_0
 
 
 def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):

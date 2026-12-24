@@ -8,6 +8,7 @@
 #include "ft.h"
 
 #define FT_FAULTY_PIXELS_PER_CHANNEL_MAX 64
+#define FT_FAULTY_TABLE_PIXEL_AT_WINDOW_X_0 143
 
 typedef struct ft_faulty_pixels {
   int32_t ccd_pixels[3][FT_FAULTY_PIXELS_PER_CHANNEL_MAX];
