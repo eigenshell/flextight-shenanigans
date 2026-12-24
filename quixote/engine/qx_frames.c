@@ -508,6 +508,7 @@ int32_t qx_frames_move_box(qx_frames* frames, const ft_lens* lens,
   job.frames[slot].along_length_mm = box[2] * axes.mm_per_line;
   job.frames[slot].across_width_mm = box[3] * axes.mm_per_pixel;
   move_inside_the_holder(&job.frames[slot], &job);
+  job.frames[slot].type = FT_FRAME_USER_EDITED;
   job.frames[slot].was_scanned = false;
   sort_frames_into_strip_order(&job);
   if(install_base(frames, lens, &job, 0, error_or_null)) return -1;
@@ -714,12 +715,27 @@ static void shift_into_holder(ft_job_frame* frame, double along_mm,
     frame->across_start_mm = holder->width_mm - frame->across_width_mm;
 }
 
+static int32_t check_shift_made_no_new_overlap(const ft_job_frame* before,
+                                               const ft_job_frame* after,
+                                               int32_t count,
+                                               ft_err* error_or_null) {
+  for(int32_t i = 0; i < count; i++)
+    for(int32_t k = i + 1; k < count; k++)
+      if(frames_overlap(&after[i], &after[k]) &&
+         frames_overlap(&before[i], &before[k]) == false)
+        return ft_fail(error_or_null, "frame %d: it overlaps frame %d",
+                       (int)after[i].number, (int)after[k].number);
+  return 0;
+}
+
 int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
                            const char* old_text, size_t length,
                            qx_frames_edit* edit, ft_err* error_or_null) {
   static ft_job old, job;
   static ft_job_frame detected[FT_MAX_FRAMES_PER_STRIP],
-    user[FT_MAX_FRAMES_PER_STRIP], installed[FT_MAX_FRAMES_PER_STRIP];
+    user[FT_MAX_FRAMES_PER_STRIP], user_before_shift[FT_MAX_FRAMES_PER_STRIP],
+    installed[FT_MAX_FRAMES_PER_STRIP];
+  static bool was_in_the_old_job[FT_MAX_FRAMES_PER_STRIP];
   static double along_shift[FT_MAX_FRAMES_PER_STRIP],
     across_shift[FT_MAX_FRAMES_PER_STRIP];
   const ft_holder* holder;
@@ -745,6 +761,7 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
     ft_job_frame frame = frames->base.frames[i];
     double best = 0;
     int32_t at = -1;
+    was_in_the_old_job[i] = false;
     for(int32_t k = 0; k < detected_count; k++) {
       double area;
       if((int32_t)detected[k].number == TAKEN_FRAME_INDEX) continue;
@@ -758,6 +775,7 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
                            frame.along_length_mm *
                            frame.across_width_mm) {
       frame.number = detected[at].number;
+      was_in_the_old_job[i] = true;
       along_shift[shifts] = frame.along_start_mm - detected[at].along_start_mm;
       across_shift[shifts] =
         frame.across_start_mm - detected[at].across_start_mm;
@@ -774,6 +792,7 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
     edit->has_shift = true;
   }
   for(int32_t i = 0; i < user_count; i++) {
+    user_before_shift[i] = user[i];
     if(edit->has_shift)
       shift_into_holder(&user[i], edit->shift_along_mm, edit->shift_across_mm,
                         holder);
@@ -783,7 +802,8 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
   int32_t kept_count = 0;
   for(int32_t i = 0; i < installed_count; i++) {
     bool drop = false;
-    for(int32_t k = 0; k < user_count && drop == false; k++)
+    for(int32_t k = 0;
+        was_in_the_old_job[i] == false && k < user_count && drop == false; k++)
       drop = frames_overlap(&installed[i], &user[k]);
     if(drop == false) installed[kept_count++] = installed[i];
   }
@@ -797,11 +817,9 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
   for(int32_t i = 0; i < installed_count; i++) job.frames[i] = installed[i];
   job.next_frame_number = (uint32_t)next_number;
   sort_frames_into_strip_order(&job);
-  for(int32_t i = 0; i < user_count; i++)
-    if(check_frame_fits(&job,
-                        qx_frames_find_slot_or_minus1(&job, edit->numbers[i]),
-                        edit->numbers[i], error_or_null))
-      return -1;
+  if(check_shift_made_no_new_overlap(user_before_shift, user, user_count,
+                                     error_or_null))
+    return -1;
   if(install_base(frames, lens, &job, 0, error_or_null)) return -1;
   edit->drops_every_preview_not_in_the_job = true;
   for(int32_t i = 0; i < installed_count; i++)

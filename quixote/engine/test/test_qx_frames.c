@@ -4,6 +4,7 @@
 
 #include "ft_preview.h"
 #include "qx_frames.h"
+#include "qx_job_text.h"
 #include "test/ftest.h"
 #include "test/holders_from_repo.h"
 
@@ -117,6 +118,119 @@ static void test_a_detected_frame_brings_the_film_base(void) {
   CHECK(added.number == DETECTOR_INDEX + 1);
   CHECK(frames->film_base_generation == generation + 1);
   free(frames);
+}
+
+static void add_detected_at_mm(qx_frames* frames, uint32_t index,
+                               double along_mm) {
+  const float base[3] = {0.5f, 0.4f, 0.3f};
+  ft_stream_frame detected;
+  ft_job_frame added;
+  ft_err error = {""};
+  memset(&detected, 0, sizeof detected);
+  detected.index = index;
+  detected.along_start_mm = along_mm;
+  detected.along_end_mm = along_mm + FRAME_ALONG_MM;
+  detected.across_start_mm = ACROSS_AT_MM;
+  detected.across_end_mm = ACROSS_AT_MM + FRAME_ACROSS_MM;
+  CHECK(qx_frames_add_detected(frames, &detected, base, true, &added, &error) ==
+        0);
+}
+
+static qx_frames* strip_with_detected_frames(int32_t count, double shift_mm) {
+  qx_frames* frames = new_strip();
+  for(int32_t i = 0; i < count; i++)
+    add_detected_at_mm(
+      frames, (uint32_t)(i + 1),
+      FIRST_FRAME_AT_MM + i * (FRAME_ALONG_MM + GAP_MM) + shift_mm);
+  return frames;
+}
+
+static void move_frame_to_mm(qx_frames* frames, int32_t number, double along_mm,
+                             double along_length_mm) {
+  qx_frames_edit edit;
+  ft_err error = {""};
+  double box[4];
+  box_at_mm(along_mm, along_length_mm, box);
+  CHECK(qx_frames_move_box(frames, &ft_lens_default, number, box, "", 0, &edit,
+                           &error) == 0);
+}
+
+static int32_t preview_again(const qx_frames* before, qx_frames* after,
+                             qx_frames_edit* edit) {
+  qx_out old = {NULL, 0, 0};
+  ft_err error = {""};
+  CHECK(qx_frames_job_text(&before->base, &old, &error) == 0);
+  CHECK(qx_job_text_is_structural((const char*)old.bytes, old.length));
+  int32_t status = qx_frames_redetect(
+    after, &ft_lens_default, (const char*)old.bytes, old.length, edit, &error);
+  if(status != 0) printf("redetect: %s\n", error.message);
+  qx_out_free(&old);
+  return status;
+}
+
+static void check_frame_along_mm(const qx_frames* frames, int32_t number,
+                                 double along_mm, double along_length_mm) {
+  int32_t slot = qx_frames_find_slot_or_minus1(&frames->base, number);
+  CHECK(slot >= 0);
+  CHECK_NEAR(frames->base.frames[slot].along_start_mm, along_mm, 2e-3);
+  CHECK_NEAR(frames->base.frames[slot].along_length_mm, along_length_mm, 2e-3);
+}
+
+static void test_a_moved_border_survives_preview_again(void) {
+  qx_frames* before = strip_with_detected_frames(3, 0);
+  qx_frames* after = strip_with_detected_frames(3, 2);
+  qx_frames_edit edit;
+  move_frame_to_mm(before, 2, 53, 30);
+  CHECK(preview_again(before, after, &edit) == 0);
+  CHECK(after->base.frame_count == 3);
+  CHECK(edit.number_count == 1 && edit.numbers[0] == 2);
+  check_frame_along_mm(after, 1, 12, FRAME_ALONG_MM);
+  check_frame_along_mm(after, 2, 55, 30);
+  check_frame_along_mm(after, 3, 92, FRAME_ALONG_MM);
+  free(before);
+  free(after);
+}
+
+static void test_preview_again_keeps_a_neighbour_the_moved_border_reaches(
+  void) {
+  qx_frames* before = strip_with_detected_frames(3, 0);
+  qx_frames* after = strip_with_detected_frames(3, 2);
+  qx_frames_edit edit;
+  move_frame_to_mm(before, 2, 49, 42);
+  CHECK(preview_again(before, after, &edit) == 0);
+  CHECK(after->base.frame_count == 3);
+  check_frame_along_mm(after, 1, 12, FRAME_ALONG_MM);
+  check_frame_along_mm(after, 2, 51, 42);
+  check_frame_along_mm(after, 3, 92, FRAME_ALONG_MM);
+  free(before);
+  free(after);
+}
+
+static void test_preview_again_keeps_two_moved_borders_that_overlap(void) {
+  qx_frames* before = strip_with_detected_frames(3, 0);
+  qx_frames* after = strip_with_detected_frames(3, 2);
+  qx_frames_edit edit;
+  move_frame_to_mm(before, 1, 10, 41);
+  move_frame_to_mm(before, 2, 49, 37);
+  CHECK(preview_again(before, after, &edit) == 0);
+  CHECK(after->base.frame_count == 3);
+  check_frame_along_mm(after, 1, 12, 41);
+  check_frame_along_mm(after, 2, 51, 37);
+  check_frame_along_mm(after, 3, 92, FRAME_ALONG_MM);
+  free(before);
+  free(after);
+}
+
+static void test_a_border_under_3_mm_survives_preview_again(void) {
+  qx_frames* before = strip_with_detected_frames(3, 0);
+  qx_frames* after = strip_with_detected_frames(3, 2);
+  qx_frames_edit edit;
+  move_frame_to_mm(before, 2, 53, 2);
+  CHECK(preview_again(before, after, &edit) == 0);
+  CHECK(after->base.frame_count == 3);
+  check_frame_along_mm(after, 2, 55, 2);
+  free(before);
+  free(after);
 }
 
 static void test_preview_axes_follow_the_header_ppi(void) {
@@ -251,6 +365,10 @@ int main(void) {
   test_a_merge_keeps_the_lower_number_and_drops_the_other();
   test_the_edit_reply_carries_the_numbers_and_the_job();
   test_a_detected_frame_brings_the_film_base();
+  test_a_moved_border_survives_preview_again();
+  test_preview_again_keeps_a_neighbour_the_moved_border_reaches();
+  test_preview_again_keeps_two_moved_borders_that_overlap();
+  test_a_border_under_3_mm_survives_preview_again();
   test_frame_dragged_past_3x6x6_width_moves_back_inside();
   test_box_over_the_whole_3x6x6_preview_is_clipped_to_the_holder();
   test_preview_meta_without_a_holder_reads_as_offset_0();
