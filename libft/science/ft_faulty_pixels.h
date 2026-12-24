@@ -19,6 +19,9 @@ uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
                                 size_t text_length_bytes,
                                 ft_faulty_pixels* faulty_out);
 
+uint32_t ft_count_faulty_pixels_without_room(const char* faul_pixs_text,
+                                             size_t text_length_bytes);
+
 #define FT_DEFECT_MAP_ENTRIES_MAX 64
 
 #define FT_DEFECT_RED 1

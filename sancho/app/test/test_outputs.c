@@ -417,6 +417,27 @@ static void test_pixels_a_full_channel_leaves_out_are_logged(void) {
     "faulty.txt: 1 left out: a channel holds 64 with the scanner's own"));
 }
 
+static void test_the_scanners_pixels_past_a_full_channel_are_logged(void) {
+  char table[16 + 70 * sizeof "3000\t+999\n"];
+  size_t used = (size_t)snprintf(table, sizeof table, "Faul Pixs\n100\t0\n");
+  for(int entry = 0; entry < 70; entry++) {
+    used += (size_t)snprintf(table + used, sizeof table - used, "%d\t+999\n",
+                             3000 + entry);
+  }
+  start_outputs();
+  const char* record = faulty_record_of_a_crop(1, CROP, table, used);
+  CHECK(strcmp(record, table) == 0);
+  CHECK(is_logged_starting("Faul Pixs: 6 left out: a channel holds 64"));
+  start_outputs();
+  store_faulty_pixels("40 g\n");
+  faulty_record_of_a_crop(2, CROP, table, used);
+  CHECK(is_logged_starting("Faul Pixs: 6 left out: a channel holds 64"));
+  start_outputs();
+  faulty_record_of_a_crop(3, CROP, SCANNERS_OWN_TABLE,
+                          SCANNERS_OWN_TABLE_BYTES);
+  CHECK(is_logged_starting("Faul Pixs") == false);
+}
+
 static void test_a_scan_without_room_for_the_stored_pixels_fails(void) {
   start_outputs();
   store_faulty_pixels("2710 g\n");
@@ -438,6 +459,7 @@ int main(void) {
   test_a_scan_sends_the_stored_faulty_pixels_with_the_scanners();
   test_a_new_list_waits_for_the_next_task();
   test_pixels_a_full_channel_leaves_out_are_logged();
+  test_the_scanners_pixels_past_a_full_channel_are_logged();
   test_a_scan_without_room_for_the_stored_pixels_fails();
   test_a_preview_without_memory_in_the_ring_says_it_stopped();
   test_the_line_being_read_lies_in_the_data_ring();

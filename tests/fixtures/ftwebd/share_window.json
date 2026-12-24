@@ -20,8 +20,8 @@
    "sha1": "9c6088ecd7c722920c62375a6f596a191cff6742"
   },
   "w01.raw.faul": {
-   "size": 318,
-   "sha1": "8e62281add5a87ba1b6df012b5fa25c7ec697265"
+   "size": 48,
+   "sha1": "c943929cba6447b3834739b0d18918c6a2467cee"
   }
  },
  "txt": "preset=crop\nppi=1000\npx=79\nx=197\nlines=39\ny=197\nbin=6\nblklen=474\nkept=39\ncal_lines=250\nccd=285187\noptic=998540\nlamp=255\n"
