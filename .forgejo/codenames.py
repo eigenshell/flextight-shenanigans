@@ -5,8 +5,16 @@ import subprocess
 import sys
 
 CODENAME = re.compile(r"sancho|quixote", re.IGNORECASE)
+OLD_APP_NAME = re.compile(r"flex[ _-]?tight", re.IGNORECASE)
+THE_SCANNER_ITSELF = re.compile(
+    r'(Imacon +)?Flextight( +Precision)? +II\b|"Imacon", "Flextight"',
+    re.IGNORECASE)
+CODENAME_ADVICE = ("internal codename", "say scan server, scan client or "
+                   "Scanner, or put a path or identifier in backticks")
+OLD_APP_NAME_ADVICE = ("old app name", "the app is vd_stack; the scanner is "
+                       "the Flextight Precision II, in full")
 STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|`(?:[^`\\]|\\.)*`')
-WHOLE_FILE_SHOWN = (".html", ".css", ".json")
+WHOLE_FILE_SHOWN = (".html", ".css", ".json", ".service")
 LITERALS_SHOWN = (".c", ".h", ".js")
 SHIPPED_TREES = ("libft/", "sancho/", "quixote/", "tools/site/")
 NOT_SHIPPED = re.compile(r"(^|/)test/|^sancho/pico/.*\.py$|^quixote/lint/")
@@ -34,7 +42,19 @@ STORED_OR_WIRE_FORMAT_KEPT = {
     ("quixote/cli/qx.c", '"--sancho"'),
     ("quixote/cli/qx.c", '"SANCHO_URL"'),
     ("quixote/cli/qx_cli_trust.c", '"qx/known_sanchos"'),
+    ("quixote/engine/qx_library.h", '"flextight-library"'),
+    ("quixote/www/develop.js",
+     '"https://github.com/eigenshell/flextight-shenanigans/blob/main/docs/'
+     'webgpu.md"'),
 }
+
+
+def advice_against(text):
+    if CODENAME.search(text):
+        return CODENAME_ADVICE
+    if OLD_APP_NAME.search(THE_SCANNER_ITSELF.sub("", text)):
+        return OLD_APP_NAME_ADVICE
+    return None
 
 
 def tracked(*trees):
@@ -52,11 +72,11 @@ def shown_code_hits(path):
         if line.lstrip().startswith("#include"):
             continue
         if path.endswith(WHOLE_FILE_SHOWN):
-            if CODENAME.search(line):
+            if advice_against(line):
                 yield number, line.strip()
             continue
         for literal in STRING_LITERAL.findall(line):
-            if CODENAME.search(literal) and \
+            if advice_against(literal) and \
                     (path, literal) not in STORED_OR_WIRE_FORMAT_KEPT:
                 yield number, literal
 
@@ -65,7 +85,7 @@ def build_define_hits(path):
     for number, line in lines_of(path):
         for define in DEFINE_FORWARDED_INTO_THE_BUILD.findall(line):
             value = define.split("=", 1)[1]
-            if CODENAME.search(value):
+            if advice_against(value):
                 yield number, define
 
 
@@ -101,8 +121,8 @@ def doc_prose_hits(path):
     prose = MARKDOWN_NAMES_NOT_PROSE.sub(
         only_line_breaks_of, "\n".join(line for _, line in numbered))
     for (number, line), words in zip(numbered, prose.split("\n")):
-        if CODENAME.search(words):
-            yield number, line.strip()
+        if advice_against(words):
+            yield number, words.strip()
 
 
 def every_hit():
@@ -124,9 +144,9 @@ def every_hit():
 def main():
     found = 0
     for path, number, text, where in every_hit():
+        name, advice = advice_against(text)
         print(f"::error file={path},line={number}::{path}:{number}: "
-              f"internal codename {where}: {text}; say scan server, scan "
-              f"client or Scanner, or put a path or identifier in backticks")
+              f"{name} {where}: {text}; {advice}")
         found += 1
     if found:
         sys.exit(1)

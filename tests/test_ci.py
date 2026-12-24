@@ -178,11 +178,32 @@ CODENAME_CHECKED_AS_USERS_SEE_IT = [
     ("quixote/www/view.css", ".a::after { content: 'Quixote' }\n", True),
     ("quixote/www/x.js", 'const sanchoSay = say("scanner:state");\n', False),
 ]
+OLD_APP_NAME_CHECKED_AS_USERS_SEE_IT = [
+    ("quixote/www/index.html", "<title>Flextight</title>\n", True),
+    ("quixote/www/index.html", "<nav><b>FLEXTIGHT</b></nav>\n", True),
+    ("quixote/www/x.js", 'say("Flex Tight is ready");\n', True),
+    ("libft/codec/x.c", 'const char* by = "flextight-shenanigans";\n', True),
+    ("libft/codec/x.c", 'const char* by = "Flextight";\n', True),
+    ("sancho/posix/x.service", "Description=FlexTight server\n", True),
+    ("README.md", "# Flextight SCSI Scanner Software\n", True),
+    ("README.md", "Flextight scans with a Flextight Precision II.\n", True),
+    ("README.md", "It drives a Flextight Precision II.\n", False),
+    ("libft/core/x.c", 'const char* m = "Flextight Precision II";\n', False),
+    ("sancho/x.c", 'const char* id = "Imacon  FlexTight II    M333";\n',
+     False),
+    ("tools/site/hub.html", '"Imacon", "Flextight" are trademarks\n', False),
+    ("quixote/engine/qx_library.h", '#define F "flextight-library"\n', False),
+    ("quixote/engine/other.c", 'say("flextight-library");\n', True),
+    ("libft/test/x.c", 'const char* info = "Flextight";\n', False),
+]
+PLACES_THE_PAGE_SHOWS_ITS_NAME = re.compile(
+    r"<title>(.*?)</title>|<nav[^>]*><b>(.*?)</b>|<header><b>(.*?)</b>")
 
 
 @pytest.mark.parametrize("path, text, refused",
-                         CODENAME_CHECKED_AS_USERS_SEE_IT)
-def test_no_codename_reaches_what_users_see(tmp_path, path, text, refused):
+                         CODENAME_CHECKED_AS_USERS_SEE_IT +
+                         OLD_APP_NAME_CHECKED_AS_USERS_SEE_IT)
+def test_no_codename_or_old_app_name_reaches_what_users_see(tmp_path, path, text, refused):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / path).write_text(text)
@@ -190,7 +211,14 @@ def test_no_codename_reaches_what_users_see(tmp_path, path, text, refused):
     check = subprocess.run(
         ["python3", str(ROOT / ".forgejo" / "codenames.py")],
         cwd=tmp_path, capture_output=True, text=True)
-    assert (check.returncode != 0) == refused, check.stdout
+    assert (check.returncode != 0) == refused, check.stdout + check.stderr
+
+
+def test_the_page_is_named_vd_stack_in_its_title_nav_and_header():
+    page = (ROOT / "quixote" / "www" / "index.html").read_text()
+    names = ["".join(place)
+             for place in PLACES_THE_PAGE_SHOWS_ITS_NAME.findall(page)]
+    assert names == ["vd_stack"] * 3
 
 
 needs_jq = pytest.mark.skipif(

@@ -118,8 +118,8 @@ static void test_lcms_decodes_our_encoding_within_de2000_0_1(int sp,
 }
 
 static void test_profile_of_each_space(void) {
-  static const size_t EXPECTED_PROFILE_BYTES[SPACE_COUNT] = {2524, 2532, 492,
-                                                             2540};
+  static const size_t EXPECTED_PROFILE_BYTES[SPACE_COUNT] = {2524, 2528, 492,
+                                                             2536};
   unsigned char p[FT_ICC_MAX_BYTES], q[FT_ICC_MAX_BYTES];
   for(int sp = 0; sp < SPACE_COUNT; sp++) {
     size_t n = ft_build_icc_profile((ft_space)sp, p, sizeof p);
@@ -138,7 +138,7 @@ static void test_profile_of_each_space(void) {
     cmsGetProfileInfoASCII(prof, cmsInfoDescription, "en", "US", name,
                            sizeof name);
     CHECK(strstr(name, ft_describe_space((ft_space)sp)) != NULL);
-    CHECK(strstr(name, "(flextight)") != NULL);
+    CHECK(strstr(name, "(vd_stack)") != NULL);
     test_lcms_decodes_our_encoding_within_de2000_0_1(sp, prof);
     cmsCloseProfile(prof);
   }
