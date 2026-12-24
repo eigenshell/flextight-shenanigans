@@ -191,7 +191,7 @@ static void end_the_edge(qx_cli_follow* follow) {
   ft_err error = {""};
   char* result = NULL;
   char* line = NULL;
-  const char* strip = follow->facts.scan->scan_id;
+  const char* strip = follow->facts.scan->place.id;
   int32_t status = engine_text(engine, ftw_edge_end(engine), &result, &error);
   if(status == 0) {
     say_edge(follow, result);

@@ -41,5 +41,5 @@ function outRender(id, n) {
     const e = openScanId === id && openScan && openScan.frames.find((x) => x.n === n);
     return !e || !outMadeAsAsked(e.out, n);
   };
-  scanSave().then(() => vwRender(id, n, say, stillMadeTheOtherWay));
+  untilDone(scanSave().then(async () => (await isOpenFromThisLibrary(id)) && vwRender(id, n, say, stillMadeTheOtherWay)), DEVELOPING);
 }

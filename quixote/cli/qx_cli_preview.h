@@ -24,6 +24,7 @@ typedef void qx_cli_preview_part_function(void* context,
 typedef struct qx_cli_preview {
   ftw* engine;
   bool is_slide;
+  int32_t first_frame;
   qx_cli_parts parts;
   bool is_stream_begun;
   char* header;
@@ -37,6 +38,7 @@ typedef struct qx_cli_preview {
 } qx_cli_preview;
 
 void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
+                          int32_t first_frame,
                           qx_cli_preview_frames_function* on_frames,
                           void* frames_context);
 

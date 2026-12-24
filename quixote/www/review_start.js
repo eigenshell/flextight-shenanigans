@@ -5,14 +5,14 @@ let cancelCountdown = null,
   countdownMs = 3000,
   queueFull = 0;
 const windowsScannedWhole = new Set();
-const todoFrames = () => queueTable.todo.slice();
+const todoFrames = () => queueTable.todo.filter(fitsTheFolder);
 async function maybeStart() {
   try {
     while (qStale()) await qSync();
   } catch (e) {
     return st(textForUser(e, QUEUE_NOT_READ), 1);
   }
-  if (!frames.length || !ctl()) return;
+  if (!frames.length || !ctl() || !mayQueueFrames()) return;
   if (pvOpen()) return;
   const todo = todoFrames();
   if (!todo.length) return;
@@ -24,6 +24,7 @@ async function maybeStart() {
         : "no resolution for frame " + nopx,
       1,
     );
+  if (waitForTheTaskList) return st(TASK_LIST_NOT_READ, 1);
   if (cancelCountdown) cancelCountdown();
   $("tt").textContent =
     ([...stripTasksById.values()].some((j) => !j.closed && j.kind !== "preview")
@@ -38,28 +39,36 @@ async function maybeStart() {
     try {
       while (qStale()) await qSync();
     } catch (e) {
+      if (cancelCountdown === thisCountdown) endCountdown();
       return st(textForUser(e, QUEUE_NOT_READ), 1);
     }
     if (cancelCountdown !== thisCountdown) return;
     cancelCountdown = null;
     $("toast").hidden = true;
-    enqueue(todoFrames());
+    untilDone(enqueue(todoFrames()), "frames are being queued");
   });
   cancelCountdown = thisCountdown;
+  addButtonShow();
 }
-function cancelStart() {
+function endCountdown() {
   if (!cancelCountdown) return;
   cancelCountdown();
   cancelCountdown = null;
+  addButtonShow();
   $("toast").hidden = true;
+}
+function cancelStart() {
+  if (!cancelCountdown) return;
+  endCountdown();
   st("scan not started: confirm or skip a frame to start it");
 }
 const enqueue = (todo) =>
   (queueChangesInTurn = queueChangesInTurn
     .then(async () => {
+      if (!mayQueueFrames() || waitForTheTaskList) return;
       const groups = await queueCallUntilInputHolds(
         "post",
-        () => JSON.stringify(Object.assign(qPage(), { todo })),
+        () => JSON.stringify(Object.assign(qPage(), { todo: todo.filter(fitsTheFolder) })),
         (r) => r,
       );
       if (!groups.length) return;

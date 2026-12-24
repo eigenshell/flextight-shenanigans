@@ -416,8 +416,8 @@ globalThis.ft = async (op, a) => {
 (async () => {
   frames = [{ n: 1 }, { n: 2 }];
   streamedPreview = { framesBefore: new Set([1, 2]), oriented: new Set() };
-  await sealed({ frames: [{ n: 1 }, { n: 3 }, { n: 4 }, { n: 5 }] });
-  await sealed({ frames: [{ n: 3 }] });
+  await sealed({ frames: [{ n: 1 }, { n: 3 }, { n: 4 }, { n: 5 }] }, streamedPreview);
+  await sealed({ frames: [{ n: 3 }] }, streamedPreview);
   console.log(JSON.stringify({ asked, turns, saved: saved.length, fetched, shown,
                                frames: frames.map(f => f.n) }));
 })().catch(e => { console.error(e.stack || e.message); process.exit(1); });

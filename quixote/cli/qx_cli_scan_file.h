@@ -6,25 +6,25 @@
 
 #include "ft.h"
 #include "ftweb.h"
+#include "qx_cli_library.h"
 #include "qx_json.h"
 #include "qx_text.h"
-
-#define QX_CLI_SCAN_FILE_ID_BYTES 64
 
 typedef struct qx_cli_scan_file {
   ftw* engine;
   const char* library_folder;
-  char scan_id[QX_CLI_SCAN_FILE_ID_BYTES];
+  qx_cli_place place;
   qx_json* scan;
 } qx_cli_scan_file;
 
 int32_t qx_cli_scan_file_take(qx_cli_scan_file* file, ftw* engine,
-                              const char* library_folder, const char* scan_id,
-                              const char* scan_json, ft_err* error);
+                              const char* library_folder,
+                              const qx_cli_place* place, const char* scan_json,
+                              ft_err* error);
 
 int32_t qx_cli_scan_file_read(qx_cli_scan_file* file, ftw* engine,
-                              const char* library_folder, const char* scan_id,
-                              ft_err* error);
+                              const char* library_folder,
+                              const qx_cli_place* place, ft_err* error);
 
 int32_t qx_cli_scan_file_set_text(qx_cli_scan_file* file, const char* key,
                                   const char* text, ft_err* error);

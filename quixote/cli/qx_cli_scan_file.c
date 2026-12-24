@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include "qx_cli_engine.h"
-#include "qx_cli_library.h"
 
 typedef struct change_call {
   const qx_json* frames;
@@ -15,62 +14,54 @@ typedef struct change_call {
   const void* context;
 } change_call;
 
-static int32_t keep_parsed(qx_cli_scan_file* file, ftw* engine,
-                           const char* library_folder, const char* scan_id,
-                           const char* scan_json, ft_err* error) {
+static void begin_file(qx_cli_scan_file* file, ftw* engine,
+                       const char* library_folder, const qx_cli_place* place) {
   memset(file, 0, sizeof *file);
   file->engine = engine;
   file->library_folder = library_folder;
-  if(strlen(scan_id) >= sizeof file->scan_id) {
-    return ft_fail(error, "scan %s: the name is too long", scan_id);
-  }
-  snprintf(file->scan_id, sizeof file->scan_id, "%s", scan_id);
+  file->place = *place;
+}
+
+int32_t qx_cli_scan_file_take(qx_cli_scan_file* file, ftw* engine,
+                              const char* library_folder,
+                              const qx_cli_place* place, const char* scan_json,
+                              ft_err* error) {
+  begin_file(file, engine, library_folder, place);
   file->scan = qx_json_parse(scan_json, strlen(scan_json), error);
   if(qx_json_is_object(file->scan) == false) {
     qx_json_free(file->scan);
     file->scan = NULL;
-    return ft_fail(error, "scan %s: scan.json is not an object", scan_id);
+    return ft_fail(error, "scan %s: %s is not an object", place->id,
+                   place->record);
   }
   return 0;
 }
 
-int32_t qx_cli_scan_file_take(qx_cli_scan_file* file, ftw* engine,
-                              const char* library_folder, const char* scan_id,
-                              const char* scan_json, ft_err* error) {
-  return keep_parsed(file, engine, library_folder, scan_id, scan_json, error);
-}
-
-static int32_t check_state(qx_cli_scan_file* file, const char* text,
+static int32_t check_state(const qx_cli_place* place, const qx_json* state,
                            ft_err* error) {
-  qx_json* state = qx_cli_engine_json_answer(
-    file->engine, ftw_scan_state(file->engine, text, strlen(text)),
-    "scan state", error);
-  if(state == NULL) return -1;
-  int32_t result = 0;
-  if(qx_json_string_is(qx_json_get(state, "state"), "ok") == false) {
-    const qx_json* name = qx_json_get(state, "state");
-    const qx_json* why = qx_json_get(state, "why");
-    result = ft_fail(
-      error, "scan %s: %s: %s: not opened", file->scan_id,
-      name != NULL && name->type == QX_JSON_STRING ? name->string : "broken",
-      why != NULL && why->type == QX_JSON_STRING ? why->string : "");
-  }
-  qx_json_free(state);
-  return result;
+  if(qx_json_string_is(qx_json_get(state, "state"), "ok")) return 0;
+  const qx_json* name = qx_json_get(state, "state");
+  const qx_json* why = qx_json_get(state, "why");
+  return ft_fail(
+    error, "scan %s: %s: %s: not opened", place->id,
+    name != NULL && name->type == QX_JSON_STRING ? name->string : "broken",
+    why != NULL && why->type == QX_JSON_STRING ? why->string : "");
 }
 
 int32_t qx_cli_scan_file_read(qx_cli_scan_file* file, ftw* engine,
-                              const char* library_folder, const char* scan_id,
-                              ft_err* error) {
-  memset(file, 0, sizeof *file);
-  file->engine = engine;
-  snprintf(file->scan_id, sizeof file->scan_id, "%s", scan_id);
-  char* text = qx_cli_library_read_scan(library_folder, scan_id, error);
+                              const char* library_folder,
+                              const qx_cli_place* place, ft_err* error) {
+  begin_file(file, engine, library_folder, place);
+  qx_json* state =
+    qx_cli_library_read_state(engine, library_folder, place, error);
+  if(state == NULL) return -1;
+  int32_t result = check_state(place, state, error);
+  qx_json_free(state);
+  if(result != 0) return -1;
+  char* text = qx_cli_library_read_scan(library_folder, place, error);
   if(text == NULL) return -1;
-  int32_t result = check_state(file, text, error);
-  if(result == 0) {
-    result = keep_parsed(file, engine, library_folder, scan_id, text, error);
-  }
+  result =
+    qx_cli_scan_file_take(file, engine, library_folder, place, text, error);
   free(text);
   return result;
 }
@@ -120,14 +111,14 @@ int32_t qx_cli_scan_file_save(qx_cli_scan_file* file, ft_err* error) {
   int32_t result = 0;
   if(ftw_scan_check(file->engine, text, strlen(text)) != 0) {
     result =
-      ft_fail(error, "scan %s: %s", file->scan_id, ftw_error(file->engine));
+      ft_fail(error, "scan %s: %s", file->place.id, ftw_error(file->engine));
   } else if(ftw_out_len(file->engine) > 0) {
-    result = ft_fail(error, "scan %s: not written: %.*s", file->scan_id,
+    result = ft_fail(error, "scan %s: not written: %.*s", file->place.id,
                      (int)ftw_out_len(file->engine),
                      (const char*)ftw_out(file->engine));
   } else {
-    result = qx_cli_library_write_scan(file->library_folder, file->scan_id,
-                                       text, error);
+    result = qx_cli_library_write_scan(file->library_folder, &file->place, text,
+                                       error);
   }
   free(text);
   return result;
@@ -156,7 +147,7 @@ static void remove_gone_files(const qx_cli_scan_file* file,
     }
     char full[QX_CLI_LIBRARY_PATH_BYTES];
     ft_err ignored = {""};
-    if(qx_cli_library_scan_file_path(file->library_folder, file->scan_id,
+    if(qx_cli_library_scan_file_path(file->library_folder, &file->place,
                                      path->string, full, &ignored) == 0) {
       remove(full);
     }

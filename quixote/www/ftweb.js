@@ -336,8 +336,9 @@ const ops = {
       X.ftw_release(p);
     }
   },
-  streamBegin: (cal, meta, faul, slide, scanHolder) =>
-    withPut([cal, faul, meta, scanHolder || ""], (...a) => (ok(X.ftw_stream_begin(w, ...a, slide ? 1 : 0)), null)),
+  streamBegin: (cal, meta, faul, slide, scanHolder, firstFrame) =>
+    withPut([cal, faul, meta, scanHolder || ""], (...a) =>
+      (ok(X.ftw_stream_begin(w, ...a, slide ? 1 : 0, firstFrame ?? 1)), null)),
   streamFeed: raw => withPut([raw], (...a) => (ok(X.ftw_stream_feed(w, ...a)), JSON.parse(text()))),
   streamEnd: () => (ok(X.ftw_stream_end(w)), JSON.parse(text())),
   decodeTable: name => withPut([name], p => (ok(X.ftw_decode_table(w, p)), out())),
@@ -593,7 +594,7 @@ const ops = {
   probeAnswer: (ppi, bin, centre, width, reference, lean, dof, what) =>
     withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, width, reference, lean, dof, ...a)),
       JSON.parse(text()))),
-  frameNames: (n) => (ok(X.ftw_frame_names(w, n)), JSON.parse(text())),
+  frameNames: (prefix, n) => withPut([prefix], (...a) => (ok(X.ftw_frame_names(w, ...a, n)), JSON.parse(text()))),
   splitCut: (x, fw, cut, tapN, tapX, n) => (ok(X.ftw_split_cut(w, x, fw, cut, tapN, tapX, n)), JSON.parse(text())),
   scanNew: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_new(w, ...p)), JSON.parse(text()))),
   scanChange: (frames, change) => withPut([JSON.stringify(frames), JSON.stringify(change)],

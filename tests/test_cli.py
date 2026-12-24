@@ -40,6 +40,7 @@ pytestmark = pytest.mark.skipif(
 ALIVE_MS_LONGER_THAN_A_PREVIEW = 5000
 EXIT_FAILED, EXIT_BAD_COMMAND_LINE, EXIT_SESSION_REFUSED, EXIT_UNREACHABLE = \
     1, 2, 3, 4
+FIRST_RECORD = "preview1.json"
 
 
 @pytest.fixture(scope="module")
@@ -378,6 +379,10 @@ def scan_previewed(tools, s, tmp_path, *args, env=None):
     return r, folder
 
 
+def spools_of(tmp_path, folder):
+    return tmp_path / "cache" / "qx" / "spool" / (folder + ".preview1")
+
+
 def spooled_records(path):
     data, at, records = path.read_bytes(), 0, []
     while at < len(data):
@@ -411,14 +416,16 @@ def test_scan_preview_writes_what_the_engine_finds(tools, ftdev, film,
     assert events[-1] == {"event": "preview", "id": made["id"],
                           "frames": len(frames)}
     assert "control released" in r.stderr
-    scan = json.loads((folder / "scans" / made["id"] / "scan.json")
+    scan = json.loads((folder / "scans" / made["id"] / FIRST_RECORD)
                       .read_text())
     assert (scan["ppi"], scan["emulsion"], scan["jpeg"], scan["frames"]) == \
         (1730, "generic-neg", True, [])
     assert scan["holder"]["choice"] == "auto" and scan["holder"]["type"]
     assert scan["versions"]["sancho"] == \
         film.req("GET", "/api/status")[1]["version"]
-    [spool] = (tmp_path / "cache" / "qx" / "spool" / made["id"]).glob(
+    assert events[-2] == {"event": "written", "file": "scans/%s/%s" % (
+        made["id"], FIRST_RECORD)}
+    [spool] = spools_of(tmp_path, made["id"]).glob(
         "strip@*.%d.rec" % task["id"])
     assert scan["detected"] == preview_job_from_the_engine(
         ftdev, spool, tmp_path / "reference")
@@ -435,7 +442,7 @@ def test_a_preview_without_wgpu_native_turns_nothing_and_says_nothing(
                                env={"QX_ORIENT_BIN": str(stand_in)})
     assert r.returncode == 0, r.stderr
     [made] = [e for e in json_lines(r.stdout) if e["event"] == "scan"]
-    scan = json.loads((folder / "scans" / made["id"] / "scan.json")
+    scan = json.loads((folder / "scans" / made["id"] / FIRST_RECORD)
                       .read_text())
     assert scan["frames"] == [] and scan["detected"].count("[frame ") > 0
     for said in ("orient.bin", "wgpu-native", "graphics card", "rotat"):
@@ -511,8 +518,7 @@ def scanned(tools, tmp_path_factory):
         events = json_lines(r.stdout)
         [made] = [e for e in events if e["event"] == "scan"]
         yield (tmp_path, folder / "scans" / made["id"], events,
-               tmp_path / "cache" / "qx" / "spool" / made["id"],
-               ledger_as_viewer(s))
+               spools_of(tmp_path, made["id"]), ledger_as_viewer(s))
     finally:
         s.close()
 
@@ -538,7 +544,7 @@ def scanned_at_1220(tools, tmp_path_factory):
 
 
 def test_a_whole_scan_at_1220_records_every_frame_as_fastest(scanned_at_1220):
-    sj = json.loads((scanned_at_1220 / "scan.json").read_text())
+    sj = scan_record(scanned_at_1220)
     assert sj["frames"] and all(f["fastest"] for f in sj["frames"])
 
 
@@ -563,10 +569,10 @@ def spool_as_files(spool, base, keys=b""):
 
 def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
     tmp_path, at, events, spools, ledger = scanned
-    sj = json.loads((at / "scan.json").read_text())
+    sj = scan_record(at)
     numbers = [f["n"] for f in sj["frames"] if f["raw"]]
     assert numbers == SCANNED_FRAMES and sj["job"].startswith("[strip]")
-    assert sj["proxy"] == "raw/preview.dng"
+    assert sj["proxy"] == "raw/preview1.dng"
     [task] = [e for e in events if e["event"] == "task" and
               e["kind"] == "scan"]
     assert [(t["id"], t["result"]) for t in ledger][-1] == \
@@ -608,8 +614,9 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
                            capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
         assert dng == (work / ("dng_frame%02d.dng" % n)).read_bytes(), n
-        assert (out["file"], out["thumb"]) == ("out/%02d.jpg" % n,
-                                               "out/thumbs/%02d.jpg" % n)
+        assert (raw["file"], out["file"], out["thumb"]) == (
+            "raw/1_%02d.dng" % n, "out/1_%02d.jpg" % n,
+            "out/thumbs/1_%02d.jpg" % n)
     (work / "strip.print").write_text("emulsion = generic-neg\n")
     r = subprocess.run([str(ftdev), "--quick", str(work / "pv"), "--codes",
                         "--print", str(work / "strip.print"), "--thumb",
@@ -617,9 +624,9 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
     for n in numbers:
-        assert (at / ("out/%02d.jpg" % n)).read_bytes() == \
+        assert (at / ("out/1_%02d.jpg" % n)).read_bytes() == \
             (work / ("quick_frame%02d.jpg" % n)).read_bytes(), n
-        assert (at / ("out/thumbs/%02d.jpg" % n)).read_bytes() == \
+        assert (at / ("out/thumbs/1_%02d.jpg" % n)).read_bytes() == \
             (work / ("quick_frame%02d.thumb.jpg" % n)).read_bytes(), n
 
 
@@ -628,14 +635,15 @@ def test_the_pages_library_reads_the_scan(wasm, scanned):
     _, at, _, _, _ = scanned
     files = sorted(p.relative_to(at).as_posix() for p in at.rglob("*")
                    if p.is_file())
-    [state] = worker_ops(wasm, [["scanState", [(at / "scan.json")
+    [state] = worker_ops(wasm, [["scanState", [(at / FIRST_RECORD)
                                                .read_text()]]])
     assert (state["state"], state["why"]) == ("ok", "")
     sizes = {f["raw"]["file"]: f["raw"]["bytes"]
              for f in state["scan"]["frames"] if f["raw"]}
     [look] = worker_ops(wasm, [["libraryLook", [{
         "scan": state["scan"],
-        "files": [[p, sizes.get(p)] for p in files]}]]])
+        "files": [[p, sizes.get(p)] for p in files
+                  if p != FIRST_RECORD]}]]])
     assert (look["proxy"], look["unknown"]) == ("ok", [])
     assert look["frames"] == [
         {"n": n, "raw": "ok", "out": "rendered"} if n in SCANNED_FRAMES
@@ -650,7 +658,7 @@ def without_the_date(dng):
 def test_develop_without_the_holders_beside_the_spool_says_how_to_fix_it(
         tools, scanned, tmp_path):
     _, at, _, spools, _ = scanned
-    beside = tmp_path / "spool" / at.name
+    beside = tmp_path / "spool" / spools.name
     beside.mkdir(parents=True)
     [window] = spools.glob("w*@*.rec")
     shutil.copy(window, beside)
@@ -665,20 +673,24 @@ def test_develop_without_the_holders_beside_the_spool_says_how_to_fix_it(
         "as holders.json\n" in r.stderr, r.stderr
 
 
+def job_of_the_scanned_frames(job):
+    return re.sub(
+        r"(\[frame (\d+)\]\n(?:[^[]*\n)*?)include = yes",
+        lambda m: m[1] + "include = " + (
+            "yes" if int(m[2]) in SCANNED_FRAMES else "no"), job)
+
+
 def library_copy_without_its_frames(scanned, tmp_path):
     _, at, _, _, _ = scanned
     folder = tmp_path / "library"
     shutil.copytree(at.parent.parent, folder)
     again = folder / "scans" / at.name
-    sj = json.loads((again / "scan.json").read_text())
+    sj = scan_record(again)
     for f in sj["frames"]:
         f["raw"] = f["out"] = None
-    sj["job"] = re.sub(
-        r"(\[frame (\d+)\]\n(?:[^[]*\n)*?)include = yes",
-        lambda m: m[1] + "include = " + (
-            "yes" if int(m[2]) in SCANNED_FRAMES else "no"), sj["job"])
-    (again / "scan.json").write_text(json.dumps(sj))
-    for p in [*again.glob("raw/0*.dng"), *again.rglob("*.jpg")]:
+    sj["job"] = job_of_the_scanned_frames(sj["job"])
+    (again / FIRST_RECORD).write_text(json.dumps(sj))
+    for p in [*again.glob("raw/1_0*.dng"), *again.rglob("*.jpg")]:
         p.unlink()
     return folder, again
 
@@ -688,7 +700,7 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     folder, again = library_copy_without_its_frames(scanned, tmp_path)
     [window] = spools.glob("w*@*.rec")
     name, rest = window.name.split("@", 1)
-    renamed = tmp_path / "spool" / at.name / (
+    renamed = tmp_path / "spool" / spools.name / (
         "%s_h00000000@%s" % (name.split("_h")[0], rest))
     renamed.parent.mkdir(parents=True)
     shutil.copy(window, renamed)
@@ -709,10 +721,10 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
         inside = name.split("/", 2)[2]
         a, b = (at / inside).read_bytes(), (again / inside).read_bytes()
         assert without_the_date(a) == without_the_date(b), inside
-    frames = json.loads((again / "scan.json").read_text())["frames"]
-    assert [(f["raw"] and f["raw"]["file"], f["out"]) for f in frames] == \
-        [(f["raw"] and f["raw"]["file"], f["out"]) for f in json.loads(
-            (at / "scan.json").read_text())["frames"]]
+    assert [(f["raw"] and f["raw"]["file"], f["out"])
+            for f in scan_record(again)["frames"]] == \
+        [(f["raw"] and f["raw"]["file"], f["out"])
+         for f in scan_record(at)["frames"]]
 
 
 RGB_ROW_BYTES = 6
@@ -756,7 +768,7 @@ def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
     def developed(name, stuck_dn, is_listed):
         work = tmp_path / name
         folder, again = library_copy_without_its_frames(scanned, work)
-        beside = work / "spool" / at.name
+        beside = work / "spool" / spools.name
         shutil.copytree(spools, beside)
         [window] = beside.glob("w*@*.rec")
         [kept] = spools.glob("w*@*.rec")
@@ -768,7 +780,7 @@ def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
             capture_output=True, text=True, timeout=120,
             env=environment(work))
         assert r.returncode == 0, r.stderr
-        files = sorted([*again.glob("raw/0*.dng"), *again.rglob("*.jpg")])
+        files = sorted([*again.glob("raw/1_0*.dng"), *again.rglob("*.jpg")])
         assert len(files) == len(SCANNED_FRAMES) * 3
         return {p.name + p.parent.name: without_the_date(p.read_bytes())
                 for p in files}
@@ -793,7 +805,7 @@ def test_develop_refuses_a_bad_faulty_list_with_its_line(
                    str(tmp_path / "bad.txt"), config=tmp_path)
     assert r.returncode == EXIT_FAILED
     assert "line 2" in r.stderr, r.stderr
-    assert window.exists() and not list(again.glob("raw/0*.dng"))
+    assert window.exists() and not list(again.glob("raw/1_0*.dng"))
 
 
 def test_faulty_put_stores_a_list_and_get_shows_it(tools, srv, tmp_path):
@@ -857,7 +869,7 @@ def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
         assert s.req("POST", "/api/session", token="")[0] == 200
         scans = folder / "scans"
         [made] = scans.iterdir()
-        assert not list(made.glob("raw/0*.dng"))
+        assert not list(made.glob("raw/1_0*.dng"))
         assert not list(made.rglob("*.jpg"))
     finally:
         if scan.poll() is None:
@@ -868,11 +880,57 @@ def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
         s.close()
 
 
-def library_copy(scanned, tmp_path):
+FRAME_OF_PREVIEW_2 = 7
+
+
+def rewrite_as_an_old_folder(at):
+    record = (at / FIRST_RECORD).read_text()
+    for new, old in (("raw/preview1.dng", "raw/preview.dng"),
+                     ("raw/1_", "raw/"), ("out/1_", "out/"),
+                     ("out/thumbs/1_", "out/thumbs/")):
+        record = record.replace('"' + new, '"' + old)
+    (at / FIRST_RECORD).unlink()
+    (at / "scan.json").write_text(record)
+    (at / "raw" / "preview1.dng").rename(at / "raw" / "preview.dng")
+    for path in at.rglob("1_*"):
+        path.rename(path.with_name(path.name.removeprefix("1_")))
+
+
+def add_preview_2_whose_only_frame_is_7(at, first_record="scan.json",
+                                        first_preview="raw/preview.dng"):
+    record = scan_record(at, first_record)
+    [frame] = [f for f in record["frames"] if f["n"] == 2]
+    frame["n"] = FRAME_OF_PREVIEW_2
+    for paths, key in ((frame["raw"], "file"), (frame["out"], "file"),
+                       (frame["out"], "thumb")):
+        old = at / paths[key]
+        new = old.with_name("2_07" + old.suffix)
+        shutil.copy(old, new)
+        paths[key] = new.relative_to(at).as_posix()
+    strip, *sections = record["job"].split("[frame ")
+    [section] = [s for s in sections if s.startswith("2]")]
+    shutil.copy(at / first_preview, at / "raw" / "preview2.dng")
+    record.update(frames=[frame], proxy="raw/preview2.dng", detected="",
+                  job="%s[frame %d%s" % (strip, FRAME_OF_PREVIEW_2,
+                                         section[1:]))
+    (at / "preview2.json").write_text(json.dumps(record))
+
+
+def library_copy(scanned, tmp_path, layout="new"):
     _, at, _, _, _ = scanned
     folder = tmp_path / "library"
     shutil.copytree(at.parent.parent, folder)
-    return folder, folder / "scans" / at.name
+    copied = folder / "scans" / at.name
+    if layout != "new":
+        rewrite_as_an_old_folder(copied)
+    if layout == "mixed":
+        add_preview_2_whose_only_frame_is_7(copied)
+    return folder, copied
+
+
+def files_and_their_bytes(at):
+    return {p.relative_to(at).as_posix(): p.read_bytes()
+            for p in at.rglob("*") if p.is_file()}
 
 
 def qx_offline(tools, folder, *args, config):
@@ -881,8 +939,8 @@ def qx_offline(tools, folder, *args, config):
                           env=environment(config))
 
 
-def scan_record(at):
-    return json.loads((at / "scan.json").read_text())
+def scan_record(at, name=FIRST_RECORD):
+    return json.loads((at / name).read_text())
 
 
 def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
@@ -894,9 +952,11 @@ def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
     library, scan = json_lines(r.stdout)
     assert (library["event"], library["scans"], library["unknown"]) == \
         ("library", 1, ["scans/notes.txt"])
-    assert (scan["id"], scan["state"], scan["bad"]) == (at.name, "ok", False)
+    assert (scan["id"], scan["folder"], scan["state"], scan["bad"]) == \
+        (at.name + ".preview1", at.name, "ok", False)
+    assert scan["unknown"] == ""
     assert [(t["label"], t["state"], t["thumb"]) for t in scan["tiles"]] == \
-        [("%02d" % n, "developed", "out/thumbs/%02d.jpg" % n)
+        [("%02d" % n, "developed", "out/thumbs/1_%02d.jpg" % n)
          if n in SCANNED_FRAMES else ("%02d" % n, "not scanned", None)
          for n in range(1, 7)]
     r = qx_offline(tools, folder, "ls", config=tmp_path)
@@ -929,7 +989,7 @@ PAGE_LIBRARY_RENDER_IN_NODE_JS = r"""
     self.onmessage({ data: { id, op, a } });
   });
   const s = (await ft("scanState",
-                      fs.readFileSync(at + "/scan.json", "utf8"))).scan;
+                      fs.readFileSync(at + "/preview1.json", "utf8"))).scan;
   for (const n of JSON.parse(frames)) {
     const f = s.frames.find((x) => x.n === n),
       raw = bytes(at + "/" + f.raw.file),
@@ -973,30 +1033,30 @@ def the_pages_render(wasm, at, frames, out):
 def test_render_and_print_write_the_jpegs_the_pages_library_writes(
         wasm, tools, scanned, tmp_path):
     folder, at = library_copy(scanned, tmp_path)
-    (at / "out/01.jpg").unlink()
-    (at / "out/thumbs/01.jpg").unlink()
+    (at / "out/1_01.jpg").unlink()
+    (at / "out/thumbs/1_01.jpg").unlink()
     r = qx_offline(tools, folder, "--json", "render", at.name,
                    config=tmp_path)
     assert r.returncode == 0, r.stderr
     assert [e["file"] for e in json_lines(r.stdout)
             if e["event"] == "written"] == \
-        ["scans/%s/out/01.jpg" % at.name,
-         "scans/%s/out/thumbs/01.jpg" % at.name]
+        ["scans/%s/out/1_01.jpg" % at.name,
+         "scans/%s/out/thumbs/1_01.jpg" % at.name]
     r = qx_offline(tools, folder, "print", at.name, "--frame", "2",
                    "--clicks", "1,0,-1,2", "--rotate", "90", "--name",
                    "Night", config=tmp_path)
     assert r.returncode == 0, r.stderr
     frames = {f["n"]: f for f in scan_record(at)["frames"]}
     one, two = frames[1], frames[2]
-    assert (one["out"]["file"], one["earlier"]) == ("out/01.jpg", [])
+    assert (one["out"]["file"], one["earlier"]) == ("out/1_01.jpg", [])
     assert (two["cmyd"], two["rotate"], two["name"]) == \
         ([1, 0, -1, 2], 90, "Night")
     assert (two["out"]["file"], two["out"]["thumb"], two["earlier"]) == \
-        ("out/02-2.jpg", "out/thumbs/02.jpg", ["out/02.jpg"])
+        ("out/1_02-2.jpg", "out/thumbs/1_02.jpg", ["out/1_02.jpg"])
     assert (two["out"]["cmyd"], two["out"]["rotate"]) == ([1, 0, -1, 2], 90)
-    assert (at / "out/02.jpg").exists()
+    assert (at / "out/1_02.jpg").exists()
     page = the_pages_render(wasm, at, [1, 2], tmp_path / "page")
-    for n, jpg in ((1, "out/01.jpg"), (2, "out/02-2.jpg")):
+    for n, jpg in ((1, "out/1_01.jpg"), (2, "out/1_02-2.jpg")):
         assert (at / jpg).read_bytes() == page[n][0], n
         thumb = at / frames[n]["out"]["thumb"]
         assert thumb.read_bytes() == page[n][1], n
@@ -1048,6 +1108,254 @@ def test_rm_deletes_the_scans_folder_and_nothing_else(
     assert r.returncode == EXIT_FAILED and "not a scan's name" in r.stderr
 
 
+@pytest.mark.parametrize("layout", ["old", "new", "mixed"])
+def test_every_reading_command_finds_its_frame(tools, scanned, tmp_path,
+                                               layout):
+    folder, at = library_copy(scanned, tmp_path, layout)
+    n = "7" if layout == "mixed" else "2"
+    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
+    scans = [e for e in json_lines(r.stdout) if e["event"] == "scan"]
+    assert {e["folder"] for e in scans} == {at.name}
+    assert len(scans) == (2 if layout == "mixed" else 1)
+    for command in (["render", at.name, "--frame", n],
+                    ["print", at.name, "--frame", n],
+                    ["look", at.name, "--frame", n]):
+        r = qx_offline(tools, folder, *command, config=tmp_path)
+        assert r.returncode == 0, (command, r.stderr)
+
+
+def test_ls_gives_each_preview_its_line_and_its_own_files(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    (at / "raw" / "stray.dng").write_bytes(b"")
+    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
+    library, first, second = json_lines(r.stdout)
+    assert library["scans"] == 1
+    assert (first["id"], second["id"]) == (at.name, at.name + ".preview2")
+    assert "raw/stray.dng" in first["unknown"]
+    assert "2_07" not in first["unknown"] and second["unknown"] == ""
+    assert [t["label"] for t in second["tiles"]] == ["07"]
+
+
+def test_the_frame_picks_the_preview_and_only_its_files_change(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    before = files_and_their_bytes(at)
+    r = qx_offline(tools, folder, "print", at.name, "--frame", "7",
+                   "--rotate", "90", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    after = files_and_their_bytes(at)
+    assert {p for p in after if after[p] != before.get(p)} == {
+        "preview2.json", "out/2_07-2.jpg", "out/thumbs/2_07.jpg"}
+    assert set(before) <= set(after)
+    [seven] = scan_record(at, "preview2.json")["frames"]
+    assert (seven["rotate"], seven["out"]["file"]) == (90, "out/2_07-2.jpg")
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "7",
+                   "--clicks", "0,1,0,0", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    [seven] = scan_record(at, "preview2.json")["frames"]
+    assert seven["cmyd"] == [0, 1, 0, 0]
+    assert (at / "scan.json").read_bytes() == before["scan.json"]
+
+
+def test_a_frame_no_preview_has_is_refused_by_its_folder(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    for name, n in ((at.name, 13), (at.name + ".preview2", 2)):
+        for command in ("render", "print", "look"):
+            r = qx_offline(tools, folder, command, name, "--frame", str(n),
+                           config=tmp_path)
+            assert r.returncode == EXIT_FAILED
+            assert "scan %s: no frame %d\n" % (name, n) in r.stderr, r.stderr
+
+
+def test_render_and_print_without_a_frame_go_through_every_preview(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    for jpeg in ("out/01.jpg", "out/2_07.jpg"):
+        (at / jpeg).unlink()
+
+    def rendered(command):
+        r = qx_offline(tools, folder, "--json", command, at.name,
+                       config=tmp_path)
+        assert r.returncode == 0, r.stderr
+        return [(e["id"], e["rendered"]) for e in json_lines(r.stdout)
+                if e["event"] == "rendered"]
+    assert rendered("render") == [(at.name, 1), (at.name + ".preview2", 1)]
+    assert (at / "out/01.jpg").exists() and (at / "out/2_07.jpg").exists()
+    assert rendered("print") == [(at.name, 2), (at.name + ".preview2", 1)]
+
+
+def test_a_preview_id_names_only_that_preview(tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    r = qx_offline(tools, folder, "--json", "print", at.name + ".preview2",
+                   config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert [e["id"] for e in json_lines(r.stdout)
+            if e["event"] == "rendered"] == [at.name + ".preview2"]
+    r = qx_offline(tools, folder, "render", at.name + ".preview5",
+                   config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "preview5.json" in r.stderr
+    r = qx_offline(tools, folder, "render", "gone.preview2", config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "not in the library" in r.stderr
+
+
+@pytest.mark.parametrize("broken, frame", [("scan.json", "7"),
+                                           ("preview2.json", "2")])
+def test_a_broken_record_hides_no_other_preview(tools, scanned, tmp_path,
+                                                broken, frame):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    (at / broken).write_text("{")
+    broken_id = at.name + ("" if broken == "scan.json" else ".preview2")
+    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    states = {e["id"]: e["state"] for e in json_lines(r.stdout)
+              if e["event"] == "scan"}
+    assert states == {at.name: "ok", at.name + ".preview2": "ok",
+                      broken_id: "broken"}
+    says_broken = "scan %s: broken: %s is not JSON" % (broken_id, broken)
+    for command in (["render", at.name, "--frame", frame],
+                    ["print", at.name, "--frame", frame],
+                    ["look", at.name, "--frame", frame]):
+        r = qx_offline(tools, folder, *command, config=tmp_path)
+        assert r.returncode == 0, (command, r.stderr)
+        assert says_broken in r.stderr, (command, r.stderr)
+    for command in ("render", "print"):
+        r = qx_offline(tools, folder, "--json", command, at.name,
+                       config=tmp_path)
+        assert r.returncode == EXIT_FAILED and says_broken in r.stderr
+        assert [e["id"] for e in json_lines(r.stdout)
+                if e["event"] == "rendered"] == [
+            i for i in (at.name, at.name + ".preview2") if i != broken_id]
+    assert (at / broken).read_text() == "{"
+
+
+def test_a_record_that_cannot_be_read_is_shown_as_broken(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    (at / "preview2.json").unlink()
+    (at / "preview2.json").mkdir()
+    (folder / "scans" / "empty").mkdir()
+    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    library, *scans = json_lines(r.stdout)
+    assert library["scans"] == 2
+    assert [(e["id"], e["folder"], e["state"]) for e in scans] == [
+        ("empty", "empty", "broken"), (at.name, at.name, "ok"),
+        (at.name + ".preview2", at.name, "broken")]
+
+
+def test_a_folder_named_like_a_preview_wins_over_the_preview(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    twin = at.with_name(at.name + ".preview2")
+    twin.mkdir()
+    r = qx_offline(tools, folder, "print", twin.name, config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "no scan.json" in r.stderr
+    r = qx_offline(tools, folder, "rm", twin.name, config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert not twin.exists() and (at / "preview2.json").exists()
+
+
+FILE_NAME_BYTES_MAX = 255
+
+
+def test_a_long_folder_name_is_read_whole_or_refused(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    long = at.rename(at.with_name("a" * FILE_NAME_BYTES_MAX))
+    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert [(e["id"], e["folder"], e["state"]) for e in json_lines(r.stdout)
+            if e["event"] == "scan"] == [
+        (long.name, long.name, "ok"),
+        (long.name + ".preview2", long.name, "ok")]
+    r = qx_offline(tools, folder, "look", long.name, "--frame", "7",
+                   config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    r = qx_offline(tools, folder, "rm", long.name + "b", config=tmp_path)
+    assert r.returncode == EXIT_FAILED and long.exists()
+
+
+def renumbered_job(job, first_frame):
+    return re.sub(r"\[frame (\d+)\]", lambda m: "[frame %d]" % (
+        int(m[1]) + first_frame - 1), job)
+
+
+def test_develop_writes_a_second_previews_own_frames(tools, scanned,
+                                                     tmp_path):
+    _, at, _, spools, _ = scanned
+    folder, again = library_copy(scanned, tmp_path)
+    record = scan_record(again)
+    first_frame = len(record["frames"]) + 1
+    record["frames"] = [dict(f, n=f["n"] + first_frame - 1, raw=None,
+                             out=None) for f in record["frames"]]
+    record["job"] = job_of_the_scanned_frames(record["job"])
+    for key in ("job", "detected"):
+        record[key] = renumbered_job(record[key], first_frame)
+    record["proxy"] = "raw/preview2.dng"
+    (again / "preview2.json").write_text(json.dumps(record))
+    beside = tmp_path / "spool" / (at.name + ".preview2")
+    shutil.copytree(spools, beside)
+    [window] = beside.glob("w*@*.rec")
+    window = window.rename(window.with_name(window.name.replace(
+        "w01.02", "w%02d.%02d" % (first_frame, first_frame + 1))))
+    before = files_and_their_bytes(again)
+    r = qx_offline(tools, folder, "develop", str(window), config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    after = files_and_their_bytes(again)
+    assert set(after) - set(before) == {
+        pattern % n for n in (first_frame, first_frame + 1)
+        for pattern in ("raw/2_%02d.dng", "out/2_%02d.jpg",
+                        "out/thumbs/2_%02d.jpg")}
+    assert {p for p in before if before[p] != after[p]} == {"preview2.json"}
+    for n in SCANNED_FRAMES:
+        assert dng_pixels(after["raw/2_%02d.dng" % (n + first_frame - 1)]) \
+            == dng_pixels(after["raw/1_%02d.dng" % n])
+
+
+def test_a_second_scan_leaves_the_first_folder_alone(tools, film, tmp_path):
+    r, folder = scan_previewed(tools, film, tmp_path)
+    assert r.returncode == 0, r.stderr
+    [first] = (folder / "scans").iterdir()
+    before = files_and_their_bytes(first)
+    r = qx(tools, film, *SCAN_OPTIONS, "--library", str(folder),
+           config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+    assert r.returncode == 0, r.stderr
+    assert len(list((folder / "scans").iterdir())) == 2
+    assert files_and_their_bytes(first) == before
+
+
+def test_rm_refuses_a_preview_and_deletes_nothing(tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    before = sorted(at.rglob("*"))
+    r = qx_offline(tools, folder, "rm", at.name + ".preview2",
+                   config=tmp_path)
+    assert r.returncode == EXIT_FAILED and "a preview, not a folder" in r.stderr
+    assert "%s.preview2: a preview, not a folder: qx rm %s deletes the " \
+        "whole folder" % (at.name, at.name) in r.stderr
+    assert sorted(at.rglob("*")) == before
+
+
+def test_rm_follows_no_link_out_of_the_scans_folder(tools, scanned,
+                                                    tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.dng").write_bytes(b"kept")
+    (folder / "scans" / "link").symlink_to(outside)
+    (at / "raw" / "link").symlink_to(outside)
+    for name in ("link", "", ".", "..", "../scans/" + at.name, at.name + "/",
+                 str(outside)):
+        r = qx_offline(tools, folder, "rm", name, config=tmp_path)
+        assert r.returncode == EXIT_FAILED, (name, r.stderr)
+    assert (at / "scan.json").exists()
+    r = qx_offline(tools, folder, "rm", at.name, config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert not at.exists()
+    assert (outside / "kept.dng").read_bytes() == b"kept"
+
+
 def test_look_turns_noise_reduction_and_resets_as_the_editor_does(
         tools, scanned, tmp_path):
     folder, at = library_copy(scanned, tmp_path)
@@ -1092,11 +1400,8 @@ def test_qx_drives_the_dust_gpu_seam_as_the_page_did(tools):
         "created": OLD_DUST_JS_GPU_BUFFERS_SHA256, "submits": 24, "binds": 84}
 
 
-def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
-    body = json.dumps({"tasks": [
-        {"id": 1, "strip": "other", "kind": "scan", "state": "running"},
-        {"id": 2, "strip": "s", "kind": "preview", "state": "done"},
-        {"id": 3, "strip": "s", "state": "queued"}]}).encode()
+def rm_while_the_queue_holds(tools, folder, name, tasks, config):
+    body = json.dumps({"tasks": tasks}).encode()
 
     class Tasks(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -1113,12 +1418,42 @@ def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
         r = subprocess.run(
             [str(tools[1]), "--sancho",
              "http://127.0.0.1:%d" % server.server_port, "--no-tls",
-             "--library", str(tmp_path / "library"), "rm", "s"],
+             "--library", str(folder), "rm", name],
             capture_output=True, text=True, timeout=30,
-            env=environment(tmp_path))
+            env=environment(config))
         server.shutdown()
+    return r
+
+
+def test_rm_is_refused_while_a_task_scans_the_scan(tools, tmp_path):
+    r = rm_while_the_queue_holds(tools, tmp_path / "library", "s", [
+        {"id": 1, "strip": "other", "kind": "scan", "state": "running"},
+        {"id": 2, "strip": "s", "kind": "preview", "state": "done"},
+        {"id": 3, "strip": "s", "state": "queued"}], tmp_path)
     assert r.returncode == EXIT_FAILED
     assert "qx: delete s: s has a  queued: stop it first\n" == r.stderr
+
+
+def test_rm_is_refused_while_a_task_scans_any_preview_of_the_folder(
+        tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path, "mixed")
+    (folder / "scans" / (at.name + ".preview9")).mkdir()
+    before = files_and_their_bytes(at)
+
+    def rm(strip, state):
+        return rm_while_the_queue_holds(tools, folder, at.name, [
+            {"id": 1, "strip": "other.preview1", "kind": "scan",
+             "state": "running"},
+            {"id": 2, "strip": strip, "kind": "preview", "state": state}],
+            tmp_path)
+    for strip in (at.name, at.name + ".preview2", at.name + ".preview3"):
+        r = rm(strip, "running")
+        assert r.returncode == EXIT_FAILED
+        assert "%s has a preview running: stop it first" % strip in r.stderr
+    assert files_and_their_bytes(at) == before
+    r = rm(at.name + ".preview9", "running")
+    assert r.returncode == 0, r.stderr
+    assert not at.exists()
 
 
 def one_frame_scan(tools, tmp_path, server_env, *args, untested=""):
@@ -1143,8 +1478,8 @@ def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, tmp_path):
         s, r, folder = one_frame_scan(tools, tmp_path / name, {})
         s.close()
         assert r.returncode == 0, r.stderr
-        [dng] = folder.glob("scans/*/raw/01.dng")
-        [jpeg] = folder.glob("scans/*/out/01.jpg")
+        [dng] = folder.glob("scans/*/raw/1_01.dng")
+        [jpeg] = folder.glob("scans/*/out/1_01.jpg")
         width, height, samples = dng_pixels(dng.read_bytes())
         return (np.frombuffer(samples, "<u2").reshape(height, width, 3)
                 .astype(int), jpeg.read_bytes())
@@ -1178,7 +1513,7 @@ def test_a_scan_puts_dmax_and_edge_and_a_scan_again_redoes_it(
         assert scan.returncode == 0, scan.stderr
         assert "Dmax not measured" not in scan.stderr
         [made] = (folder / "scans").iterdir()
-        spools = tmp_path / "cache" / "qx" / "spool" / made.name
+        spools = spools_of(tmp_path, made.name)
         known = []
         for spool in (*spools.glob("strip@*.rec"), *spools.glob("w*@*.rec")):
             spool_as_files(spool, tmp_path / spool.stem)

@@ -23,7 +23,7 @@
 typedef struct qx_cli_writer_hooks {
   void* context;
   void (*say)(void* context, int32_t frame, const char* text, bool is_bad);
-  void (*file_written)(void* context, const char* scan_id,
+  void (*file_written)(void* context, const char* scan_folder,
                        const char* inside_the_scan);
   void (*stop_task)(void* context, uint32_t task_id);
   bool (*is_stop_pressed)(void* context);

@@ -38,8 +38,10 @@ function releaseSpoolHandlesForTheTabThatTookOver() {
 function onSession(x) {
   if (!ctl() || x.epoch === epoch) return;
   sessionToken = "";
+  addButtonShow();
   ss("tok", "");
   releaseSpoolHandlesForTheTabThatTookOver();
+  stopWritersKeepingTheBrowsersCopies("another device took over the scanner");
   if (typeof outSession === "function") outSession();
   $("vw").hidden = false;
   watchQ();
@@ -47,12 +49,23 @@ function onSession(x) {
     review(cur).then(() =>
       st("another device took over the scanner: this page only watches", 1),
     );
+  else closeTheLastScanAfterItsPendingSave();
 }
 function viewer(q) {
   st("another device controls the scanner: watching (Take over to control it)");
   return onQueue(q);
 }
-function viewerQ(q) {
+async function crumbShow(id) {
+  const said = await scanInWords(id);
+  if (cur !== id || !location.hash.startsWith("#s=")) return;
+  $("crumb").textContent = said;
+}
+async function viewerQ(q) {
+  const opened = cur,
+    newest = await libNewestAmong(opened, q.tasks.map((t) => t.strip));
+  if (cur !== opened || ctl()) return;
+  cur = newest;
+  crumbShow(newest);
   const t = $("jobs");
   t.innerHTML = "<tr><th>Task</th><th>Frames</th><th>State</th></tr>";
   stripTasksById.clear();
@@ -71,4 +84,5 @@ function viewerQ(q) {
     if (/running|waiting/.test(x.state)) task = j;
   }
   $("stop").disabled = true;
+  addButtonShow();
 }

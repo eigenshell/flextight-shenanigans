@@ -1,0 +1,303 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "qx_json.h"
+#include "qx_scan_place.h"
+#include "test/ftest.h"
+
+typedef int32_t place_call(const qx_json* in, ft_text_buffer* out,
+                           ft_err* error);
+
+typedef struct place_run {
+  place_call* call;
+  const qx_json* in;
+} place_run;
+
+static int32_t write_run(const void* context, ft_text_buffer* out,
+                         ft_err* error) {
+  const place_run* place = context;
+  return place->call(place->in, out, error);
+}
+
+static char* run(place_call* call, const char* input, ft_err* error) {
+  memset(error, 0, sizeof *error);
+  qx_json* in = qx_json_parse(input, strlen(input), error);
+  if(in == NULL) return NULL;
+  place_run place = {call, in};
+  char* text = qx_write_into_new_text(write_run, &place, error);
+  qx_json_free(in);
+  return text;
+}
+
+static int gives(place_call* call, const char* input, const char* want) {
+  ft_err error;
+  char* got = run(call, input, &error);
+  int same = got != NULL && strcmp(got, want) == 0;
+  if(!same) fprintf(stderr, "%s gave %s\n", input, got ? got : error.message);
+  free(got);
+  return same;
+}
+
+static int is_refused(place_call* call, const char* input) {
+  ft_err error;
+  char* got = run(call, input, &error);
+  int refused = got == NULL && error.message[0] != 0;
+  if(!refused) fprintf(stderr, "%s gave %s\n", input, got ? got : "-");
+  free(got);
+  return refused;
+}
+
+static int next_and_first_frame_are(const char* names, int next, int first) {
+  char input[512];
+  char want[96];
+  snprintf(input, sizeof input, "{\"folder\":\"F\",\"names\":[%s]}", names);
+  char* got = NULL;
+  ft_err error;
+  got = run(qx_scan_place_write_next, input, &error);
+  char want_preview[32];
+  snprintf(want_preview, sizeof want_preview, "\"preview\":%d,", next);
+  int next_is_right = got != NULL && strstr(got, want_preview) != NULL;
+  if(!next_is_right) fprintf(stderr, "next of %s gave %s\n", names, got);
+  free(got);
+  snprintf(input, sizeof input, "{\"preview\":%d,\"names\":[%s],\"frames\":[]}",
+           next, names);
+  snprintf(want, sizeof want, "{\"first_frame\":%d}", first);
+  return next_is_right && gives(qx_scan_place_write_first_frame, input, want);
+}
+
+static void test_next_and_first_frame_per_folder(void) {
+  CHECK(next_and_first_frame_are("", 1, 1));
+  CHECK(next_and_first_frame_are(
+    "\"scan.json\",\"raw/01.dng\",\"raw/02.dng\",\"raw/03.dng\","
+    "\"raw/04.dng\",\"raw/05.dng\",\"raw/06.dng\",\"raw/strip.dng\"",
+    2, 7));
+  CHECK(next_and_first_frame_are(
+    "\"scan.json\",\"raw/01.dng\",\"raw/01_2.dng\",\"out/02-2.jpg\"", 2, 3));
+  CHECK(next_and_first_frame_are(
+    "\"preview1.json\",\"raw/1_01.dng\",\"raw/1_12.dng\"", 2, 13));
+  CHECK(next_and_first_frame_are("\"preview1.json\",\"raw/2_13.dng\"", 3, 14));
+  CHECK(next_and_first_frame_are("\"preview1.json\",\"preview3.json\"", 4, 1));
+  CHECK(
+    next_and_first_frame_are("\"preview1.json\",\"raw/1_100.dng\"", 2, 101));
+  CHECK(next_and_first_frame_are(
+    "\"preview01.json\",\"previewx.json\",\"notes.txt\"", 1, 1));
+}
+
+static void test_next_always_answers_the_new_layout(void) {
+  CHECK(gives(qx_scan_place_write_next, "{\"folder\":\"F\",\"names\":[]}",
+              "{\"id\":\"F.preview1\",\"folder\":\"F\",\"record\":"
+              "\"preview1.json\",\"preview\":1,\"prefix\":\"1_\","
+              "\"preview_file\":\"preview1.dng\"}"));
+  CHECK(gives(qx_scan_place_write_next,
+              "{\"folder\":\"F\",\"names\":[\"scan.json\"]}",
+              "{\"id\":\"F.preview2\",\"folder\":\"F\",\"record\":"
+              "\"preview2.json\",\"preview\":2,\"prefix\":\"2_\","
+              "\"preview_file\":\"preview2.dng\"}"));
+}
+
+static void test_files_of_a_lost_old_record_are_not_reused(void) {
+  CHECK(next_and_first_frame_are("\"raw/strip.dng\"", 2, 1));
+  CHECK(next_and_first_frame_are("\"raw/preview.dng\"", 2, 1));
+  CHECK(next_and_first_frame_are("\"out/thumbs/strip.dng\"", 2, 1));
+  CHECK(next_and_first_frame_are("\"preview.dng\"", 2, 1));
+  CHECK(next_and_first_frame_are("\"strip.dng\"", 2, 1));
+}
+
+static void test_first_frame_counts_the_given_frames(void) {
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":2,\"names\":[\"raw/1_01.dng\"],\"frames\":[1,12]}",
+              "{\"first_frame\":13}"));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":2,\"names\":[\"raw/2_13.dng\"],\"frames\":[]}",
+              "{\"first_frame\":1}"));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":3,\"names\":[\"out/thumbs/2_05-1.jpg\",\"raw/02_3"
+              ".dng\"],\"frames\":[\"x\",-4,2.5,null]}",
+              "{\"first_frame\":6}"));
+  CHECK(is_refused(qx_scan_place_write_first_frame, "{\"names\":[]}"));
+  CHECK(is_refused(qx_scan_place_write_first_frame, "{\"preview\":0}"));
+  CHECK(is_refused(qx_scan_place_write_first_frame, "{\"preview\":\"2\"}"));
+}
+
+static void test_file_names_read_as_old_or_new(void) {
+  CHECK(next_and_first_frame_are("\"raw/12_3.dng\"", 2, 13));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":2,\"names\":[\"raw/12_3.dng\"],\"frames\":[]}",
+              "{\"first_frame\":13}"));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":11,\"names\":[\"raw/10_07.dng\",\"out/thumbs/"
+              "10_08-1.jpg\"],\"frames\":[]}",
+              "{\"first_frame\":9}"));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":2,\"names\":[\"raw/01_23.dng\"],\"frames\":[]}",
+              "{\"first_frame\":2}"));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":2,\"names\":[\"raw/100.dng\",\"raw/7.dng\","
+              "\"raw/1_1.dng\",\"raw/0_01.dng\",\"raw/00.dng\",\"raw/01x.dng\","
+              "\"raw/sub/01.dng\",\"01.dng\"],\"frames\":[]}",
+              "{\"first_frame\":101}"));
+  CHECK(
+    next_and_first_frame_are("\"preview2.dng\",\"raw/preview4.dng\"", 5, 1));
+}
+
+static void test_huge_numbers_are_ignored(void) {
+  CHECK(next_and_first_frame_are(
+    "\"preview99999999999999999999.json\",\"raw/1_99999999999999999999.dng\","
+    "\"raw/99999999999999999999_01.dng\",\"raw/0000000000000000000000001_"
+    "7.dng\"",
+    2, 2));
+  CHECK(next_and_first_frame_are("\"preview999999999.json\"", 1000000000, 1));
+  CHECK(gives(qx_scan_place_write_first_frame,
+              "{\"preview\":2,\"names\":[\"raw/1_999999999.dng\"],\"frames\":"
+              "[1e300,1000000000,999999999]}",
+              "{\"first_frame\":1000000000}"));
+  CHECK(gives(qx_scan_place_write_place, "{\"id\":\"F.preview99999999999\"}",
+              "{\"id\":\"F.preview99999999999\",\"folder\":\"F.preview"
+              "99999999999\",\"record\":\"scan.json\",\"preview\":1,"
+              "\"prefix\":\"\",\"preview_file\":\"preview.dng\"}"));
+}
+
+static void test_place_ids(void) {
+  CHECK(gives(qx_scan_place_write_place, "{\"id\":\"F.preview1\"}",
+              "{\"id\":\"F.preview1\",\"folder\":\"F\",\"record\":"
+              "\"preview1.json\",\"preview\":1,\"prefix\":\"1_\","
+              "\"preview_file\":\"preview1.dng\"}"));
+  CHECK(gives(qx_scan_place_write_place, "{\"id\":\"F.preview02\"}",
+              "{\"id\":\"F.preview02\",\"folder\":\"F.preview02\",\"record\":"
+              "\"scan.json\",\"preview\":1,\"prefix\":\"\",\"preview_file\":"
+              "\"preview.dng\"}"));
+  CHECK(gives(qx_scan_place_write_place, "{\"id\":\".preview2\"}",
+              "{\"id\":\".preview2\",\"folder\":\".preview2\",\"record\":"
+              "\"scan.json\",\"preview\":1,\"prefix\":\"\",\"preview_file\":"
+              "\"preview.dng\"}"));
+  CHECK(gives(qx_scan_place_write_place,
+              "{\"id\":\"a.preview3.preview4\",\"is_folder\":false}",
+              "{\"id\":\"a.preview3.preview4\",\"folder\":\"a.preview3\","
+              "\"record\":\"preview4.json\",\"preview\":4,\"prefix\":\"4_\","
+              "\"preview_file\":\"preview4.dng\"}"));
+  CHECK(gives(qx_scan_place_write_place,
+              "{\"id\":\"q\\\"\\\\.preview2\",\"is_folder\":\"yes\"}",
+              "{\"id\":\"q\\\"\\\\.preview2\",\"folder\":\"q\\\"\\\\\","
+              "\"record\":\"preview2.json\",\"preview\":2,\"prefix\":\"2_\","
+              "\"preview_file\":\"preview2.dng\"}"));
+  CHECK(is_refused(qx_scan_place_write_place, "{}"));
+  CHECK(is_refused(qx_scan_place_write_place, "{\"id\":7}"));
+  CHECK(is_refused(qx_scan_place_write_place, "[]"));
+}
+
+static void test_previews_lowest_first_old_record_before_preview1(void) {
+  CHECK(gives(qx_scan_place_write_previews,
+              "{\"folder\":\"F\",\"names\":[\"preview3.json\",\"raw\","
+              "\"preview1.json\",\"scan.json\",\"preview3.json\","
+              "\"preview2.dng\",\"raw/preview2.json\",7,\"preview01.json\"]}",
+              "{\"previews\":[{\"id\":\"F\",\"folder\":\"F\",\"record\":"
+              "\"scan.json\",\"preview\":1,\"prefix\":\"\",\"preview_file\":"
+              "\"preview.dng\"},{\"id\":\"F.preview1\",\"folder\":\"F\","
+              "\"record\":\"preview1.json\",\"preview\":1,\"prefix\":\"1_\","
+              "\"preview_file\":\"preview1.dng\"},{\"id\":\"F.preview3\","
+              "\"folder\":\"F\",\"record\":\"preview3.json\",\"preview\":3,"
+              "\"prefix\":\"3_\",\"preview_file\":\"preview3.dng\"}]}"));
+  CHECK(gives(qx_scan_place_write_previews,
+              "{\"folder\":\"F\",\"names\":[\"raw/1_01.dng\"]}",
+              "{\"previews\":[]}"));
+  CHECK(gives(qx_scan_place_write_previews, "{\"folder\":\"F\"}",
+              "{\"previews\":[]}"));
+  CHECK(is_refused(qx_scan_place_write_previews, "{\"names\":[]}"));
+}
+
+static void test_a_folder_name_of_any_length_works(void) {
+  enum { FOLDER_BYTES = 100000 };
+  char* folder = malloc(FOLDER_BYTES + 1);
+  memset(folder, 'x', FOLDER_BYTES);
+  folder[FOLDER_BYTES] = 0;
+  size_t input_bytes = FOLDER_BYTES + 128;
+  char* input = malloc(input_bytes);
+  snprintf(input, input_bytes,
+           "{\"folder\":\"%s\",\"names\":[\"preview1.json\"]}", folder);
+  ft_err error;
+  char* got = run(qx_scan_place_write_next, input, &error);
+  CHECK(got != NULL);
+  CHECK(got != NULL && strstr(got, ".preview2\"") != NULL);
+  CHECK(got != NULL && strlen(got) > 2 * (size_t)FOLDER_BYTES);
+  free(got);
+  snprintf(input, input_bytes, "{\"id\":\"%s.preview9\"}", folder);
+  got = run(qx_scan_place_write_place, input, &error);
+  CHECK(got != NULL && strstr(got, "\"preview\":9") != NULL);
+  free(got);
+  free(input);
+  free(folder);
+}
+
+static void test_random_facts_never_crash_and_answer_json(void) {
+  static const char* const PIECES[] = {
+    "{",
+    "}",
+    "[",
+    "]",
+    ",",
+    ":",
+    "\"",
+    "\\",
+    "null",
+    "1",
+    "-1",
+    "2.5",
+    "1e999",
+    "\"names\"",
+    "\"frames\"",
+    "\"preview\"",
+    "\"folder\"",
+    "\"id\"",
+    "\"is_folder\"",
+    "true",
+    "\"raw/1_01.dng\"",
+    "\"preview2.json\"",
+    "\"scan.json\"",
+    "\"out/thumbs/00-1.jpg\"",
+    "\"F.preview9\"",
+    "\"99999999999999999999\"",
+    "\"\"",
+    "\"/\"",
+    "\"raw/\"",
+  };
+  static place_call* const CALLS[] = {
+    qx_scan_place_write_place,
+    qx_scan_place_write_previews,
+    qx_scan_place_write_next,
+    qx_scan_place_write_first_frame,
+  };
+  uint32_t state = 12345;
+  for(int round = 0; round < 20000; round++) {
+    char input[400] = "";
+    int count = 1 + (int)(state % 24);
+    for(int piece = 0; piece < count; piece++) {
+      state = state * 1664525u + 1013904223u;
+      strcat(input, PIECES[(state >> 8) % (sizeof PIECES / sizeof *PIECES)]);
+    }
+    state = state * 1664525u + 1013904223u;
+    ft_err error;
+    char* got = run(CALLS[(state >> 8) % 4], input, &error);
+    if(got != NULL) {
+      qx_json* parsed = qx_json_parse(got, strlen(got), &error);
+      CHECK(parsed != NULL);
+      qx_json_free(parsed);
+    }
+    free(got);
+  }
+}
+
+int main(void) {
+  test_next_and_first_frame_per_folder();
+  test_next_always_answers_the_new_layout();
+  test_files_of_a_lost_old_record_are_not_reused();
+  test_first_frame_counts_the_given_frames();
+  test_file_names_read_as_old_or_new();
+  test_huge_numbers_are_ignored();
+  test_place_ids();
+  test_previews_lowest_first_old_record_before_preview1();
+  test_a_folder_name_of_any_length_works();
+  test_random_facts_never_crash_and_answer_json();
+  return TEST_DONE();
+}

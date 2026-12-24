@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false, scanIds: [] };
+const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false, scanFolders: [] };
 const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0}
 #lib figure{margin:0;border:var(--b);background:var(--paper);display:flex;flex-direction:column;min-width:0}
 #lib figure img,#lib .vw-none{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:var(--bed)}
@@ -34,7 +34,7 @@ async function libView() {
     $("vw-raws-picker").onchange = async () => {
       const picker = $("vw-raws-picker"),
         chosen = picker.files.length,
-        kept = libKeepFilesPickedWithoutFolderAccess(picker.files, vw.scanIds);
+        kept = libKeepFilesPickedWithoutFolderAccess(picker.files, vw.scanFolders);
       picker.value = "";
       await vwShow();
       if (!kept) {
@@ -47,7 +47,7 @@ async function libView() {
 }
 
 async function vwScanDir(id) {
-  return (await lib.dir.getDirectoryHandle("scans")).getDirectoryHandle(id);
+  return libFolder((await libPlace(id)).folder);
 }
 async function vwShow() {
   const thisRedraw = ++vw.latestRedraw,
@@ -85,7 +85,7 @@ async function vwShow() {
     someNamedFilesHidden = !libFilesPickedWithoutFolderAccess.size && listing.dngNamesRefused &&
       listing.scans.some((s) => s.namedFilesNotListed);
   vw.rawsOnlyThroughTheFileChooser = listing.dngNamesRefused;
-  vw.scanIds = listing.scans.map((s) => s.id);
+  vw.scanFolders = listing.scans.map((s) => s.id);
   $("vw-again").textContent = someNamedFilesHidden ? "Read the folder" : "Read the folder again";
   say.textContent = "library: " + lib.dir.name + " · " + listing.scans.length + " scans" +
     (someNamedFilesHidden
@@ -103,13 +103,11 @@ async function vwShow() {
 
 async function vwScan(s, readOnly) {
   const sec = document.createElement("section"),
-    h = document.createElement("h2"),
-    note = document.createElement("p");
+    h = document.createElement("h2");
   sec.className = "vw-scan";
   sec.dataset.id = s.id;
-  sec.dataset.state = s.state;
+  sec.dataset.state = (s.previews.find((p) => p.scan) || s.previews[0]).state;
   h.textContent = s.id;
-  note.className = "note";
   const head = document.createElement("div"),
     path = document.createElement("span"),
     del = document.createElement("button");
@@ -121,22 +119,25 @@ async function vwScan(s, readOnly) {
   del.disabled = readOnly || !libWritable();
   del.onclick = () => vwDelete(s);
   head.append(path, del);
-  sec.append(h, head, note);
-  const v = await ft("libraryTiles", { look: s, read_only: readOnly, writable: libWritable() });
-  note.textContent = v.note;
-  note.classList.toggle("err", v.bad);
-  if (!v.tiles) return sec;
-  const grid = document.createElement("div");
+  sec.append(h, head);
+  const grid = document.createElement("div"),
+    dir = await libFolder(s.id).catch(() => null),
+    paragraph = (className, text) => {
+      const p = document.createElement("p");
+      p.className = className;
+      p.textContent = text;
+      sec.append(p);
+    };
   grid.className = "vw-grid";
-  const dir = await vwScanDir(s.id).catch(() => null);
-  for (const t of v.tiles) grid.append(await vwFrame(s.id, t, dir));
-  sec.append(grid);
-  if (v.unknown) {
-    const u = document.createElement("p");
-    u.className = "note vw-unknown";
-    u.textContent = v.unknown;
-    sec.append(u);
+  let unknown = "";
+  for (const look of s.previews) {
+    const v = await ft("libraryTiles", { look, read_only: readOnly, writable: libWritable() });
+    paragraph(v.bad ? "note err" : "note", v.note);
+    for (const t of v.tiles || []) grid.append(await vwFrame(look.id, t, dir));
+    unknown = unknown || v.unknown;
   }
+  if (s.previews.some((p) => p.scan)) sec.append(grid);
+  if (unknown) paragraph("note vw-unknown", unknown);
   return sec;
 }
 
@@ -156,22 +157,26 @@ function vwAsk(question) {
     d.showModal();
   });
 }
-async function vwDelete(s) {
+async function vwDelete(drawn) {
   const say = $("vw-say");
   try {
-    const tasks = (await api("/api/tasks")).tasks,
-      refusal = (await ft("queue", "deleteRefusal", JSON.stringify({ strip: s.id, tasks }))).why;
+    const s = await folderLook(drawn.id, await libFolder(drawn.id)),
+      { tasks } = await api("/api/tasks");
+    for (const task of tasks) task.strip = (await libPlace(task.strip)).folder;
+    const refusal = (await ft("queue", "deleteRefusal", JSON.stringify({ strips: [s.id], tasks }))).why;
     if (refusal) throw new Error(refusal);
     const files = s.frameFilesOnDisk;
-    if (files && !(await vwAsk("Delete " + s.id + " and its " + files + (files === 1 ? " file" : " files") +
-                                " from the disk? This cannot be undone.")))
-      return;
-    await libRemoveFolder(await lib.dir.getDirectoryHandle("scans"), s.id, s.scan ? pathsScanJsonNames(s.scan) : []);
+    const mayHoldMore = s.previews.some((p) => !p.scan),
+      what = files
+        ? s.id + " and its " + files + (files === 1 ? " file" : " files") + " from the disk?"
+        : s.id + " from the disk? A record in it cannot be read: it may hold scans this browser does not show.";
+    if ((files || mayHoldMore) && !(await vwAsk("Delete " + what + " This cannot be undone."))) return;
+    await libRemoveFolder(await lib.dir.getDirectoryHandle("scans"), s.id, s.namedFiles);
     if (ls("last") === s.id) ls("last", "");
     await vwShow();
     say.textContent += " · deleted " + s.id;
   } catch (e) {
-    say.textContent = "delete " + s.id + ": " + libErr(e);
+    say.textContent = "delete " + drawn.id + ": " + libErr(e);
     say.classList.add("err");
   }
 }
@@ -181,6 +186,7 @@ async function vwFrame(id, tile, dir) {
     state = tile.state,
     key = id + "/" + tile.n,
     label = tile.label;
+  fig.dataset.scan = id;
   fig.dataset.n = tile.n;
   fig.dataset.state = state;
   let pic = null;
@@ -233,8 +239,8 @@ async function vwFrame(id, tile, dir) {
 function vwSay(key, text, bad) {
   vw.lastWordByFrameKey.set(key, [text, !!bad]);
   const [id, n] = key.split("/"),
-    sec = [...document.querySelectorAll("#lib .vw-scan")].find((x) => x.dataset.id === id),
-    wordElement = sec && sec.querySelector('figure[data-n="' + n + '"] .vw-say');
+    figure = [...document.querySelectorAll("#lib figure")].find((x) => x.dataset.scan === id && x.dataset.n === n),
+    wordElement = figure && figure.querySelector(".vw-say");
   if (!wordElement) return;
   wordElement.textContent = text;
   wordElement.classList.toggle("err", !!bad);
@@ -249,20 +255,21 @@ function vwRender(id, n, tell, stillWantedOrNull) {
     vw.renderingFrameKey = id + "/" + n;
     vwButtons();
   }
+  const { dir } = lib;
   const renderUnlessMadeMeanwhile = () => {
-    if (!stillWantedOrNull || stillWantedOrNull()) return vwRenderNow(id, n, tell);
+    if (!stillWantedOrNull || stillWantedOrNull()) return vwRenderNow(id, n, tell, dir);
     if (tell) tell("its JPEG is already made this way: not developed again");
     return vwRedrawThenEndTheRender();
   };
   vwRenderQueue = vwRenderQueue.then(renderUnlessMadeMeanwhile).catch(() => {});
-  return vwRenderQueue;
+  return untilDone(vwRenderQueue, DEVELOPING);
 }
 async function vwCheck(scanReadAnswer, n, rawSizeBytesOrNull, outFolderNames) {
   const v = await ft("libraryFrame", { read: scanReadAnswer, n, size: rawSizeBytesOrNull, names: outFolderNames || [] });
   if (v.why) throw new Error(v.why);
   return v;
 }
-async function vwRenderNow(id, n, tell) {
+async function vwRenderNow(id, n, tell, library) {
   const key = id + "/" + n,
     say = (m, bad) => {
       vwSay(key, m, bad);
@@ -276,7 +283,8 @@ async function vwRenderNow(id, n, tell) {
   vwButtons();
   try {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");
-    const r = await scanRead(id),
+    if (!(await isSameLibrary(library, lib.dir))) throw new Error("another library was opened");
+    const r = await scanRead(id, library),
       dir = await vwScanDir(id),
       outDir = await dir.getDirectoryHandle("out", { create: true }),
       v = await vwCheck(r, n, null, [...(await libList(outDir)).keys()]),
@@ -362,7 +370,7 @@ async function vwRenderNow(id, n, tell) {
     written = jpgPath + " and its thumb written";
     if (!vw.libftVersion) vw.libftVersion = await ft("version");
     await vwRecord(id, n, await libRule("out", { scan: s, n, file: jpgPath, thumb: thumbPath, libft: vw.libftVersion }),
-                   { columns: layout.columns, rows: layout.rows });
+                   { columns: layout.columns, rows: layout.rows }, library);
     logSay("render", "frame " + n + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
       " in " + Math.round(performance.now() - renderStartedAt) + " ms");
     say("developed");
@@ -400,14 +408,14 @@ async function vwStagedFile(dir, name) {
     },
   };
 }
-async function vwRecord(id, n, out, rawColumnsAndRows) {
+async function vwRecord(id, n, out, rawColumnsAndRows, library) {
   await (scanWriteQueues.get(id) || Promise.resolve()).catch(() => {});
-  const now = await scanRead(id),
-    reviewHoldsThisScan = typeof openScanId === "string" && openScanId === id && !!openScan,
+  const now = await scanRead(id, library),
+    reviewHoldsThisScan = await isOpenFromThisLibrary(id),
     recorded = await libRule("record", { read: now, n, out, raw: rawColumnsAndRows, review_holds: reviewHoldsThisScan });
   if (recorded.why) throw new Error(recorded.why);
   const changed = recorded.change ? scanChange(recorded.change) : null;
-  await scanWrite(id, recorded.scan);
+  await scanWrite(id, recorded.scan, false, library);
   const r = await changed;
   if (r && r.gone.length) {
     const dir = await vwScanDir(id),

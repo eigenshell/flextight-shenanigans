@@ -56,6 +56,7 @@ typedef struct scan_run {
   ftw* engine;
   qx_cli_session session;
   bool is_slide;
+  int32_t first_frame;
   char version[VERSION_BYTES];
   uint32_t boot;
   qx_cli_scan_file scan;
@@ -321,8 +322,7 @@ static int32_t write_new_scan_arguments(const void* context,
 }
 
 static int32_t name_the_scan(scan_run* run, const char* date,
-                             char scan_id[QX_CLI_SCAN_FILE_ID_BYTES],
-                             ft_err* error) {
+                             qx_cli_place* place, ft_err* error) {
   char* names =
     qx_cli_library_scan_names_json(run->options->library_folder, error);
   if(names == NULL) return -1;
@@ -337,24 +337,23 @@ static int32_t name_the_scan(scan_run* run, const char* date,
   }
   qx_json* name = qx_cli_engine_json_or_null(run->engine);
   int32_t result = 0;
-  if(name == NULL ||
-     name->type != QX_JSON_STRING ||
-     name->string_length >= QX_CLI_SCAN_FILE_ID_BYTES) {
+  if(name == NULL || name->type != QX_JSON_STRING) {
     result = ft_fail(error, "scan name: not a name");
   } else {
-    snprintf(scan_id, QX_CLI_SCAN_FILE_ID_BYTES, "%s", name->string);
+    result = qx_cli_library_place_in_a_new_folder(
+      run->engine, run->options->library_folder, name->string, place, error);
   }
   qx_json_free(name);
   return result;
 }
 
-static int32_t check_new_scan(scan_run* run, const char* scan_id,
+static int32_t check_new_scan(scan_run* run, const char* folder,
                               const char* text, ft_err* error) {
   if(ftw_scan_check(run->engine, text, strlen(text)) != 0) {
-    return ft_fail(error, "scan %s: %s", scan_id, ftw_error(run->engine));
+    return ft_fail(error, "scan %s: %s", folder, ftw_error(run->engine));
   }
   if(ftw_out_len(run->engine) > 0) {
-    return ft_fail(error, "scan %s: not written: %.*s", scan_id,
+    return ft_fail(error, "scan %s: not written: %.*s", folder,
                    (int)ftw_out_len(run->engine),
                    (const char*)ftw_out(run->engine));
   }
@@ -364,9 +363,9 @@ static int32_t check_new_scan(scan_run* run, const char* scan_id,
 static int32_t make_the_scan(scan_run* run, ft_err* error) {
   int32_t created[QX_CLI_ENGINE_CLOCK_PARTS];
   char date[DATE_BYTES];
-  char scan_id[QX_CLI_SCAN_FILE_ID_BYTES];
+  qx_cli_place place;
   read_local_date(created, date);
-  if(name_the_scan(run, date, scan_id, error) != 0) return -1;
+  if(name_the_scan(run, date, &place, error) != 0) return -1;
   new_scan_arguments arguments = {created, run->version, run->options};
   char* text =
     qx_write_into_new_text(write_new_scan_arguments, &arguments, error);
@@ -378,31 +377,40 @@ static int32_t make_the_scan(scan_run* run, ft_err* error) {
   }
   char* scan_json = qx_cli_engine_text_or_null(run->engine);
   if(scan_json == NULL) return ft_fail(error, "out of memory");
-  int32_t result = check_new_scan(run, scan_id, scan_json, error);
+  int32_t result = check_new_scan(run, place.folder, scan_json, error);
   if(result == 0) {
-    result = qx_cli_library_add_scan(run->options->library_folder, scan_id,
+    result = qx_cli_library_add_scan(run->options->library_folder, &place,
                                      scan_json, error);
   }
   if(result == 0) {
     result = qx_cli_scan_file_take(&run->scan, run->engine,
-                                   run->options->library_folder, scan_id,
+                                   run->options->library_folder, &place,
                                    scan_json, error);
     run->has_scan = result == 0;
   }
   free(scan_json);
+  if(result == 0) {
+    result =
+      qx_cli_library_first_frame(run->engine, run->options->library_folder,
+                                 &place, &run->first_frame, error);
+  }
   return result == 0
            ? qx_cli_develop_read_film(&run->scan, &run->is_slide, error)
            : -1;
 }
 
-static const char* scan_id_of(const scan_run* run) { return run->scan.scan_id; }
+static const char* strip_of(const scan_run* run) { return run->scan.place.id; }
+
+static const char* folder_of(const scan_run* run) {
+  return run->scan.place.folder;
+}
 
 static void say_scan_made(const scan_run* run) {
   if(run->options->is_json) {
-    qx_cli_json_field id = {"id", QX_CLI_FIELD_TEXT, scan_id_of(run), 0, NULL};
+    qx_cli_json_field id = {"id", QX_CLI_FIELD_TEXT, folder_of(run), 0, NULL};
     qx_cli_print_json_line("scan", &id, 1);
   }
-  fprintf(stderr, "qx: scan %s in %s\n", scan_id_of(run),
+  fprintf(stderr, "qx: scan %s in %s\n", folder_of(run),
           run->options->library_folder);
 }
 
@@ -411,7 +419,7 @@ static int32_t write_preview_task(const void* context, ft_text_buffer* buffer,
   (void)error;
   const scan_run* run = context;
   ft_append_text(buffer, "{\"strip\":");
-  qx_json_write_string(scan_id_of(run), buffer);
+  qx_json_write_string(strip_of(run), buffer);
   ft_append_text(buffer, ",\"kind\":\"preview\",\"name\":");
   qx_json_write_string(PREVIEW_SPOOL_NAME, buffer);
   ft_append_text(buffer, ",\"then\":");
@@ -426,7 +434,7 @@ static int32_t write_preview_task(const void* context, ft_text_buffer* buffer,
 static qx_cli_exit post_the_preview(scan_run* run) {
   ft_err error = {""};
   if(qx_cli_tasks_redo(run->client, run->session.token, run->engine,
-                       scan_id_of(run), PREVIEW_SPOOL_NAME, &error) != 0) {
+                       strip_of(run), PREVIEW_SPOOL_NAME, &error) != 0) {
     fprintf(stderr, "qx: %s\n", error.message);
     return QX_CLI_EXIT_FAILED;
   }
@@ -611,16 +619,13 @@ static int32_t turn_the_new_frames_right_side_up(scan_run* run,
 static void say_preview_done(const scan_run* run,
                              const qx_cli_preview* preview) {
   if(run->options->is_json) {
-    char file[QX_CLI_SCAN_FILE_ID_BYTES + PATH_BYTES];
-    snprintf(file, sizeof file, "scans/%s/scan.json", scan_id_of(run));
-    qx_cli_json_field written = {"file", QX_CLI_FIELD_TEXT, file, 0, NULL};
-    qx_cli_print_json_line("written", &written, 1);
+    qx_cli_develop_tell_written(true, folder_of(run), run->scan.place.record);
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, scan_id_of(run), 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, folder_of(run), 0, NULL},
       {"frames", QX_CLI_FIELD_NUMBER, NULL, preview->frames_found, NULL}};
     qx_cli_print_json_line("preview", fields, sizeof fields / sizeof fields[0]);
   }
-  fprintf(stderr, "qx: preview of %s: %u frame%s found\n", scan_id_of(run),
+  fprintf(stderr, "qx: preview of %s: %u frame%s found\n", folder_of(run),
           (unsigned)preview->frames_found,
           preview->frames_found == 1 ? "" : "s");
 }
@@ -678,7 +683,7 @@ static void measure_the_previews_dmax(void* context, const qx_cli_parts* parts,
 static qx_cli_exit stream_the_preview(scan_run* run) {
   ft_err error = {""};
   qx_cli_spool spool;
-  if(qx_cli_spool_path(scan_id_of(run), PREVIEW_SPOOL_NAME, run->boot,
+  if(qx_cli_spool_path(strip_of(run), PREVIEW_SPOOL_NAME, run->boot,
                        run->preview_task_id, run->strip_spool_path,
                        &error) != 0 ||
      qx_cli_spool_create(&spool, run->strip_spool_path, &error) != 0 ||
@@ -706,8 +711,8 @@ static qx_cli_exit stream_the_preview(scan_run* run) {
   }
   qx_cli_preview preview;
   qx_cli_data_tasks_close(&reading->tasks);
-  qx_cli_preview_begin(&preview, run->engine, run->is_slide, print_frames_found,
-                       run);
+  qx_cli_preview_begin(&preview, run->engine, run->is_slide, run->first_frame,
+                       print_frames_found, run);
   qx_cli_preview_set_holder(&preview, run->options->holder);
   qx_cli_preview_on_first_image(&preview, measure_the_previews_dmax, run);
   preview.test_stall_before_the_image_ms = run->options->test_engine_stall_ms;
@@ -729,10 +734,11 @@ static void writer_says(void* context, int32_t frame, const char* text,
   qx_cli_develop_tell(run->options->is_json, frame, text, is_bad);
 }
 
-static void writer_wrote(void* context, const char* scan_id,
+static void writer_wrote(void* context, const char* scan_folder,
                          const char* inside_the_scan) {
   const scan_run* run = context;
-  qx_cli_develop_tell_written(run->options->is_json, scan_id, inside_the_scan);
+  qx_cli_develop_tell_written(run->options->is_json, scan_folder,
+                              inside_the_scan);
 }
 
 static void writer_stops_task(void* context, uint32_t task_id) {
@@ -810,7 +816,7 @@ static int32_t read_new_tasks(scan_run* run, reading_thread* reading,
   for(uint32_t index = run->spools_made; index < run->posted.count; index++) {
     const qx_cli_posted_task* task = &run->posted.tasks[index];
     char path[QX_CLI_SPOOL_PATH_BYTES];
-    if(qx_cli_spool_path(scan_id_of(run), task->name, run->boot, task->id, path,
+    if(qx_cli_spool_path(strip_of(run), task->name, run->boot, task->id, path,
                          error) != 0 ||
        qx_cli_spool_create(&run->spools[index], path, error) != 0) {
       return -1;
@@ -957,12 +963,12 @@ static void say_scan_done(const scan_run* run) {
   uint32_t chosen = run->frames.chosen_count;
   if(run->options->is_json) {
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, scan_id_of(run), 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, folder_of(run), 0, NULL},
       {"frames", QX_CLI_FIELD_NUMBER, NULL, chosen, NULL},
       {"written", QX_CLI_FIELD_NUMBER, NULL, run->frames_written, NULL}};
     qx_cli_print_json_line("done", fields, sizeof fields / sizeof fields[0]);
   }
-  fprintf(stderr, "qx: %s: %u of %u frame%s written\n", scan_id_of(run),
+  fprintf(stderr, "qx: %s: %u of %u frame%s written\n", folder_of(run),
           (unsigned)run->frames_written, (unsigned)chosen,
           chosen == 1 ? "" : "s");
 }
@@ -970,7 +976,7 @@ static void say_scan_done(const scan_run* run) {
 static qx_cli_exit render_the_frames_left_for_dust_removal(scan_run* run) {
   if(run->frames_left_for_dust_removal_count == 0) return QX_CLI_EXIT_OK;
   return qx_cli_render_frames(
-    run->engine, run->options->library_folder, scan_id_of(run),
+    run->engine, run->options->library_folder, &run->scan.place,
     run->frames_left_for_dust_removal, run->frames_left_for_dust_removal_count,
     run->options->is_json);
 }

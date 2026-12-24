@@ -15,6 +15,8 @@
 
 #define STANDARD_PREVIEW_HEADER_AFTER_PX "\nx=2\nbin=12\n"
 #define HOLDER_CHOICE_LEFT_TO_THE_BARCODE "auto"
+#define RAW_FOLDER_SLASH "raw/"
+#define MOST_PREVIEW_FILE_BYTES 200
 #define CMYD_CLICKS_WHEN_NONE "[0,0,0,0]"
 
 #define FOR_EACH_MEMBER(m, list)                                           \
@@ -102,17 +104,47 @@ static int32_t call_facts(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-static int32_t call_proxy(const qx_json* in, ft_text_buffer* out) {
+static bool is_plain_file_name(const qx_json* value) {
+  if(is_string(value) == false ||
+     value->string_length == 0 ||
+     value->string_length > MOST_PREVIEW_FILE_BYTES ||
+     value->string[0] == '.')
+    return false;
+  for(size_t at = 0; at < value->string_length; at++)
+    if(value->string[at] == '/' || value->string[at] == '\\') return false;
+  return true;
+}
+
+static int32_t call_proxy(const qx_json* in, ft_text_buffer* out,
+                          ft_err* error) {
   const qx_json* scan = qx_json_get(in, "scan");
+  const qx_json* given = qx_json_get(in, "preview_file");
+  bool is_given = given != NULL;
+  if(is_given && is_plain_file_name(given) == false)
+    return ft_fail(error, "proxy: preview_file is not a plain file name");
+  char proxy[sizeof RAW_FOLDER_SLASH + MOST_PREVIEW_FILE_BYTES];
   ft_append_text(out, "{\"words\":{\"holder\":");
   write_holder(scan, out);
   ft_append_text(out, ",\"scan\":");
   write_text_or_empty(qx_json_get(in, "id"), out);
   ft_append_text(out, ",\"emulsion\":");
   qx_json_write_string(stock_of(scan), out);
-  ft_append_text(
-    out, ",\"preview\":\"strip\"},\"file\":\"" QX_SCAN_RULES_PREVIEW_FILE
-         "\",\"proxy\":\"raw/" QX_SCAN_RULES_PREVIEW_FILE "\"}");
+  ft_append_text(out, ",\"preview\":\"strip\"},\"file\":");
+  if(is_given) {
+    qx_json_write_string_bytes(given->string, given->string_length, out);
+  } else {
+    qx_json_write_string(QX_SCAN_RULES_PREVIEW_FILE, out);
+  }
+  ft_append_text(out, ",\"proxy\":");
+  if(is_given) {
+    size_t folder = sizeof RAW_FOLDER_SLASH - 1;
+    memcpy(proxy, RAW_FOLDER_SLASH, folder);
+    memcpy(proxy + folder, given->string, given->string_length);
+    qx_json_write_string_bytes(proxy, folder + given->string_length, out);
+  } else {
+    qx_json_write_string(RAW_FOLDER_SLASH QX_SCAN_RULES_PREVIEW_FILE, out);
+  }
+  ft_append_text(out, "}");
   return 0;
 }
 
@@ -293,7 +325,7 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
     case CALL_SYNC:
       return call_sync(call->in, out);
     case CALL_PROXY:
-      return call_proxy(call->in, out);
+      return call_proxy(call->in, out, error);
     case CALL_COUNT:
       break;
   }

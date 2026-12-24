@@ -82,7 +82,8 @@ static int32_t begin_stream(qx_cli_preview* preview, ft_err* error) {
        calibrated->cal_length,
        window->has_faul ? (const char*)window->faul : NULL, window->faul_length,
        preview->header, strlen(preview->header), preview->holder,
-       strlen(preview->holder), preview->is_slide ? 1 : 0) != 0) {
+       strlen(preview->holder), preview->is_slide ? 1 : 0,
+       preview->first_frame) != 0) {
     return engine_failure(preview->engine, "preview frames", error);
   }
   preview->is_stream_begun = true;
@@ -118,11 +119,13 @@ int32_t qx_cli_preview_feed_waiting_lines(qx_cli_preview* preview,
 }
 
 void qx_cli_preview_begin(qx_cli_preview* preview, ftw* engine, bool is_slide,
+                          int32_t first_frame,
                           qx_cli_preview_frames_function* on_frames,
                           void* frames_context) {
   memset(preview, 0, sizeof *preview);
   preview->engine = engine;
   preview->is_slide = is_slide;
+  preview->first_frame = first_frame;
   qx_cli_parts_begin(&preview->parts, engine);
   preview->on_frames = on_frames;
   preview->frames_context = frames_context;

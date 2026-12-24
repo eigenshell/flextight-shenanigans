@@ -79,7 +79,7 @@ async function recentShow() {
   if (!ids.length) tb.innerHTML = '<tr><td colspan="3" class="note">no scans yet</td></tr>';
   for (const id of ids.slice(0, RECENT_SCANS_MAX)) {
     const a = document.createElement("a"),
-      r = await scanRead(id).catch((e) => ({ state: "broken", why: libErr(e) })),
+      r = await libLatest(id).catch((e) => ({ state: "broken", why: libErr(e) })),
       o = r.scan;
     a.href = "#s=" + encodeURIComponent(id);
     a.textContent = o ? o.created.replace("T", " ") : id;
@@ -130,38 +130,18 @@ async function landing() {
   } catch (e) {
     st("library: " + libErr(e), 1);
   }
-  let runningStrip;
+  let runningFolder = "";
   try {
-    runningStrip = ((await api("/api/tasks")).tasks.find((x) => x.state === "running") || {}).strip;
+    const running = (await api("/api/tasks")).tasks.find((x) => x.state === "running");
+    if (running) runningFolder = (await libPlace(running.strip).catch(() => ({ folder: running.strip }))).folder;
   } catch (e) {
-    runningStrip = "";
+    runningFolder = "";
   }
   if (holdersRefusal) st(holdersRefusal, 1);
-  const continueStrip = runningStrip || (ids.includes(ls("last")) ? ls("last") : ids[0]);
+  const continueStrip = runningFolder || (ids.includes(ls("last")) ? ls("last") : ids[0]);
   $("cont").innerHTML = continueStrip
-    ? (runningStrip ? "scanning" : "continue") + ' <a href="#s=' + encodeURIComponent(continueStrip) + '">' +
+    ? (runningFolder ? "scanning" : "continue") + ' <a href="#s=' + encodeURIComponent(continueStrip) + '">' +
       continueStrip + "</a>"
     : "";
 }
 $("em").onchange = () => ls("em", $("em").value);
-$("scan").onclick = async () => {
-  $("scan").disabled = true;
-  try {
-    await developAsk();
-    if (!ctl()) throw new Error("another device controls the scanner (Take over)");
-    if (!$("holder").value) throw new Error($("holder").selectedOptions[0].textContent);
-    const busyTask = (await api("/api/tasks")).tasks.find((x) => /running|waiting/.test(x.state));
-    if (busyTask) throw new Error("the scanner is busy with " + busyTask.strip);
-    const name = await scanName(today()),
-      wantsJpeg = !skipDevelopment();
-    await scanWrite(name, await scanNew(framesStartAtPpi(), $("holder").value, $("em").value, wantsJpeg), true);
-    cur = name;
-    await redo(name, "strip");
-    await postPreview(name, $("holder").value);
-    location.hash = "s=" + encodeURIComponent(name);
-  } catch (e) {
-    st(textForUser(e, "the scan could not be started: try again"), 1);
-  } finally {
-    outEnableScanWhenReady();
-  }
-};

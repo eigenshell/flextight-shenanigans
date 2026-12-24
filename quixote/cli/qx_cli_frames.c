@@ -140,7 +140,9 @@ static int32_t write_preview_facts(const void* context, ft_text_buffer* out,
   ft_append_text(out, "{\"scan\":");
   qx_json_write(scan->scan, out);
   ft_append_text(out, ",\"id\":");
-  qx_json_write_string(scan->scan_id, out);
+  qx_json_write_string(scan->place.id, out);
+  ft_append_text(out, ",\"preview_file\":");
+  qx_json_write_string(scan->place.preview_file, out);
   ft_append_text(out, "}");
   return 0;
 }
@@ -150,7 +152,7 @@ static int32_t write_bytes_into_the_scan(const qx_cli_scan_file* scan,
                                          const uint8_t* bytes, size_t length,
                                          ft_err* error) {
   char path[QX_CLI_LIBRARY_PATH_BYTES];
-  if(qx_cli_library_scan_file_path(scan->library_folder, scan->scan_id,
+  if(qx_cli_library_scan_file_path(scan->library_folder, &scan->place,
                                    inside_the_scan, path, error) != 0) {
     return -1;
   }

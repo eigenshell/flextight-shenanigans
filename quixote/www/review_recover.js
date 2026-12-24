@@ -43,6 +43,10 @@ async function recoverQueue(s, queueTouchWhenBack = qTouch) {
 }
 const awaySaid = new Set();
 async function recover(s, job) {
+  if (waitForTheTaskList) {
+    waitForTheTaskList.isRecoverHeld = true;
+    return false;
+  }
   meta = await standardPreviewHeader();
   await edits();
   try {
@@ -70,8 +74,9 @@ async function recover(s, job) {
     }
   await libReady();
   if (s !== cur) return true;
-  await redo(cur, "strip");
-  await postPreview(cur, openScan.holder.choice);
+  await redo(s, "strip");
+  if (startingScan || s !== cur) return true;
+  await postPreview(s, openScan.holder.choice);
   liveReset();
   await streamStart(job);
   st("going on from the frames not written: the preview first");

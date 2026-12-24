@@ -231,7 +231,8 @@ static void print_usage(FILE* out) {
           "lists them\n"
           "render   the JPEG and thumb of each frame that has none (or of "
           "--frame N)\n"
-          "rm       delete the scan's folder (a scanner named by %s or %s "
+          "rm       delete a scan's whole folder, all its previews (a scanner "
+          "named by %s or %s "
           "is asked\n"
           "         first whether a task still scans it)\n"
           "print    change the print as the scan screen does, then render "
@@ -1266,16 +1267,25 @@ static qx_cli_exit look_at_a_frame(const options* chosen) {
   return qx_cli_look(&look);
 }
 
+typedef struct delete_facts {
+  const char** strips_of_the_folder;
+  uint32_t strip_count;
+  const qx_json* tasks;
+} delete_facts;
+
 static int32_t write_delete_facts(const void* context, ft_text_buffer* out,
                                   ft_err* error) {
   static const char* const TASK_WORDS_SAID_EMPTY_WHEN_MISSING[] = {"kind",
                                                                    "state"};
-  const void* const* parts = context;
-  ft_append_text(out, "{\"strip\":");
-  qx_json_write_string(parts[0], out);
-  ft_append_text(out, ",\"tasks\":");
+  const delete_facts* facts = context;
+  ft_append_text(out, "{\"strips\":[");
+  for(uint32_t index = 0; index < facts->strip_count; index++) {
+    if(index > 0) ft_append_text(out, ",");
+    qx_json_write_string(facts->strips_of_the_folder[index], out);
+  }
+  ft_append_text(out, "],\"tasks\":");
   if(qx_cli_engine_write_missing_texts_as_empty(
-       parts[1], TASK_WORDS_SAID_EMPTY_WHEN_MISSING,
+       facts->tasks, TASK_WORDS_SAID_EMPTY_WHEN_MISSING,
        sizeof TASK_WORDS_SAID_EMPTY_WHEN_MISSING /
          sizeof TASK_WORDS_SAID_EMPTY_WHEN_MISSING[0],
        out, error) != 0) {
@@ -1285,7 +1295,45 @@ static int32_t write_delete_facts(const void* context, ft_text_buffer* out,
   return 0;
 }
 
-static qx_cli_exit refuse_while_a_task_scans(const char* scan_id,
+static int32_t find_strips_of_the_folder(ftw* engine, const char* library,
+                                         const char* folder,
+                                         delete_facts* facts, ft_err* error) {
+  for(const qx_json* task = facts->tasks->first; task != NULL;
+      task = task->next) {
+    const qx_json* strip = qx_json_get(task, "strip");
+    if(strip == NULL || strip->type != QX_JSON_STRING) continue;
+    qx_cli_place place;
+    if(qx_cli_library_place(engine, library, strip->string, &place, error) !=
+       0) {
+      return -1;
+    }
+    if(strcmp(place.folder, folder) == 0) {
+      facts->strips_of_the_folder[facts->strip_count++] = strip->string;
+    }
+  }
+  return 0;
+}
+
+static qx_json* ask_delete_refusal(ftw* engine, const char* library,
+                                   const char* folder, const qx_json* tasks,
+                                   ft_err* error) {
+  const char** strips = calloc(tasks->count + 1, sizeof *strips);
+  if(strips == NULL) {
+    ft_fail(error, "out of memory");
+    return NULL;
+  }
+  delete_facts facts = {strips, 0, tasks};
+  qx_json* refusal = NULL;
+  if(find_strips_of_the_folder(engine, library, folder, &facts, error) == 0) {
+    refusal = qx_cli_engine_queue(engine, "deleteRefusal", write_delete_facts,
+                                  &facts, error);
+  }
+  free(strips);
+  return refusal;
+}
+
+static qx_cli_exit refuse_while_a_task_scans(const char* library,
+                                             const char* folder,
                                              const qx_json* tasks) {
   ftw* engine = ftw_new();
   if(engine == NULL) {
@@ -1293,17 +1341,15 @@ static qx_cli_exit refuse_while_a_task_scans(const char* scan_id,
     return QX_CLI_EXIT_FAILED;
   }
   ft_err error = {""};
-  const void* parts[] = {scan_id, tasks};
-  qx_json* refusal = qx_cli_engine_queue(engine, "deleteRefusal",
-                                         write_delete_facts, parts, &error);
+  qx_json* refusal = ask_delete_refusal(engine, library, folder, tasks, &error);
   ftw_free(engine);
   const char* why = qx_cli_text_member_or_empty(refusal, "why");
   qx_cli_exit result = QX_CLI_EXIT_OK;
   if(refusal == NULL) {
-    fprintf(stderr, "qx: delete %s: %s\n", scan_id, error.message);
+    fprintf(stderr, "qx: delete %s: %s\n", folder, error.message);
     result = QX_CLI_EXIT_FAILED;
   } else if(why[0] != '\0') {
-    fprintf(stderr, "qx: delete %s: %s\n", scan_id, why);
+    fprintf(stderr, "qx: delete %s: %s\n", folder, why);
     result = QX_CLI_EXIT_FAILED;
   }
   qx_json_free(refusal);
@@ -1311,7 +1357,8 @@ static qx_cli_exit refuse_while_a_task_scans(const char* scan_id,
 }
 
 static qx_cli_exit check_no_task_scans(qx_cli_client* client,
-                                       const char* scan_id) {
+                                       const char* library,
+                                       const char* folder) {
   ft_err error = {""};
   qx_cli_reply reply;
   qx_cli_exchange exchange =
@@ -1327,7 +1374,7 @@ static qx_cli_exit check_no_task_scans(qx_cli_client* client,
     result = qx_cli_say_unexpected_reply("GET /api/tasks", &reply);
   }
   if(result == QX_CLI_EXIT_OK)
-    result = refuse_while_a_task_scans(scan_id, tasks);
+    result = refuse_while_a_task_scans(library, folder, tasks);
   qx_json_free(queue);
   qx_cli_reply_free(&reply);
   return result;
@@ -1341,7 +1388,8 @@ static qx_cli_exit delete_a_scan(const options* chosen) {
     qx_cli_client client;
     qx_cli_exit set_up = set_up_client(chosen, &client);
     if(set_up != QX_CLI_EXIT_OK) return set_up;
-    qx_cli_exit checked = check_no_task_scans(&client, chosen->scan_or_null);
+    qx_cli_exit checked = check_no_task_scans(
+      &client, chosen->library_folder_or_null, chosen->scan_or_null);
     qx_cli_client_close(&client);
     if(checked != QX_CLI_EXIT_OK) return checked;
   } else {

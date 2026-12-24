@@ -1289,30 +1289,32 @@ static int call_redo(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
-typedef struct delete_refusal {
-  const qx_json* strip;
-  const qx_json* live;
-} delete_refusal;
-
 static int32_t write_delete_refusal_words(const void* context,
                                           ft_text_buffer* out, ft_err* error) {
   (void)error;
-  const delete_refusal* refusal = context;
-  qx_json_write_js_text(refusal->strip, out);
+  const qx_json* live = context;
+  qx_json_write_js_text(get(live, "strip"), out);
   ft_append_text(out, " has a ");
-  qx_json_write_js_text(get(refusal->live, "kind"), out);
+  qx_json_write_js_text(get(live, "kind"), out);
   ft_append_text(out, " ");
-  qx_json_write_js_text(get(refusal->live, "state"), out);
+  qx_json_write_js_text(get(live, "state"), out);
   ft_append_text(out, ": stop it first");
   return 0;
 }
 
+static bool is_one_of_the_strips(const qx_json* strip, const qx_json* strips) {
+  FOR_EACH_MEMBER(s, strips) {
+    if(is_js_strictly_equal(strip, s)) return true;
+  }
+  return false;
+}
+
 static int call_delete_refusal(const qx_json* in, ft_text_buffer* out,
                                ft_err* error) {
-  const qx_json* strip = get(in, "strip");
+  const qx_json* strips = get(in, "strips");
   const qx_json* live = NULL;
   FOR_EACH_MEMBER(x, get(in, "tasks")) {
-    if(is_js_strictly_equal(get(x, "strip"), strip) &&
+    if(is_one_of_the_strips(get(x, "strip"), strips) &&
        ended(get(x, "state")) == false) {
       live = x;
       break;
@@ -1323,9 +1325,7 @@ static int call_delete_refusal(const qx_json* in, ft_text_buffer* out,
     ft_append_text(out, "\"\"}");
     return 0;
   }
-  delete_refusal refusal = {strip, live};
-  char* why =
-    qx_write_into_new_text(write_delete_refusal_words, &refusal, error);
+  char* why = qx_write_into_new_text(write_delete_refusal_words, live, error);
   if(why == NULL) return ft_fail(error, "out of memory");
   qx_json_write_string(why, out);
   free(why);

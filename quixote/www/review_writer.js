@@ -49,6 +49,7 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
               wb: 0, t0: 0, fin: null, n: todo.length, todo, short: 0, chunkBytes: 0 };
   writerFinishedByKey.set(k, new Promise((y) => (q.fin = y)));
   writersByWindowTask.set(k, q);
+  addButtonShow();
   const run = (f) => {
     q.chain = q.chain
       .then(() => (q.dead ? null : f()))
@@ -219,6 +220,8 @@ async function wrDngClose(q, f) {
   await f.dng.sink.close();
   f.dng.done = 1;
   if (!openScan || openScanId !== q.s) return;
+  const wasScannedBeforeItWasUndecided = dec[f.n] === "pending";
+  if (wasScannedBeforeItWasUndecided) dec[f.n] = "confirmed";
   const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
                           columns: d.columns, rows: d.rows, task: q.id, boot: q.boot });
   recordFrameWrittenByTask(taskKey(q.boot, q.id), f.n);
@@ -310,15 +313,24 @@ async function wrEnd(q) {
     }
   }
   writersByWindowTask.delete(q.k);
+  addButtonShow();
   SD.feed(q.td, 0);
   if (!keepSpoolsForTests) SD.remove(q.s, q.name);
   q.fin(q.fs.length ? 1 : 0);
   wrShow();
 }
+function stopWritersKeepingTheBrowsersCopies(why) {
+  for (const q of writersByWindowTask.values()) {
+    wrFail(q, why);
+    const isReadAnewWhenTheScanIsOpenedAgain = q.td.state === "done";
+    if (isReadAnewWhenTheScanIsOpenedAgain) SD.drop(q.td);
+  }
+}
 async function wrFail(q, why) {
   if (q.dead) return;
   q.dead = 1;
   writersByWindowTask.delete(q.k);
+  addButtonShow();
   SD.feed(q.td, 0);
   for (const f of q.fs) await wrDrop(q, f, why);
   const begun = q.fs.map((f) => f.n);

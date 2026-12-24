@@ -137,9 +137,9 @@ async function dragSelectedRightEdgeLeft(leftCssPx, whileHeld = async () => {}) 
   await whileHeld();
   await mouse("mouseReleased", x - leftCssPx, y);
 }
-const SCAN_JSON = '(async()=>{try{const d=await (await (await (await navigator.storage.getDirectory())' +
-  '.getDirectoryHandle("lib")).getDirectoryHandle("scans")).getDirectoryHandle(cur);' +
-  'return JSON.parse(await (await (await d.getFileHandle("scan.json")).getFile()).text())}catch(e){return null}})()';
+const SCAN_JSON = '(async()=>{try{const p=await libPlace(cur),d=await (await (await (await navigator.storage.getDirectory())' +
+  '.getDirectoryHandle("lib")).getDirectoryHandle("scans")).getDirectoryHandle(p.folder);' +
+  'return JSON.parse(await (await (await d.getFileHandle(p.record)).getFile()).text())}catch(e){return null}})()';
 const SCAN_NOW = '(async()=>{await scanFlush();await (scanWriteQueues.get(cur)||Promise.resolve()).catch(()=>{});' +
   'return ' + SCAN_JSON + '})()';
 const scanHas = (test) => SCAN_JSON + '.then(s=>{if(!s)return false;const F=n=>s.frames.find(f=>f.n===n)||{};' +
@@ -215,12 +215,16 @@ async function stubFileSystemAccessAsHeadlessChromiumShowsNoPicker(query = "gran
                       { source: FSA(query, request, fail) }, s)).identifier;
   if (now) await ev(FSA(query, request, fail), s);
 }
-const LIB_LS = (name = "lib") => `(async()=>{const r={};
+const LISTINGS_STARTED_OVER_WHEN_A_FILE_IS_BEING_SAVED = 20;
+const LIB_LS = (name = "lib") => `(async()=>{let r={};
   const walk=async(d,at)=>{for await(const [n,h] of d.entries()){
     if(h.kind==="directory"){await walk(h,at+n+"/");continue}
     const f=await h.getFile();r[at+n]={size:f.size,text:/\\.(txt|json)$/.test(n)?await f.text():""}}};
   let d;try{d=await (await navigator.storage.getDirectory()).getDirectoryHandle(${JSON.stringify(name)})}catch(e){return r}
-  await walk(d,"");return Object.fromEntries(Object.entries(r).sort((a,b)=>a[0]<b[0]?-1:1))})()`;
+  for(let left=${LISTINGS_STARTED_OVER_WHEN_A_FILE_IS_BEING_SAVED};;left--)
+    try{r={};await walk(d,"");break}
+    catch(e){if(!left||!/^(NotFound|NotReadable)Error$/.test(e.name))throw e;await new Promise(y=>setTimeout(y,50))}
+  return Object.fromEntries(Object.entries(r).sort((a,b)=>a[0]<b[0]?-1:1))})()`;
 const LIB_NAMES = LIB_LS() + ".then(r=>Object.keys(r))";
 const WR_IDLE = "Promise.all([...writerFinishedByKey.values()])";
 const fileB64 = (n, name = "lib") => ev(`(async()=>{try{
@@ -249,7 +253,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff"];
+const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "tasksunread", "takeoversaving"];
 const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
   'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
   'howHref:h.href,stored:ls("skipDevelopment")}})()');
@@ -260,6 +264,7 @@ async function scan(out) {
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
+  out.folder = await ev("location.hash.slice(3)");
   await until('typeof liveBar === "object" && liveBar.line > 0', "live rows", 30000);
   await until('frames.length >= 1 && sel === 1 && document.getElementById("big").width > 0', "first frame", 30000);
   out.mid = await ev('({open: !!pvOpen(), frames: frames.length})');
@@ -366,8 +371,8 @@ async function full(out) {
   out.live = { said: await ev('document.getElementById("qsw").textContent'),
                err: await ev('document.getElementById("qsw").classList.contains("err")'),
                files: await ev(LIB_NAMES) };
-  out.dng1 = await fileB64("scans/" + out.strip + "/raw/01.dng");
-  out.jpg1 = await fileB64("scans/" + out.strip + "/out/01.jpg");
+  out.dng1 = await fileB64("scans/" + out.folder + "/raw/1_01.dng");
+  out.jpg1 = await fileB64("scans/" + out.folder + "/out/1_01.jpg");
   await ev("frameProbeOverride[1]=0");
   await pick(1);
   await dragSelectedRightEdgeLeft(20);
@@ -429,7 +434,7 @@ async function reopen(out) {
   await until('!document.getElementById("landing").hidden', "landing");
   await ev('fetch("/_proxy/mark")');
   await ev('location.hash="s="+encodeURIComponent(' + JSON.stringify(out.strip) + ')');
-  await until('frames.length === 6 && pvImg && drawnFrameMarks.length === 6', "reopened", 30000);
+  await until('cur && openScanId === cur && frames.length === 6 && pvImg && drawnFrameMarks.length === 6', "reopened", 30000);
   out.nf = await ev("frames.length");
   await reload();
   await until('typeof frames === "object" && frames.length === 6 && pvImg && drawnFrameMarks.length === 6', "reloaded", 30000);
@@ -985,7 +990,7 @@ async function framesMode(out) {
   out.halfTask = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="scan"&&j.frames.includes(6));return j&&{frames:j.frames,body:j.body,state:j.state}})()');
   out.halfJob = await ev("openScan.job");
   await ev(WR_IDLE);
-  out.halfJpeg = await fileB64("scans/" + out.strip + "/out/06.jpg");
+  out.halfJpeg = await fileB64("scans/" + out.folder + "/out/1_06.jpg");
   await ev(COUNTDOWN_NEVER_ENDS);
   await until('document.getElementById("un").disabled === false', "undo live");
   await scanNow();
@@ -995,7 +1000,7 @@ async function framesMode(out) {
                  off: await ev('document.getElementById("un").disabled') };
 }
 const LOADED_WITH_A_FRAME_PICKED = 'frames.length && !pvOpen() && scanHasPageJob && sel';
-const holdScan = (ms) => 'window.__fail=async n=>{if(/scan\\.json$/.test(n))await new Promise(y=>setTimeout(y,' + ms + '))}';
+const holdScan = (ms) => 'window.__fail=async n=>{if(/preview1\\.json$/.test(n))await new Promise(y=>setTimeout(y,' + ms + '))}';
 const SLOW = holdScan(600),
   SCAN_SAVE_HELD_PAST_REVIEW = holdScan(3000),
   FAST = 'window.__fail=async()=>{}';
@@ -1243,11 +1248,11 @@ async function folder(out) {
   out.live = { said: await ev(QSW), files: await ev(LIB_LS()),
                calls: await ev("window.__calls"), closed: await ev("window.__closed"),
                aborts: await ev("window.__aborts") };
-  const at = "scans/" + out.strip + "/";
-  out.liveJpeg = await fileB64(at + "out/01.jpg");
-  out.liveThumb = await fileB64(at + "out/thumbs/01.jpg");
-  out.liveDng = await fileB64(at + "raw/01.dng");
-  out.preview = await fileB64(at + "raw/preview.dng");
+  const at = "scans/" + out.folder + "/";
+  out.liveJpeg = await fileB64(at + "out/1_01.jpg");
+  out.liveThumb = await fileB64(at + "out/thumbs/1_01.jpg");
+  out.liveDng = await fileB64(at + "raw/1_01.dng");
+  out.preview = await fileB64(at + "raw/preview1.dng");
   out.task = await ev('(()=>{const j=[...stripTasksById.values()].find(j=>j.kind==="scan");return {id:j.id,' +
     'boot:lastQ.boot||0,offset:focusTakenWithHalfDof&&focusTakenWithHalfDof[0],sweep:j.body.focus.sweep.concat(j.more||[]),ppi:j.body.window.ppi,bin:j.body.window.bin}})()');
   out.versions = { libft: await ev('ft("version")'), sancho: await ev('api("/api/status").then(j=>j.version)') };
@@ -1362,7 +1367,7 @@ async function qsswitch(out) {
 async function livestop(out) {
   await previewEnd();
   await onlyFrame1();
-  const base = "scans/" + out.strip + "/";
+  const base = "scans/" + out.folder + "/";
   await until('/saving [1-9]\\d* %/.test(document.getElementById("qsw").textContent)', "live writing", 120000);
   out.mid = { said: await ev('document.getElementById("qsw").textContent'),
               files: await ev(LIB_LS()), calls: await ev("window.__calls") };
@@ -1549,8 +1554,8 @@ async function recover(out) {
                 nf: await ev("frames.length"), strip: await ev(STRIP_PRINT),
                 st45: await ev(afterQueueTableSync("[4,5].map(n=>stateOf(frames.find(f=>f.n===n)))")),
                 q45: await ev("[4,5].map(n=>!!jobOf(n))"),
-                jpg1: await fileB64("scans/" + out.strip + "/out/01.jpg"),
-                jpg3: await fileB64("scans/" + out.strip + "/out/03.jpg") };
+                jpg1: await fileB64("scans/" + out.folder + "/out/1_01.jpg"),
+                jpg3: await fileB64("scans/" + out.folder + "/out/1_03.jpg") };
 }
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
@@ -1637,7 +1642,10 @@ async function library(out) {
   }, s1, one, lib1);
   out.before = await inPage(() => __kit.texts("t"));
   out.open = await inPage(async () => libOpen(await __kit.dirAt("t")));
-  out.scans = await inPage(async () => libScans(await __kit.dirAt("t")));
+  out.scans = await inPage(async () => {
+    const listing = await libScans(await __kit.dirAt("t"));
+    return { unknown: listing.unknown, scans: listing.scans.flatMap((s) => s.previews) };
+  });
   out.after = await inPage(() => __kit.texts("t"));
   out.calls = await ev("window.__calls");
   out.states = await inPage(async () => {
@@ -1791,8 +1799,8 @@ async function library(out) {
     lib.dir = await __kit.dirAt("t");
     await libRefresh();
     const r = { state: lib.state }, said = (p) => p.then(() => "written", (e) => e.message);
-    r.names = [await scanName("2026-11-26"), await scanName("2026-11-25"),
-               await scanName("2026-11-27")];
+    r.names = [await libNewFolder("2026-11-26"), await libNewFolder("2026-11-25"),
+               await libNewFolder("2026-11-27")].map((p) => p.id);
     const before = await __kit.texts("t");
     window.__calls = {};
     r.broken = await said(scanWrite("2026-11-26_002", one));
@@ -1801,22 +1809,22 @@ async function library(out) {
     r.unfit = await said(scanWrite("2026-11-26_001", Object.assign({}, one, { ppi: "x" })));
     r.untouched = JSON.stringify(await __kit.texts("t")) === JSON.stringify(before);
     r.refusedCalls = { ...window.__calls };
-    const id = await scanName("2026-11-26");
+    const { id, folder, record } = await libNewFolder("2026-11-26");
     r.id = id;
     r.made = await said(scanWrite(id, one, true));
-    r.dirs = await __kit.dirs("t/scans/" + id);
+    r.dirs = await __kit.dirs("t/scans/" + folder);
     r.read = await scanRead(id);
     r.taken = await said(scanWrite(id, one, true));
     const ps = ["a", "b", "c", "d", "e"].map((look) =>
       said(scanWrite(id, Object.assign({}, one, { paper: look }))));
     r.chain = await Promise.all(ps);
     r.last = (await scanRead(id)).scan.paper;
-    const f = "scans/" + id + "/scan.json";
+    const f = "scans/" + folder + "/" + record;
     r.calls = window.__calls[f];
     r.peak = window.__peak[f];
     await __kit.put("t/" + f, "{oops");
     r.overBroken = await said(scanWrite(id, one));
-    r.brokenText = (await __kit.texts("t/scans/" + id))["scan.json"];
+    r.brokenText = (await __kit.texts("t/scans/" + folder))[record];
     lib.dir = await __kit.dirAt("n");
     await libRefresh();
     r.closed = await said(scanWrite("2026-11-26_001", one));
@@ -1968,6 +1976,1102 @@ async function androidHidesDngs(out) {
   await vwRenderFrame("2026-11-26_001", 2);
   await until(VW_DRAWN(3), "drawn after the render from picked raws", 30000);
   out.rendered = await ev(TILES);
+}
+
+const SECTIONS = `Object.fromEntries([...document.querySelectorAll("#lib .vw-scan")].map(s=>[s.dataset.id,{
+  frames:[...s.querySelectorAll("figure")].map(f=>[f.dataset.scan,+f.dataset.n]),
+  notes:[...s.querySelectorAll("p.note:not(.vw-unknown)")].map(p=>p.textContent),
+  unknown:[...s.querySelectorAll(".vw-unknown")].map(p=>p.textContent)}]))`;
+const openedBy = async (name) => {
+  await ev("location.hash=" + JSON.stringify("s=" + encodeURIComponent(name)));
+  await until("cur!==" + JSON.stringify(R().openedLast || "") + "&&openScanId===cur", name + " opened", 30000);
+  R().openedLast = await ev("cur");
+  const opened = { id: R().openedLast, last: await ev('ls("last")') };
+  await ev('location.hash=""');
+  await until('!document.getElementById("landing").hidden&&cur===""', "landing");
+  return opened;
+};
+const FIRST_FOLDER_FILES = '__kit.texts("lib/scans/2026-12-24_001")';
+async function mixedfolder(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  const numbered = (n) => V9_FRAME(n, { raw: Object.assign(V9_RAW(n, 4), { file: "raw/2_" + NN2(n) + ".dng" }) });
+  await inPage(async (old, second, one) => {
+    const P = __kit.put, J = (o) => JSON.stringify(o, null, 2), a = "lib/scans/2026-12-24_001/";
+    await P("lib/library.json", '{"format": "flextight-library", "schema": 1}\n');
+    await P(a + "scan.json", J(old));
+    await P(a + "raw/01.dng", 4);
+    await P(a + "out/01.jpg", 5);
+    await P(a + "preview2.json", J(second));
+    await P(a + "raw/2_07.dng", 4);
+    await P(a + "preview3.json", "{broken");
+    await P(a + "notes.txt", "mine");
+    await P("lib/scans/My film.preview2/scan.json", J(one));
+    await P("lib/scans/My film.preview2/raw/01.dng", 4);
+    await libPick();
+  }, V9_SCAN([V9_FRAME(1, { raw: V9_RAW(1, 4), out: V9_OUT(1) })]),
+  V9_SCAN([numbered(7)], { emulsion: "generic-neg", holder: { choice: "35mm of preview 2", type: null, code: null, note: "" } }),
+  V9_SCAN([V9_FRAME(1, { raw: V9_RAW(1, 4) })]));
+  out.latest = await ev('libLatest("2026-12-24_001").then(r=>r.id)');
+  await ev("recentShow()");
+  out.recent = await ev('[...document.querySelectorAll("#recent a")].map(a=>decodeURIComponent(a.hash.slice(3)))');
+  out.recentRow = await ev('[...document.querySelectorAll("#recent tr")].map(r=>[...r.cells].map(c=>c.textContent)).find(r=>r[1]==="35mm of preview 2")');
+  out.emulsionNames = await ev('Object.fromEntries(ems.map(e=>[e.id,e.name]))');
+  const before = await ev(FIRST_FOLDER_FILES);
+  out.opened = {};
+  for (const name of ["2026-12-24_001", "My film.preview2", "2026-12-24_001.preview1"])
+    out.opened[name] = await openedBy(name);
+  out.numbers = await inPage(async (one) => {
+    const folder = "2026-12-24_001", next = await libNextPreview(folder), firsts = {};
+    for (const id of [folder, folder + ".preview2", next.id]) firsts[id] = await libFirstFrame(id);
+    window.__fail = async (n) => {
+      if (n.endsWith("/preview4.json")) throw new Error("no room");
+    };
+    const D = FileSystemDirectoryHandle.prototype, remove = D.removeEntry, stillLocked = new Set(["preview4.json", "2026-12-25_001"]);
+    D.removeEntry = function (name, options) {
+      if (stillLocked.delete(name)) return Promise.reject(new DOMException("still locked", "NoModificationAllowedError"));
+      return remove.call(this, name, options);
+    };
+    const refused = await scanWrite(next.id, one, true).then(() => "written", (e) => e.message),
+      names = Object.keys(await __kit.texts("lib/scans/" + folder));
+    window.__fail = async () => {
+      throw new Error("no room");
+    };
+    await scanWrite((await libNewFolder("2026-12-25")).id, one, true).catch(() => {});
+    const folders = (await __kit.dirs("lib/scans")).filter((d) => /^2026-12-25[^/]*\/$/.test(d)).map((d) => d.slice(0, -1));
+    D.removeEntry = remove;
+    const scans = await lib.dir.getDirectoryHandle("scans");
+    for (const left of folders) await scans.removeEntry(left, { recursive: true });
+    window.__fail = async () => {};
+    return { next, firsts, refused, names, folders };
+  }, V9_SCAN([]));
+  const after = await ev(FIRST_FOLDER_FILES);
+  out.filesUntouched = JSON.stringify(Object.entries(before).sort()) === JSON.stringify(Object.entries(after).sort());
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(2), "the library", 30000);
+  out.sections = await ev(SECTIONS);
+  await ev('vwSay("2026-12-24_001.preview2/7","said to preview 2")');
+  out.said = await ev('[...document.querySelectorAll("#lib figure")].filter(f=>f.querySelector(".vw-say").textContent).map(f=>[f.dataset.scan,+f.dataset.n])');
+  const DELETE_FIRST = `[...document.querySelectorAll("#lib .vw-scan")].find(s=>s.dataset.id==="2026-12-24_001").querySelector(".vw-del").click()`;
+  await ev('window.__api=api;api=async()=>({tasks:[{strip:"2026-12-24_001.preview2",kind:"scan",state:"queued"}]})');
+  await ev(DELETE_FIRST);
+  await until('/stop it first/.test(document.getElementById("vw-say").textContent)', "delete refused");
+  out.deleteRefused = await ev('document.getElementById("vw-say").textContent');
+  await ev("api=window.__api");
+  await ev(DELETE_FIRST);
+  await until('document.getElementById("vw-dlg").open', "the question");
+  out.deleteAsks = await ev('document.getElementById("vw-dq").textContent');
+  await ev('document.getElementById("vw-dy").click()');
+  await until(VW_DRAWN(1), "deleted", 30000);
+  out.foldersAfterDelete = (await ev('__kit.dirs("lib/scans")')).filter((d) => d.split("/").length === 2).map((d) => d.slice(0, -1));
+}
+const FAIL_READS_OF = (path, errorName) => `(()=>{const F=FileSystemFileHandle.prototype,gf=window.__getFile||(window.__getFile=F.getFile);
+  F.getFile=async function(){const p=await (await navigator.storage.getDirectory()).resolve(this);
+    if(p&&p.join("/")===${JSON.stringify(path)})throw new DOMException("no read",${JSON.stringify(errorName)});return gf.call(this)}})()`;
+const DELETE_CLICK = (folder) => `[...document.querySelectorAll("#lib .vw-scan")].find(s=>s.dataset.id===${JSON.stringify(folder)}).querySelector(".vw-del").click()`;
+async function unreadablerecord(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  const withRaw = (n, base) => V9_SCAN([V9_FRAME(n, { raw: Object.assign(V9_RAW(n, 4), { file: "raw/" + base + ".dng" }) })]);
+  await inPage(async (first, second, old, unscanned) => {
+    const P = __kit.put, J = (o) => JSON.stringify(o, null, 2), at = "lib/scans/";
+    await P("lib/library.json", '{"format": "flextight-library", "schema": 1}\n');
+    await P(at + "A/preview1.json", J(first));
+    await P(at + "A/raw/1_03.dng", 4);
+    await P(at + "A/preview2.json", J(second));
+    await P(at + "A/raw/2_09.dng", 4);
+    await P(at + "B/scan.json", J(old));
+    await P(at + "B/raw/01.dng", 4);
+    await P(at + "C/preview1.json", J(unscanned));
+    await P(at + "C/raw/preview1.dng", 4);
+    await P(at + "C/raw/2_13.dng", 4);
+    await P(at + "C/out/thumbs/2_13.jpg", 4);
+    await libPick();
+  }, withRaw(3, "1_03"), withRaw(9, "2_09"), withRaw(1, "01"),
+  Object.assign(V9_SCAN([V9_FRAME(1, { decision: "pending" })]), { proxy: "raw/preview1.dng" }));
+  await ev('location.hash="s=A.preview1"');
+  await until('openScanId==="A.preview2"&&cur===openScanId', "preview 2 of A", 30000);
+  await quiet(300);
+  out.crumb = await ev('document.getElementById("crumb").textContent');
+  out.leaving = await inPage(async () => {
+    const asked = ft, header = partHeaderOrStandard, fresh = dmaxFromFreshScan, begins = [];
+    const begin = async (duringTheBegin) => {
+      cur = "A.preview2";
+      await streamStart();
+      const left = streamedPreview;
+      window.dmaxFromFreshScan = () => {};
+      ft.t = (op, t, ...a) => {
+        if (op !== "streamBegin") return askedT(op, t, ...a);
+        begins.push(a[5]);
+        duringTheBegin();
+        return Promise.reject(new Error("refused by the test"));
+      };
+      const grown = streamGrow({ cal: () => new Uint8Array(4), head: "", faul: null }, null, left);
+      cur = "";
+      await grown;
+      return left;
+    };
+    const askedT = asked.t;
+    try {
+      const failed = await begin(() => {});
+      const next = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 };
+      const left = await begin(() => (streamedPreview = next));
+      return { begins, failedDead: failed.dead, leftDead: left.dead, nextDead: next.dead };
+    } finally {
+      asked.t = askedT;
+      window.dmaxFromFreshScan = fresh;
+      cur = "A.preview2";
+    }
+  });
+  await ev('location.hash=""');
+  await until('!document.getElementById("landing").hidden&&cur===""', "landing");
+  await ev(FAIL_READS_OF("lib/scans/A/preview2.json", "NotReadableError"));
+  const said = (call) => call + ".then((r)=>r,(e)=>String(e.name+': '+e.message))";
+  out.latest = await ev(said('libLatest("A").then(r=>r.id)'));
+  out.first = await ev(said('libFirstFrame("A.preview3")'));
+  await ev('location.hash="s=A"');
+  await until("cur", "A opened");
+  await quiet(300);
+  out.opened = await ev("[cur,openScanId]");
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(3), "the library", 5000).catch(() => {});
+  out.sections = await ev(SECTIONS);
+  await ev(FAIL_READS_OF("lib/scans/A/preview2.json", "NotAllowedError"));
+  out.permissionLost = await ev(said('libLatest("A").then(r=>r.id)'));
+  await ev("FileSystemFileHandle.prototype.getFile=window.__getFile");
+  await ev("vwShow()");
+  await ev('window.__api=api;api=async()=>({tasks:[{strip:"B",kind:"scan",state:"running"},{strip:"C.preview2",kind:"scan",state:"queued"}]})');
+  const answered = 'document.getElementById("vw-dlg").open||/^delete C|deleted C/.test(document.getElementById("vw-say").textContent)';
+  await ev(DELETE_CLICK("C"));
+  await until(answered, "the live task's answer");
+  out.refused = await ev('document.getElementById("vw-say").textContent');
+  if (await ev('document.getElementById("vw-dlg").open')) await ev('document.getElementById("vw-dn").click()');
+  await ev("api=window.__api;vwShow()");
+  await until(VW_DRAWN(3), "redrawn", 5000).catch(() => {});
+  out.asked = "deleted before";
+  if (!(await ev('[...document.querySelectorAll("#lib .vw-scan")].some(s=>s.dataset.id==="C")'))) return;
+  await ev(DELETE_CLICK("C"));
+  await until(answered, "the question");
+  const question = 'document.getElementById("vw-dlg").open&&document.getElementById("vw-dq").textContent';
+  out.asked = await ev(question);
+  if (out.asked) await ev('document.getElementById("vw-dn").click()');
+  await inPage(async (scan) => {
+    await __kit.put("lib/scans/D/preview1.json", JSON.stringify(scan));
+    await __kit.put("lib/scans/D/raw/1_01.dng", 4);
+  }, withRaw(1, "1_01"));
+  await ev("window.__getFileHandleOfAll=FileSystemDirectoryHandle.prototype.getFileHandle;0");
+  await ev(HIDE_DNGS_AS_ANDROID_CHROME_DOES);
+  await ev("vwShow()");
+  out.hiddenShown = (await ev(TILES)).find((s) => s.id === "D").frames.map((f) => f.state);
+  await ev(DELETE_CLICK("D"));
+  await until('document.getElementById("vw-dlg").open||/deleted D/.test(document.getElementById("vw-say").textContent)', "the hidden raw's question");
+  out.askedWithTheRawHidden = await ev(question);
+  if (out.askedWithTheRawHidden) await ev('document.getElementById("vw-dn").click()');
+  await inPage(async () => {
+    const hidden = FileSystemDirectoryHandle.prototype.getFileHandle;
+    await __kit.put("lib/scans/E/preview1.json", "{broken");
+    FileSystemDirectoryHandle.prototype.getFileHandle = window.__getFileHandleOfAll;
+    await __kit.put("lib/scans/E/raw/1_01.dng", 4);
+    FileSystemDirectoryHandle.prototype.getFileHandle = hidden;
+  });
+  await ev("vwShow()");
+  await ev(DELETE_CLICK("E"));
+  await until('document.getElementById("vw-dlg").open||/deleted E/.test(document.getElementById("vw-say").textContent)', "the unreadable record's question");
+  out.askedWithNoReadableRecord = await ev(question);
+}
+const SHA_OF_FOLDER_FILES = (folder) => `(async()=>{const r={},walk=async(d,at)=>{for await(const [n,h] of d.entries())
+  if(h.kind==="directory")await walk(h,at+n+"/");else r[at+n]=[...new Uint8Array(await crypto.subtle.digest("SHA-256",
+  await (await h.getFile()).arrayBuffer()))].join();};await walk(await libFolder(${JSON.stringify(folder)}),"");return r})()`;
+async function secondpreview(out) {
+  await previewEnd();
+  await onlyFrame1();
+  await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].every(j=>j.closed)', "frame 1 written", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  const before = await ev(SHA_OF_FOLDER_FILES(out.folder));
+  await inPage(async (folder) => {
+    const next = await libNextPreview(folder);
+    await scanWrite(next.id, await scanNew(framesStartAtPpi(), "24x217", "generic-neg", true), true);
+    await redo(next.id, "strip");
+    await postPreview(next.id, "24x217");
+    route();
+  }, out.folder);
+  await until("cur===" + JSON.stringify(out.folder + ".preview2") + "&&openScanId===cur", "preview 2 open", 30000);
+  await previewEnd();
+  await until("sel===7", "its first frame picked", 30000);
+  out.numbers = await ev("frames.map(f=>f.n)");
+  await until('autoName(7)', "the automatic names");
+  out.autoName = await ev("autoName(7)");
+  await ev("countdownMs=300");
+  await key("Enter");
+  await until('framesWithDngInLibrary.includes(7) && [...stripTasksById.values()].every(j=>j.closed)', "frame 7 written", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.record = await scanNow();
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED, "reloaded", 90000);
+  out.idAfterReload = await ev("cur");
+  out.numbersAfterReload = await ev("frames.map(f=>f.n)");
+  out.replayError = await ev('document.getElementById("rst").classList.contains("err")&&document.getElementById("rst").textContent');
+  const after = await ev(SHA_OF_FOLDER_FILES(out.folder));
+  out.files = Object.keys(after).sort();
+  out.changed = Object.keys(before).filter((n) => before[n] !== after[n]);
+  await scanNow();
+  const id = out.idAfterReload, beforeTheEdit = await ev(SHA_OF_FOLDER_FILES(out.folder)),
+    frame7 = `scanRead(${JSON.stringify(id)}).then(r=>r.scan.frames.find(f=>f.n===7))`;
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(1), "the library", 30000);
+  await ev(`edOpen(${JSON.stringify(id)},7)`);
+  await until("ed&&ed.ready", "the editor ready", 60000);
+  await ev(`document.querySelector('#ed-keys button[aria-label="C plus"]').click()`);
+  await until(frame7 + ".then(f=>f.cmyd[0]===1)", "C+ kept", 30000);
+  await ev('document.getElementById("ed-render").click()');
+  await until(frame7 + '.then(f=>f.out.cmyd[0]===1)&&vw.renderingFrameKey===""', "developed again", 120000);
+  await quiet();
+  const afterTheEdit = await ev(SHA_OF_FOLDER_FILES(out.folder));
+  out.edited = { frame: await ev(frame7),
+                 changed: Object.keys(afterTheEdit).filter((n) => beforeTheEdit[n] !== afterTheEdit[n]).sort(),
+                 gone: Object.keys(beforeTheEdit).filter((n) => !afterTheEdit[n]) };
+}
+
+const RECORD_OF = (folder, name) => `libFolder(${JSON.stringify(folder)}).then(d=>d.getFileHandle(${JSON.stringify(name)})).then(libText)`;
+const ADD_IS_OFF = 'document.getElementById("add").disabled';
+const BUTTON = (id) => `(b=>({text:b.textContent,off:b.disabled,title:b.title}))(document.getElementById("${id}"))`;
+const click = (id, s = R().sid) => ev(`document.getElementById("${id}").click()`, s);
+const COUNT_DIALOGS = `(()=>{const seen=()=>sessionStorage.dialogs=+(sessionStorage.dialogs||0)+1;
+  HTMLDialogElement.prototype.showModal=seen;window.confirm=window.alert=window.prompt=seen})()`;
+const PASSING_REASONS = {
+  busy: "/^the scanner is busy/",
+  any: "/^(the scanner is busy|this page is still|a scan is (starting|about to start)|frames are being queued|no scan is open)/",
+};
+async function addOncePast(reason) {
+  await until(`!${reason}.test(document.getElementById("add").title)`, "add scan past " + reason, 20000);
+  return ev(BUTTON("add"));
+}
+const DIALOGS_COUNTED = "+(sessionStorage.dialogs||0)";
+const previewOpened = async (id) => {
+  await until(`cur===${JSON.stringify(id)}&&openScanId===cur`, id + " open", 30000);
+  await previewEnd();
+};
+const ADD_ENABLED = '!document.getElementById("add").disabled';
+const LANDING_SHOWN = '!document.getElementById("landing").hidden&&cur===""';
+const SHOWN = (id) => `document.getElementById("${id}").checkVisibility()`;
+const SCAN_SCREEN_LINE = 'landing().then(()=>{const c=document.getElementById("cont");return [c.textContent,c.querySelector("a").getAttribute("href")]})';
+const SCAN_CLICK_IS_OVER = '!startingScan&&!document.getElementById("scan").disabled';
+async function pressScanOnTheScanScreen() {
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN + "&&" + SCAN_CLICK_IS_OVER, "the Scan screen", 30000);
+  await until('document.getElementById("holder").options.length>1', "the holders", 20000);
+  await pickHolder("24x217");
+  await click("scan");
+}
+const NOTHING_OPEN = "[...stripTasksById.values()].every(j=>j.closed)";
+const countsOf = "frames.map(f=>f.n)";
+async function addscan(out) {
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: COUNT_DIALOGS }, R().sid);
+  await ev(COUNT_DIALOGS);
+  const f = out.folder;
+  out.disabled = { previewing: await ev(ADD_IS_OFF) };
+  releaseGatedStream();
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await until(ADD_ENABLED, "buttons on after the preview", 20000);
+  await pick(6);
+  await key("x");
+  await ev("window.__savingEnds=new Promise(y=>window.__endSaving=y);window.__fail=async n=>{if(/1_01\\.dng$/.test(n))await __savingEnds}");
+  await pick(1);
+  await key("Enter");
+  out.disabled.countdown = await until("cancelCountdown&&" + ADD_IS_OFF, "countdown");
+  await ev("countdownMs=300;maybeStart()");
+  out.disabled.scanning = await until('task&&task.kind==="scan"&&task.srv==="running"&&' + ADD_IS_OFF, "scanning");
+  out.disabled.saving = await until("writersByWindowTask.size&&lastQ.tasks.every(t=>ended(t.state))&&" + ADD_IS_OFF, "saving", 120000);
+  out.savingTitle = await ev('document.getElementById("add").title');
+  await ev("__endSaving()");
+  await until("framesWithDngInLibrary.includes(1)&&" + NOTHING_OPEN, "frame 1 written", 120000);
+  await until(ADD_ENABLED, "buttons on after saving", 60000);
+  await ev('window.__fail=async n=>{if(/1_03\\.dng$/.test(n))throw new Error("no room")}');
+  await pick(3);
+  await key("Enter");
+  await until(markIs(3, "retry") + "&&" + NOTHING_OPEN, "frame 3 not saved", 60000);
+  await ev("window.__fail=async()=>{}");
+  await until(ADD_ENABLED, "buttons on after the failed frame", 20000);
+  out.disabled.idle = await ev(ADD_IS_OFF);
+  out.decision3Before = (await scanNow()).frames.find((x) => x.n === 3).decision;
+  holdNextStreamAtGate();
+  await click("add");
+  await until("cur===" + JSON.stringify(f + ".preview2") + "&&openScanId===cur&&frames.length>0&&!!pvOpen()", "preview 2 streaming", 60000);
+  out.preview1Before = await ev(RECORD_OF(f, "preview1.json"));
+  out.decisions1 = Object.fromEntries(JSON.parse(out.preview1Before).frames.map((x) => [x.n, x.decision]));
+  const shaBefore = await ev(SHA_OF_FOLDER_FILES(f));
+  out.raw1Sha = shaBefore["raw/1_01.dng"];
+  await reload();
+  releaseGatedStream();
+  await previewOpened(f + ".preview2");
+  out.numbers2 = await ev(countsOf);
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED, "reloaded", 90000);
+  out.numbers2AfterReload = await ev(countsOf);
+  await until("autoName(7)", "the automatic names");
+  out.autoName7 = await ev("autoName(7)");
+  await ev("countdownMs=300");
+  await pick(7);
+  await key("Enter");
+  await until("framesWithDngInLibrary.includes(7)&&" + NOTHING_OPEN, "frame 7 written", 120000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(8);
+  await key("Enter");
+  await until(decIs(8, "confirmed") + ".then(yes=>yes&&!!cancelCountdown)", "frame 8 confirmed");
+  await ev("cancelStart()");
+  await ev(WR_IDLE);
+  await until(ADD_ENABLED, "add scan offered", 20000);
+  await click("add");
+  await previewOpened(f + ".preview3");
+  out.numbers3 = await ev(countsOf);
+  out.decision8 = JSON.parse(await ev(RECORD_OF(f, "preview2.json"))).frames.find((x) => x.n === 8).decision;
+  await quiet();
+  const openedAgainPosts = async () => {
+    await ev('location.hash=""');
+    await until(LANDING_SHOWN, "landing");
+    await ev(KEEP_THE_TASKS_POSTED);
+    await ev("countdownMs=1;location.hash=" + JSON.stringify("s=" + f));
+    await until("cur&&openScanId===cur&&stripWhoseReviewHandlesItsQueue===cur&&frames.length===6", "opened again", 30000);
+    await quiet();
+    return ev("[cur,tasksPosted]");
+  };
+  [out.reopened, out.postedAfterReopening] = await openedAgainPosts();
+  const shaAfter = await ev(SHA_OF_FOLDER_FILES(f));
+  out.raw1ShaAfter = shaAfter["raw/1_01.dng"];
+  out.preview1After = await ev(RECORD_OF(f, "preview1.json"));
+  out.files = Object.keys(shaAfter);
+  out.folders = await ev("lib.dir.getDirectoryHandle('scans').then(libList).then(m=>[...m.keys()])");
+  await ev(`libFolder(${JSON.stringify(f)}).then(async d=>{await d.removeEntry("preview2.json");await d.removeEntry("preview3.json")})`);
+  [out.reopenedFirst, out.postedForPreview1] = await openedAgainPosts();
+  out.dialogsShown = await ev(DIALOGS_COUNTED);
+}
+const HOLD_THE_NEW_FRAMES = `(()=>{const turn=turnNewPreviewFramesRightSideUp;const go=new Promise(y=>window.__showTheFrames=y);
+  turnNewPreviewFramesRightSideUp=async(...a)=>{await go;return turn(...a)}})()`;
+const FRAME_PANEL = `(()=>{const t=id=>document.getElementById(id).textContent,n=document.getElementById("name"),
+  controls=[...document.querySelectorAll("#rv aside :is(button,input)"),document.getElementById("fppi")];
+  return {number:t("fno"),tab:t("ftab"),state:t("fst"),name:n.value,autoName:n.placeholder,clicks:t("keys"),
+    isConfirmGreen:getComputedStyle(document.getElementById("ok")).backgroundColor==="rgb(53, 212, 111)",
+    offered:controls.filter(c=>!c.disabled).map(c=>c.id),lit:controls.filter(toggleOn).map(c=>c.id)}})()`;
+async function nextscan(out) {
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(3);
+  await key("w");
+  await ev('(()=>{const n=document.getElementById("name");n.value="dog";n.dispatchEvent(new Event("change"))})()');
+  await until('nm[3]==="dog"', "frame 3 named");
+  out.withAFrame = await ev(FRAME_PANEL);
+  await until(ADD_ENABLED, "buttons on", 20000);
+  await ev(HOLD_THE_NEW_FRAMES);
+  await click("add");
+  const second = out.folder + ".preview2";
+  await until("cur===" + JSON.stringify(second) + "&&openScanId===cur&&!!pvOpen()&&liveBar.line>0&&film", "preview 2 without a frame", 30000);
+  out.crumb = await ev('document.getElementById("crumb").textContent');
+  out.busyWithThePreview = await ev(BUTTON("add"));
+  out.empty = await ev(FRAME_PANEL);
+  for (const k of ["Enter", "x", "w", "g", "+", "m", "ArrowRight"]) await key(k);
+  await ev('(()=>{const n=document.getElementById("name");n.value="cat";n.dispatchEvent(new Event("change"))})()');
+  await sleep(300);
+  out.keptWithoutAFrame = await ev("({dec,nm,kk,turns,frameProbeOverride,sel})");
+  await ev('document.getElementById("name").value="";__showTheFrames()');
+  await previewOpened(second);
+  await until("sel===7", "the first new frame picked", 20000);
+  await until("autoName(7)", "the automatic names");
+  out.picked = await ev(FRAME_PANEL);
+
+  await ev("countdownMs=300");
+  holdNextStreamAtGate();
+  await confirmFrame(7);
+  await until("/frame 7: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 7 partly written", 120000);
+  out.busyWithAFrame = await ev(BUTTON("add"));
+  await click("stop");
+  releaseGatedStream();
+  await until(NOTHING_LIVE, "stopped", 60000);
+}
+const NOTHING_LIVE = "lastQ.tasks.every(t=>ended(t.state))&&" + NOTHING_OPEN;
+const DECISIONS_IN = (folder, name = "preview1.json") => RECORD_OF(folder, name) +
+  ".then(t=>Object.fromEntries(JSON.parse(t).frames.map(f=>[f.n,f.decision])))";
+const STOP_ENABLED = '!document.getElementById("stop").disabled';
+async function confirmFrame(n) {
+  await pick(n);
+  await key("Enter");
+}
+async function frame1ScannedThenFrame2AtTheGate() {
+  await previewEnd();
+  await ev("countdownMs=300");
+  releaseGatedStream();
+  await confirmFrame(1);
+}
+async function stopsaving(out) {
+  const f = out.folder;
+  await ev("window.__savingEnds=new Promise(y=>window.__endSaving=y);window.__fail=async n=>{if(/1_01\\.dng$/.test(n))await __savingEnds}");
+  await frame1ScannedThenFrame2AtTheGate();
+  await until("writersByWindowTask.size&&lastQ.tasks.every(t=>ended(t.state))", "frame 1 is being saved", 120000);
+  out.stopWhileOnlySaving = await ev(BUTTON("stop"));
+  holdNextStreamAtGate();
+  await confirmFrame(2);
+  await until("writersByWindowTask.size===2&&" + STOP_ENABLED, "frame 2 scanning", 60000);
+  await click("stop");
+  releaseGatedStream();
+  await until("lastQ.tasks.every(t=>ended(t.state))", "stopped", 60000);
+  await until("writersByWindowTask.size===1", "only frame 1 is being saved", 20000);
+  out.whileSaving = { stop: await ev(BUTTON("stop")), add: await addOncePast(PASSING_REASONS.busy) };
+  await ev("__endSaving()");
+  await until("framesWithDngInLibrary.includes(1)&&" + NOTHING_OPEN, "frame 1 written", 60000);
+  await until(ADD_ENABLED, "buttons on after saving", 60000);
+  await quiet();
+  const frames = (await scanNow()).frames;
+  out.frames = Object.fromEntries(frames.map((x) => [x.n, [x.decision, !!x.raw, !!x.out]]));
+  out.files = Object.keys(await ev(SHA_OF_FOLDER_FILES(f)));
+}
+const POST_A_SCAN_OF = (strip, frames) => '(async()=>(await post("/api/tasks",{strip:' + JSON.stringify(strip) + ',kind:"scan",name:"blk",' +
+  'window:{x:5000,y:5000,w:2000,h:1000,ppi:1000,bin:0},focus:{sweep:[-500,0,500],crop:{x:5000,y:5000,w:200,h:500}},frames:' +
+  JSON.stringify(frames) + ',then:"wait",holder:"24x217"})).id)()';
+async function stoppreview(out) {
+  out.scanScreenLine = await ev(SCAN_SCREEN_LINE);
+  const f = out.folder;
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(1);
+  await until(decIs(1, "confirmed"), "frame 1 confirmed during the preview");
+  out.during = [await ev(BUTTON("stop")), await ev(BUTTON("add"))];
+  await click("stop");
+  releaseGatedStream();
+  await until(NOTHING_LIVE, "the preview stopped", 60000);
+  await until("!!cancelCountdown", "frame 1 about to start", 20000);
+  await click("tc");
+  await until(ADD_ENABLED, "add scan after a stopped preview", 20000);
+  await click("add");
+  await previewOpened(f + ".preview2");
+  out.decisions = await ev(DECISIONS_IN(f));
+  out.numbers2 = await ev(countsOf);
+}
+async function frame2StoppedAndFrame3Cleared(out) {
+  await frame1ScannedThenFrame2AtTheGate();
+  await until("framesWithDngInLibrary.includes(1)&&" + NOTHING_OPEN, "frame 1 written", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  const f = out.folder;
+  out.raw1ShaBefore = (await ev(SHA_OF_FOLDER_FILES(f)))["raw/1_01.dng"];
+  holdNextStreamAtGate();
+  await confirmFrame(2);
+  await until("/frame 2: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 2 partly written", 120000);
+  out.scanScreenLine = await ev(SCAN_SCREEN_LINE);
+  await confirmFrame(3);
+  await until('jobOf(3)&&jobOf(3).state==="queued"', "frame 3 queued", 20000);
+  await until(SHOWN("clr"), "clear queue shown", 20000);
+  await click("clr");
+  await until(markIs(3, "retry"), "the queue cleared", 20000);
+  out.saidCleared = await rst();
+  out.isClearShown = await ev(SHOWN("clr"));
+  await click("stop");
+  await until('document.getElementById("rst").textContent==="stopping …"', "stopping said", 20000);
+  releaseGatedStream();
+  await until(NOTHING_LIVE + "&&" + markIs(2, "retry"), "stopped", 60000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.labels = await labels();
+  out.decisionsAfterStop = await ev(DECISIONS_IN(f));
+  await ev(COUNTDOWN_NEVER_ENDS);
+}
+async function stopthenadd(out) {
+  await frame2StoppedAndFrame3Cleared(out);
+  const f = out.folder;
+  await until(ADD_ENABLED, "add scan after a stop", 20000);
+  await click("add");
+  await previewOpened(f + ".preview2");
+  await quiet();
+  out.decisions = await ev(DECISIONS_IN(f));
+  const after = await ev(SHA_OF_FOLDER_FILES(f));
+  out.raw1ShaAfter = after["raw/1_01.dng"];
+  out.files = Object.keys(after);
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: KEEP_THE_TASKS_POSTED }, R().sid);
+  const postedWhenOpened = async (id) => {
+    await reload();
+    await until("typeof countdownMs!=='undefined'", "the review's code", 20000);
+    await ev("countdownMs=1");
+    await until("openScanId===" + JSON.stringify(f + id) + "&&stripWhoseReviewHandlesItsQueue===cur&&frames.length===6", id + " open again", 30000);
+    await quiet();
+    return ev("[tasksPosted.length,!!cancelCountdown]");
+  };
+  out.postedByPreview2 = await postedWhenOpened(".preview2");
+  await ev(`libFolder(${JSON.stringify(f)}).then(d=>d.removeEntry("preview2.json"))`);
+  out.postedByPreview1 = await postedWhenOpened(".preview1");
+}
+async function stopthenscan(out) {
+  await frame2StoppedAndFrame3Cleared(out);
+  const f = out.folder;
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: KEEP_THE_TASKS_POSTED }, R().sid);
+  await pressScanOnTheScanScreen();
+  await until("cur&&cur!==" + JSON.stringify(f + ".preview1") + "&&openScanId===cur&&!startingScan", "the new scan", 30000);
+  await previewEnd();
+  await quiet();
+  out.decisions = await ev(DECISIONS_IN(f));
+  await ev('location.hash="s=' + f + '"');
+  await reload();
+  await until("typeof countdownMs!=='undefined'", "the review's code", 20000);
+  await ev("countdownMs=1");
+  await until("openScanId===" + JSON.stringify(f + ".preview1") + "&&stripWhoseReviewHandlesItsQueue===cur&&frames.length===6", "the old scan open again", 30000);
+  await quiet();
+  out.postedWhenOpenedAgain = await ev("[tasksPosted.length,!!cancelCountdown]");
+}
+const COUNTDOWN_STATE = '({isCounting:!!cancelCountdown,isToastShown:!document.getElementById("toast").hidden})';
+async function scanincountdown(out) {
+  await previewEnd();
+  await quiet();
+  await ev("countdownMs=1500");
+  await confirmFrame(1);
+  await until("!!cancelCountdown", "the countdown", 20000);
+  await ev('window.__stale=qSync;qSync=()=>Promise.reject(new Error("the table fails"));queueTable.key="stale"');
+  await sleep(2500);
+  out.afterAFailure = { ...(await ev(COUNTDOWN_STATE)), said: await rst(), add: await addOncePast(PASSING_REASONS.any) };
+  await ev("qSync=__stale;" + COUNTDOWN_NEVER_ENDS);
+  await ev("tasksPosted.length=0");
+  await confirmFrame(2);
+  await until("!!cancelCountdown", "the countdown again", 20000);
+  out.addWhileCounting = await ev(BUTTON("add"));
+  await pressScanOnTheScanScreen();
+  await until("!startingScan&&(cur||document.getElementById('st').classList.contains('err'))", "the press is over", 30000);
+  out.said = await ev(SAID_ON_THE_SCAN_SCREEN);
+  out.isAnotherScan = await ev("!!cur&&cur!==" + JSON.stringify(out.folder + ".preview1"));
+  out.countdown = await ev(COUNTDOWN_STATE);
+  await previewEnd();
+  out.posted = await ev("tasksPosted.map(t=>t.kind)");
+  out.decisions = await ev(DECISIONS_IN(out.folder));
+}
+const HOLD_THE_STREAM_OF = (td) => `(()=>{const td=${td},msg=td.msg;window.__held=[];td.msg=d=>{__held.push(d)};
+  window.__letTheStreamGo=()=>{delete td.msg;for(const d of __held.splice(0))msg.call(td,d)};return 0})()`;
+const TASK_ENDS_JUST_BEFORE_ITS_DELETE = `(()=>{const f0=window.fetch;window.__deleting=0;window.fetch=async(u,o)=>{
+  const id=(String(u).match(/^\\/api\\/tasks\\/(\\d+)$/)||[])[1];
+  if(!id||!o||o.method!=="DELETE")return f0(u,o);
+  window.__deleting=1;
+  for(;;){const t=(await (await f0("/api/tasks",{headers:H()})).json()).tasks.find(t=>t.id===+id);
+    window.__stateAtDelete=t&&t.state;if(!t||ended(t.state))break}
+  window.fetch=f0;const r=await f0(u,o);window.__was=(await r.clone().json()).was;return r}})()`;
+async function stopended(out) {
+  const f = out.folder;
+  await previewEnd();
+  await ev("countdownMs=300");
+  await confirmFrame(1);
+  await until("/frame 1: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 1 partly written", 120000);
+  await ev(HOLD_THE_STREAM_OF("task.td"));
+  await ev("eventStream.close();" + TASK_ENDS_JUST_BEFORE_ITS_DELETE);
+  await click("stop");
+  await until("__deleting", "the DELETE is on its way", 20000);
+  releaseGatedStream();
+  await until("window.__was", "the DELETE is answered", 60000);
+  out.deleted = await ev("[__stateAtDelete,__was]");
+  await ev("__letTheStreamGo();watchQ()");
+  await sleep(5000);
+  await quiet();
+  out.said = await rst();
+  out.isClosed = await ev(NOTHING_OPEN);
+  out.add = await addOncePast(PASSING_REASONS.any);
+  out.frame1 = (await scanNow()).frames.map((x) => [x.decision, !!x.raw])[0];
+  out.files = Object.keys(await ev(SHA_OF_FOLDER_FILES(f)));
+}
+const SAID_ON_THE_SCAN_SCREEN = 'document.getElementById("st").textContent';
+async function leftunread(out) {
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await quiet();
+  await ev(KIT);
+  const record = V9_SCAN([V9_FRAME(1), V9_FRAME(2, { raw: { ...V9_RAW(2, 4), file: "raw/1_02.dng" } }), V9_FRAME(3, { decision: "skipped" })]);
+  const put = (at, text) => inPage((at, text) => __kit.put("lib/scans/" + at + "/preview1.json", text), at, text);
+  for (const folder of ["T", "W", "X"]) await put(folder, JSON.stringify(record));
+  await put("U", "{");
+  await REOPEN(out.folder);
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  for (const folder of ["W", "X"]) {
+    const id = await ev(POST_A_SCAN_OF(folder + ".preview1", [1]));
+    await ev(`api("/api/tasks/${id}",{method:"DELETE"}).then(()=>0)`);
+    await until(`lastQ.tasks.some(t=>t.id===${id}&&ended(t.state))`, folder + " stopped", 20000);
+  }
+  await ev(FAIL_READS_OF("lib/scans/X/preview1.json", "NotReadableError"));
+  await ev("window.__writes=new Promise(y=>window.__letWrite=y);window.__fail=async n=>{if(/W\\/preview1\\.json$/.test(n))await __writes};0");
+  const later = structuredClone(record);
+  later.frames[2].decision = "pending";
+  await inPage((scan) => { scanWrite("W.preview1", scan); }, later);
+  await ev('ls("last","U")');
+  await pressScanOnTheScanScreen();
+  await until("startingScan", "the start waits for W", 20000);
+  await sleep(500);
+  out.isWaitingForW = await ev("startingScan");
+  await ev("__letWrite()");
+  await until("cur&&openScanId===cur&&!startingScan", "a new scan although U cannot be read", 30000);
+  out.decisionsW = await ev(DECISIONS_IN("W"));
+  out.rememberedAtTheStart = JSON.parse(await ev('ls("undecideOnceOpened")')).sort();
+  await until("lastQ.tasks.length&&lastQ.tasks.every(t=>ended(t.state))&&stripTasksById.size&&" + NOTHING_OPEN, "its preview ended", 90000);
+  await quiet();
+  await ev(KIT);
+  await put("U", JSON.stringify(record));
+  await ev('ls("undecideOnceOpened",JSON.stringify([...JSON.parse(ls("undecideOnceOpened")||"[]"),"T.preview1"]))');
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: KEEP_THE_TASKS_POSTED }, R().sid);
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED, "reloaded", 90000);
+  await ev(`countdownMs=1;(()=>{const pm=W.postMessage.bind(W);W.postMessage=(m,t)=>{
+    if(m.op!=="libraryRules"||m.a[0]!=="leave")return pm(m,t);W.postMessage=pm;window.__letLeave=()=>pm(m,t)}})()`);
+  await ev('location.hash="s=T"');
+  await until("window.__letLeave", "T is being undecided", 30000);
+  const opened = async (folder) => {
+    await ev('location.hash="s=' + folder + '"');
+    await until('openScanId==="' + folder + '.preview1"&&stripWhoseReviewHandlesItsQueue===cur', folder + " open", 30000);
+  };
+  await ev('location.hash="s=X"');
+  await until('openScanId!=="T.preview1"', "T left", 20000);
+  await ev("__letLeave()");
+  for (const folder of ["X", "U"]) {
+    await opened(folder);
+    await quiet();
+  }
+  out.posted = await ev("tasksPosted.length");
+  out.decisions = {};
+  for (const folder of ["T", "U", "X"]) out.decisions[folder] = await ev(DECISIONS_IN(folder));
+  out.remembered = await ev('ls("undecideOnceOpened")');
+}
+async function openPlantedLibrary() {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  await ev(KEEP_THE_TASKS_POSTED);
+  await ev('ls("ppi","525")');
+  await inPage(() => __kit.put("lib/library.json", '{"format": "flextight-library", "schema": 1}\n'));
+}
+async function addtoold(out) {
+  await openPlantedLibrary();
+  const rawless = [3, 4, 5],
+    frames = [1, 2, 3, 4, 5, 6].map((n) => V9_FRAME(n, {
+      decision: n === 4 ? "skipped" : n === 5 ? "pending" : "confirmed",
+      raw: rawless.includes(n) ? null : V9_RAW(n, 4), out: n === 1 ? V9_OUT(1) : null })),
+    film = { emulsion: "kodak-t-max-100", paper: "ilford-fb-grade-4",
+             holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } };
+  await inPage(async (scan) => {
+    const at = "lib/scans/2025-01-02_001/";
+    await __kit.put(at + "scan.json", JSON.stringify(scan, null, 2) + "\n");
+    for (const n of ["01", "02", "06"]) await __kit.put(at + "raw/" + n + ".dng", 4);
+    await __kit.put(at + "raw/preview.dng", 5);
+    await __kit.put(at + "out/01.jpg", 6);
+    await __kit.put(at + "out/thumbs/01.jpg", 7);
+    await libPick();
+  }, V9_SCAN(frames, film));
+  const old = SHA_OF_FOLDER_FILES("2025-01-02_001"), record = RECORD_OF("2025-01-02_001", "scan.json"),
+    before = await ev(old);
+  out.recordBefore = await ev(record);
+  await ev('location.hash="s=2025-01-02_001"');
+  await until(ADD_ENABLED, "add scan in an old scan", 30000);
+  await click("add");
+  await previewOpened("2025-01-02_001.preview2");
+  out.numbers = await ev(countsOf);
+  await scanNow();
+  const after = await ev(old);
+  out.recordAfter = await ev(record);
+  out.changed = Object.keys(before).filter((n) => before[n] !== after[n]);
+  out.added = Object.keys(after).filter((n) => !before[n]).sort();
+  out.record2 = JSON.parse(await ev(RECORD_OF("2025-01-02_001", "preview2.json")));
+}
+const REFUSE_POSTS = `(()=>{const f0=window.fetch;window.__posts="refuse";window.fetch=async(u,o)=>{
+  if(String(u)==="/api/tasks"&&!(o&&o.method)&&window.__isServerSilent)throw new TypeError("no answer");
+  if(String(u)==="/api/tasks"&&!(o&&o.method)&&window.__heldAsk){const held=__heldAsk;window.__heldAsk=null;window.__isAskHeld=1;await held}
+  if(String(u)==="/api/tasks"&&!(o&&o.method)&&window.__tasksSaidOnce){const tasks=__tasksSaidOnce;window.__tasksSaidOnce=null;
+    return new Response(JSON.stringify({...lastQ,tasks}))}
+  if(String(u)==="/api/tasks"&&!(o&&o.method)&&window.__takenMeanwhile)
+    return new Response(JSON.stringify({...lastQ,tasks:[{id:99,strip:"elsewhere.preview1",kind:"preview",state:"running"}]}));
+  if(String(u)!=="/api/tasks"||!o||o.method!=="POST"||__posts==="pass")return f0(u,o);
+  if(__posts==="no answer"){window.__isServerSilent=1;throw new TypeError("no answer")}
+  if(__posts==="never arrives")throw new TypeError("no answer");
+  if(__posts==="refuse")return new Response('{"error":"refused by the test"}',{status:400});
+  await f0(u,o);throw new TypeError("the answer was lost")}})()`;
+const SCAN_FOLDERS = "lib.dir.getDirectoryHandle('scans').then(libList).then(m=>[...m.keys()].sort())";
+async function addrefused(out) {
+  await previewEnd();
+  await until(ADD_ENABLED, "buttons on", 20000);
+  const f = out.folder, rstNow = 'document.getElementById("rst").textContent',
+    refused = async (button) => {
+      await ev('st("")');
+      await click(button);
+      await until("!startingScan&&" + rstNow, "refusal said", 30000);
+      return { said: await rst(), cur: await ev("[cur,openScanId,location.hash]"), folders: await ev(SCAN_FOLDERS),
+               files: Object.keys(await ev(SHA_OF_FOLDER_FILES(f))).filter((n) => n.endsWith(".json")) };
+    };
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(2);
+  await key("Enter");
+  await until("!!cancelCountdown", "frame 2 confirmed");
+  await ev("cancelStart()");
+  await until(ADD_ENABLED, "buttons on again", 20000);
+  await ev('window.__fail=async n=>{if(/preview1\\.json$/.test(n))throw new Error("no room")}');
+  out.notUndecided = await refused("add");
+  await ev("window.__fail=async()=>{}");
+  await ev("cancelStart()");
+  await until(ADD_ENABLED, "buttons on after the failed save", 20000);
+  await ev('dec[2]="confirmed"');
+  await ev(REFUSE_POSTS);
+  await ev("tasksPosted.length=0;countdownMs=1;window.__writes2=new Promise(y=>window.__goOn=y);" +
+    "window.__fail=async n=>{if(/preview2\\.json$/.test(n)){window.__writing2=1;await __writes2}}");
+  await click("add");
+  await until("window.__writing2", "the new record is being written");
+  await pick(1);
+  await key("Enter");
+  await ev("maybeStart()");
+  await ev("enqueue([1,2])");
+  await sleep(300);
+  await ev("__goOn()");
+  await until("!startingScan", "refused", 30000);
+  out.duringTheStart = { decisions: await ev("[dec[1]||'pending',dec[2]]"), shown: (await labels()).slice(0, 2), said: await rst() };
+  out.addRefused = await refused("add");
+  await ev('window.__fail=async n=>{if(/preview2\\.json$/.test(n))window.__takenMeanwhile=1}');
+  out.takenMeanwhile = await refused("add");
+  await ev("window.__takenMeanwhile=0;window.__fail=async()=>{}");
+  await until(ADD_ENABLED, "buttons on after the refusals", 20000);
+  await quiet();
+  await pressScanOnTheScanScreen();
+  await until(SCAN_CLICK_IS_OVER, "the new scan refused", 30000);
+  out.newRefused = { said: await ev(SAID_ON_THE_SCAN_SCREEN), cur: await ev("[cur,openScanId,location.hash]"), folders: await ev(SCAN_FOLDERS),
+                     files: Object.keys(await ev(SHA_OF_FOLDER_FILES(f))).filter((n) => n.endsWith(".json")) };
+  await quiet();
+  out.posted = await ev("tasksPosted.filter(t=>t.kind!=='preview').length");
+  await ev('__posts="lose the answer"');
+  await ev('document.getElementById("scan").click();document.getElementById("scan").click()');
+  await until("openScanId!==" + JSON.stringify(out.strip) + "&&openScanId&&openScanId===cur", "the new scan", 30000);
+  await previewEnd();
+  out.after = { folders: await ev(SCAN_FOLDERS), cur: await ev("cur"), numbers: await ev(countsOf) };
+}
+async function folderfull(out) {
+  await openPlantedLibrary();
+  await inPage(async (scan) => {
+    await __kit.put("lib/scans/A/preview1.json", JSON.stringify(scan));
+    await libPick();
+  }, V9_SCAN([V9_FRAME(97, { decision: "pending" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev('location.hash="s=A"');
+  await until("openScanId===cur&&" + ADD_ENABLED, "add scan offered", 30000);
+  await click("add");
+  await previewOpened("A.preview2");
+  out.numbers = await ev(countsOf);
+  await until('/99/.test(document.getElementById("add").title)', "the folder is full", 20000);
+  out.add = await ev(BUTTON("add"));
+  await ev("tasksPosted.length=0");
+  await pick(100);
+  await key("Enter");
+  await until('/99 frames/.test(document.getElementById("rst").textContent)', "frame 100 refused");
+  out.said = await rst();
+  out.decided100 = await ev("[dec[100]||'pending',!!cancelCountdown,drawnFrameMarks.some(m=>m.n===100)]");
+  await pick(99);
+  await key("Enter");
+  await until("!!cancelCountdown", "frame 99 confirmed");
+  await ev("cancelStart()");
+  await pick(99);
+  await ev("splitCutPreviewPx=0;lastFrameTap=null;splitFrame()");
+  await editSettled();
+  out.afterSplit = await ev("frames.map(f=>[f.n,dec[f.n]||'pending'])");
+  await ev('dec[101]="confirmed";scanSave().then(()=>enqueue([100,101]))');
+  await quiet();
+  out.postedPast99 = await ev("tasksPosted.length");
+  await reload();
+  await ev(KEEP_THE_TASKS_POSTED);
+  await ev("countdownMs=100");
+  await until(LOADED_WITH_A_FRAME_PICKED, "reloaded", 90000);
+  out.decided101AfterReload = await ev("dec[101]");
+  await until("framesWithDngInLibrary.includes(99)&&" + NOTHING_OPEN, "frame 99 written", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.posted = await ev("tasksPosted.map(t=>t.frames)");
+  await ev('rescan.add(100);dec[100]="confirmed";framesWithDngInLibrary.push(100);maybeStart()');
+  await quiet();
+  out.postedRescanOf100 = await ev("[!!cancelCountdown,tasksPosted.length]");
+  await ev('rescan.clear();st("");' + "window.__asked=0;document.getElementById('dlg').showModal=()=>{window.__asked=1};qSync()");
+  out.crop100 = await ev('(async()=>{const f=frame(100),x=f.x;await Promise.race([crop(f,{x:f.x+4,y:f.y,w:f.w-8,h:f.h}),new Promise(y=>setTimeout(y,2000))]);' +
+    'return {said:document.getElementById("rst").textContent,asked:window.__asked,moved:frame(100).x-x,rescan:rescan.has(100)}})()');
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await until(SCAN_CLICK_IS_OVER, "scan offered", 20000);
+  out.scan = await ev(BUTTON("scan"));
+}
+const STARTED_BY_ITSELF = "[!!cancelCountdown,!document.getElementById('toast').hidden,tasksPosted.filter(t=>t.kind!=='preview').length]";
+async function clickRefused(button) {
+  await ev('st("")');
+  await click(button);
+  await until("!startingScan&&" + 'document.getElementById("rst").textContent', "refusal said", 30000);
+  const said = await rst();
+  await quiet();
+  return { said, started: await ev(STARTED_BY_ITSELF) };
+}
+async function refusedstart(out) {
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(2);
+  await key("Enter");
+  await until("!!cancelCountdown", "frame 2 confirmed");
+  await ev("cancelStart()");
+  await until(ADD_ENABLED, "buttons on", 20000);
+  await ev(REFUSE_POSTS);
+  await ev("tasksPosted.length=0;window.__takenMeanwhile=1");
+  out.beforeUndeciding = await clickRefused("add");
+  out.decided2 = await ev("dec[2]");
+  await ev("cancelStart();window.__takenMeanwhile=0");
+  await until(ADD_ENABLED, "buttons on", 20000);
+  await ev('window.__fail=async n=>{if(/preview1\\.json$/.test(n))throw new Error("no room")}');
+  out.saveFailed = await clickRefused("add");
+  await ev("cancelStart();window.__fail=async()=>{}");
+  await until(ADD_ENABLED, "buttons on", 20000);
+  out.savedOnTheSecondTry = await clickRefused("add");
+  out.onDisk2 = (JSON.parse(await ev(RECORD_OF(out.folder, "preview1.json")))).frames.find((x) => x.n === 2).decision;
+  await ev('openScan.frames.find(x=>x.n===1).raw=' + JSON.stringify(V9_RAW(1, 4)) +
+    ';dec[1]="confirmed";framesWithDngInLibrary.push(1);rescan.add(1);qSync()');
+  out.todoWithARescan = await ev(afterQueueTableSync("queueTable.todo"));
+  out.rescanWaiting = await clickRefused("add");
+  await ev("cancelStart();rescan.clear();tasksPosted.length=0;window.__heldAsk=new Promise(y=>window.__answerAsk=y);0");
+  await click("again");
+  await until("window.__isAskHeld", "Preview again asks the server");
+  await ev('__posts="count"');
+  await ev("startingScan=true;__answerAsk()");
+  await sleep(500);
+  out.againDuringAStart = await ev("tasksPosted.length");
+  await ev("startingScan=false;addButtonShow()");
+  await until(ADD_ENABLED, "buttons on", 20000);
+  await ev('__posts="refuse";window.__libPlace=libPlace;libPlace=async()=>{throw new Error("the disk is gone")}');
+  out.placeFailed = await clickRefused("add").catch((e) => ({ said: e.message }));
+  await ev("libPlace=__libPlace");
+  await ev('openScan.frames.find(x=>x.n===2).decision="confirmed";tasksPosted.length=0;__posts="count";window.__redo=redo;' +
+    'redo=()=>new Promise(y=>window.__redone=y);window.__recovered=0;recover(cur,openScan.job).catch(()=>{}).finally(()=>window.__recovered=1);0');
+  await until("window.__redone", "the recovery asks the server", 20000);
+  await ev("startingScan=true;__redone()");
+  await until("window.__recovered", "the recovery is over", 20000);
+  out.recoveredDuringAStart = await ev("tasksPosted.length");
+  await ev("startingScan=false;redo=__redo");
+}
+async function unanswered(out) {
+  await previewEnd();
+  await until(ADD_ENABLED, "buttons on", 20000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  const f = out.folder, jsons = async () => Object.keys(await ev(SHA_OF_FOLDER_FILES(f))).filter((n) => n.endsWith(".json")).sort();
+  await ev(REFUSE_POSTS);
+  await ev('__posts="never arrives";st("")');
+  await click("add");
+  await until('!startingScan&&document.getElementById("rst").textContent', "the start is over", 30000);
+  out.neverArrived = { cur: await ev("cur"), files: await jsons(), said: await rst() };
+  await quiet();
+  await until(ADD_ENABLED, "buttons on again", 20000);
+  await ev('__posts="no answer"');
+  await click("add");
+  await until("!startingScan&&window.__isServerSilent", "the start is over", 30000);
+  await until("openScanId===cur&&stripWhoseReviewHandlesItsQueue===cur", "a review open", 30000);
+  await quiet();
+  out.silent = { cur: await ev("cur"), files: await jsons(), said: await rst() };
+  await ev("window.__isServerSilent=0;addButtonShow()");
+  await until(ADD_ENABLED, "buttons on again", 20000);
+  await ev(`window.__fail=async n=>{if(/preview[23]\\.json$/.test(n))window.__isRecordWritten=1};
+    const real=window.fetch;window.fetch=async(u,o)=>{if(window.__isRecordWritten&&String(u)==="/api/tasks"&&o&&o.method==="POST"){
+    window.__stripPosted=JSON.parse(o.body).strip;window.__tasksSaidOnce=[{id:98,strip:__stripPosted,kind:"preview",state:"failed",frames:[]}];throw new TypeError("the answer was lost")}
+    return real(u,o)}`);
+  await click("add");
+  await until("!startingScan&&window.__isRecordWritten", "the start is over", 30000);
+  await quiet();
+  out.endedAlready = { isOpen: await ev("cur===__stripPosted&&openScanId===cur"), files: await jsons() };
+}
+async function twolibraries(out) {
+  await previewEnd();
+  await ev(KIT);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(3);
+  await key("Enter");
+  await until("!!cancelCountdown", "frame 3 confirmed");
+  await ev("cancelStart()");
+  await quiet();
+  const f = out.folder;
+  await inPage(async (folder, scan) => {
+    await __kit.put("lib2/library.json", '{"format": "flextight-library", "schema": 1}\n');
+    await __kit.put("lib2/scans/" + folder + "/preview1.json", JSON.stringify(scan) + "\n");
+    await __kit.put("lib2/scans/" + folder + "/raw/preview1.dng", 9);
+    await __kit.put("lib2/scans/" + folder + "/raw/1_01.dng", 4);
+  }, f, V9_SCAN([V9_FRAME(1, { raw: { ...V9_RAW(1, 4), file: "raw/1_01.dng" } })], { proxy: "raw/preview1.dng" }));
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await ev('window.__pick="lib2"');
+  await click("oq-choose");
+  await until('lib.dir.name==="lib2"&&outReady()', "the second library", 20000);
+  out.before = await ev(SHA_OF_FOLDER_FILES(f));
+  await ev('dusts[1]=true;scanSave().then(()=>0)');
+  out.afterASave = await ev(SHA_OF_FOLDER_FILES(f));
+  out.dirsRefused = await ev(`scanDirs(${JSON.stringify(f + ".preview1")}).then(()=>"",e=>e.message)`);
+  await ev(`previewWrite(${JSON.stringify(f + ".preview1")}).then(()=>0)`);
+  out.afterAPreviewWrite = await ev(SHA_OF_FOLDER_FILES(f));
+  await pickHolder("24x217");
+  await until('!document.getElementById("scan").disabled', "new scan offered", 20000);
+  await click("scan");
+  await until("openScanId&&openScanId===cur&&!startingScan&&location.hash.startsWith('#s=')&&location.hash!==" + JSON.stringify("#s=" + f), "the new scan", 30000);
+  await previewEnd();
+  await scanNowOf("lib2");
+  out.afterANewScan = await ev(SHA_OF_FOLDER_FILES(f));
+  out.newScanIsSaved = await ev("scanRead(cur).then(r=>r.state)");
+}
+const scanNowOf = () => ev("scanFlush().then(()=>scanWriteQueues.get(cur)).then(()=>0)");
+async function leftpreview(out) {
+  const f = out.folder;
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  releaseGatedStream();
+  await until('lastQ.tasks.length&&lastQ.tasks.every(t=>t.state==="done")', "the preview ended", 60000);
+  await quiet();
+  out.scan = await ev(BUTTON("scan"));
+  await ev('st("");tasksPosted.length=0;lastQ={...lastQ,tasks:[]}');
+  await ev(`startScan(${JSON.stringify(f)},{holder:"24x217",emulsion:"generic-neg",jpeg:false}).then(()=>0)`);
+  out.startedAnyway = { said: await ev('document.getElementById("st").textContent'), posted: await ev("tasksPosted.length"),
+                        cur: await ev("cur") };
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev("location.hash=" + JSON.stringify("s=" + f));
+  await previewOpened(f + ".preview1");
+  out.numbers1 = await ev(countsOf);
+  await until(ADD_ENABLED, "add scan after the preview is saved", 20000);
+  out.detected = !!(await scanNow()).detected;
+  const detected = await ev("openScan.detected");
+  await ev('openScan.detected=null;openScan.proxy="raw/preview1.dng";addButtonShow()');
+  out.stoppedFirst = await ev(BUTTON("add"));
+  await ev("openScan.detected=" + JSON.stringify(detected) + ";addButtonShow()");
+  await click("add");
+  await previewOpened(f + ".preview2");
+  out.numbers2 = await ev(countsOf);
+}
+async function noframes(out) {
+  await landAndPick(out);
+  await click("scan");
+  await until("cur&&openScanId===cur&&!startingScan", "review", 30000);
+  await until("lastQ.tasks.length&&lastQ.tasks.every(t=>ended(t.state))&&stripTasksById.size&&" + NOTHING_OPEN, "the preview ended", 90000);
+  await until(ADD_ENABLED, "add scan on", 20000);
+  await quiet();
+  const s = await scanNow();
+  out.record = { detected: s.detected, proxy: s.proxy, frames: s.frames.length };
+  out.add = await addOncePast(PASSING_REASONS.any);
+  out.folder = await ev("location.hash.slice(3)");
+  await reload();
+  await until("typeof openScanId!=='undefined'&&openScanId&&openScanId===cur&&stripWhoseReviewHandlesItsQueue===cur", "open again", 30000);
+  await quiet();
+  out.addAfterAReload = await addOncePast(PASSING_REASONS.any);
+}
+const MARKS = 'Object.keys(sessionStorage).filter(k=>k.startsWith("endedWithNothingToSave:")).length';
+const REOPEN = async (f) => {
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await ev("location.hash=" + JSON.stringify("s=" + f));
+};
+async function scanWith(out, patch) {
+  await landAndPick(out);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev(patch);
+  await click("scan");
+  await until("cur&&openScanId===cur&&!startingScan", "review", 30000);
+  out.folder = await ev("location.hash.slice(3)");
+  await until("lastQ.tasks.length&&lastQ.tasks.every(t=>t.state==='done')&&stripTasksById.size&&" + NOTHING_OPEN, "the preview ended", 90000);
+  await until("addTarget.isThere", "the folder is read", 30000);
+  await quiet();
+}
+async function passingfailure(out) {
+  await scanWith(out, `(()=>{const t=ft.t;ft.t=(op,...a)=>{if(op!=="streamBegin")return t(op,...a);
+    ft.t=t;return Promise.reject(new Error("failed once"))}})()`);
+  out.failed = { marks: await ev(MARKS), add: await addOncePast(PASSING_REASONS.any) };
+  await REOPEN(out.folder);
+  await previewOpened(out.folder + ".preview1");
+  await until(ADD_ENABLED, "add scan after the preview is saved", 20000);
+  out.reopened = { detected: !!(await scanNow()).detected, numbers: await ev(countsOf) };
+}
+const FIRST_STREAM_SAYS = (message) => `(()=>{const open=SD.open;SD.open=o=>{const td=open(o);SD.open=open;td.msg(${message});return td}})()`;
+async function recordsgone(out) {
+  await scanWith(out, FIRST_STREAM_SAYS('{ev:"gone",status:410}'));
+  await until(ADD_ENABLED, "add scan after a lost preview", 20000);
+  out.add = await ev(BUTTON("add"));
+}
+async function unreadableheader(out) {
+  await scanWith(out, FIRST_STREAM_SAYS('{recs:[{t:REC.HEAD,i:0,n:1,b:new TextEncoder().encode("crop=0\\nbits=12\\n").buffer}]}'));
+  await until(ADD_ENABLED, "add scan after a lost preview", 20000);
+  out.add = await ev(BUTTON("add"));
+}
+const HOLD_OP = (op, most) => `(()=>{const pm=W.postMessage.bind(W);window.__heldOps=[];let n=0;W.postMessage=(m,t)=>{
+  if(m.op===${JSON.stringify(op)}&&n++<${most}){__heldOps.push(()=>pm(m,t));return}return pm(m,t)}})()`;
+async function abandonedrun(out) {
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev(HOLD_OP("jobText", 2));
+  releaseGatedStream();
+  await until("__heldOps.length===1", "the first run is at its end", 60000);
+  await REOPEN(out.folder);
+  await until("__heldOps.length===2", "the second run is at its end", 60000);
+  await ev("__heldOps[0]()");
+  await sleep(500);
+  out.marks = await ev(MARKS);
+  await ev("__heldOps[1]()");
+  await previewEnd();
+  await until(ADD_ENABLED, "add scan after the second run", 20000);
+  out.detected = !!(await scanNow()).detected;
+}
+async function tworuns(out) {
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev(COUNT_WORKER_CALLS);
+  await ev(HOLD_OP("liveRows", 1));
+  releaseGatedStream();
+  await until("__heldOps.length===1&&[...stripTasksById.values()].some(j=>j.ending)", "the task ended before its lines were drawn", 60000);
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await ev("location.hash=" + JSON.stringify("s=" + out.folder));
+  await until("streamedPreview.live&&streamedPreview.td&&openScanId===cur&&[...stripTasksById.values()].some(j=>j.ending)", "the second run", 30000);
+  await ev("__heldOps[0]()");
+  await previewEnd();
+  await until(ADD_ENABLED, "add scan after the preview is saved", 20000);
+  await quiet();
+  out.ends = await ev("[__ops.streamEnd||0,__ops.previewDng||0]");
+  out.numbers = await ev(countsOf);
+}
+async function swappedpreview(out) {
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev(HOLD_OP("liveRows", 1));
+  releaseGatedStream();
+  await until("__heldOps.length===1&&[...stripTasksById.values()].some(j=>j.ending)", "the task ended before its lines were drawn", 60000);
+  await ev("liveReset();streamStart().then(()=>0)");
+  await ev("__heldOps[0]()");
+  await previewEnd();
+  out.numbers = await ev(countsOf);
+}
+async function latechunk(out) {
+  await ev(`(()=>{const pm=W.postMessage.bind(W);window.__lateChunk=null;W.postMessage=(m,t)=>{
+    if(m.op==="liveRows"&&!window.__lateChunk){window.__lateChunk=()=>pm(m,t);return}return pm(m,t)}})()`);
+  releaseGatedStream();
+  await until("!!window.__lateChunk", "a chunk of the first preview is held", 30000);
+  await ev("streamedPreview={begun:0,pend:[],at:0,grid:0,dead:0,live:1,keep:'',id:cur};liveBar=freshLiveBar();frames=[];sel=0;st('')");
+  await ev("__lateChunk()");
+  await sleep(700);
+  out.next = await ev("[liveBar.line,streamedPreview.pend.length,streamedPreview.begun,streamedPreview.dead,frames.length]");
+}
+async function lateframes(out) {
+  await ev(COUNTDOWN_NEVER_ENDS);
+  releaseGatedStream();
+  await previewEnd();
+  await until(ADD_ENABLED, "the first preview has ended", 20000);
+  await quiet();
+  await ev(`(()=>{const first=streamedPreview;first.framesBefore=new Set();first.oriented.clear();
+    orientNewPreviewFrames=n=>new Promise(y=>window.__frameFound=()=>y([{n:n[0],rotate:90}]));
+    window.__lateFrameTakenIn=sealed({grid:0,frames:[{...frames[0]}]},first);return 0})()`);
+  await until("!!window.__frameFound", "a frame of the first preview is held", 30000);
+  await ev("streamedPreview={begun:0,pend:[],at:0,grid:0,dead:0,live:1,keep:'',id:cur};frames=[];turns={};sel=0");
+  await ev("__frameFound()");
+  await ev("__lateFrameTakenIn");
+  await sleep(700);
+  out.next = await ev("[frames.length,Object.keys(turns).length,sel]");
+}
+async function watchfolder(out) {
+  await previewEnd();
+  const b = await newTabWithOwnSession(), rows = '[...document.querySelectorAll("#jobs tr")].slice(1).map(r=>r.cells[0].textContent)';
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("prompt", "denied", "", b, false);
+  await cdp("Page.navigate", { url: R().url + "#s=" + out.folder }, b);
+  await until('typeof stripTasksById==="object"&&!ctl()&&(' + rows + ").length", "the watched tasks", 20000, b);
+  out.first = await ev("[libReadable(),cur,document.getElementById('crumb').textContent," + rows + "]", b);
+  out.buttons = { scan: await ev(BUTTON("scan"), b), add: await ev(BUTTON("add"), b), stop: await ev(BUTTON("stop"), b) };
+  await until(ADD_ENABLED, "buttons on", 20000);
+  await click("add");
+  await until("cur===" + JSON.stringify(out.folder + ".preview2") + "&&(" + rows + ").length", "the watcher follows", 30000, b);
+  out.second = await ev(rows, b);
+  await previewOpened(out.folder + ".preview2");
 }
 
 async function dustpv(out) {
@@ -2239,6 +3343,7 @@ async function wideframe(out) {
   await ev('document.getElementById("scan").click()');
   await until('location.hash.startsWith("#s=")', "review");
   out.strip = await ev("cur");
+  out.folder = await ev("location.hash.slice(3)");
   await until('typeof liveBar === "object" && liveBar.line > 0 && !pvOpen()', "preview end", 90000);
   const [width, height] = await ev('(()=>{const c=document.getElementById("live");return [c.width,c.height]})()');
   await until("frames.length === 3 && sel === 1", "three frames detected, the first picked");
@@ -2294,7 +3399,7 @@ async function holderrefused(out) {
 async function againMode(out) {
   releaseGatedStream();
   await again(out);
-  out.scanFile = await ev(SCAN_JSON);
+  out.scanFile = await scanNow();
   out.tasksPosted = await ev("tasksPosted");
 }
 async function oldscan(out) {
@@ -2305,16 +3410,434 @@ async function oldscan(out) {
   await ev('location.hash=""');
   await until('!document.getElementById("landing").hidden', "landing");
   await ev('location.hash="s="+encodeURIComponent(' + JSON.stringify(out.strip) + ')');
-  await until('frames.length === 6 && pvImg && drawnFrameMarks.length === 6', "reopened", 30000);
+  await until('cur && openScanId === cur && frames.length === 6 && pvImg && drawnFrameMarks.length === 6', "reopened", 30000);
   out.holderGiven = await ev("holderOf()");
   out.nf = await ev("frames.length");
   out.planned = await ev("frames.filter(f=>f.ppi>0).length");
   out.said = await ev('document.getElementById("rst").textContent');
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
 }
-const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const HOLD_THE_SAVE_OF = (n) => `window.__fail=async n=>{if(n.endsWith("/1_0${n}.dng"))await new Promise(()=>{})}`;
+async function strandedsave(out) {
+  const f = out.folder, id = f + ".preview1";
+  await previewEnd();
+  const scanFrameThenReloadBeforeItIsSaved = async (n) => {
+    await ev(HOLD_THE_SAVE_OF(n));
+    await ev("countdownMs=300");
+    await confirmFrame(n);
+    await until("writersByWindowTask.size&&lastQ.tasks.every(t=>ended(t.state))&&" +
+      `SD.wholes(${JSON.stringify(id)}).then(w=>w.some(x=>x[0].startsWith("w0${n}")))`, "frame " + n + " scanned, not saved", 120000);
+    await quiet();
+    await ev('location.hash=""');
+    await until(LANDING_SHOWN, "landing");
+    await reload();
+    await until('typeof outReady==="function"&&outReady()&&' + LANDING_SHOWN, "the Scan screen again", 30000);
+    await ev(KEEP_THE_TASKS_POSTED);
+    await quiet();
+    await ev(`st("");startScan(${JSON.stringify(f)},{holder:"24x217",emulsion:"generic-neg",jpeg:false}).then(()=>0)`);
+    return { said: await ev(SAID_ON_THE_SCAN_SCREEN), posted: await ev("tasksPosted.length") };
+  };
+  out.started = await scanFrameThenReloadBeforeItIsSaved(1);
+  await ev("location.hash=" + JSON.stringify("s=" + f));
+  await until("framesWithDngInLibrary.includes(1)&&openScanId===" + JSON.stringify(id), "frame 1 written after all", 60000);
+  await ev(WR_IDLE);
+  await until(ADD_ENABLED, "add scan in the review", 20000);
+  out.raw1 = (await scanNow()).frames.find((x) => x.n === 1).raw;
+  out.startedAgain = await scanFrameThenReloadBeforeItIsSaved(2);
+  await ev('window.__fail=async n=>{if(/1_02\\.dng$/.test(n))throw new Error("no room")}');
+  await ev("location.hash=" + JSON.stringify("s=" + f));
+  await until('/frame 2: .*nothing kept/.test(' + QSW + ")", "frame 2 cannot be saved", 60000);
+  await until(ADD_ENABLED, "add scan although frame 2 cannot be saved", 20000);
+  await click("add");
+  await previewOpened(f + ".preview2");
+  out.numbers2 = await ev(countsOf);
+}
+const TAKE_OVER = async (s) => {
+  await ev("window.confirm=()=>true", s);
+  await until('!document.getElementById("vw").hidden', "Take over offered", 20000, s);
+  await click("tko", s);
+  await until("ctl()", "in control", 30000, s);
+};
+const NEW_SCAN_IS_PREVIEWED = "cur&&openScanId===cur&&!startingScan&&!pvOpen()&&frames.length===6&&" + "scanHasPageJob";
+async function secondDeviceScansOtherFilmAfterFrame1(out, openTheSecondLibrary = async () => {}) {
+  await frame1ScannedThenFrame2AtTheGate();
+  await until("framesWithDngInLibrary.includes(1)&&" + NOTHING_OPEN, "frame 1 written", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  holdNextStreamAtGate();
+  await confirmFrame(2);
+  await until("/frame 2: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 2 partly written", 120000);
+  await confirmFrame(3);
+  await until('jobOf(3)&&jobOf(3).state==="queued"', "frame 3 queued", 20000);
+  await quiet();
+  const b = await newTabWithOwnSession();
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", b, false);
+  await cdp("Page.navigate", { url: R().url }, b);
+  await until('typeof outReady==="function"&&outReady()&&document.getElementById("holder").options.length>1&&!ctl()', "the second device's Scan screen", 30000, b);
+  await TAKE_OVER(b);
+  releaseGatedStream();
+  await until("!ctl()&&/took over/.test(document.getElementById('rst').textContent)", "the first device only watches", 30000);
+  await quiet();
+  out.addWhileWatching = await ev(BUTTON("add"));
+  await openTheSecondLibrary(b);
+  await newScanWithoutKnowingF(b);
+  out.decisions = await ev(DECISIONS_IN(out.folder));
+  await ev("tasksPosted.length=0;countdownMs=1");
+  await TAKE_OVER(R().sid);
+  await until("openScanId===" + JSON.stringify(out.folder + ".preview1") + "&&stripWhoseReviewHandlesItsQueue===cur&&frames.length===6", "F open again", 60000);
+  await quiet();
+  out.posted = await ev("tasksPosted.map(t=>[t.kind,t.frames])");
+  return b;
+}
+async function newScanWithoutKnowingF(s) {
+  await until("lastQ.tasks.every(t=>ended(t.state))&&" + LANDING_SHOWN, "the scanner is free", 30000, s);
+  await sleep(1000);
+  await ev('ls("last","");document.getElementById("holder").value="24x217"', s);
+  await until('!document.getElementById("scan").disabled', "new scan offered", 20000, s);
+  await click("scan", s);
+  await until(NEW_SCAN_IS_PREVIEWED, "a new scan of other film", 90000, s);
+}
+const COPY_THE_LIBRARY_TO_LIB2 = `(async()=>{const root=await navigator.storage.getDirectory(),
+  copy=async(from,to)=>{for await(const [n,h] of from.entries())
+    if(h.kind==="directory")await copy(h,await to.getDirectoryHandle(n,{create:true}));
+    else{const w=await (await to.getFileHandle(n,{create:true})).createWritable();await w.write(await h.getFile());await w.close()}};
+  await copy(await root.getDirectoryHandle("lib"),await root.getDirectoryHandle("lib2",{create:true}))})()`;
+async function takeoverlibraries(out) {
+  await secondDeviceScansOtherFilmAfterFrame1(out, async (b) => {
+    await ev(COPY_THE_LIBRARY_TO_LIB2, b);
+    await ev('window.__pick="lib2"', b);
+    await click("oq-choose", b);
+    await until('lib.dir.name==="lib2"&&outReady()', "the second device's own library", 20000, b);
+  });
+  out.said = await rst();
+  out.decisionsAfterwards = await ev(DECISIONS_IN(out.folder));
+}
+async function olderrecent(out) {
+  const older = "2020-01-01_001";
+  await previewEnd();
+  await until(ADD_ENABLED, "the preview is saved", 20000);
+  const scan = await scanNow();
+  scan.frames.find((x) => x.n === 2).decision = "confirmed";
+  await ev(KIT);
+  await inPage((at, scan) => __kit.put("lib/scans/" + at + "/preview1.json", JSON.stringify(scan)), older, scan);
+  await ev("tasksPosted.length=0;countdownMs=1;location.hash=" + JSON.stringify("s=" + older));
+  await until("openScanId===" + JSON.stringify(older + ".preview1") + "&&stripWhoseReviewHandlesItsQueue===cur", "the older scan open", 30000);
+  await quiet();
+  out.posted = await ev("tasksPosted.map(t=>[t.kind,t.strip])");
+  out.decision2 = (await ev(DECISIONS_IN(older)))[2];
+}
+async function reloadmidscan(out) {
+  await previewEnd();
+  await ev("countdownMs=300");
+  await confirmFrame(2);
+  await until("/frame 2: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 2 partly written", 120000);
+  await confirmFrame(3);
+  await until('jobOf(3)&&jobOf(3).state==="queued"', "frame 3 queued", 20000);
+  await quiet();
+  await reload();
+  releaseGatedStream();
+  await until("[2,3].every(n=>framesWithDngInLibrary.includes(n))&&" + NOTHING_OPEN, "both frames written after the reload", 120000);
+  await ev(WR_IDLE);
+  out.decisions = (await scanNow()).frames.map((x) => [x.decision, !!x.raw]);
+}
+async function takeoverleft(out) {
+  const f = out.folder, id = f + ".preview1", a = R().sid,
+    b = await secondDeviceScansOtherFilmAfterFrame1(out);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(4);
+  await until(decIs(4, "confirmed"), "frame 4 confirmed");
+  await until("!!cancelCountdown", "frame 4 about to start");
+  await ev("cancelStart()");
+  await quiet();
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await TAKE_OVER(b);
+  await until("!ctl()", "the first device only watches again", 30000);
+  await ev("(" + (async (id, raw) => {
+    const { scan } = await scanRead(id);
+    scan.frames.find((x) => x.n === 4).decision = "pending";
+    Object.assign(scan.frames.find((x) => x.n === 5), { decision: "confirmed", raw });
+    await scanWrite(id, scan);
+  }).toString() + `)(${JSON.stringify(id)},${JSON.stringify({ ...V9_RAW(5, 4), file: "raw/1_05.dng" })})`, b);
+  const written = await ev(RECORD_OF(f, "preview1.json"));
+  await TAKE_OVER(a);
+  await newScanWithoutKnowingF(a);
+  out.isLeftAsTheOtherDeviceWroteIt = (await ev(RECORD_OF(f, "preview1.json"))) === written;
+}
+async function leftforanother(out) {
+  const f = out.folder, id = f + ".preview1";
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(2);
+  await until(decIs(2, "confirmed"), "frame 2 confirmed");
+  await until("!!cancelCountdown", "frame 2 about to start");
+  await ev("cancelStart()");
+  await quiet();
+  await ev(KIT);
+  await inPage((scan) => __kit.put("lib/scans/G/preview1.json", JSON.stringify(scan)),
+    V9_SCAN([V9_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await ev('location.hash="s=G"');
+  await until('openScanId==="G.preview1"&&' + ADD_ENABLED, "G open", 30000);
+  await pressScanOnTheScanScreen();
+  await until('cur!=="G.preview1"&&' + NEW_SCAN_IS_PREVIEWED, "the new scan", 90000);
+  await quiet();
+  out.decision2 = (await ev(DECISIONS_IN(f)))[2];
+  await ev(`SD.remove(${JSON.stringify(id)},"strip")`);
+  await until(`SD.list(${JSON.stringify(id)}).then(l=>!l.some(x=>x[0]==="strip"))`, "F's preview is gone from the browser", 20000);
+  await ev("tasksPosted.length=0;countdownMs=1;location.hash=" + JSON.stringify("s=" + f));
+  await until("openScanId===" + JSON.stringify(id) + "&&stripWhoseReviewHandlesItsQueue===cur", "F open again", 30000);
+  await quiet();
+  out.posted = await ev("tasksPosted.map(t=>[t.kind,t.strip])");
+}
+async function newerunread(out) {
+  await openPlantedLibrary();
+  await inPage(async (scan) => {
+    for (const n of [1, 2, 3]) await __kit.put("lib/scans/L/preview" + n + ".json", JSON.stringify(scan));
+    await libPick();
+    ls("last", "L");
+  }, V9_SCAN([V9_FRAME(1)]));
+  await ev(`(()=>{const p=FileSystemFileHandle.prototype,get=p.getFile;window.__readable=()=>{p.getFile=get};
+    p.getFile=function(){return /^preview[23]\\.json$/.test(this.name)?Promise.reject(new DOMException("changed","NotReadableError")):get.call(this)}})()`);
+  await until('document.getElementById("holder").options.length>1&&!document.getElementById("scan").disabled', "new scan offered", 30000);
+  await pickHolder("24x217");
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await click("scan");
+  await until(NEW_SCAN_IS_PREVIEWED, "the new scan", 90000);
+  out.remembered = JSON.parse(await ev('ls("undecideOnceOpened")||"[]"')).sort();
+  out.decision1 = (await ev(DECISIONS_IN("L")))[1];
+  await ev("__readable();location.hash='s=L'");
+  await until('openScanId==="L.preview3"&&stripWhoseReviewHandlesItsQueue===cur', "preview 3 open", 30000);
+  out.decision3 = (await ev(DECISIONS_IN("L", "preview3.json")))[1];
+}
+const REFUSE_THE_TASK_LIST = `(()=>{const f0=window.fetch;window.__isListRefused=1;window.__listsRefused=0;window.fetch=async(u,o)=>{
+  if(window.__isListRefused&&String(u)==="/api/tasks"&&!(o&&o.method)){window.__listsRefused++;throw new TypeError("no answer")}
+  return f0(u,o)}})()`;
+async function tasksunread(out) {
+  const f = out.folder, id = f + ".preview1";
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(2);
+  await until("!!cancelCountdown", "frame 2 about to start");
+  await ev("cancelStart()");
+  await quiet();
+  const reloadWithoutATaskList = async () => {
+    const added = [];
+    for (const source of [KEEP_THE_TASKS_POSTED, REFUSE_THE_TASK_LIST])
+      added.push((await cdp("Page.addScriptToEvaluateOnNewDocument", { source }, R().sid)).identifier);
+    await reload();
+    for (const identifier of added) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier }, R().sid);
+    await until("typeof countdownMs!=='undefined'", "the review's code", 20000);
+    await ev("countdownMs=1");
+    await until("__listsRefused>0&&openScanId===" + JSON.stringify(id) + "&&stripWhoseReviewHandlesItsQueue===cur", "F open without a task list", 30000);
+    await quiet();
+    return { posted: await ev("tasksPosted.map(t=>[t.kind,t.frames])"), decision2: (await ev(DECISIONS_IN(f)))[2], said: await rst() };
+  };
+  out.unread = await reloadWithoutATaskList();
+  await ev("__isListRefused=0");
+  await until("framesWithDngInLibrary.includes(2)&&" + NOTHING_OPEN, "frame 2 goes on once the list is read", 120000);
+  await ev(WR_IDLE);
+  out.afterwards = (await ev(DECISIONS_IN(f)))[2];
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(3);
+  await until("!!cancelCountdown", "frame 3 about to start");
+  await ev("cancelStart()");
+  await quiet();
+  await ev(`SD.remove(${JSON.stringify(id)},"strip")`);
+  await until(`SD.list(${JSON.stringify(id)}).then(l=>!l.some(x=>x[0]==="strip"))`, "the preview is gone from the browser", 20000);
+  out.withoutItsPreview = await reloadWithoutATaskList();
+  await ev(`(()=>{const f0=window.fetch;window.fetch=async(u,o)=>String(u)==="/api/tasks"&&!(o&&o.method)&&!__isListRefused
+    ?new Response(JSON.stringify({...lastQ,tasks:[...lastQ.tasks,{id:99999,strip:"elsewhere.preview1",kind:"preview",state:"done",frames:[]}]})):f0(u,o)})()`);
+  await ev("__isListRefused=0");
+  await until('/another film/.test(document.getElementById("rst").textContent)', "other film said once the list is read", 60000);
+  await quiet();
+  out.otherFilm = { posted: await ev("tasksPosted.length"), decision3: (await ev(DECISIONS_IN(f)))[3] };
+}
+async function takenwhileopening(out) {
+  const f = out.folder, id = f + ".preview1";
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(2);
+  await until("!!cancelCountdown", "frame 2 about to start");
+  await ev("cancelStart()");
+  await quiet();
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await ev(`keepToUndecideOnceOpened(${JSON.stringify(id)});window.__develop=developAsk;
+    developAsk=()=>new Promise(y=>{window.__answerDevelop=()=>__develop().then(y)});0`);
+  await ev("location.hash=" + JSON.stringify("s=" + f));
+  await until("!!window.__answerDevelop", "F is being opened", 30000);
+  const written = await ev(RECORD_OF(f, "preview1.json"));
+  const b = await newTabWithOwnSession();
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", b, false);
+  await cdp("Page.navigate", { url: R().url }, b);
+  await until('document.getElementById("holder").options.length>1&&!ctl()', "the second device's Scan screen", 30000, b);
+  await TAKE_OVER(b);
+  await until("!ctl()", "the first device only watches", 30000);
+  await ev("developAsk=__develop;__answerDevelop()");
+  await quiet();
+  out.isLeftAsItWas = (await ev(RECORD_OF(f, "preview1.json"))) === written;
+}
+async function takeoversaving(out) {
+  const f = out.folder, id = f + ".preview1";
+  await previewEnd();
+  await ev('window.__savingEnds=new Promise(y=>window.__endSaving=y);window.__fail=async n=>{if(n.endsWith("/1_02.dng"))await __savingEnds};countdownMs=300');
+  await confirmFrame(2);
+  const FRAME_2_IS_IN_THE_BROWSER = `SD.wholes(${JSON.stringify(id)}).then(w=>w.some(x=>x[0].startsWith("w02")))`;
+  await until("writersByWindowTask.size&&lastQ.tasks.every(t=>ended(t.state))&&" + FRAME_2_IS_IN_THE_BROWSER, "frame 2 scanned, not saved", 120000);
+  await quiet();
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  const b = await newTabWithOwnSession();
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", b, false);
+  await cdp("Page.navigate", { url: R().url }, b);
+  await until('document.getElementById("holder").options.length>1&&!ctl()', "the second device's Scan screen", 30000, b);
+  await TAKE_OVER(b);
+  await until("!ctl()&&!openScan", "the first device only watches", 30000);
+  await ev("__endSaving()");
+  await ev(WR_IDLE);
+  await quiet();
+  out.isKeptInTheBrowser = await ev(FRAME_2_IS_IN_THE_BROWSER);
+  await TAKE_OVER(R().sid);
+  await ev("location.hash=" + JSON.stringify("s=" + f));
+  await until("openScanId===" + JSON.stringify(id) + "&&stripWhoseReviewHandlesItsQueue===cur", "F open again", 60000);
+  await quiet();
+  await ev(WR_IDLE);
+  out.raw2 = (await scanNow()).frames.find((x) => x.n === 2).raw;
+}
+async function readonlyscan(out) {
+  const f = out.folder, id = f + ".preview1";
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(2);
+  await until("!!cancelCountdown", "frame 2 about to start");
+  await ev("cancelStart()");
+  await quiet();
+  await ev(KIT);
+  await inPage((scan) => __kit.put("lib/scans/G/preview1.json", JSON.stringify(scan)),
+    V9_SCAN([V9_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  await ev('location.hash="s=G"');
+  await until('openScanId==="G.preview1"&&' + ADD_ENABLED, "G open", 30000);
+  await quiet();
+  await ev(`window.__fail=async n=>{if(n.endsWith(${JSON.stringify(f + "/preview1.json")}))throw new DOMException("read-only","NoModificationAllowedError")};st("")`);
+  await pressScanOnTheScanScreen();
+  await until(SCAN_CLICK_IS_OVER, "the start is over", 90000);
+  out.isStarted = await ev('!!cur&&cur!=="G.preview1"');
+  out.said = await rst();
+  out.remembered = JSON.parse(await ev('ls("undecideOnceOpened")||"[]"'));
+}
+const HOLD_READS_OF_FOLDER = (name) => `(()=>{const D=FileSystemDirectoryHandle.prototype,get=D.getDirectoryHandle;window.__isHeld=0;
+  D.getDirectoryHandle=async function(n,o){if(n===${JSON.stringify(name)}){window.__isHeld=1;await new Promise(y=>window.__letRead=y)}return get.call(this,n,o)};
+  window.__readFreely=()=>{D.getDirectoryHandle=get;__letRead()}})()`;
+async function addbuttons(out) {
+  await openPlantedLibrary();
+  const longest = "y".repeat(54), tooLong = "x".repeat(55);
+  await inPage(async (folders, scan) => {
+    for (const folder of folders) await __kit.put("lib/scans/" + folder + "/preview1.json", JSON.stringify(scan));
+    await libPick();
+  }, ["A", "B", "My film", longest, tooLong], V9_SCAN([V9_FRAME(1, { decision: "skipped" })]));
+  const openIn = async (folder) => {
+      await ev("location.hash=" + JSON.stringify("s=" + encodeURIComponent(folder)));
+      await until(`openScanId===${JSON.stringify(folder + ".preview1")}&&stripWhoseReviewHandlesItsQueue===cur&&addTarget.folder===${JSON.stringify(folder)}`, folder + " open", 30000);
+    },
+    buttonFor = async (folder) => (await openIn(folder), addOncePast(PASSING_REASONS.any));
+  out.named = { longest: await buttonFor(longest), tooLong: await buttonFor(tooLong), spaced: await buttonFor("My film") };
+  await ev('st("");tasksPosted.length=0;startScan("My film",{holder:"24x217",emulsion:"generic-neg",jpeg:false}).then(()=>0)');
+  out.startedAnyway = { said: await rst(), posted: await ev("tasksPosted.length"),
+                        files: Object.keys(await ev(SHA_OF_FOLDER_FILES("My film"))) };
+  await openIn("B");
+  await ev(HOLD_READS_OF_FOLDER(tooLong));
+  await ev(`window.__late=addTargetRead(${JSON.stringify(tooLong)});0`);
+  await until("__isHeld", "the other folder is being read", 20000);
+  await ev('addTargetRead("B")');
+  await ev("__readFreely();__late.then(()=>0)");
+  out.afterALateAnswer = await addOncePast(PASSING_REASONS.any);
+  await ev('st("");' + HOLD_READS_OF_FOLDER("B"));
+  await click("add");
+  await until("__isHeld", "B is being read", 20000);
+  out.saidWhileItReads = await rst();
+  await ev(COUNTDOWN_NEVER_ENDS + ";__readFreely()");
+  await previewOpened("B.preview2");
+  out.saidAfterwards = await rst();
+}
+const HEADER = `(()=>{const h=document.querySelector("header"),links=[...h.querySelectorAll("a")],add=document.getElementById("add"),
+  look=e=>{const c=getComputedStyle(e);return [c.fontFamily,c.fontSize,c.fontWeight,c.lineHeight,c.color,c.textDecorationLine,c.textTransform,c.borderTopWidth,c.boxShadow,c.backgroundImage]},
+  at=e=>{const r=document.createRange();r.selectNodeContents(e);return Math.round(r.getBoundingClientRect().top)};
+  const height=()=>h.getBoundingClientRect().height,withAdd=height(),look1=look(add),row=[links[0],add,links[1]].map(at);
+  add.hidden=true;const withoutAdd=height();add.hidden=false;
+  return {words:[...h.children].filter(e=>e.checkVisibility()&&/^(A|BUTTON)$/.test(e.tagName)).map(e=>e.textContent),look:look1,linkLook:look(links[0]),row,withAdd,withoutAdd,
+    isClipped:document.documentElement.scrollWidth>document.documentElement.clientWidth}})()`;
+async function scanscreen(out) {
+  await openPlantedLibrary();
+  out.goes = await ev('getComputedStyle(document.querySelector(".go")).fontSize+" "+document.querySelector(".goes").children.length');
+  out.withoutALibrary = await ev(BUTTON("scan"));
+  await inPage(async (scan) => {
+    await __kit.put("lib/scans/A/preview1.json", JSON.stringify(scan));
+    await libPick();
+  }, V9_SCAN([V9_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  const scanSays = async () => {
+    await ev('st("")');
+    const whilePressed = await ev(`(document.getElementById("scan").click(),${BUTTON("scan")})`);
+    await until(SCAN_CLICK_IS_OVER, "the press is over", 20000);
+    return { whilePressed, said: await ev(SAID_ON_THE_SCAN_SCREEN), isError: await ev('document.getElementById("st").classList.contains("err")'), after: await ev(BUTTON("scan")) };
+  };
+  await until('outReady()&&document.getElementById("holder").options.length>1', "the holders", 30000);
+  out.idle = await ev(BUTTON("scan"));
+  await ev("tasksPosted.length=0;window.__token=sessionToken;sessionToken=''");
+  out.withoutControl = await scanSays();
+  await ev("sessionToken=__token;window.__holders=[...document.getElementById('holder').options];document.getElementById('holder').replaceChildren(new Option('the holders are gone',''))");
+  out.withoutAHolder = await scanSays();
+  await ev("document.getElementById('holder').replaceChildren(...__holders)");
+  await pickHolder("24x217");
+  await ev("window.__work=new Promise(y=>window.__workEnds=y);untilDone(__work,SAVING);0");
+  out.whileSaving = await scanSays();
+  await ev("__workEnds()");
+  const id = await ev(POST_A_SCAN_OF("zz-block", [1]));
+  await until(`lastQ.tasks.some(t=>t.id===${id}&&t.state==="waiting")`, "another scan holds the scanner", 20000);
+  out.whileBusy = await scanSays();
+  out.posted = await ev("tasksPosted.filter(t=>t.kind==='preview').length");
+  out.addShown = { scan: await ev(SHOWN("add")) };
+  for (const [screen, hash, isThere] of [["library", "lib", VW_DRAWN(1)], ["settings", "settings", '!document.getElementById("settings").hidden'],
+    ["review", "s=A", 'openScanId==="A.preview1"&&stripWhoseReviewHandlesItsQueue===cur']]) {
+    await ev("location.hash=" + JSON.stringify(hash));
+    await until(isThere, screen, 30000);
+    out.addShown[screen] = await ev(SHOWN("add"));
+  }
+  await until("addTarget.isThere", "the folder is read", 20000);
+  out.addWhileBusy = await ev(BUTTON("add"));
+  await ev(`api("/api/tasks/${id}",{method:"DELETE"}).then(()=>0)`);
+  await until(ADD_ENABLED, "add scan once the scanner is free", 20000);
+  out.add = await ev(BUTTON("add"));
+  out.newScans = await ev('[...document.querySelectorAll("a,button")].filter(e=>e.checkVisibility()&&/^new scan$/i.test(e.textContent.trim())).length');
+  out.header = {};
+  for (const width of [1920, 1280, 1000, 390]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 2, mobile: false }, R().sid);
+    out.header[width] = await ev(HEADER);
+  }
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
+  await inPage((scan) => __kit.put("lib/scans/B/preview1.json", JSON.stringify(scan)),
+    V9_SCAN([V9_FRAME(1, { raw: { ...V9_RAW(1, 4), file: "raw/1_01.dng" } })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  await ev('tasksPosted.length=0;location.hash="lib"');
+  await until(VW_DRAWN(2), "the library with B", 30000);
+  await ev('edOpen("B.preview1",1)');
+  await until('document.body.classList.contains("rvon")&&document.getElementById("ed-title").textContent.startsWith("B")', "the editor on B", 30000);
+  out.editorTitle = await ev('document.getElementById("ed-title").textContent');
+  const pressAnyway = '(()=>{const b=document.getElementById("add");b.disabled=false;b.click();return addScanFromReview()})()';
+  out.inTheEditor = { isShown: await ev(SHOWN("add")) };
+  await ev(pressAnyway);
+  await quiet();
+  Object.assign(out.inTheEditor, { posted: await ev("tasksPosted.length"), filesOfA: await ev('__kit.texts("lib/scans/A").then(Object.keys)'), hash: await ev("location.hash") });
+  await ev('location.hash="s=A"');
+  await until(ADD_ENABLED + "&&addTarget.isThere&&" + SHOWN("add"), "A open again", 30000);
+  out.whileBOpens = await ev(`(()=>{location.hash="s=B";const said=whyAddScanIsOff();${pressAnyway};return [said,startingScan]})()`);
+  await until('openScanId==="B.preview1"&&stripWhoseReviewHandlesItsQueue===cur', "B open", 30000);
+  await quiet();
+  out.postedWhileBOpens = await ev("tasksPosted.length");
+}
+const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
-  if (!["landing", "library", "libviewer", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
+  if (!["landing", "library", "libviewer", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

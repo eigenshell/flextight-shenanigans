@@ -415,7 +415,7 @@ static post_answer send_the_task(const qx_cli_tasks_poster* poster,
   const qx_json* record = qx_json_get(planned, "record");
   const qx_json* name = qx_json_get(record, "name");
   if(qx_cli_tasks_redo(
-       poster->client, poster->token, poster->engine, poster->scan->scan_id,
+       poster->client, poster->token, poster->engine, poster->scan->place.id,
        name != NULL && name->type == QX_JSON_STRING ? name->string : "",
        error) != 0) {
     return POST_REFUSED;
@@ -522,7 +522,7 @@ static group_outcome post_the_group(const qx_cli_tasks_poster* poster,
   qx_json* tasks =
     dofs != NULL
       ? qx_cli_engine_json_answer(
-          poster->engine, ftw_tasks(poster->engine, poster->scan->scan_id),
+          poster->engine, ftw_tasks(poster->engine, poster->scan->place.id),
           "tasks", error)
       : NULL;
   group_outcome outcome = tasks != NULL ? GROUP_POSTED : GROUP_FAILED;

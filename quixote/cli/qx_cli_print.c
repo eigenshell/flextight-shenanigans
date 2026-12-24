@@ -96,12 +96,18 @@ static void say_dropped_clicks(int dropped, bool is_json) {
   qx_cli_develop_tell(is_json, 0, words, true);
 }
 
+typedef struct name_facts {
+  const qx_cli_print_options* options;
+  const char* scan_folder;
+} name_facts;
+
 static int32_t write_name_facts(const void* context, ft_text_buffer* out,
                                 ft_err* error) {
   (void)error;
-  const qx_cli_print_options* options = context;
+  const name_facts* facts = context;
+  const qx_cli_print_options* options = facts->options;
   ft_append_text(out, "{\"strip\":");
-  qx_json_write_string(options->scan_id, out);
+  qx_json_write_string(facts->scan_folder, out);
   ft_append_format(out, ",\"n\":%d,\"typed\":",
                    (int)options->frame_or_0_for_every_scanned_frame);
   qx_json_write_string(options->settings.name_or_null, out);
@@ -110,9 +116,10 @@ static int32_t write_name_facts(const void* context, ft_text_buffer* out,
 }
 
 static int32_t set_the_name(ftw* engine, const qx_cli_print_options* options,
-                            ft_err* error) {
+                            const char* scan_folder, ft_err* error) {
+  name_facts facts = {options, scan_folder};
   qx_json* named =
-    qx_cli_engine_print_rule(engine, "name", write_name_facts, options, error);
+    qx_cli_engine_print_rule(engine, "name", write_name_facts, &facts, error);
   if(named == NULL) return -1;
   int32_t result = engine_step(
     engine,
@@ -124,7 +131,7 @@ static int32_t set_the_name(ftw* engine, const qx_cli_print_options* options,
 }
 
 static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
-                             ft_err* error) {
+                             const char* scan_folder, ft_err* error) {
   const qx_cli_print_settings* settings = &options->settings;
   int32_t frame = options->frame_or_0_for_every_scanned_frame;
   int32_t result = 0;
@@ -152,7 +159,7 @@ static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
       "--rotate", error);
   }
   if(result == 0 && settings->name_or_null != NULL) {
-    result = set_the_name(engine, options, error);
+    result = set_the_name(engine, options, scan_folder, error);
   }
   return result;
 }
@@ -241,37 +248,28 @@ static int32_t keep_the_print(ftw* engine, qx_cli_scan_file* file,
   return result;
 }
 
-static int32_t open_the_scan(ftw* engine, const qx_cli_print_options* options,
-                             qx_cli_scan_file* file, ft_err* error) {
-  if(qx_cli_viewer_check_scan_id(options->scan_id, error) != 0 ||
-     qx_cli_library_check(options->library_folder, engine, error) != 0) {
-    return -1;
+static bool open_the_scan(ftw* engine, const char* library_folder,
+                          const qx_cli_place* place, qx_cli_scan_file* file) {
+  ft_err error = {""};
+  qx_json* read =
+    qx_cli_library_read_state(engine, library_folder, place, &error);
+  if(read == NULL) {
+    fprintf(stderr, "qx: %s\n", error.message);
+    return false;
   }
-  qx_json* read = qx_cli_viewer_read_scan(engine, options->library_folder,
-                                          options->scan_id, error);
-  if(read == NULL) return -1;
-  int32_t result = 0;
-  if(qx_json_string_is(qx_json_get(read, "state"), "ok") == false) {
-    result = ft_fail(error, "scan %s: %s: %s: not opened", options->scan_id,
-                     qx_cli_text_member_or_empty(read, "state"),
-                     qx_cli_text_member_or_empty(read, "why"));
+  bool is_opened = false;
+  if(qx_cli_library_is_opened_or_say_why(place, read)) {
+    char* text = qx_json_to_text(qx_json_get(read, "scan"));
+    int32_t taken = text != NULL
+                      ? qx_cli_scan_file_take(file, engine, library_folder,
+                                              place, text, &error)
+                      : ft_fail(&error, "out of memory");
+    free(text);
+    is_opened = taken == 0;
+    if(is_opened == false) fprintf(stderr, "qx: %s\n", error.message);
   }
-  char* text = result == 0 ? qx_json_to_text(qx_json_get(read, "scan")) : NULL;
-  if(result == 0 && text == NULL) result = ft_fail(error, "out of memory");
-  if(result == 0) {
-    result = qx_cli_scan_file_take(file, engine, options->library_folder,
-                                   options->scan_id, text, error);
-  }
-  free(text);
   qx_json_free(read);
-  int32_t frame = options->frame_or_0_for_every_scanned_frame;
-  if(result == 0 &&
-     frame > 0 &&
-     qx_cli_viewer_frame_or_null(file->scan, frame) == NULL) {
-    result =
-      ft_fail(error, "scan %s has no frame %d", options->scan_id, (int)frame);
-  }
-  return result;
+  return is_opened;
 }
 
 static int32_t change_the_print(ftw* engine,
@@ -281,7 +279,8 @@ static int32_t change_the_print(ftw* engine,
   if(text == NULL) return ft_fail(error, "out of memory");
   int32_t status = qx_cli_engine_open_print(engine, text, error);
   free(text);
-  if(status != 0 || set_the_print(engine, options, error) != 0) {
+  if(status != 0 ||
+     set_the_print(engine, options, file->place.folder, error) != 0) {
     return -1;
   }
   return keep_the_print(engine, file, error);
@@ -304,6 +303,38 @@ static uint32_t find_scanned_frames(const qx_json* scan,
   return count;
 }
 
+static qx_cli_exit print_a_preview(ftw* engine,
+                                   const qx_cli_print_options* options,
+                                   const qx_cli_place* place,
+                                   uint32_t* frames_found) {
+  qx_cli_scan_file file;
+  memset(&file, 0, sizeof file);
+  if(open_the_scan(engine, options->library_folder, place, &file) == false) {
+    return QX_CLI_EXIT_FAILED;
+  }
+  ft_err error = {""};
+  int32_t result = 0;
+  if(has_settings(&options->settings)) {
+    result = change_the_print(engine, options, &file, &error);
+  }
+  int32_t frames[QX_CLI_RENDER_FRAMES_MAX];
+  uint32_t count = 0;
+  if(options->frame_or_0_for_every_scanned_frame > 0) {
+    frames[count++] = options->frame_or_0_for_every_scanned_frame;
+  } else {
+    count = find_scanned_frames(file.scan, frames);
+  }
+  qx_cli_scan_file_free(&file);
+  *frames_found += count;
+  if(result != 0) {
+    fprintf(stderr, "qx: %s\n", error.message);
+    return QX_CLI_EXIT_FAILED;
+  }
+  if(count == 0) return QX_CLI_EXIT_OK;
+  return qx_cli_render_frames(engine, options->library_folder, place, frames,
+                              count, options->is_json);
+}
+
 qx_cli_exit qx_cli_print(const qx_cli_print_options* options) {
   ftw* engine = ftw_new();
   if(engine == NULL) {
@@ -311,31 +342,29 @@ qx_cli_exit qx_cli_print(const qx_cli_print_options* options) {
     return QX_CLI_EXIT_FAILED;
   }
   ft_err error = {""};
-  qx_cli_scan_file file;
-  memset(&file, 0, sizeof file);
-  int32_t result = open_the_scan(engine, options, &file, &error);
-  if(result == 0 && has_settings(&options->settings)) {
-    result = change_the_print(engine, options, &file, &error);
-  }
-  int32_t frames[QX_CLI_RENDER_FRAMES_MAX];
+  qx_cli_place* places = NULL;
   uint32_t count = 0;
-  if(result == 0 && options->frame_or_0_for_every_scanned_frame > 0) {
-    frames[count++] = options->frame_or_0_for_every_scanned_frame;
-  } else if(result == 0) {
-    count = find_scanned_frames(file.scan, frames);
-  }
-  qx_cli_scan_file_free(&file);
-  qx_cli_exit exit_code = QX_CLI_EXIT_FAILED;
-  if(result != 0) {
+  qx_cli_exit exit_code = QX_CLI_EXIT_OK;
+  if(qx_cli_viewer_find_places(engine, options->library_folder,
+                               options->scan_name,
+                               options->frame_or_0_for_every_scanned_frame,
+                               &places, &count, &error) != 0) {
     fprintf(stderr, "qx: %s\n", error.message);
-  } else if(count == 0) {
-    fprintf(stderr, "qx: scan %s has no scanned frame to print\n",
-            options->scan_id);
-  } else {
-    exit_code =
-      qx_cli_render_frames(engine, options->library_folder, options->scan_id,
-                           frames, count, options->is_json);
+    exit_code = QX_CLI_EXIT_FAILED;
   }
+  uint32_t frames_found = 0;
+  for(uint32_t index = 0; index < count; index++) {
+    if(print_a_preview(engine, options, &places[index], &frames_found) !=
+       QX_CLI_EXIT_OK) {
+      exit_code = QX_CLI_EXIT_FAILED;
+    }
+  }
+  if(exit_code == QX_CLI_EXIT_OK && frames_found == 0) {
+    fprintf(stderr, "qx: scan %s has no scanned frame to print\n",
+            options->scan_name);
+    exit_code = QX_CLI_EXIT_FAILED;
+  }
+  free(places);
   ftw_free(engine);
   return exit_code;
 }

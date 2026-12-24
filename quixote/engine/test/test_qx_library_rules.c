@@ -155,6 +155,44 @@ static void test_turn_is_the_canvas_transform_of_each_orientation(void) {
   CHECK(call_gives_exactly("turn", "{\"width\":30,\"height\":20}", WANT[1]));
 }
 
+static void test_place_reads_old_and_new_ids(void) {
+  CHECK(call_gives_exactly(
+    "place", "{\"id\":\"2026-12-24_001\"}",
+    "{\"id\":\"2026-12-24_001\",\"folder\":\"2026-12-24_001\","
+    "\"record\":\"scan.json\",\"preview\":1,\"prefix\":\"\","
+    "\"preview_file\":\"preview.dng\"}"));
+  CHECK(call_gives_exactly(
+    "place", "{\"id\":\"2026-12-24_001.preview2\"}",
+    "{\"id\":\"2026-12-24_001.preview2\",\"folder\":\"2026-12-24_001\","
+    "\"record\":\"preview2.json\",\"preview\":2,\"prefix\":\"2_\","
+    "\"preview_file\":\"preview2.dng\"}"));
+  CHECK(call_gives_exactly(
+    "place", "{\"id\":\"My film.preview2\",\"is_folder\":true}",
+    "{\"id\":\"My film.preview2\",\"folder\":\"My film.preview2\","
+    "\"record\":\"scan.json\",\"preview\":1,\"prefix\":\"\","
+    "\"preview_file\":\"preview.dng\"}"));
+}
+
+static void test_leave_undecides_only_confirmed_frames_without_a_raw(void) {
+  CHECK(call_gives_exactly(
+    "leave",
+    "{\"scan\":{\"schema\":9,\"frames\":["
+    "{\"n\":1,\"decision\":\"confirmed\",\"raw\":{\"file\":\"raw/01.dng\"}},"
+    "{\"n\":2,\"decision\":\"confirmed\",\"raw\":null,\"failed\":\"stopped\"},"
+    "{\"n\":3,\"decision\":\"skipped\",\"raw\":null},"
+    "{\"n\":4,\"decision\":\"pending\",\"raw\":null}]}}",
+    "{\"scan\":{\"schema\":9,\"frames\":["
+    "{\"n\":1,\"decision\":\"confirmed\",\"raw\":{\"file\":\"raw/01.dng\"}},"
+    "{\"n\":2,\"decision\":\"pending\",\"raw\":null,\"failed\":\"stopped\"},"
+    "{\"n\":3,\"decision\":\"skipped\",\"raw\":null},"
+    "{\"n\":4,\"decision\":\"pending\",\"raw\":null}]},\"changed\":true}"));
+  CHECK(call_gives_exactly(
+    "leave", "{\"scan\":{\"frames\":[{\"n\":1,\"decision\":\"pending\"}]}}",
+    "{\"scan\":{\"frames\":[{\"n\":1,\"decision\":\"pending\"}]},"
+    "\"changed\":false}"));
+  CHECK(call_is_refused_with("leave", "{}", "leave: scan is not an object"));
+}
+
 static void test_an_unknown_call_or_bad_json_is_refused(void) {
   CHECK(call_is_refused_with("nothing", "{}", "no library rule nothing"));
   CHECK(call_is_refused_with("listed", "{", ""));
@@ -170,6 +208,8 @@ int main(void) {
   test_record_gives_the_review_its_change_when_it_holds();
   test_record_without_an_out_object_or_raw_size_is_safe();
   test_turn_is_the_canvas_transform_of_each_orientation();
+  test_place_reads_old_and_new_ids();
+  test_leave_undecides_only_confirmed_frames_without_a_raw();
   test_an_unknown_call_or_bad_json_is_refused();
   return TEST_DONE();
 }

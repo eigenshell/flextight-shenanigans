@@ -259,7 +259,7 @@ static int stream(ftw* w, const char* base, const stream_options* o) {
     goto out;
   if(ftw_stream_begin(w, files.cal, files.cal_bytes, files.faul,
                       files.faul_bytes, files.meta, files.meta_bytes, NULL, 0,
-                      o->is_slide)) {
+                      o->is_slide, 1)) {
     report_engine_error(w);
     goto out;
   }
@@ -521,7 +521,7 @@ static int quick_scan(ftw* w, const char* base, int raw_holds_sqrt1_codes,
     rc = 1;
   } else if(ftw_stream_begin(w, files.cal, files.cal_bytes, files.faul,
                              files.faul_bytes, files.meta, files.meta_bytes,
-                             NULL, 0, 0) ||
+                             NULL, 0, 0, 1) ||
             ftw_stream_feed(w, (const unsigned short*)files.raw,
                             files.raw_bytes / row * row) < 0 ||
             ftw_stream_end(w) < 0) {

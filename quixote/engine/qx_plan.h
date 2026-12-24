@@ -61,7 +61,10 @@ char* qx_plan_answer(const char* decide_json, size_t length,
 
 char* qx_plan_probe_step(const char* text, size_t length, ft_err* error);
 
-char* qx_plan_frame_names(double frame);
+#define QX_PLAN_FRAME_PREFIX_BYTES 32
+#define QX_PLAN_FRAME_NAME_BYTES 96
+
+char* qx_plan_frame_names(const char* prefix, double frame);
 
 double qx_plan_split_cut(double x, double width, double hover_cut_x,
                          double last_tap_frame, double last_tap_x,

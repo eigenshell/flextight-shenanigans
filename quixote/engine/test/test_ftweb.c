@@ -71,8 +71,8 @@ static ftw* scan_a_strip_in_a_holder_with_bars(void) {
   CHECK(ftw_holders_load(engine, HOLDERS, strlen(HOLDERS)) == 0);
   CHECK(ftw_print_new(engine, "kodak-portra-400") == 0);
   CHECK(ftw_stream_begin(engine, calibration, calibration_samples * 2, NULL, 0,
-                         PREVIEW_HEADER, strlen(PREVIEW_HEADER), "plain", 5,
-                         0) == 0);
+                         PREVIEW_HEADER, strlen(PREVIEW_HEADER), "plain", 5, 0,
+                         1) == 0);
   CHECK(ftw_stream_feed(engine, lines, samples * 2) >= 0);
   CHECK(ftw_stream_end(engine) == 0);
   free(calibration);
@@ -152,7 +152,25 @@ static void test_a_first_review_matches_a_strip_dng_from_before_previews(void) {
   ftw_free(engine);
 }
 
+static void test_a_first_frame_below_1_or_absurd_is_refused(void) {
+  uint16_t calibration[3 * 4] = {0};
+  ftw* engine = ftw_new();
+  CHECK(ftw_holders_load(engine, HOLDERS, strlen(HOLDERS)) == 0);
+  CHECK(ftw_stream_begin(engine, calibration, sizeof calibration, NULL, 0,
+                         PREVIEW_HEADER, strlen(PREVIEW_HEADER), "plain", 5, 0,
+                         0) == -1);
+  CHECK(strstr(ftw_error(engine), "first frame") != NULL);
+  CHECK(ftw_stream_begin(engine, calibration, sizeof calibration, NULL, 0,
+                         PREVIEW_HEADER, strlen(PREVIEW_HEADER), "plain", 5, 0,
+                         -5) == -1);
+  CHECK(ftw_stream_begin(engine, calibration, sizeof calibration, NULL, 0,
+                         PREVIEW_HEADER, strlen(PREVIEW_HEADER), "plain", 5, 0,
+                         100000) == -1);
+  ftw_free(engine);
+}
+
 int main(void) {
+  test_a_first_frame_below_1_or_absurd_is_refused();
   test_a_first_review_matches_a_strip_dng_from_before_previews();
   return TEST_DONE();
 }

@@ -151,8 +151,9 @@ function turn(d) {
 async function setName() {
   const n = sel,
     typed = $("name").value;
+  if (!frame(n)) return;
   try {
-    const named = await printRule("name", { strip: cur, n, typed });
+    const named = await printRule("name", { strip: (await libPlace(cur)).folder, n, typed });
     await ft("setName", n, named.name);
     nm[n] = named.name;
     jobs();

@@ -547,6 +547,7 @@ function sdPage() {
       this.done = new Promise((y) => (this.y = y));
       this.heldUntilOffsets = null;
       this.waitsForTheServersWord = 0;
+      this.isLostForGood = false;
     }
     emit(ev) {
       for (const f of this.ls) this.q = this.q.then(() => f(ev)).catch((e) =>
@@ -567,6 +568,14 @@ function sdPage() {
         this.q = this.q.then(() => f(ev));
       }
       this.q = this.q.catch((e) => console.error(e));
+    }
+    unreadableForGood() {
+      this.isLostForGood = true;
+      this.fin(0, SD_UNREADABLE);
+    }
+    async doneWithItsReplay() {
+      await this.done;
+      await this.q;
     }
     part(k) {
       const p = this.parts[k];
@@ -602,8 +611,10 @@ function sdPage() {
           return;
         }
       } else if (d.ev === "missing") this.fin(0, SD_MISSING);
-      else if (d.ev === "gone")
+      else if (d.ev === "gone") {
+        this.isLostForGood = true;
         this.failOnceTheServerSaysItsTaskEnded(Object.keys(this.parts).length ? SD_TORN : SD_MISSING);
+      }
       else if (d.ev === "err") {
         sdLog(this, "err: " + d.m);
         this.fin(0, SD_UNREADABLE);
@@ -663,11 +674,11 @@ function sdPage() {
           p.table = tables[kv.encoding] || null;
           if (!p.table) {
             sdLog(this, "no decoder for encoding=" + kv.encoding);
-            return this.fin(0, SD_UNREADABLE);
+            return this.unreadableForGood();
           }
         } else if (kv.bits && kv.bits !== "16") {
           sdLog(this, "unsupported bits=" + kv.bits);
-          return this.fin(0, SD_UNREADABLE);
+          return this.unreadableForGood();
         }
         const calFromCrop = +(kv.cal_from || 0);
         if (calFromCrop) {

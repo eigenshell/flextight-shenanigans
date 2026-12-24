@@ -11,6 +11,9 @@ async function review(s) {
   }
   fitWork();
   stripWhoseReviewHandlesItsQueue = "";
+  waitForTheTaskList = null;
+  addTarget = addTargetAsked = {};
+  addButtonShow();
   const opened = holdWritersFromNowOnUntilTheScanIsRead();
   await closeTheLastScanAfterItsPendingSave();
   await scanFactsWithoutScanRead();
@@ -44,14 +47,15 @@ async function review(s) {
   bcClear();
   preDrop();
   invReset();
-  for (const q of writersByWindowTask.values()) wrFail(q, "another scan opened");
+  stopWritersKeepingTheBrowsersCopies("another scan opened");
   lastWordByFrame.clear();
   writerFinishedByKey.clear();
   if ($("qsw")) $("qsw").textContent = "";
-  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 };
+  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, id: s };
   pickNextSealedFrame = 0;
   scanHasPageJob = 0;
   jobWaitsForPreviewEnd = 0;
+  panelEmpty();
   drawMarks();
   $("jobs").innerHTML = "";
   $("fmw").textContent = "";
@@ -60,15 +64,16 @@ async function review(s) {
   $("again").hidden = true;
   drawBig();
   const touched = qTouch,
-    snap = await api("/api/tasks").catch(() => ({ tasks: [] }));
-  if (!staleQ(snap)) lastQ = snap;
+    snapOrNull = await api("/api/tasks").catch(() => null);
+  if (snapOrNull && !staleQ(snapOrNull)) lastQ = snapOrNull;
   if (!ctl()) {
     opened(false);
-    return viewer(snap);
+    return viewer(snapOrNull || { tasks: [] });
   }
-  const ok = await scanOpen(s);
+  const ok = await scanOpen(s, !!snapOrNull);
   opened(ok);
   if (!ok || s !== cur) return;
+  const snap = snapOrNull || lastQ;
   holderSay();
   await frameResolutionsRead();
   await mapBoot().catch((e) => fmSay("focus map: " + textForUser(e, "the scanner's focus settings could not be read")));
@@ -80,13 +85,22 @@ async function review(s) {
     liveReset();
     await streamStart();
   } else await load();
+  if (s !== cur) return;
   stripWhoseReviewHandlesItsQueue = s;
-  if (s === cur) await onQueue(staleQ(snap) ? lastQ : snap);
-  if (s === cur) recoverQueueWithoutWaitingForAPermissionClick(s, touched);
+  await onQueue(staleQ(snap) ? lastQ : snap);
+  const { folder } = await libPlace(s);
+  if (s !== cur) return;
+  addTargetRead(folder);
+  if (s === previewWithoutAnAnswer) {
+    previewWithoutAnAnswer = "";
+    st(SERVER_DID_NOT_ANSWER, 1);
+  }
+  const mayWaitForAPermissionClick = recoverQueueThenSayOtherFilm(s, touched);
+  markRejectionHandledLater(mayWaitForAPermissionClick);
+  if (waitForTheTaskList) goOnOnceTheTaskListIsRead(s, touched).catch((e) => st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1));
 }
-function recoverQueueWithoutWaitingForAPermissionClick(s, touched) {
-  recoverQueue(s, touched);
-}
+const recoverQueueThenSayOtherFilm = (s, touched) =>
+  recoverQueue(s, touched).then(() => s === cur && s === undecidedForOtherFilm && st(OTHER_FILM_MAY_BE_IN));
 function wire() {
   $("live").onpointerdown = liveDown;
   $("live").onpointermove = liveMove;
@@ -138,21 +152,30 @@ function wire() {
   };
   $("stop").onclick = async () => {
     qTouch++;
-    if (task) task.stopPressed = 1;
+    const stopped = task;
+    if (stopped) stopped.stopPressed = 1;
     try {
-      await api("/api/tasks/" + task.id, { method: "DELETE" });
+      const { was } = await api("/api/tasks/" + stopped.id, { method: "DELETE" });
       cancelStart();
       st("stopping …");
+      const hadEndedAlready = was === "dropped";
+      if (hadEndedAlready) untilDone(endATaskTheServerHasDropped(stopped), SAVING);
     } catch (e) {
       st(e.message, 1);
     }
   };
   $("again").onclick = async () => {
+    const s = cur,
+      isTooLate = () => startingScan || s !== cur;
+    if (isTooLate()) return;
     try {
-      const old = (openScan && openScan.job) || "";
-      jobBeforePreviewAgain = (await isStructural(old)) ? old : "";
-      await redo(cur, "strip");
-      await postPreview(cur, openScan.holder.choice);
+      const old = (openScan && openScan.job) || "",
+        isOldKept = await isStructural(old);
+      if (isTooLate()) return;
+      await redo(s, "strip");
+      if (isTooLate()) return;
+      jobBeforePreviewAgain = isOldKept ? old : "";
+      await postPreview(s, openScan.holder.choice);
       $("pb").style.width = "0";
       liveReset();
       await streamStart();

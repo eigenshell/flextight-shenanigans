@@ -80,6 +80,15 @@ function endTheDataStreamAsTheServerEndedItsTask(j) {
   else if (why) SD.endOnItsOwnSocketsLastWord(td, why);
   else SD.drop(td, "closed");
 }
+async function endATaskTheServerHasDropped(j) {
+  if (!j || j.closed || j.ending) return;
+  j.ending = 1;
+  if (j.td) SD.pullTheRestNow(j.td);
+  const isWhole = !!j.td && (await j.td.done);
+  if (stripTasksById.get(j.id) !== j) return;
+  j.srv = isWhole ? "done" : "stopped";
+  await done(j);
+}
 async function done(j) {
   const s = cur,
     mine = task === j;
@@ -99,7 +108,9 @@ async function done(j) {
   if (s !== cur) return;
   if (isWholeWindow) windowsScannedWhole.add(j.name);
   if (j.kind === "preview") {
-    await previewDone(j.srv === "done", j);
+    const key = endedWithNothingToSaveKey(lastQ.boot, j.id),
+      hasNothingToSave = await previewDone(j.srv === "done", j);
+    if (hasNothingToSave) ss(key, "1");
     maybeStart();
     return;
   }

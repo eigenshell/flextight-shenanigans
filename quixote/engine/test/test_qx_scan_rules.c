@@ -80,6 +80,35 @@ static void test_proxy_is_raw_preview_dng_with_the_scans_words(void) {
     want));
 }
 
+static void test_proxy_names_the_preview_file_it_is_given(void) {
+  char want[512];
+  snprintf(want, sizeof want,
+           "{\"words\":{\"holder\":\"35mm\",\"scan\":\"roll 1\","
+           "\"emulsion\":\"%s\",\"preview\":\"strip\"},"
+           "\"file\":\"preview2.dng\",\"proxy\":\"raw/preview2.dng\"}",
+           first_stock_of_mode(FT_RENDER_NEGATIVE));
+  CHECK(call_gives_exactly("proxy",
+                           "{\"scan\":{\"holder\":{\"type\":\"35mm\"}},"
+                           "\"id\":\"roll 1\",\"preview_file\":"
+                           "\"preview2.dng\"}",
+                           want));
+}
+
+static void test_proxy_refuses_a_preview_file_that_is_not_a_plain_name(void) {
+  const char* bad[] = {"\"../x.dng\"", "\"a/b.dng\"", "\"a\\\\b.dng\"",
+                       "\".hidden\"",  "\"\"",        "7",
+                       "null"};
+  for(size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+    char in[256];
+    snprintf(in, sizeof in,
+             "{\"scan\":{\"holder\":{\"type\":\"35mm\"}},\"id\":\"roll 1\","
+             "\"preview_file\":%s}",
+             bad[i]);
+    CHECK(call_is_refused_with("proxy", in,
+                               "proxy: preview_file is not a plain file name"));
+  }
+}
+
 static void test_header_keeps_a_whole_part_header_else_the_standard(void) {
   CHECK(
     call_gives_exactly("header",
@@ -153,6 +182,8 @@ int main(void) {
   test_holder_is_the_barcode_type_else_a_choice_not_auto();
   test_stock_is_the_scans_else_the_first_negative();
   test_proxy_is_raw_preview_dng_with_the_scans_words();
+  test_proxy_names_the_preview_file_it_is_given();
+  test_proxy_refuses_a_preview_file_that_is_not_a_plain_name();
   test_header_keeps_a_whole_part_header_else_the_standard();
   test_the_standard_stock_is_the_first_negative();
   test_sync_fills_each_frames_defaults();

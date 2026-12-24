@@ -3811,7 +3811,7 @@ def test_wasm_plan_ops(wasm):
             "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
             "focus_probe": {"2": 1}, "focus_probe_on": 0}
     (_, plan, frames, fast, hdr, none, dofs, band, replay, twice, names,
-     cut) = worker_ops(wasm, [
+     prefixed_names, cut) = worker_ops(wasm, [
         ["job", [job]],
         ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]]],
         ["planFrames", [spec]],
@@ -3822,7 +3822,8 @@ def test_wasm_plan_ops(wasm):
         ["probeBand", [1730, 2, 0, 0, 1000, 2000, 3000, 4000]],
         ["probeReplay", [[[0, 0.1], [10, None]]]],
         ["probeReplay", [[[0, 0.1], [0, 0.2]]]],
-        ["frameNames", [7]],
+        ["frameNames", ["", 7]],
+        ["frameNames", ["2_", 13]],
         ["splitCut", [10, 20, 0, 1, 12, 1]]])
     assert frames == plan and "text" in plan and none is None
 
@@ -3843,6 +3844,8 @@ def test_wasm_plan_ops(wasm):
     assert replay is None and twice == {"error": "focus probe: an offset twice"}
     assert names["names"][:2] == ["07", "07_2"] and len(names["names"]) == 999
     assert names["full"] == "library: too many 07 files"
+    assert prefixed_names["names"][:3] == ["2_13", "2_13_2", "2_13_3"]
+    assert prefixed_names["full"] == "library: too many 2_13 files"
     assert cut == 12
     task = {"name": "w01_h0badf00d", "source": "offset", "scan": 4,
             "skipped": 1, "keys": "k",
@@ -4141,9 +4144,9 @@ def test_wasm_library_and_print_rules_the_cli_shares(wasm):
         ["libraryRules", ["turn", json.dumps(
             {"orientation": 6, "width": 30, "height": 20})]],
         ["queue", ["deleteRefusal", json.dumps(
-            {"strip": "s", "tasks": tasks})]],
+            {"strips": ["s"], "tasks": tasks})]],
         ["queue", ["deleteRefusal", json.dumps(
-            {"strip": "s", "tasks": tasks[:1]})]],
+            {"strips": ["s"], "tasks": tasks[:1]})]],
         ["printRules", ["detail", json.dumps({"on": True})]],
         ["printRules", ["detail", json.dumps({"on": False})]],
         ["printRules", ["reset", "{}"]],
@@ -4167,7 +4170,8 @@ def test_wasm_library_and_print_rules_the_cli_shares(wasm):
                      "look_long_side_px": 2048}
     assert out == out_record
     assert turn == {"transform": [0, 1, -1, 0, 20, 0]}
-    assert refusal == {"why": "s has a preview queued: stop it first"}
+    assert refusal == {
+        "why": "s has a preview queued: stop it first"}
     assert free == {"why": ""}
     assert detail_on == {"nr_sensor": 1, "nr_chroma": 2}
     assert detail_off == {"nr_sensor": 0, "nr_chroma": 0}
@@ -5086,7 +5090,7 @@ OPEN_THE_PREVIEW_JS = """
     const printedSize = () =>
         Array.from(new Int32Array(X.memory.buffer, size, 2));
     X.ftw_print_new(w, s("generic-neg")[0]);
-    X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
+    X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, 1);
 """
 WITH_DARKER_SAMPLES_JS = """
     const withDarkerSamples = (dng) => {
@@ -5139,7 +5143,7 @@ def test_engine_balance_is_keyed_on_the_emulsion_and_never_on_the_paper(
             const e = X.ftw_new();
             X.ftw_print_new(e, s(emulsion)[0]);
             X.ftw_print_paper(e, s(paper)[0]);
-            X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
+            X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, 1);
             X.ftw_stream_feed(e, raw, rawBytes);
             X.ftw_stream_end(e);
             const made = prints(e);
@@ -5186,7 +5190,7 @@ def test_engine_a_new_film_base_measures_the_balance_again(
         const after = digest(w);
         const e = X.ftw_new();
         X.ftw_print_new(e, s("generic-neg")[0]);
-        X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
+        X.ftw_stream_begin(e, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, 1);
         X.ftw_stream_feed(e, raw, rawBytes);
         X.ftw_stream_end(e);
         X.ftw_job_load(e, ...s(job));
@@ -5441,7 +5445,7 @@ def test_engine_strip_prints_on_an_older_scans_71_by_512_strip_dng(
         const [olderCal, olderCalBytes] = file(data.olderBase + ".raw.cal");
         const olderStatus = [
             X.ftw_stream_begin(other, olderCal, olderCalBytes, 0, 0,
-                               ...s(data.olderMeta), 0, 0, 0),
+                               ...s(data.olderMeta), 0, 0, 0, 1),
             X.ftw_stream_feed(other, ...file(data.olderBase + ".raw")),
             X.ftw_preview_dng(other, 0, 0, 0, 0)];
         if (olderStatus.some((status) => status < 0))
@@ -5523,7 +5527,7 @@ def test_engine_a_stopped_previews_dng_is_the_rows_so_far(
 @pytest.mark.parametrize("starting_over", [
     'X.ftw_job_load(w, ...s(data.job));',
     'X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], '
-    '...s("24x217"), 0);'])
+    '...s("24x217"), 0, 1);'])
 def test_engine_a_loaded_job_and_a_new_stream_drop_the_preview(
         wasm, three_frame_preview, starting_over):
     kept, dropped = engine_exports(wasm, STREAM_THE_PREVIEW_JS + """
@@ -5555,16 +5559,39 @@ def test_engine_stream_begin_starts_an_empty_24x217_job_drops_the_preview(
         wasm, three_frame_preview):
     job, frame_1, negative, slide = engine_exports(
         wasm, STREAM_THE_PREVIEW_JS + """
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, 1);
         X.ftw_job_json(w, 0, 0);
         const job = json();
         const frame1 = X.ftw_preview_dusted(w, 1);
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 1);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 1, 1);
         X.ftw_job_json(w, 0, 0);
         return [job, frame1, job.film, json().film];""", three_frame_preview)
     assert (job["holder"], job["frames"]) == ("24x217", [])
     assert frame_1 == REFUSED
     assert (negative, slide) == ("neg", "slide")
+
+
+@needs_cc
+@needs_wasm
+def test_engine_stream_numbers_frames_from_the_first_frame_given(
+        wasm, three_frame_preview):
+    numbers, kept, refused, first_error = engine_exports(
+        wasm, OPEN_THE_PREVIEW_JS + """
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, 13);
+        X.ftw_stream_feed(w, raw, rawBytes);
+        X.ftw_stream_end(w);
+        X.ftw_job_json(w, 0, 0);
+        const numbers = json().frames.map(f => f.n);
+        const kept = numbers.map(n => X.ftw_preview_dusted(w, n) !== -1);
+        const refused = [X.ftw_preview_dusted(w, 1)];
+        const first = [0, -3, 100000].map(n =>
+            [X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, n), err()]);
+        return [numbers, kept, refused, first];""", three_frame_preview)
+    assert numbers == [13, 14, 15]
+    assert kept == [True] * 3
+    assert refused == [REFUSED]
+    assert [e[0] for e in first_error] == [REFUSED] * 3
+    assert all("first frame number" in e[1] for e in first_error)
 
 
 @needs_cc
@@ -5577,7 +5604,7 @@ def test_engine_stream_on_3x6x6_finds_frames_at_the_headers_ppi(
         const meta = s(data.meta + "ppi=266.6667\\nholder=3x6x6\\n");
         X.ftw_print_new(w, s("generic-neg")[0]);
         X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1],
-                           ...s("24x217"), 0);
+                           ...s("24x217"), 0, 1);
         X.ftw_stream_feed(w, raw, rawBytes);
         X.ftw_stream_end(w);
         X.ftw_job_json(w, 0, 0);
@@ -5599,7 +5626,7 @@ def test_engine_stream_is_not_begun_then_open_then_ended(
         const meta = s(data.meta);
         const notBegun = [[X.ftw_stream_feed(w, raw, 0), err()],
                           [X.ftw_stream_end(w), err()]];
-        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0);
+        X.ftw_stream_begin(w, cal, calBytes, 0, 0, meta[0], meta[1], ...s("24x217"), 0, 1);
         X.ftw_job_text(w);
         const job = s(text());
         const whileOpen = [X.ftw_frames_set(w, ...job), err()];

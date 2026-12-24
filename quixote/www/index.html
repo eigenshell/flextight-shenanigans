@@ -11,7 +11,7 @@ nav>b,header>b:first-child{text-transform:none}
 nav b{color:var(--yel);font:900 22px var(--d);writing-mode:vertical-rl;rotate:180deg;margin:4px auto 10px}
 nav a{background:var(--bed2);color:var(--paper);border:3px solid #000;min-height:66px;font:700 10px var(--m);padding:4px;text-align:center;text-decoration:none}
 nav i{display:block;font:900 26px var(--d)}[aria-current=page]{background:var(--yel);color:var(--ink)}nav :focus-visible{outline-color:var(--yel)}body>div{padding:16px;min-width:0;max-width:1150px}
-header{display:flex;flex-wrap:wrap;gap:12px;border-bottom:var(--b);margin-bottom:22px;font-weight:700}#crumb{flex:1}
+header{display:flex;flex-wrap:wrap;gap:12px;border-bottom:var(--b);margin-bottom:22px;font-weight:700}#crumb{flex:1}#add{align-self:start;padding:13px 0;margin:-13px 0;border:0;background:none;box-shadow:none;font:inherit;text-decoration:underline;translate:none}
 section,aside{position:relative;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:34px 14px 16px;margin-bottom:26px}
 h2{position:absolute;top:-4px;left:-4px;margin:0;background:var(--ink);color:var(--paper);font:900 17px var(--d);letter-spacing:.06em;padding:3px 12px}h2 em{font-style:normal;color:var(--yel);margin-right:8px}
 .land{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr);grid-template-areas:"film lib recent" "go go recent" "st st recent";gap:0 22px;align-items:start}.land>section{margin-bottom:20px}
@@ -37,7 +37,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
 <nav aria-label="screens"><b>vd_stack</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
-<header><b>vd_stack</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><a href="#settings">settings</a></header>
+<header><b>vd_stack</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><button id="add" hidden disabled>Add scan</button><a href="#settings">settings</a></header>
 <main id="landing"><div class="land">
 <section class="film"><h2>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2>Library</h2></section>
@@ -50,7 +50,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <main id="lib" hidden></main>
 <main id="rv"></main><details id="vlog" hidden><summary>Log</summary><pre></pre></details></div>
 <script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="log.js" defer></script><script src="develop.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
-<script src="landing.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
+<script src="landing.js" defer></script><script src="new_scan.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
 <script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_resolution.js" defer></script><script src="review_proxy.js" defer></script>
 <script src="review_dmax.js" defer></script><script src="review_reopen.js" defer></script><script src="review_recover.js" defer></script><script src="review_job.js" defer></script>
 <script src="review_strip.js" defer></script><script src="review_invert.js" defer></script><script src="review_marks.js" defer></script><script src="review_big.js" defer></script>
@@ -90,9 +90,9 @@ const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holders
  const lensErr=e=>st(plainAfterLog("focus.txt",e,"the scanner's lens settings could not be read"),1);if(r.ok)await ft("lens",await r.text()).catch(lensErr);else if(r.status!==404)lensErr(r.status);
  const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st(plainAfterLog("dmax.txt",e,"the scanner's Dmax settings could not be read"),1))})();
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
- if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
+ if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("add").hidden=!s;$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  const lastStrip=s||ls("last"),railLinks=document.querySelectorAll("nav a");railLinks[1].hidden=!lastStrip;if(lastStrip)railLinks[1].href="#s="+encodeURIComponent(lastStrip);railLinks.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
- if(s){cur=s;ls("last",s);try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await review(s);if(holdersRefused)st(holdersRefused,1)}else if(h==="lib"){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}
+ if(s){const[o]=await Promise.all([libOpenLatest(s),boot().catch(e=>st(plainAfterLog("engine",e,"the page could not start: reload it"),1))]);if(location.hash.slice(1)!==h)return;cur=o.id;hashOfTheReview=location.hash;crumbShow(o.id);ls("last",o.folder);await review(o.id);if(holdersRefused)st(holdersRefused,1)}else if(h==="lib"){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);
 (async()=>{await PR;await claim(0);watchQ();await mcGate();route()})();
 </script></body></html>

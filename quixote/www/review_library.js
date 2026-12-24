@@ -15,11 +15,13 @@ async function scanDirs(s) {
   await libReady();
   if (!outReady()) throw new Error("no library open for writing (the Library card)");
   await scanOpened;
-  if (!openScan || openScanId !== s) throw new Error("scan " + s + " is not open on this page");
+  if (!(await isOpenFromThisLibrary(s))) throw new Error("scan " + (await scanInWords(s)) + " is not open on this page");
   try {
-    const d = await (await lib.dir.getDirectoryHandle("scans")).getDirectoryHandle(s),
+    const { folder, prefix } = await libPlace(s),
+      d = await libFolder(folder),
       out = await d.getDirectoryHandle("out", { create: true });
     return {
+      prefix,
       raw: await d.getDirectoryHandle("raw", { create: true }),
       out,
       thumbs: await out.getDirectoryHandle("thumbs", { create: true }),
@@ -31,7 +33,7 @@ async function scanDirs(s) {
 }
 async function frameBase(d, n, withJpeg) {
   const at = withJpeg ? [[d.raw, ".dng"], [d.out, ".jpg"], [d.thumbs, ".jpg"]] : [[d.raw, ".dng"]],
-    c = await ft("frameNames", n);
+    c = await ft("frameNames", d.prefix, n);
   for (const b of c.names) {
     let taken = false;
     for (const [dir, x] of at) {

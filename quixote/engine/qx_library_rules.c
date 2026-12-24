@@ -8,6 +8,7 @@
 
 #include "ft_text.h"
 #include "qx_json.h"
+#include "qx_scan_place.h"
 #include "qx_text.h"
 
 #define FOR_EACH_MEMBER(m, list)                                           \
@@ -15,6 +16,8 @@
       m = m->next)
 
 #define EXIF_ORIENTATIONS 8
+#define PENDING "\"pending\""
+#define SEEN_CHANGED_BY_A_LATER_WRITING_PASS "changed"
 
 typedef struct canvas_turn {
   int8_t across_x;
@@ -286,6 +289,31 @@ static int32_t call_turn(const qx_json* in, ft_text_buffer* out) {
   return 0;
 }
 
+static int32_t call_leave(qx_json* in, ft_text_buffer* out, ft_err* error) {
+  qx_json* scan = qx_json_get(in, "scan");
+  if(qx_json_is_object(scan) == false)
+    return ft_fail(error, "leave: scan is not an object");
+  FOR_EACH_MEMBER(member, qx_json_get(scan, "frames")) {
+    qx_json* entry = (qx_json*)member;
+    bool is_left_unscanned =
+      qx_json_string_is(qx_json_get(entry, "decision"), "confirmed") &&
+      qx_json_is_js_truthy(qx_json_get(entry, "raw")) == false;
+    if(is_left_unscanned == false) continue;
+    qx_json* pending = qx_json_parse(PENDING, sizeof PENDING - 1, NULL);
+    if(qx_json_set(entry, "decision", pending) != 0 ||
+       qx_json_set(in, SEEN_CHANGED_BY_A_LATER_WRITING_PASS,
+                   qx_json_new_bool(true)) != 0)
+      return ft_fail(error, "out of memory");
+  }
+  const qx_json* changed =
+    qx_json_get(in, SEEN_CHANGED_BY_A_LATER_WRITING_PASS);
+  ft_append_text(out, "{\"scan\":");
+  qx_json_write(scan, out);
+  ft_append_format(out, ",\"changed\":%s}",
+                   qx_json_is_js_truthy(changed) ? "true" : "false");
+  return 0;
+}
+
 typedef enum call_kind {
   CALL_LISTED,
   CALL_MISSING,
@@ -293,11 +321,17 @@ typedef enum call_kind {
   CALL_OUT,
   CALL_RECORD,
   CALL_TURN,
+  CALL_PLACE,
+  CALL_PREVIEWS,
+  CALL_NEXT,
+  CALL_FIRST_FRAME,
+  CALL_LEAVE,
   CALL_COUNT
 } call_kind;
 
 static const char* const CALL_NAMES[CALL_COUNT] = {
-  "listed", "missing", "sizes", "out", "record", "turn",
+  "listed", "missing",  "sizes", "out",         "record", "turn",
+  "place",  "previews", "next",  "first_frame", "leave",
 };
 
 static int32_t write_call(const void* context, ft_text_buffer* out,
@@ -316,6 +350,16 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
       return call_record(call->in, out, error);
     case CALL_TURN:
       return call_turn(call->in, out);
+    case CALL_PLACE:
+      return qx_scan_place_write_place(call->in, out, error);
+    case CALL_PREVIEWS:
+      return qx_scan_place_write_previews(call->in, out, error);
+    case CALL_NEXT:
+      return qx_scan_place_write_next(call->in, out, error);
+    case CALL_FIRST_FRAME:
+      return qx_scan_place_write_first_frame(call->in, out, error);
+    case CALL_LEAVE:
+      return call_leave(call->in, out, error);
     case CALL_COUNT:
       break;
   }

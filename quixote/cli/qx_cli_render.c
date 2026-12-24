@@ -41,7 +41,7 @@ typedef struct render_run {
   ftw* engine;
   ftw* render_engine;
   const char* library_folder;
-  const char* scan_id;
+  const qx_cli_place* place;
   int32_t frame;
   bool is_json;
   qx_cli_recipe_frame opened;
@@ -73,8 +73,8 @@ static void tell(const render_run* run, const char* text, bool is_bad) {
 
 static int32_t scan_path(const render_run* run, const char* inside,
                          char path[PATH_BYTES], ft_err* error) {
-  return qx_cli_library_scan_file_path(run->library_folder, run->scan_id,
-                                       inside, path, error);
+  return qx_cli_library_scan_file_path(run->library_folder, run->place, inside,
+                                       path, error);
 }
 
 static int32_t make_folder_unless_there(const char* path, ft_err* error) {
@@ -339,9 +339,9 @@ static int32_t take_the_raw_size_the_record_filled(qx_cli_scan_file* file,
                                                    const qx_json* recorded,
                                                    int32_t frame,
                                                    ft_err* error) {
-  qx_json* entry = (qx_json*)qx_cli_viewer_frame_or_null(file->scan, frame);
+  qx_json* entry = (qx_json*)qx_cli_library_frame_or_null(file->scan, frame);
   const qx_json* filled = qx_json_get(
-    qx_cli_viewer_frame_or_null(qx_json_get(recorded, "scan"), frame), "raw");
+    qx_cli_library_frame_or_null(qx_json_get(recorded, "scan"), frame), "raw");
   if(entry == NULL || filled == NULL) return 0;
   if(qx_json_set(entry, "raw", qx_json_new_copy(filled)) != 0) {
     return ft_fail(error, "out of memory");
@@ -350,8 +350,8 @@ static int32_t take_the_raw_size_the_record_filled(qx_cli_scan_file* file,
 }
 
 static int32_t record_the_render(render_run* run, ft_err* error) {
-  qx_json* now = qx_cli_viewer_read_scan(run->engine, run->library_folder,
-                                         run->scan_id, error);
+  qx_json* now = qx_cli_library_read_state(run->engine, run->library_folder,
+                                           run->place, error);
   if(now == NULL) return -1;
   qx_json* out =
     qx_cli_engine_library(run->engine, "out", write_out_facts, run, error);
@@ -362,7 +362,9 @@ static int32_t record_the_render(render_run* run, ft_err* error) {
                 : NULL;
   int32_t result = recorded != NULL ? 0 : -1;
   const char* why = qx_cli_text_member_or_empty(recorded, "why");
-  if(result == 0 && why[0] != '\0') result = ft_fail(error, "%s", why);
+  if(result == 0 && why[0] != '\0') {
+    result = qx_cli_library_fail_naming_the_record(run->place, why, error);
+  }
   char* scan_text =
     result == 0 ? qx_json_to_text(qx_json_get(now, "scan")) : NULL;
   if(result == 0 && scan_text == NULL) result = ft_fail(error, "out of memory");
@@ -370,7 +372,7 @@ static int32_t record_the_render(render_run* run, ft_err* error) {
   memset(&file, 0, sizeof file);
   if(result == 0) {
     result = qx_cli_scan_file_take(&file, run->engine, run->library_folder,
-                                   run->scan_id, scan_text, error);
+                                   run->place, scan_text, error);
   }
   if(result == 0) {
     result =
@@ -409,13 +411,13 @@ static int32_t check_and_open(render_run* run, ft_err* error) {
   }
   struct stat seen;
   if(stat(folder, &seen) != 0 || S_ISDIR(seen.st_mode) == false) {
-    return ft_fail(error, "scan %s: not in the library", run->scan_id);
+    return ft_fail(error, "scan %s: not in the library", run->place->id);
   }
   if(make_folder_unless_there(out_folder, error) != 0) return -1;
   qx_json* listed = qx_cli_library_listed_names(run->engine, out_folder, error);
   if(listed == NULL) return -1;
   int32_t result = qx_cli_recipe_open(
-    &run->opened, run->engine, run->library_folder, run->scan_id, run->frame,
+    &run->opened, run->engine, run->library_folder, run->place, run->frame,
     qx_json_get(listed, "names"), error);
   qx_json_free(listed);
   if(result != 0) return -1;
@@ -429,10 +431,10 @@ static void say_rendered(const render_run* run) {
            qx_cli_text_member_or_empty(run->opened.check, "jpg_path"));
   tell(run, words, false);
   qx_cli_develop_tell_written(
-    run->is_json, run->scan_id,
+    run->is_json, run->place->folder,
     qx_cli_text_member_or_empty(run->opened.check, "jpg_path"));
   qx_cli_develop_tell_written(
-    run->is_json, run->scan_id,
+    run->is_json, run->place->folder,
     qx_cli_text_member_or_empty(run->opened.check, "thumb_path"));
 }
 
@@ -440,26 +442,26 @@ static void say_failed(const render_run* run, const ft_err* error) {
   char words[WORDS_BYTES + PATH_BYTES];
   if(run->is_written) {
     snprintf(words, sizeof words,
-             "%s and its thumb written, scan.json not "
+             "%s and its thumb written, %s not "
              "updated: %s",
              qx_cli_text_member_or_empty(run->opened.check, "jpg_path"),
-             error->message);
+             run->place->record, error->message);
   } else {
     snprintf(words, sizeof words,
-             "frame %d not rendered: %s; out/ and scan.json left as they "
-             "were",
-             (int)run->frame, error->message);
+             "frame %d not rendered: %s; out/ and %s left as they were",
+             (int)run->frame, error->message, run->place->record);
   }
   tell(run, words, true);
 }
 
 int32_t qx_cli_render_frame(ftw* engine, const char* library_folder,
-                            const char* scan_id, int32_t frame, bool is_json) {
+                            const qx_cli_place* place, int32_t frame,
+                            bool is_json) {
   render_run run;
   memset(&run, 0, sizeof run);
   run.engine = engine;
   run.library_folder = library_folder;
-  run.scan_id = scan_id;
+  run.place = place;
   run.frame = frame;
   run.is_json = is_json;
   ft_err error = {""};
@@ -485,18 +487,19 @@ int32_t qx_cli_render_frame(ftw* engine, const char* library_folder,
 }
 
 qx_cli_exit qx_cli_render_frames(ftw* engine, const char* library_folder,
-                                 const char* scan_id, const int32_t* frames,
-                                 uint32_t frame_count, bool is_json) {
+                                 const qx_cli_place* place,
+                                 const int32_t* frames, uint32_t frame_count,
+                                 bool is_json) {
   uint32_t failed = 0;
   for(uint32_t index = 0; index < frame_count; index++) {
-    if(qx_cli_render_frame(engine, library_folder, scan_id, frames[index],
+    if(qx_cli_render_frame(engine, library_folder, place, frames[index],
                            is_json) != 0) {
       failed++;
     }
   }
   if(is_json) {
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, scan_id, 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, place->id, 0, NULL},
       {"frames", QX_CLI_FIELD_NUMBER, NULL, frame_count, NULL},
       {"rendered", QX_CLI_FIELD_NUMBER, NULL, frame_count - failed, NULL}};
     qx_cli_print_json_line("rendered", fields,
@@ -520,57 +523,71 @@ static uint32_t find_unrendered_frames(
   return count;
 }
 
-static qx_cli_exit render_the_unrendered(ftw* engine,
-                                         const qx_cli_render_options* options) {
-  ft_err error = {""};
-  qx_json* look = qx_cli_viewer_look(engine, options->library_folder,
-                                     options->scan_id, &error);
-  if(look == NULL) {
-    fprintf(stderr, "qx: %s\n", error.message);
+static qx_cli_exit render_the_unrendered_of(ftw* engine,
+                                            const char* library_folder,
+                                            const qx_cli_place* place,
+                                            const qx_json* look, bool is_json) {
+  if(qx_cli_library_is_opened_or_say_why(place, look) == false) {
     return QX_CLI_EXIT_FAILED;
   }
-  qx_cli_exit result = QX_CLI_EXIT_OK;
-  if(qx_json_string_is(qx_json_get(look, "state"), "ok") == false) {
-    fprintf(stderr, "qx: scan %s: %s: %s\n", options->scan_id,
-            qx_cli_text_member_or_empty(look, "state"),
-            qx_cli_text_member_or_empty(look, "why"));
-    result = QX_CLI_EXIT_FAILED;
-  }
   int32_t frames[QX_CLI_RENDER_FRAMES_MAX];
-  uint32_t count =
-    result == QX_CLI_EXIT_OK ? find_unrendered_frames(look, frames) : 0;
-  qx_json_free(look);
-  if(result != QX_CLI_EXIT_OK) return result;
+  uint32_t count = find_unrendered_frames(look, frames);
   if(count == 0) {
     fprintf(stderr,
             "qx: scan %s: every frame with a raw has its JPEG and "
             "thumb: nothing rendered\n",
-            options->scan_id);
+            place->id);
   }
-  return qx_cli_render_frames(engine, options->library_folder, options->scan_id,
-                              frames, count, options->is_json);
+  return qx_cli_render_frames(engine, library_folder, place, frames, count,
+                              is_json);
 }
 
-qx_cli_exit qx_cli_render(const qx_cli_render_options* options) {
+static qx_cli_exit render_the_unrendered(ftw* engine,
+                                         const qx_cli_render_options* options,
+                                         const qx_cli_place* places,
+                                         uint32_t count) {
   ft_err error = {""};
-  if(qx_cli_viewer_check_scan_id(options->scan_id, &error) != 0) {
+  qx_json** looks = qx_cli_viewer_looks_or_null(engine, options->library_folder,
+                                                places, count, &error);
+  if(looks == NULL) {
     fprintf(stderr, "qx: %s\n", error.message);
     return QX_CLI_EXIT_FAILED;
   }
+  qx_cli_exit result = QX_CLI_EXIT_OK;
+  for(uint32_t index = 0; index < count; index++) {
+    if(render_the_unrendered_of(engine, options->library_folder, &places[index],
+                                looks[index],
+                                options->is_json) != QX_CLI_EXIT_OK) {
+      result = QX_CLI_EXIT_FAILED;
+    }
+  }
+  qx_cli_viewer_free_looks(looks, count);
+  return result;
+}
+
+qx_cli_exit qx_cli_render(const qx_cli_render_options* options) {
   ftw* engine = ftw_new();
   if(engine == NULL) {
     fprintf(stderr, "qx: out of memory for the engine\n");
     return QX_CLI_EXIT_FAILED;
   }
+  ft_err error = {""};
+  int32_t frame = options->frame_or_0_for_the_unrendered;
+  qx_cli_place* places = NULL;
+  uint32_t count = 0;
   qx_cli_exit result;
-  if(options->frame_or_0_for_the_unrendered > 0) {
-    int32_t frame = options->frame_or_0_for_the_unrendered;
-    result =
-      qx_cli_render_frames(engine, options->library_folder, options->scan_id,
-                           &frame, 1, options->is_json);
+  if(qx_cli_viewer_find_places(engine, options->library_folder,
+                               options->scan_name, frame, &places, &count,
+                               &error) != 0) {
+    fprintf(stderr, "qx: %s\n", error.message);
+    result = QX_CLI_EXIT_FAILED;
+  } else if(frame > 0) {
+    result = qx_cli_render_frames(engine, options->library_folder, places,
+                                  &frame, 1, options->is_json);
   } else {
-    result = render_the_unrendered(engine, options);
+    result = render_the_unrendered(engine, options, places, count);
   }
+  free(places);
   ftw_free(engine);
   return result;
 }

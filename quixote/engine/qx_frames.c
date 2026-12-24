@@ -64,7 +64,7 @@ int32_t qx_frames_load_plan(qx_frames* frames, const char* text, size_t length,
 }
 
 void qx_frames_begin_strip(qx_frames* frames, const char* holder_type_id,
-                           ft_film film) {
+                           ft_film film, uint32_t first_frame_number) {
   memset(&frames->base, 0, sizeof frames->base);
   frames->film_base_generation++;
   snprintf(frames->base.holder_type, sizeof frames->base.holder_type, "%s",
@@ -72,7 +72,8 @@ void qx_frames_begin_strip(qx_frames* frames, const char* holder_type_id,
   frames->base.film = film;
   frames->base.focus_mode = FT_FOCUS_SHIFTED_FROM_MEASURED;
   frames->base.every_frame_at_strip_ppi = PAGE_PLANS_EVERY_FRAME_AT_STRIP_PPI;
-  frames->base.next_frame_number = 1;
+  frames->first_frame_number = first_frame_number;
+  frames->base.next_frame_number = first_frame_number;
   frames->has_base = true;
   frames->has_plan = false;
 }
@@ -396,9 +397,10 @@ int32_t qx_frames_add_detected(qx_frames* frames,
   if(frames->base.frame_count == FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(error_or_null, "stream: too many frames");
   if(frames->base.frame_count == 0) {
-    if(detected->index + 1 > frames->base.next_frame_number)
-      frames->base.next_frame_number = detected->index + 1;
-    job.frames[0].number = detected->index;
+    uint32_t number = frames->first_frame_number + detected->index - 1;
+    if(number + 1 > frames->base.next_frame_number)
+      frames->base.next_frame_number = number + 1;
+    job.frames[0].number = number;
   } else {
     job.frames[0].number = frames->base.next_frame_number++;
   }

@@ -22,7 +22,7 @@
 #define SPOOL_FILE_ENDING ".rec"
 #define PREVIEW_SPOOL_NAME "strip"
 #define WRITTEN_FILE_BYTES \
-  (QX_CLI_SCAN_FILE_ID_BYTES + QX_CLI_LIBRARY_PATH_BYTES)
+  (sizeof "scans/" + QX_CLI_PLACE_FOLDER_BYTES + QX_CLI_LIBRARY_PATH_BYTES)
 #define LEDGER_BOOT 0
 #define LEDGER_TASK 1
 #define LEDGER_FRAME 2
@@ -34,6 +34,7 @@ typedef struct develop_run {
   qx_cli_scan_file scan;
   bool has_scan;
   bool is_slide;
+  int32_t first_frame;
   char holder[FT_HOLDER_ID_MAX];
   qx_cli_spool_named named;
   char strip_spool[QX_CLI_SPOOL_PATH_BYTES];
@@ -53,11 +54,11 @@ void qx_cli_develop_tell(bool is_json, int32_t frame, const char* text,
   fprintf(stderr, "qx: %s\n", text);
 }
 
-void qx_cli_develop_tell_written(bool is_json, const char* scan_id,
+void qx_cli_develop_tell_written(bool is_json, const char* scan_folder,
                                  const char* inside_the_scan) {
   if(is_json == false) return;
   char file[WRITTEN_FILE_BYTES];
-  snprintf(file, sizeof file, "scans/%s/%s", scan_id, inside_the_scan);
+  snprintf(file, sizeof file, "scans/%s/%s", scan_folder, inside_the_scan);
   qx_cli_json_field written = {"file", QX_CLI_FIELD_TEXT, file, 0, NULL};
   qx_cli_print_json_line("written", &written, 1);
 }
@@ -230,7 +231,8 @@ static void repair_the_listed_pixels_too(const develop_run* run,
 
 static int32_t restream_the_preview(develop_run* run, ft_err* error) {
   qx_cli_preview preview;
-  qx_cli_preview_begin(&preview, run->engine, run->is_slide, NULL, NULL);
+  qx_cli_preview_begin(&preview, run->engine, run->is_slide, run->first_frame,
+                       NULL, NULL);
   qx_cli_preview_set_holder(&preview, run->holder);
   repair_the_listed_pixels_too(run, &preview.parts);
   qx_cli_replay_outcome outcome =
@@ -252,7 +254,7 @@ static int32_t own_the_job(develop_run* run, ft_err* error) {
   ftw* engine = run->engine;
   if(job[0] == '\0') {
     return ft_fail(error, "scan %s has no job: nothing planned to develop",
-                   run->scan.scan_id);
+                   run->scan.place.id);
   }
   bool is_structural = strcmp(job, detected) != 0 &&
                        ftw_job_is_structural(engine, job, strlen(job)) == 1;
@@ -274,11 +276,11 @@ static int32_t find_the_window(develop_run* run, ft_err* error) {
   const char* holder = qx_cli_text_member_or_empty(facts, "holder");
   int32_t result = 0;
   if(holder[0] == '\0') {
-    result = ft_fail(error, "scan %s has no holder", run->scan.scan_id);
+    result = ft_fail(error, "scan %s has no holder", run->scan.place.id);
   } else if(ftw_focusmap_load(run->engine, NULL, 0) < 0) {
     result = ft_fail(error, "focus map: %s", ftw_error(run->engine));
   } else {
-    result = qx_cli_tasks_find_planned(run->engine, run->scan.scan_id, holder,
+    result = qx_cli_tasks_find_planned(run->engine, run->scan.place.id, holder,
                                        run->named.name, &run->task, error);
   }
   qx_json_free(facts);
@@ -317,10 +319,11 @@ static void develop_says(void* context, int32_t frame, const char* text,
   qx_cli_develop_tell(run->options->is_json, frame, text, is_bad);
 }
 
-static void develop_wrote(void* context, const char* scan_id,
+static void develop_wrote(void* context, const char* scan_folder,
                           const char* inside_the_scan) {
   const develop_run* run = context;
-  qx_cli_develop_tell_written(run->options->is_json, scan_id, inside_the_scan);
+  qx_cli_develop_tell_written(run->options->is_json, scan_folder,
+                              inside_the_scan);
 }
 
 static qx_cli_exit write_the_window(develop_run* run) {
@@ -366,7 +369,7 @@ static qx_cli_exit write_the_window(develop_run* run) {
   qx_cli_exit dusted =
     left_count > 0
       ? qx_cli_render_frames(run->engine, run->options->library_folder,
-                             run->named.strip, left, left_count,
+                             &run->scan.place, left, left_count,
                              run->options->is_json)
       : QX_CLI_EXIT_OK;
   return is_whole && dusted == QX_CLI_EXIT_OK ? QX_CLI_EXIT_OK
@@ -387,13 +390,18 @@ static int32_t prepare(develop_run* run, ft_err* error) {
     return ft_fail(error, "%s: a preview spool: give a window's",
                    run->options->spool_path);
   }
-  if(qx_cli_scan_file_read(&run->scan, run->engine,
-                           run->options->library_folder, run->named.strip,
-                           error) != 0) {
+  const char* library = run->options->library_folder;
+  qx_cli_place place;
+  if(qx_cli_library_place(run->engine, library, run->named.strip, &place,
+                          error) != 0 ||
+     qx_cli_scan_file_read(&run->scan, run->engine, library, &place, error) !=
+       0) {
     return -1;
   }
   run->has_scan = true;
-  if(qx_cli_develop_read_film(&run->scan, &run->is_slide, error) != 0 ||
+  if(qx_cli_library_first_frame(run->engine, library, &place, &run->first_frame,
+                                error) != 0 ||
+     qx_cli_develop_read_film(&run->scan, &run->is_slide, error) != 0 ||
      read_the_holder(run, error) != 0 ||
      load_the_holders_beside(run, error) != 0 ||
      find_the_preview_spool(run, error) != 0 ||
