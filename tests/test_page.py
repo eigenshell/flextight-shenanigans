@@ -759,19 +759,24 @@ def fake_scanner_preview_raw(tmp):
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
              make_library_in=None, is_orientation_served=False,
-             holder="24x217", ppi=0, faulty_txt=None):
+             holder="24x217", ppi=0, faulty_txt=None, is_film_blank=False):
     box = tmp_path / "box"
     box.mkdir()
     if faulty_txt:
         (box / "faulty.txt").write_text(faulty_txt)
     dl = tmp_path / "dl"
     dl.mkdir()
+    raw = pages.raw
+    if is_film_blank:
+        raw = tmp_path / "blank.raw"
+        raw.write_bytes(struct.pack("<H", FAKE_SCANNER_WHITE) *
+                        (pages.raw.stat().st_size // 2))
     hold = tmp_path / "hold"
     gf = tmp_path / "gate"
     if gate:
         gf.write_text("")
     srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
-                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(pages.raw)),
+                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw)),
                  alive_ms=30000,
                  args=args(tmp_path) if callable(args) else args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
@@ -824,7 +829,7 @@ LIBRARY_JSON = "library.json"
 
 def library_files_after_scan(s, bases, jpeg=True):
     at = "scans/%s/" % s
-    files = [LIBRARY_JSON, at + "scan.json", at + "raw/preview.dng"]
+    files = [LIBRARY_JSON, at + "preview1.json", at + "raw/preview1.dng"]
     for b in bases:
         files.append(at + "raw/%s.dng" % b)
         if jpeg:
@@ -841,6 +846,10 @@ HOLDER_AFTER_THE_FAKE_PREVIEW_END = {
 
 def nn(ns):
     return ["%02d" % n for n in ns]
+
+
+def first_preview(ns):
+    return ["1_" + b for b in nn(ns)]
 
 
 def by_frame(scan):
@@ -1096,7 +1105,8 @@ landingasksnoresolution = run_fixture("landingasksnoresolution",
 def test_page_landing_asks_for_no_resolution(landingasksnoresolution):
     out = landingasksnoresolution[0]
     for text in (out["auto"], out["wide"]):
-        assert "Autodetect" in text and "SCAN" in text
+        assert "Autodetect" in text
+        assert "SCAN" in text and "Add scan" not in text
         assert not re.search(r"resolution|ppi|\bMP\b|Dmax", text, re.I), text
 
 
@@ -1400,7 +1410,7 @@ def test_page_data_stream_gives_up_before_sancho_fails_its_task_for_no_reader(
     assert sum(page_retry_waits_ms()) < sancho_reader_timeout_ms(tmp_path)
 
 
-replayed = run_fixture("replayed", "replay", gate="preview")
+replayed = run_fixture("replayed", "replay", gate="preview", alone=True)
 
 
 @needs_chrome
@@ -1519,7 +1529,7 @@ def test_page_one_task_per_window_queue(job_queue):
     assert not (box / "strips").exists()
     fr = by_frame(out["scanEnd"])
     assert fr[1]["raw"] is None
-    assert fr[2]["raw"]["file"] == "raw/02.dng"
+    assert fr[2]["raw"]["file"] == "raw/1_02.dng"
     assert fr[2]["focus"]["offset"] == -300 and \
         fr[2]["focus"]["source"] == "offset" and fr[2]["focus"]["crops"] == []
     assert "name" not in out["ops"], out["ops"]
@@ -1773,9 +1783,10 @@ def test_page_take_over_queues_the_rest(two):
     last = out["bTasks"][-1]
     assert last[1] == "done" and last[2] == [1], out["bTasks"]
     raw = by_frame(out["bScan"])[1]["raw"]
-    assert (raw["file"], raw["task"]) == ("raw/01.dng", last[0]), raw
+    assert (raw["file"], raw["task"]) == ("raw/1_01.dng", last[0]), raw
     assert raw["boot"] == out["bBoot"], raw
-    assert "scans/%s/raw/01.dng" % s in out["bFiles"], out["bFiles"]
+    assert "scans/%s/raw/1_01.dng" % out["folder"] in out["bFiles"], \
+        out["bFiles"]
     led = out["bLedger"]
     sancho_ledger_tasks = 4
     assert 2 <= len(led) <= sancho_ledger_tasks, led
@@ -1806,7 +1817,8 @@ def check_end_to_end(tmp_path, out, box):
     assert out["holder"].startswith("Autodetect")
     assert out["recent"] == "no scans yet"
     assert re.fullmatch(r"[0-9a-f]{32}", out["token"])
-    assert re.fullmatch(r"\d{4}-\d\d-\d\d_001", s), s
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d_001", out["folder"]), out["folder"]
+    assert s == out["folder"] + ".preview1"
     sf = out["scanFile"]
     assert sf["created"].startswith(s[:10] + "T"), sf
     assert (sf["holder"], sf["ppi"], sf["jpeg"], sf["emulsion"], sf["paper"],
@@ -1878,7 +1890,8 @@ def check_end_to_end(tmp_path, out, box):
     assert out["plot"]
     assert out["live"]["err"] is False, out["live"]["said"]
     assert out["live"]["files"] == \
-        library_files_after_scan(s, nn((1, 2, 3, 5, 6))), \
+        library_files_after_scan(
+            out["folder"], first_preview((1, 2, 3, 5, 6))), \
         out["live"]
     dng = base64.b64decode(out["dng1"])
     w, h, _ = dng_pixels(dng)
@@ -1890,11 +1903,11 @@ def check_end_to_end(tmp_path, out, box):
     for n in (1, 2, 3, 5, 6):
         raw, o = fr[n]["raw"], fr[n]["out"]
         assert (raw["file"], raw["task"], fr[n]["failed"]) == \
-            ("raw/%02d.dng" % n, window_of[n]["id"], None), fr[n]
+            ("raw/1_%02d.dng" % n, window_of[n]["id"], None), fr[n]
         assert raw["bytes"] > 0 and re.fullmatch(r"[0-9a-f]{64}",
                                                  raw["sha256"])
-        assert (o["file"], o["thumb"]) == ("out/%02d.jpg" % n,
-                                           "out/thumbs/%02d.jpg" % n)
+        assert (o["file"], o["thumb"]) == ("out/1_%02d.jpg" % n,
+                                           "out/thumbs/1_%02d.jpg" % n)
         assert (o["emulsion"], o["paper"], o["libft"]) == \
             ("generic-neg", "", sf["versions"]["libft"])
     assert (fr[1]["out"]["cmyd"], fr[1]["out"]["rotate"]) == \
@@ -1914,10 +1927,11 @@ def check_end_to_end(tmp_path, out, box):
     assert r["focus"] == {"offset": one}
     assert 1 in out["landed"]
     assert (last[1]["raw"]["file"], last[1]["out"]["file"]) == \
-        ("raw/01_2.dng", "out/01_2.jpg"), last[1]
+        ("raw/1_01_2.dng", "out/1_01_2.jpg"), last[1]
     assert last[1]["raw"]["task"] not in (t1["id"], t2["id"])
     assert out["filesLast"] == \
-        library_files_after_scan(s, ["01_2"] + nn((2, 3, 5, 6))), \
+        library_files_after_scan(
+            out["folder"], ["1_01_2"] + first_preview((2, 3, 5, 6))), \
         out["filesLast"]
     assert any(f.startswith(r["name"] + "@") for f in out["opfs"])
     assert not (box / "strips").exists()
@@ -2266,7 +2280,9 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         assert ck[k] == v, (k, ck[k])
     w = out["write"]
     assert w["state"] == "library"
-    assert w["names"] == ["2026-11-26_009", "2026-11-25_011", "2026-11-27_001"]
+    assert w["names"] == ["2026-11-26_009.preview1",
+                          "2026-11-25_011.preview1",
+                          "2026-11-27_001.preview1"]
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
@@ -2277,15 +2293,17 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
                          "number"
     assert w["untouched"] is True and w["refusedCalls"] == {}
-    assert w["id"] == "2026-11-26_009" and w["made"] == "written"
+    assert w["id"] == "2026-11-26_009.preview1" and w["made"] == "written"
     assert w["dirs"] == ["out/", "out/thumbs/", "raw/"]
     assert w["read"]["state"] == "ok" and w["read"]["scan"]["frames"][0]["n"] \
         == 1
-    assert w["taken"] == "scan 2026-11-26_009: not written: the name is taken"
+    assert w["taken"] == ("scan 2026-11-26_009 preview 1: not written: "
+                          "the name is taken")
     assert w["chain"] == ["written"] * 5 and w["last"] == "e"
     assert w["calls"] == 6 and w["peak"] == 1
-    assert w["overBroken"].startswith("scan 2026-11-26_009: not written: "
-                                      "broken: scan.json is not JSON (")
+    assert w["overBroken"].startswith(
+        "scan 2026-11-26_009 preview 1: not written: broken: "
+        "preview1.json is not JSON (")
     assert w["brokenText"] == "{oops"
     assert w["closed"] == ("scan 2026-11-26_001: not written: no library "
                            "open for writing (the Library card)")
@@ -2412,6 +2430,889 @@ def viewer_library(tmp):
 
 libviewer = run_fixture("libviewer", "libviewer",
                         make_library_in=viewer_library)
+
+
+mixedfolder = run_fixture("mixedfolder", "mixedfolder")
+
+
+@needs_chrome
+def test_page_library_shows_every_preview_of_a_folder_once(mixedfolder):
+    out, _, _ = mixedfolder
+    one = out["sections"]["2026-12-24_001"]
+    assert one["frames"] == [["2026-12-24_001", 1],
+                             ["2026-12-24_001.preview2", 7]]
+    assert any("broken" in note for note in one["notes"])
+    assert "\n".join(one["notes"] + one["unknown"]).count("notes.txt") == 1
+    assert "2_07.dng" not in " ".join(one["unknown"])
+    assert out["sections"]["My film.preview2"]["frames"] == \
+        [["My film.preview2", 1]]
+    assert out["latest"] == "2026-12-24_001.preview2"
+    assert out["recent"].count("2026-12-24_001") == 1
+    assert out["recentRow"][1:] == ["35mm of preview 2",
+                                    out["emulsionNames"]["generic-neg"]]
+    assert out["deleteAsks"].startswith(
+        "Delete 2026-12-24_001 and its 3 files")
+    assert "2026-12-24_001" not in out["foldersAfterDelete"]
+    assert "My film.preview2" in out["foldersAfterDelete"]
+
+
+@needs_chrome
+def test_page_library_names_the_broken_and_the_live_preview(mixedfolder):
+    out, _, _ = mixedfolder
+    notes = out["sections"]["2026-12-24_001"]["notes"]
+    assert len(notes) == 3
+    assert notes[2].startswith("broken: preview3.json is not JSON ("), notes
+    assert out["said"] == [["2026-12-24_001.preview2", 7]]
+    assert out["deleteRefused"] == (
+        "delete 2026-12-24_001: 2026-12-24_001 has a scan queued: "
+        "stop it first")
+
+
+@needs_chrome
+def test_page_a_folder_opens_its_latest_readable_preview(mixedfolder):
+    out, _, _ = mixedfolder
+    second = {"id": "2026-12-24_001.preview2", "last": "2026-12-24_001"}
+    assert out["opened"] == {
+        "2026-12-24_001": second,
+        "2026-12-24_001.preview1": second,
+        "My film.preview2": {"id": "My film.preview2",
+                             "last": "My film.preview2"}}
+
+
+@needs_chrome
+def test_page_a_refused_next_preview_leaves_the_folder_as_it_was(mixedfolder):
+    out, _, _ = mixedfolder
+    n = out["numbers"]
+    assert (n["next"]["id"], n["next"]["record"]) == \
+        ("2026-12-24_001.preview4", "preview4.json")
+    assert n["firsts"] == {"2026-12-24_001": 1, "2026-12-24_001.preview2": 2,
+                           "2026-12-24_001.preview4": 8}
+    assert n["refused"].startswith(
+        "scan 2026-12-24_001 preview 4: not written: ")
+    assert "preview4.json" not in n["names"]
+    assert n["folders"] == []
+    assert {"scan.json", "preview2.json", "raw/01.dng"} <= set(n["names"])
+    assert out["filesUntouched"] is True
+
+
+unreadablerecord = run_fixture("unreadablerecord", "unreadablerecord")
+
+
+@needs_chrome
+def test_page_one_record_that_cannot_be_read_hides_nothing_else(
+        unreadablerecord):
+    out, _, _ = unreadablerecord
+    assert out["latest"] == "A.preview1"
+    assert out["opened"] == ["A.preview1", "A.preview1"]
+    assert out["first"] == 10
+    assert sorted(out["sections"]) == ["A", "B", "C"]
+    a = out["sections"]["A"]
+    assert a["frames"] == [["A.preview1", 3]]
+    assert a["notes"][1].startswith("broken: preview2.json: "), a["notes"]
+    assert out["permissionLost"].startswith("NotAllowedError: ")
+
+
+@needs_chrome
+def test_page_delete_asks_for_the_files_of_a_lost_record(unreadablerecord):
+    out, _, _ = unreadablerecord
+    assert out["refused"] == "delete C: C has a scan queued: stop it first"
+    raw_and_thumbnail = 2
+    assert out["asked"] == ("Delete C and its %d files from the disk? "
+                            "This cannot be undone." % raw_and_thumbnail)
+
+
+@needs_chrome
+def test_page_delete_asks_when_the_browser_hides_the_only_raw(
+        unreadablerecord):
+    out, _, _ = unreadablerecord
+    assert out["hiddenShown"] == ["raw missing"]
+    assert out["askedWithTheRawHidden"] == (
+        "Delete D and its 1 file from the disk? This cannot be undone.")
+
+
+@needs_chrome
+def test_page_delete_asks_when_no_record_can_be_read(unreadablerecord):
+    assert unreadablerecord[0]["askedWithNoReadableRecord"] == (
+        "Delete E from the disk? A record in it cannot be read: it may hold "
+        "scans this browser does not show. This cannot be undone.")
+
+
+@needs_chrome
+def test_page_header_names_the_preview_that_is_open(unreadablerecord):
+    assert unreadablerecord[0]["crumb"] == "A preview 2"
+
+
+@needs_chrome
+def test_page_leaving_a_starting_preview_keeps_its_number_and_the_next_one(
+        unreadablerecord):
+    assert unreadablerecord[0]["leaving"] == {
+        "begins": [4, 4], "failedDead": 1, "leftDead": 1, "nextDead": 0}
+
+
+secondpreview = run_fixture("secondpreview", "secondpreview")
+
+
+@needs_chrome
+def test_page_a_second_preview_counts_on_and_reopens_with_its_numbers(
+        secondpreview):
+    out, _, _ = secondpreview
+    s = out["folder"]
+    assert out["numbers"] == out["numbersAfterReload"] == \
+        [7, 8, 9, 10, 11, 12]
+    assert out["idAfterReload"] == s + ".preview2"
+    assert out["replayError"] is False
+    assert out["autoName"] == s + "_frame07"
+    f7 = by_frame(out["record"])[7]
+    assert (f7["raw"]["file"], f7["out"]["file"], f7["out"]["thumb"]) == \
+        ("raw/2_07.dng", "out/2_07.jpg", "out/thumbs/2_07.jpg")
+    assert out["record"]["proxy"] == "raw/preview2.dng"
+    at = "scans/%s/" % s
+    first = [f[len(at):] for f in library_files_after_scan(
+        s, first_preview([1])) if f.startswith(at)]
+    assert out["files"] == sorted(first + [
+        "preview2.json", "raw/preview2.dng", "raw/2_07.dng", "out/2_07.jpg",
+        "out/thumbs/2_07.jpg"])
+    assert out["changed"] == []
+
+
+@needs_chrome
+def test_page_library_edits_and_develops_a_frame_of_an_added_preview(
+        secondpreview):
+    edited = secondpreview[0]["edited"]
+    frame = edited["frame"]
+    assert (frame["n"], frame["cmyd"], frame["out"]["cmyd"]) == \
+        (7, [1, 0, 0, 0], [1, 0, 0, 0])
+    assert (frame["raw"]["file"], frame["out"]["file"]) == \
+        ("raw/2_07.dng", "out/2_07-2.jpg")
+    assert edited["changed"] == ["out/2_07-2.jpg", "out/thumbs/2_07.jpg",
+                                 "preview2.json"]
+    assert edited["gone"] == []
+
+
+addscan = run_fixture("addscan", "addscan", gate="preview", alone=True)
+
+
+@needs_chrome
+def test_page_add_scan_counts_on_in_the_same_folder(addscan):
+    out, _, _ = addscan
+    f = out["folder"]
+    assert out["folders"] == [f]
+    assert {"preview1.json", "preview2.json", "preview3.json",
+            "raw/preview1.dng", "raw/preview2.dng", "raw/1_01.dng",
+            "raw/2_07.dng"} <= set(out["files"])
+    assert out["numbers2"] == out["numbers2AfterReload"] == \
+        [7, 8, 9, 10, 11, 12]
+    assert out["numbers3"][0] == 13
+    assert out["autoName7"] == f + "_frame07"
+    assert out["preview1Before"] == out["preview1After"]
+    assert out["raw1Sha"] == out["raw1ShaAfter"]
+
+
+@needs_chrome
+def test_page_add_scan_waits_for_the_scanner_and_the_writer(addscan):
+    out, _, _ = addscan
+    for when in ("previewing", "countdown", "scanning", "saving"):
+        assert out["disabled"][when] is True, when
+    assert out["disabled"]["idle"] is False
+    assert out["savingTitle"] == "this page is still saving a frame"
+
+
+@needs_chrome
+def test_page_frames_left_unscanned_never_start_by_themselves(addscan):
+    out, _, _ = addscan
+    assert out["decision3Before"] == "confirmed"
+    assert out["decisions1"]["3"] == "pending"
+    assert out["decisions1"]["1"] == "confirmed"
+    assert out["decisions1"]["6"] == "skipped"
+    assert out["decision8"] == "pending"
+    assert out["dialogsShown"] == 0
+    assert out["reopened"] == out["folder"] + ".preview3"
+    assert out["postedAfterReopening"] == []
+    assert out["reopenedFirst"] == out["folder"] + ".preview1"
+    assert out["postedForPreview1"] == []
+
+
+nextscan = run_fixture("nextscan", "nextscan", gate="window", gate_at=0.25)
+
+
+@needs_chrome
+def test_page_the_panel_is_empty_until_a_new_preview_has_a_frame(nextscan):
+    out, _, _ = nextscan
+    assert (out["withAFrame"]["number"], out["withAFrame"]["name"]) == \
+        ("3", "dog")
+    assert out["empty"] == {
+        "number": "—", "tab": "—", "state": "", "name": "", "autoName": "",
+        "clicks": "", "isConfirmGreen": False, "offered": [], "lit": []}
+    assert out["keptWithoutAFrame"] == {
+        "dec": {}, "nm": {}, "kk": {}, "turns": {},
+        "frameProbeOverride": {}, "sel": 0}
+    picked = out["picked"]
+    assert picked["isConfirmGreen"] is True
+    assert (picked["number"], picked["tab"], picked["state"],
+            picked["autoName"]) == \
+        ("7", "07", "pending", out["folder"] + "_frame07")
+    assert {"ok", "skip", "prev", "next", "name", "fppi", "fdust", "tl",
+            "tr"} <= set(picked["offered"])
+
+
+@needs_chrome
+def test_page_says_what_the_scanner_does_in_the_users_words(nextscan):
+    out, _, _ = nextscan
+    assert out["busyWithThePreview"]["title"] == "the scanner is busy: preview"
+    assert out["busyWithAFrame"]["title"] == "the scanner is busy: frame 7"
+    assert out["crumb"] == out["folder"] + " preview 2"
+
+
+scanscreen = run_fixture("scanscreen", "scanscreen")
+SCAN_IS_ON = {"text": "SCAN", "off": False, "title": ""}
+SCAN_IS_OFF = {"text": "SCAN", "off": True, "title": ""}
+ADD_IS_ON = {"text": "Add scan", "off": False, "title": ""}
+STOP_IS_ON = {"text": "Stop", "off": False, "title": ""}
+STOP_IS_OFF = {"text": "Stop", "off": True, "title": ""}
+SCAN_BUTTON_ROW = (
+    '<div class="goes"><div class="togs"><button class="tog" id="probe" '
+    'aria-pressed="false">Probe focus</button><button class="tog" '
+    'id="skipdev" aria-pressed="false" disabled>Skip development</button>'
+    '<a id="webgpuhow" target="_blank" rel="noopener" hidden>how?</a></div>'
+    '<button id="scan" class="go" disabled>SCAN</button></div>\n')
+
+
+def add_is_off(why):
+    return {"text": "Add scan", "off": True, "title": why}
+
+
+def test_page_scan_screen_has_one_scan_button():
+    page = (WWW / "index.html").read_text()
+    assert SCAN_BUTTON_ROW in page
+    assert page.count('class="go"') == 1
+
+
+@needs_chrome
+def test_page_scan_button_waits_for_the_library_only(scanscreen):
+    out, _, _ = scanscreen
+    assert out["goes"] == "60px 2"
+    assert out["withoutALibrary"] == SCAN_IS_OFF
+    assert out["idle"] == SCAN_IS_ON
+
+
+@needs_chrome
+@pytest.mark.parametrize("when, said", [
+    ("withoutControl", "another device controls the scanner (Take over)"),
+    ("withoutAHolder", "the holders are gone"),
+    ("whileSaving", "this page is still saving a frame"),
+    ("whileBusy", "the scanner is busy: frame 1 of zz-block")])
+def test_page_scan_button_says_why_it_cannot_start(scanscreen, when, said):
+    out, _, _ = scanscreen
+    assert out[when] == {"whilePressed": SCAN_IS_OFF, "said": said,
+                         "isError": True, "after": SCAN_IS_ON}
+    assert out["posted"] == 0
+
+
+@needs_chrome
+def test_page_add_scan_shows_in_the_header_of_the_review_only(scanscreen):
+    out, _, _ = scanscreen
+    assert out["addShown"] == {"scan": False, "library": False,
+                               "settings": False, "review": True}
+    assert out["newScans"] == 1
+    assert out["addWhileBusy"] == \
+        add_is_off("the scanner is busy: frame 1 of zz-block")
+    assert out["add"] == ADD_IS_ON
+
+
+@needs_chrome
+@pytest.mark.parametrize("width", ["1920", "1280", "1000", "390"])
+def test_page_add_scan_looks_like_the_links_beside_it(scanscreen, width):
+    header = scanscreen[0]["header"][width]
+    assert header["words"] == ["new scan", "Add scan", "settings"]
+    assert header["look"] == header["linkLook"]
+    assert header["isClipped"] is False
+    if width != "390":
+        assert len(set(header["row"])) == 1, header
+        assert header["withAdd"] == header["withoutAdd"], header
+
+
+stopthenadd = run_fixture("stopthenadd", "stopthenadd", gate="window",
+                          gate_at=0.25)
+stopthenscan = run_fixture("stopthenscan", "stopthenscan", gate="window",
+                           gate_at=0.25)
+scanincountdown = run_fixture("scanincountdown", "scanincountdown")
+stopsaving = run_fixture("stopsaving", "stopsaving", gate="window",
+                         gate_at=0.25)
+stopended = run_fixture("stopended", "stopended", gate="window", gate_at=0.5)
+stoppreview = run_fixture("stoppreview", "stoppreview", gate="preview")
+leftunread = run_fixture("leftunread", "leftunread")
+
+
+@needs_chrome
+def test_page_stopped_and_cleared_frames_never_scan_the_next_film(
+        stopthenadd):
+    out, _, _ = stopthenadd
+    assert out["saidCleared"] == "queue cleared: its frames to retry (Confirm)"
+    assert out["isClearShown"] is False
+    assert out["labels"] == ["1 done", "2 retry", "3 retry"] + \
+        [f"{n} pending" for n in (4, 5, 6)]
+    assert out["decisionsAfterStop"]["2"] == "confirmed"
+    assert out["decisionsAfterStop"]["3"] == "confirmed"
+    assert out["decisions"] == {"1": "confirmed", **dict.fromkeys(
+        ["2", "3", "4", "5", "6"], "pending")}
+    assert out["raw1ShaBefore"] == out["raw1ShaAfter"]
+    assert "raw/1_02.dng" not in out["files"]
+    assert out["postedByPreview2"] == out["postedByPreview1"] == [0, False]
+
+
+@needs_chrome
+def test_page_stopped_and_cleared_frames_never_scan_after_a_new_scan(
+        stopthenscan):
+    out, _, _ = stopthenscan
+    assert out["decisionsAfterStop"]["2"] == "confirmed"
+    assert out["decisionsAfterStop"]["3"] == "confirmed"
+    assert out["decisions"] == {"1": "confirmed", **{
+        str(n): "pending" for n in range(2, 7)}}
+    assert out["postedWhenOpenedAgain"] == [0, False]
+
+
+@needs_chrome
+def test_page_scan_ends_the_countdown_and_starts(scanincountdown):
+    out, _, _ = scanincountdown
+    assert out["addWhileCounting"] == add_is_off("a scan is about to start")
+    assert out["isAnotherScan"] is True, out["said"]
+    assert out["countdown"] == {"isCounting": False, "isToastShown": False}
+    assert out["posted"] == ["preview"]
+    assert set(out["decisions"].values()) == {"pending"}
+
+
+@needs_chrome
+def test_page_a_countdown_whose_table_fails_is_over(scanincountdown):
+    out, _, _ = scanincountdown
+    after = out["afterAFailure"]
+    assert after["said"]
+    assert (after["isCounting"], after["isToastShown"]) == (False, False)
+    assert after["add"] == ADD_IS_ON
+
+
+@needs_chrome
+def test_page_scan_screen_names_the_folder_being_scanned(
+        stoppreview, stopthenadd):
+    for out in (stoppreview[0], stopthenadd[0]):
+        folder = out["folder"]
+        assert out["scanScreenLine"] == ["scanning " + folder, "#s=" + folder]
+
+
+@needs_chrome
+def test_page_add_scan_belongs_to_the_review_on_the_screen(scanscreen):
+    out, _, _ = scanscreen
+    assert out["inTheEditor"] == {
+        "isShown": False, "posted": 0, "hash": "#lib",
+        "filesOfA": out["inTheEditor"]["filesOfA"]}
+    assert not [f for f in out["inTheEditor"]["filesOfA"] if "preview2" in f]
+    assert out["whileBOpens"] == ["no scan is open", False]
+    assert out["postedWhileBOpens"] == 0
+
+
+@needs_chrome
+def test_page_the_editor_names_the_preview_in_the_users_words(scanscreen):
+    assert scanscreen[0]["editorTitle"].startswith("B preview 1 \u00b7 frame 01")
+
+
+@needs_chrome
+def test_page_stop_lets_a_scanned_frame_finish_saving(stopsaving):
+    out, _, _ = stopsaving
+    assert out["stopWhileOnlySaving"]["off"] is True
+    assert out["whileSaving"] == {
+        "stop": STOP_IS_OFF,
+        "add": add_is_off("this page is still saving a frame")}
+    assert out["frames"]["1"] == ["confirmed", True, True]
+    assert out["frames"]["2"] == ["confirmed", False, False]
+    assert {"raw/1_01.dng", "out/1_01.jpg", "out/thumbs/1_01.jpg"} <= \
+        set(out["files"])
+    assert not [f for f in out["files"] if "1_02" in f]
+
+
+@needs_chrome
+def test_page_stop_keeps_a_scan_that_ended_just_before(stopended):
+    out, _, _ = stopended
+    assert out["deleted"] == ["done", "dropped"]
+    assert out["frame1"] == ["confirmed", True]
+    assert out["isClosed"] is True, out
+    assert out["add"] == ADD_IS_ON, out
+    assert {"raw/1_01.dng", "out/1_01.jpg", "out/thumbs/1_01.jpg"} <= \
+        set(out["files"])
+
+
+@needs_chrome
+def test_page_a_stopped_preview_does_not_block_add_scan(stoppreview):
+    out, _, _ = stoppreview
+    assert out["during"] == [
+        STOP_IS_ON, add_is_off("the scanner is busy: preview")]
+    assert set(out["decisions"].values()) == {"pending"}
+    assert len(out["numbers2"]) == 6
+    assert out["numbers2"][0] == len(out["decisions"]) + 1
+
+
+@needs_chrome
+def test_page_scan_remembers_a_scan_it_could_not_undecide(leftunread):
+    out, _, _ = leftunread
+    assert out["rememberedAtTheStart"] == ["U.preview1", "X.preview1"]
+    assert out["posted"] == 0
+    for name in ("U", "X"):
+        assert out["decisions"][name] == {"1": "pending", "2": "confirmed",
+                                          "3": "skipped"}, name
+    assert out["remembered"] == "[]"
+
+
+@needs_chrome
+def test_page_a_scan_left_while_it_is_undecided_keeps_its_own_record(
+        leftunread):
+    out, _, _ = leftunread
+    assert out["decisions"]["T"] == {"1": "pending", "2": "confirmed",
+                                     "3": "skipped"}
+
+
+@needs_chrome
+def test_page_scan_undecides_a_record_after_its_pending_write(leftunread):
+    out, _, _ = leftunread
+    assert out["isWaitingForW"] is True
+    assert out["decisionsW"] == {"1": "pending", "2": "confirmed",
+                                 "3": "pending"}
+
+
+addtoold = run_fixture("addtoold", "addtoold")
+
+
+@needs_chrome
+def test_page_add_scan_to_an_old_scan_leaves_its_files_alone(addtoold):
+    out, _, _ = addtoold
+    before = json.loads(out["recordBefore"])
+    for frame in before["frames"]:
+        if frame["raw"] is None and frame["decision"] == "confirmed":
+            frame["decision"] = "pending"
+    assert [f["n"] for f in before["frames"] if f["decision"] == "pending"] \
+        == [3, 5]
+    assert json.loads(out["recordAfter"]) == before
+    assert out["changed"] == ["scan.json"]
+    assert out["added"] == ["preview2.json", "raw/preview2.dng"]
+    assert out["numbers"] == [7, 8, 9, 10, 11, 12]
+    second = out["record2"]
+    assert (second["holder"]["choice"], second["emulsion"],
+            second["paper"]) == \
+        ("24x217", "kodak-t-max-100", "ilford-fb-grade-4")
+
+
+addrefused = run_fixture("addrefused", "addrefused")
+
+
+@needs_chrome
+def test_page_a_refused_preview_leaves_the_open_one(addrefused):
+    out, _, _ = addrefused
+    for refused, shown in (
+            (out["addRefused"], [out["strip"], out["strip"],
+                                 "#s=" + out["folder"]]),
+            (out["newRefused"], ["", out["strip"], ""])):
+        assert refused["said"] == "refused by the test"
+        assert refused["cur"] == shown
+        assert refused["folders"] == [out["folder"]]
+        assert refused["files"] == ["preview1.json"]
+
+
+@needs_chrome
+def test_page_a_scanner_taken_while_the_record_is_made_gets_no_preview(
+        addrefused):
+    refused = addrefused[0]["takenMeanwhile"]
+    assert refused["said"] == "the scanner is busy: preview of elsewhere"
+    assert refused["files"] == ["preview1.json"]
+
+
+@needs_chrome
+def test_page_a_scan_that_cannot_be_saved_is_not_left(addrefused):
+    out, _, _ = addrefused
+    refused = out["notUndecided"]
+    assert "no room" in refused["said"], refused
+    assert refused["files"] == ["preview1.json"]
+    assert refused["cur"][0] == out["strip"]
+
+
+@needs_chrome
+def test_page_nothing_is_queued_while_the_next_scan_starts(addrefused):
+    out, _, _ = addrefused
+    assert out["duringTheStart"] == {
+        "decisions": ["pending", "pending"],
+        "shown": ["1 pending", "2 pending"], "said": "refused by the test"}
+    assert out["posted"] == 0
+
+
+@needs_chrome
+def test_page_two_clicks_and_a_lost_answer_make_one_new_scan(addrefused):
+    out, _, _ = addrefused
+    new = [f for f in out["after"]["folders"] if f != out["folder"]]
+    assert len(new) == 1
+    assert out["after"]["cur"] == new[0] + ".preview1"
+    assert out["after"]["numbers"] == [1, 2, 3, 4, 5, 6]
+
+
+folderfull = run_fixture("folderfull", "folderfull")
+FOLDER_IS_FULL = "a folder holds 99 frames"
+
+
+@needs_chrome
+def test_page_a_folder_holds_99_frames(folderfull):
+    out, _, _ = folderfull
+    assert out["numbers"] == [98, 99, 100, 101, 102, 103]
+    assert out["said"] == "frame 100: " + FOLDER_IS_FULL + ": press New scan"
+    assert out["decided100"] == ["pending", False, True]
+    assert out["posted"] == [[99]]
+    assert out["add"] == add_is_off(FOLDER_IS_FULL)
+    assert out["scan"] == SCAN_IS_ON
+
+
+@needs_chrome
+def test_page_no_other_way_confirms_or_scans_a_frame_past_99(folderfull):
+    out, _, _ = folderfull
+    split = dict(out["afterSplit"])
+    assert split[99] == "confirmed" and split[104] == "pending", split
+    assert out["postedPast99"] == 0
+    assert out["decided101AfterReload"] == "pending"
+    assert out["postedRescanOf100"] == [False, 1]
+    assert out["crop100"] == {
+        "said": "frame 100: " + FOLDER_IS_FULL + ": press New scan",
+        "asked": 0, "moved": 0, "rescan": False}
+
+
+refusedstart = run_fixture("refusedstart", "refusedstart")
+NOTHING_STARTED = [False, False, 0]
+
+
+@needs_chrome
+@pytest.mark.parametrize("when, said", [
+    ("beforeUndeciding", "the scanner is busy: preview of elsewhere"),
+    ("saveFailed", "no room"),
+    ("rescanWaiting", "refused by the test")])
+def test_page_a_refused_start_starts_no_frame(refusedstart, when, said):
+    out, _, _ = refusedstart
+    assert out["decided2"] == "confirmed" and 1 in out["todoWithARescan"]
+    assert said in out[when]["said"]
+    assert out[when]["started"] == NOTHING_STARTED
+
+
+@needs_chrome
+def test_page_a_start_after_a_failed_save_undecides_on_the_disk(refusedstart):
+    out, _, _ = refusedstart
+    assert out["savedOnTheSecondTry"]["said"] == "refused by the test"
+    assert out["onDisk2"] == "pending"
+
+
+@needs_chrome
+def test_page_preview_again_stops_when_a_scan_starts_meanwhile(refusedstart):
+    assert refusedstart[0]["againDuringAStart"] == 0
+
+
+@needs_chrome
+def test_page_a_recovery_stops_when_a_scan_starts_meanwhile(refusedstart):
+    assert refusedstart[0]["recoveredDuringAStart"] == 0
+
+
+@needs_chrome
+def test_page_add_scan_says_why_its_folder_was_not_found(refusedstart):
+    assert refusedstart[0]["placeFailed"]["said"] == "the disk is gone"
+
+
+unanswered = run_fixture("unanswered", "unanswered")
+
+
+@needs_chrome
+def test_page_a_preview_the_server_said_nothing_about_is_kept(unanswered):
+    out, _, _ = unanswered
+    silent = out["silent"]
+    assert silent["cur"] == out["folder"] + ".preview2"
+    assert silent["files"] == ["preview1.json", "preview2.json"]
+    assert "did not answer" in silent["said"]
+
+
+@needs_chrome
+def test_page_a_preview_the_server_never_got_leaves_no_record(unanswered):
+    out, _, _ = unanswered
+    assert out["neverArrived"] == {
+        "cur": out["folder"] + ".preview1", "files": ["preview1.json"],
+        "said": "no answer"}
+
+
+@needs_chrome
+def test_page_a_preview_that_ended_before_its_answer_is_kept(unanswered):
+    out, _, _ = unanswered
+    assert out["endedAlready"] == {
+        "isOpen": True,
+        "files": ["preview1.json", "preview2.json", "preview3.json"]}
+
+
+twolibraries = run_fixture("twolibraries", "twolibraries")
+
+
+@needs_chrome
+def test_page_a_scan_of_one_library_never_writes_into_another(twolibraries):
+    out, _, _ = twolibraries
+    assert len(out["before"]) == 3
+    assert out["afterASave"] == out["before"]
+    assert out["dirsRefused"] != ""
+    assert out["afterAPreviewWrite"] == out["before"]
+    assert out["afterANewScan"] == out["before"]
+    assert out["newScanIsSaved"] == "ok"
+
+
+leftpreview = run_fixture("leftpreview", "leftpreview", gate="preview")
+
+
+@needs_chrome
+def test_page_add_scan_waits_until_the_preview_left_behind_is_saved(
+        leftpreview):
+    out, _, _ = leftpreview
+    why = "preview 1 is not saved yet: open the scan first"
+    assert out["scan"] == SCAN_IS_ON
+    assert out["startedAnyway"] == {"said": why, "posted": 0, "cur": ""}
+    assert out["numbers1"] == [1, 2, 3, 4, 5, 6]
+    assert out["detected"] is True
+    assert out["stoppedFirst"] == add_is_off(why)
+    assert out["numbers2"] == [7, 8, 9, 10, 11, 12]
+
+
+noframes = run_fixture("noframes", "noframes", is_film_blank=True)
+
+
+@needs_chrome
+def test_page_a_preview_without_frames_does_not_block_add_scan(noframes):
+    out, _, _ = noframes
+    assert out["record"]["detected"] is None and out["record"]["frames"] == 0
+    assert out["add"] == out["addAfterAReload"] == ADD_IS_ON
+
+
+passingfailure = run_fixture("passingfailure", "passingfailure")
+recordsgone = run_fixture("recordsgone", "recordsgone")
+unreadableheader = run_fixture("unreadableheader", "unreadableheader")
+abandonedrun = run_fixture("abandonedrun", "abandonedrun", gate="preview")
+tworuns = run_fixture("tworuns", "tworuns", gate="preview")
+swappedpreview = run_fixture("swappedpreview", "swappedpreview",
+                             gate="preview")
+
+
+@needs_chrome
+def test_page_a_passing_failure_keeps_add_scan_refused_until_reopened(
+        passingfailure):
+    out, _, _ = passingfailure
+    assert out["failed"] == {"marks": 0, "add": add_is_off(
+        "preview 1 is not saved yet: open the scan first")}
+    assert out["reopened"] == {"detected": True,
+                               "numbers": [1, 2, 3, 4, 5, 6]}
+
+
+@needs_chrome
+def test_page_a_preview_lost_for_good_does_not_block_add_scan(
+        recordsgone, unreadableheader):
+    assert recordsgone[0]["add"] == ADD_IS_ON
+    assert unreadableheader[0]["add"] == ADD_IS_ON
+
+
+@needs_chrome
+def test_page_an_abandoned_run_marks_no_preview(abandonedrun):
+    out, _, _ = abandonedrun
+    assert out["marks"] == 0 and out["detected"] is True
+
+
+@needs_chrome
+def test_page_a_preview_reopened_at_its_end_is_ended_once(tworuns):
+    out, _, _ = tworuns
+    assert out["ends"] == [1, 1]
+    assert out["numbers"] == [1, 2, 3, 4, 5, 6]
+
+
+@needs_chrome
+def test_page_a_preview_started_over_at_its_end_still_ends(swappedpreview):
+    assert swappedpreview[0]["numbers"] == [1, 2, 3, 4, 5, 6]
+
+
+latechunk = run_fixture("latechunk", "latechunk", gate="preview")
+lateframes = run_fixture("lateframes", "lateframes", gate="preview")
+
+
+@needs_chrome
+def test_page_late_lines_of_a_preview_stay_out_of_the_next(latechunk):
+    assert latechunk[0]["next"] == [0, 0, 0, 0, 0]
+
+
+@needs_chrome
+def test_page_late_frames_of_a_preview_stay_out_of_the_next(lateframes):
+    assert lateframes[0]["next"] == [0, 0, 0]
+
+
+watchfolder = run_fixture("watchfolder", "watchfolder")
+
+
+@needs_chrome
+def test_page_a_watcher_without_the_library_sees_the_newest_previews_tasks(
+        watchfolder):
+    out, _, _ = watchfolder
+    first = out["folder"] + ".preview1"
+    assert out["first"] == [False, first, out["folder"] + " preview 1",
+                            ["preview"]]
+    assert out["second"] == ["preview"]
+    assert out["buttons"] == {
+        "scan": SCAN_IS_OFF, "stop": STOP_IS_OFF,
+        "add": add_is_off("no library open for writing (the Library card)")}
+
+
+strandedsave = run_fixture("strandedsave", "strandedsave")
+takeoverleft = run_fixture("takeoverleft", "takeoverleft", gate="window",
+                           gate_at=0.25, alone=True)
+leftforanother = run_fixture("leftforanother", "leftforanother")
+newerunread = run_fixture("newerunread", "newerunread")
+
+
+@needs_chrome
+def test_page_add_scan_waits_for_a_scanned_frame_a_reload_left_unsaved(
+        strandedsave):
+    out, _, _ = strandedsave
+    why = "preview 1 is not saved yet: open the scan first"
+    assert out["started"] == {"said": why, "posted": 0}
+    assert out["raw1"]["file"] == "raw/1_01.dng"
+    assert out["startedAgain"] == {"said": why, "posted": 0}
+    assert out["numbers2"] == [7, 8, 9, 10, 11, 12]
+
+
+@needs_chrome
+def test_page_frames_ended_by_a_take_over_never_scan_the_next_film(
+        takeoverleft):
+    out, _, _ = takeoverleft
+    assert out["decisions"] == {"1": "confirmed", **dict.fromkeys(
+        ["2", "3", "4", "5", "6"], "pending")}
+    assert out["posted"] == []
+    assert out["addWhileWatching"] == \
+        add_is_off("another device controls the scanner (Take over)")
+
+
+@needs_chrome
+def test_page_a_device_back_in_control_writes_no_older_record(takeoverleft):
+    assert takeoverleft[0]["isLeftAsTheOtherDeviceWroteIt"] is True
+
+
+@needs_chrome
+def test_page_frames_of_a_scan_left_for_another_never_scan_the_next_film(
+        leftforanother):
+    out, _, _ = leftforanother
+    assert (out["decision2"], out["posted"]) == ("pending", [])
+
+
+@needs_chrome
+def test_page_newer_previews_that_cannot_be_read_are_undecided_later(
+        newerunread):
+    out, _, _ = newerunread
+    assert out["remembered"] == ["L.preview2", "L.preview3"]
+    assert out["decision1"] == out["decision3"] == "pending"
+
+
+takeoverlibraries = run_fixture("takeoverlibraries", "takeoverlibraries",
+                                gate="window", gate_at=0.25, alone=True)
+olderrecent = run_fixture("olderrecent", "olderrecent")
+reloadmidscan = run_fixture("reloadmidscan", "reloadmidscan", gate="window",
+                            gate_at=0.25)
+
+
+@needs_chrome
+def test_page_a_new_scan_in_another_library_stops_the_frames_left_here(
+        takeoverlibraries):
+    out, _, _ = takeoverlibraries
+    assert out["decisions"]["2"] == out["decisions"]["3"] == "confirmed"
+    assert out["posted"] == []
+    assert out["decisionsAfterwards"] == {"1": "confirmed", **dict.fromkeys(
+        ["2", "3", "4", "5", "6"], "pending")}
+    assert out["said"] == ("another film may be in the holder: "
+                           "the frames not scanned yet are undecided again")
+
+
+@needs_chrome
+def test_page_an_older_scan_opened_after_a_new_preview_queues_nothing(
+        olderrecent):
+    out, _, _ = olderrecent
+    assert (out["posted"], out["decision2"]) == ([], "pending")
+
+
+@needs_chrome
+def test_page_a_reload_in_the_middle_of_a_scan_goes_on(reloadmidscan):
+    assert reloadmidscan[0]["decisions"] == [
+        ["pending", False], ["confirmed", True], ["confirmed", True],
+        ["pending", False], ["pending", False], ["pending", False]]
+
+
+tasksunread = run_fixture("tasksunread", "tasksunread")
+takenwhileopening = run_fixture("takenwhileopening", "takenwhileopening")
+takeoversaving = run_fixture("takeoversaving", "takeoversaving")
+readonlyscan = run_fixture("readonlyscan", "readonlyscan")
+
+
+@needs_chrome
+def test_page_an_unread_task_list_neither_undecides_nor_starts_a_frame(
+        tasksunread):
+    out, _, _ = tasksunread
+    why = "the scan server's task list could not be read"
+    assert out["unread"]["posted"] == []
+    assert out["unread"]["decision2"] == "confirmed"
+    assert why in out["unread"]["said"]
+    assert out["afterwards"] == "confirmed"
+
+
+@needs_chrome
+def test_page_a_task_list_read_late_still_stops_frames_of_other_film(
+        tasksunread):
+    out, _, _ = tasksunread
+    assert out["withoutItsPreview"]["posted"] == []
+    assert out["otherFilm"] == {"posted": 0, "decision3": "pending"}
+
+
+@needs_chrome
+def test_page_a_scan_taken_over_while_it_opens_is_not_written(
+        takenwhileopening):
+    assert takenwhileopening[0]["isLeftAsItWas"] is True
+
+
+@needs_chrome
+def test_page_a_frame_being_saved_at_a_take_over_is_written_later(
+        takeoversaving):
+    out, _, _ = takeoversaving
+    assert out["isKeptInTheBrowser"] is True
+    assert out["raw2"]["file"] == "raw/1_02.dng"
+
+
+@needs_chrome
+def test_page_a_read_only_old_scan_blocks_no_new_scan(readonlyscan):
+    out, _, _ = readonlyscan
+    assert out["isStarted"] is True, out["said"]
+    assert out["remembered"] == [out["folder"] + ".preview1"]
+
+
+addbuttons = run_fixture("addbuttons", "addbuttons")
+
+
+@needs_chrome
+def test_page_add_scan_refuses_a_folder_the_scan_server_cannot_name(
+        addbuttons):
+    out, _, _ = addbuttons
+    why = ("the scan server only takes folder names of up to 53 letters, "
+           "digits, dots, _ and -")
+    assert out["named"]["longest"]["off"] is False
+    for folder in ("tooLong", "spaced"):
+        named = out["named"][folder]
+        assert (named["off"], named["title"]) == (True, why), folder
+    assert out["startedAnyway"] == {
+        "said": why + ": press New scan", "posted": 0,
+        "files": ["preview1.json"]}
+
+
+@needs_chrome
+def test_page_a_late_answer_names_no_other_folder_to_add_to(addbuttons):
+    assert addbuttons[0]["afterALateAnswer"] == ADD_IS_ON
+
+
+@needs_chrome
+def test_page_a_start_says_so_while_it_reads_the_folders(addbuttons):
+    out, _, _ = addbuttons
+    assert out["saidWhileItReads"] == "starting the preview"
+    assert out["saidAfterwards"] != "starting the preview"
 
 
 def tiles_by_frame(tiles, scan_id):
@@ -2781,29 +3682,30 @@ folder = run_fixture("folder", "folder", gate="window", end_gate=True)
 def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     out, box, dl = folder
     s = out["strip"]
-    at = "scans/%s/" % s
+    at = "scans/%s/" % out["folder"]
     lv = out["live"]
     assert lv["said"] == "frame 1 saved", lv["said"]
-    assert list(lv["files"]) == library_files_after_scan(s, ["01"]), \
+    assert list(lv["files"]) == library_files_after_scan(
+        out["folder"], first_preview([1])), \
         list(lv["files"])
-    for f in ("raw/01.dng", "out/01.jpg"):
+    for f in ("raw/1_01.dng", "out/1_01.jpg"):
         assert lv["closed"][at + f] is True, lv["closed"]
         assert lv["calls"][at + f] > 2, lv["calls"]
     assert lv["aborts"] == 0
     live = base64.b64decode(out["liveJpeg"])
     check_live_jpeg(live)
-    assert len(live) == lv["files"][at + "out/01.jpg"]["size"]
+    assert len(live) == lv["files"][at + "out/1_01.jpg"]["size"]
     assert "cmyd=" in jpeg_comment(live)
     thumb = base64.b64decode(out["liveThumb"])
     assert thumb[:2] == b"\xff\xd8" and thumb[-2:] == b"\xff\xd9"
-    assert len(thumb) == lv["files"][at + "out/thumbs/01.jpg"]["size"]
+    assert len(thumb) == lv["files"][at + "out/thumbs/1_01.jpg"]["size"]
     tw, th = jpeg_size(thumb)
     jw, jh = jpeg_size(live)
     assert max(tw, th) == min(512, max(jw, jh)) and (tw > th) == (jw > jh)
     assert exif_orientation(thumb) == exif_orientation(live)
     assert jpeg_comment(thumb) == ""
     dng = base64.b64decode(out["liveDng"])
-    assert len(dng) == lv["files"][at + "raw/01.dng"]["size"]
+    assert len(dng) == lv["files"][at + "raw/1_01.dng"]["size"]
     w, h, _ = dng_pixels(dng)
     assert (w, h) == jpeg_size(live)
     t = dng_tags(dng)
@@ -2816,13 +3718,13 @@ def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     assert desc.startswith("holder=24x217 ppi="), desc
     assert (" scan=%s " % s) in desc and desc.endswith(" frame=1"), desc
     preview = base64.b64decode(out["preview"])
-    assert len(preview) == lv["files"][at + "raw/preview.dng"]["size"]
+    assert len(preview) == lv["files"][at + "raw/preview1.dng"]["size"]
     pt = dng_tags(preview)
     assert pt[TIFF_PHOTOMETRIC][2] == PHOTOMETRIC_LINEAR_RAW and \
         pt[TIFF_BITS_PER_SAMPLE][1] == samples_per_pixel
     check_preview_dng_is_the_image_the_fake_scanner_sent(preview, pages.raw)
     sc = out["scan"]
-    assert json.loads(lv["files"][at + "scan.json"]["text"]) == sc
+    assert json.loads(lv["files"][at + "preview1.json"]["text"]) == sc
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "emulsion", "paper", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
@@ -2833,7 +3735,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     assert sc["holder"] == HOLDER_AFTER_THE_FAKE_PREVIEW_END, sc["holder"]
     assert (sc["ppi"], sc["jpeg"], sc["emulsion"], sc["paper"]) == \
         (525, True, "generic-neg", "")
-    assert sc["proxy"] == "raw/preview.dng"
+    assert sc["proxy"] == "raw/preview1.dng"
     assert re.findall(r"^\[frame (\d+)\]", sc["detected"], re.M) == \
         [str(n) for n in range(1, 7)]
     assert re.findall(r"^\[frame (\d+)\]", sc["job"], re.M) == \
@@ -2866,13 +3768,13 @@ def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     assert sorted(c[0] for c in fo["crops"]) == sorted(win["sweep"]), fo
     assert all(c[1] > 0 for c in fo["crops"]), fo
     assert round(fo["peak"]) == fo["offset"] and fo["top"] > 0, fo
-    assert f1["raw"] == {"file": "raw/01.dng", "bytes": len(dng),
+    assert f1["raw"] == {"file": "raw/1_01.dng", "bytes": len(dng),
                          "sha256": hashlib.sha256(dng).hexdigest(),
                          "task": win["id"], "boot": win["boot"],
                          "columns": f1["raw"]["columns"],
                          "rows": f1["raw"]["rows"]}, f1["raw"]
     assert (f1["raw"]["columns"], f1["raw"]["rows"]) == dng_pixels(dng)[:2]
-    assert f1["out"] == {"file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
+    assert f1["out"] == {"file": "out/1_01.jpg", "thumb": "out/thumbs/1_01.jpg",
                          "libft": sc["versions"]["libft"],
                          "emulsion": "generic-neg", "paper": "",
                          "cmyd": [0, 0, 0, 0], "rotate": 0,
@@ -2937,14 +3839,14 @@ livestop = run_fixture("livestop", "livestop", gate="window", gate_at=0.25)
 @needs_chrome
 def test_page_live_stop_leaves_no_file(livestop):
     out, _, dl = livestop
-    s = out["strip"]
     at = out["stopped"]["base"]
-    assert at + "raw/01.dng" in out["mid"]["files"], out["mid"]
-    assert at + "out/01.jpg" in out["mid"]["files"], out["mid"]
+    assert at + "raw/1_01.dng" in out["mid"]["files"], out["mid"]
+    assert at + "out/1_01.jpg" in out["mid"]["files"], out["mid"]
     assert "frame 1: saving" in out["mid"]["said"], out["mid"]["said"]
     st = out["stopped"]
     assert "frame 1: stopped: nothing kept" in st["said"], st["said"]
-    assert list(st["files"]) == library_files_after_scan(s, []), st["files"]
+    assert list(st["files"]) == \
+        library_files_after_scan(out["folder"], []), st["files"]
     f1 = by_frame(out["scan"])[1]
     assert (f1["raw"], f1["out"], f1["failed"]) == (None, None, "stopped")
     assert st["aborts"] >= 1
@@ -2960,7 +3862,7 @@ qsswitch = run_fixture("qsswitch", "qsswitch", gate="window",
 def test_page_live_switch_while_opening_leaves_no_file(qsswitch):
     out, _, dl = qsswitch
     frame_files_not_the_proxy = lambda fs: [n for n in fs if re.search(
-        r"/(raw/\d\d(_\d+)?\.dng|out/(thumbs/)?\d\d(_\d+)?\.jpg)$", n)]
+        r"/(raw/1_\d\d(_\d+)?\.dng|out/(thumbs/)?1_\d\d(_\d+)?\.jpg)$", n)]
     assert frame_files_not_the_proxy(out["away"]["files"]) == [], out["away"]
     assert frame_files_not_the_proxy(out["files"]) == [], out["files"]
     assert out["probe"] == "ok", out["probe"]
@@ -3104,9 +4006,9 @@ PAGE_FELL_BEHIND = ("crop 0: this computer fell behind the scanner: "
 def test_page_a_folder_slower_than_its_spool_stops_the_scan_and_says_why(
         slowfolder):
     out, box, _ = slowfolder
-    s = out["strip"]
     assert out["files"] == \
-        library_files_after_scan(s, ["01"], jpeg=False), out["files"]
+        library_files_after_scan(out["folder"], first_preview([1]),
+                                 jpeg=False), out["files"]
     assert all(out["sizes"][f] > 0 for f in out["files"])
     assert out["landed"] == [1], out["landed"]
     assert out["said"].endswith(
@@ -3130,9 +4032,9 @@ short = run_fixture("short", "short",
 @needs_chrome
 def test_page_short_scan_leaves_nothing(short):
     out, box, _ = short
-    s = out["strip"]
     assert out["state"] == "failed", out["state"]
-    assert list(out["files"]) == library_files_after_scan(s, []), out["files"]
+    assert list(out["files"]) == \
+        library_files_after_scan(out["folder"], []), out["files"]
     assert 1 not in out["landed"]
     fr = by_frame(out["scan"])
     assert (fr[1]["raw"], fr[1]["out"]) == (None, None), fr[1]
@@ -3169,7 +4071,6 @@ recover = run_fixture("recover", "recover", gate="window", gate_at=0.25)
 def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
         recover):
     out, box, _ = recover
-    s = out["strip"]
     w6 = [t for t in out["before"]["tasks"] if t[2] == [6]]
     assert len(w6) == 1 and w6[0][1] == "running", out["before"]
     stopped_id, _, _, name = w6[0]
@@ -3194,12 +4095,14 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     assert shown[-1] == "frame 6 saved", shown
     assert out["asked"] == [0, 0, 0], out["asked"]
     assert out["after"]["requested"] == 1 and out["after"]["alw"] is True
-    at = "scans/%s/" % s
+    at = "scans/%s/" % out["folder"]
     frame = lambda b: [at + "raw/%s.dng" % b, at + "out/%s.jpg" % b,
                        at + "out/thumbs/%s.jpg" % b]
     assert out["after"]["files"] == \
-        library_files_after_scan(s, ["01", "06"]), out["after"]
-    assert out["after"]["calls"] == sorted(frame("06") + [at + "scan.json"]), \
+        library_files_after_scan(out["folder"], first_preview((1, 6))), \
+        out["after"]
+    assert out["after"]["calls"] == sorted(
+        frame("1_06") + [at + "preview1.json"]), \
         out["after"]
     assert sorted(out["after"]["landed"]) == [1, 6]
     a = out["again"]
@@ -3214,8 +4117,10 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     assert re.findall(r"window = .*", a["job"]) == \
         re.findall(r"window = .*", out["before"]["job"])
     assert a["files"] == \
-        library_files_after_scan(s, ["01", "03", "06"]), a["files"]
-    assert a["calls"] == sorted(frame("03") + [at + "scan.json"]), a["calls"]
+        library_files_after_scan(out["folder"], first_preview((1, 3, 6))), \
+        a["files"]
+    assert a["calls"] == sorted(
+        frame("1_03") + [at + "preview1.json"]), a["calls"]
     assert "\nframe=3\n" in "\n" + jpeg_comment(base64.b64decode(a["jpg3"]))
     assert sorted(a["landed"]) == [1, 3, 5, 6]
     shares = [t[2] for t in a["tasks"]]
@@ -3349,8 +4254,8 @@ def test_review_without_webgpu_reports_no_gpu_error(nogpu):
 @needs_chrome
 def test_without_webgpu_only_the_dng_is_written(nogpu):
     out, _, _ = nogpu
-    assert out["files"] == library_files_after_scan(out["strip"], ["01"],
-                                                    jpeg=False)
+    assert out["files"] == library_files_after_scan(
+        out["folder"], first_preview([1]), jpeg=False)
 
 
 @needs_chrome

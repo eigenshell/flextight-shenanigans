@@ -47,10 +47,12 @@ review design). One scan path (2026-11-17 one-scan-path spec): the scan
 server drives the scanner and streams records; the page writes every file. The
 landing page: the holder, the emulsion, the output (local storage;
 network and cloud not yet), recent scans and SCAN: a new scan in the
-page's library (`scans/<YYYY-MM-DD_NNN>/scan.json`, the choices) and its
-preview. It asks for no resolution: that is picked per frame, once the
+page's library (`scans/<YYYY-MM-DD_NNN>/preview1.json`, the choices) and its
+preview. Add scan, in the header while a scan is open in the review, puts the
+next preview (`preview2.json`) in that scan's folder.
+The landing page asks for no resolution: that is picked per frame, once the
 preview has named the holder, from what that holder can scan. `ppi` in
-`scan.json` is what a frame without its own starts on.
+`previewN.json` is what a frame without its own starts on.
 
 The review screen: the strip bar fills as the preview scans (the raw
 lines from the task's data stream, drawn by the engine: the film as
@@ -73,13 +75,28 @@ that failed, was stopped or cleared, or whose window did not hold them,
 show "retry": Confirm sends them again, as a job of their own. Beside
 the status: "Scanning · N frames left" (nothing when idle; jobs are
 never shown), and Clear queue while a job waits (it drops every queued
-job on the box). A crop on a frame already queued, scanning or scanned
+job on the box). SCAN and Add scan leave the preview for a new scan or a new
+preview in the same folder: confirmed frames that were never scanned, stopped
+and cleared ones too, go back to undecided, in the open scan, the latest
+preview of the folder last opened and every scan the scan server's task list
+names. Add scan is refused while the latest preview, or frames scanned for it,
+are not saved to the folder yet ("preview N is not saved yet: open the scan
+first"), and for a folder name the scan server cannot use. Opening a scan
+whose preview is not the scan server's newest undecides its unscanned
+confirmed frames too, as another film may be in the holder; a reload in the
+middle of a scan goes on. While the task list cannot be read, nothing is
+undecided and nothing starts by itself.
+A crop on a frame already queued, scanning or scanned
 asks: Rescan (that frame in a job of its own), Keep old crop, Cancel.
 Reloading the page (or another tab) rebuilds the job from the box: its
 snapshot plus each job's file; a box restart loses it (the frames show
 as not scanned). The page is never locked by a task. Download (JPEG + `.txt`) and All (zip) for the
 scanned frames; `1:1` (or the zoom key) shows the print one image pixel
 per screen pixel.
+
+A folder holds 99 frames: a frame past 99 is shown but cannot be confirmed
+("press New scan"), and Add scan is refused once the next preview would start
+past 99.
 
 Keys, as presets matched on the typed character (`?` or `/` shows them
 and picks the preset; kept per browser):

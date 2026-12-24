@@ -20,14 +20,18 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 |---|---|---|
 | Film | Holder (`#holder`, "Autodetect" reads the holder's barcode) and emulsion (`#em`) | both remembered on the next visit |
 | Library | "Choose…" a folder, "Create library here", "Allow access" | the card names the library folder; SCAN can be pressed |
-| SCAN | `#scan` | a new scan in the library, its preview starts, the Review screen opens |
-| Recent scans | Table under SCAN; "continue <scan>" link above it | a row or the link opens that scan's review |
+| SCAN | `#scan` | a new scan folder in the library, its preview starts, the Review screen opens |
+| Recent scans | Table under SCAN, one row per folder; "continue <scan>" link above it | a row or the link opens that folder's review, on its latest preview |
 
 ## Review (`#s=<scan id>`)
 
 | Feature | How to reach it | Works when |
 |---|---|---|
-| Live preview | Opens after SCAN; "Preview again" (`#again`) | the strip fills in left to right; frames appear one by one as each is found |
+| Live preview | Opens after SCAN or Add scan; "Preview again" (`#again`) | the strip fills in left to right; frames appear one by one as each is found |
+| Add scan | `#add` in the header, between "new scan" and "settings", only while a scan is open in the review | a preview is added to the open folder with the open preview's holder, emulsion and paper. Greyed, its reason as the tooltip: another device controls the scanner, a scan is queued, waiting or running, this page is still saving or developing a frame, the folder is full, the latest preview or frames scanned for it are not saved to the folder yet ("preview N is not saved yet: open the scan first"), or the scan server cannot use the folder's name ("the scan server only takes folder names of up to 53 letters, digits, dots, _ and -") |
+| Unscanned frames | SCAN and Add scan | confirmed frames that were never scanned, stopped and cleared ones too, go back to undecided in the open scan, in the latest preview of the folder last opened, and in every scan the scan server's task list names; scanned frames are kept |
+| Other film in the holder | Opening a scan, or taking over control with one open | when the scan server's newest preview belongs to another scan, its confirmed frames that were never scanned go back to undecided ("another film may be in the holder: the frames not scanned yet are undecided again"); a reload in the middle of a scan goes on; while the task list cannot be read, nothing is undecided and nothing starts by itself ("the scan server's task list could not be read: nothing is scanned until it is") |
+| Frame numbers | The strip's thumbnails and names | frames count on through the folder: a preview added after one that found 12 frames starts at 13, and a skipped frame leaves its number unused. A folder holds 99 frames: a frame past that cannot be confirmed ("press New scan"), and Add scan is greyed once the next preview would start past 99 |
 | Frame decisions | One frame at a time: Confirm (`#ok`, Enter), Skip (`#skip`, x), back to pending (Backspace), prev/next (arrows) | the frame's state shows in the strip; confirmed frames queue for the full scan |
 | Frame edits | Crop on the frame, Split (`#sp`) / Merge (`#mg`), turn left/right, name, 1:1 zoom (`#zm`), Invert strip (i) | the frame redraws; Undo (`#un`, Ctrl-Z) / Redo (`#rd`, Ctrl-Shift-Z) restore it |
 | Colour | C/M/Y/D up and down per frame (keymap), reset (0) | the frame's print changes; each frame is balanced on itself |
@@ -46,7 +50,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 
 | Feature | How to reach it | Works when |
 |---|---|---|
-| Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | every scan in the folder shows, in scan-id (date) order |
+| Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | every scan folder shows, in scan-id (date) order, with the frames of all its previews |
 | Editor | "Edit" on a frame: Film/Paper for the whole scan, turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D clicks, no dust removal |
 
 ## Setup (`#settings`)
@@ -59,7 +63,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 
 | Feature | Where | Works when |
 |---|---|---|
-| Scan record | `scans/<id>/scan.json` | reopening the scan restores every decision |
-| Raw DNG | `scans/<id>/raw/`, one linear 16-bit DNG per frame | opens in a raw editor, no gamma |
-| Preview DNG | `scans/<id>/raw/preview.dng`, the whole strip as the scanner previewed it, linear 16-bit | opens in a raw editor at the preview's own size and ppi (35mm: 666 px across at 525 ppi) |
-| Print JPEG | `scans/<id>/out/`, one per confirmed frame | on a hardware GPU (docs/webgpu.md): matches the review's print of that frame |
+| Scan record | `scans/<folder>/preview1.json`, `preview2.json`, one per preview | opening the folder shows its latest preview with every decision restored; an older folder keeps its `scan.json`, which is its preview 1 |
+| Raw DNG | `scans/<folder>/raw/`, one linear 16-bit DNG per frame, named by preview and frame (`1_01.dng`, `2_13.dng`); an older folder keeps names like `01.dng` | opens in a raw editor, no gamma |
+| Preview DNG | `scans/<folder>/raw/preview1.dng`, `preview2.dng`, the whole strip of each preview (an older folder: `preview.dng`) as the scanner previewed it, linear 16-bit | opens in a raw editor at the preview's own size and ppi (35mm: 666 px across at 525 ppi) |
+| Print JPEG | `scans/<folder>/out/`, one per confirmed frame | on a hardware GPU (docs/webgpu.md): matches the review's print of that frame |

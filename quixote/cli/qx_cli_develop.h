@@ -22,7 +22,7 @@ typedef struct qx_cli_develop_options {
 void qx_cli_develop_tell(bool is_json, int32_t frame, const char* text,
                          bool is_bad);
 
-void qx_cli_develop_tell_written(bool is_json, const char* scan_id,
+void qx_cli_develop_tell_written(bool is_json, const char* scan_folder,
                                  const char* inside_the_scan);
 
 int32_t qx_cli_develop_keep_holders(const char* spool_path,

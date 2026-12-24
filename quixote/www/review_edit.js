@@ -38,7 +38,7 @@ function doEdit(op, touched, run) {
     if (snap && !touched) snap.nums = r.n.slice();
     for (const n of touchedAlreadyCut(touched || [])) {
       rescan.add(n);
-      dec[n] = "confirmed";
+      dec[n] = fitsTheFolder(n) ? "confirmed" : "pending";
     }
     await afterEdit(r);
     await undoPush(snap);
@@ -48,6 +48,7 @@ function doEdit(op, touched, run) {
 async function crop(f, b) {
   while (qStale()) await qSync();
   if (started(f) && !rescan.has(f.n)) {
+    if (!sayUnlessItFitsTheFolder(f.n)) return drawBig();
     const a = await ask(
       "Frame " +
         f.n +

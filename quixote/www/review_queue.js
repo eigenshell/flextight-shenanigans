@@ -121,12 +121,13 @@ function qApply(q, acts) {
       case "pull": pull(j); break;
       case "follow": follow(j); break;
       case "answer": answer(j); break;
-      case "done": done(j); break;
+      case "done": untilDone(done(j), SAVING); break;
       case "drop": stripTasksById.delete(x); break;
       case "show": jobs(); drawMarks(); break;
       case "start": queueFull = 0; maybeStart(); break;
     }
   }
+  addButtonShow();
 }
 const onQueue = (q) =>
   (queueChangesInTurn = queueChangesInTurn

@@ -11,12 +11,9 @@
 #include <unistd.h>
 
 #include "qx_cli_engine.h"
-#include "qx_cli_library.h"
-#include "qx_cli_scan_file.h"
 #include "qx_text.h"
 
 #define SCANS_FOLDER "scans"
-#define SCAN_FILE "scan.json"
 #define LIBRARY_FILE "library.json"
 #define LIBRARY_FILE_BYTES_MAX (64 * 1024)
 #define PATH_BYTES QX_CLI_LIBRARY_PATH_BYTES
@@ -41,8 +38,20 @@ typedef struct name_listing {
   bool is_out_of_memory;
 } name_listing;
 
+typedef struct folder_files {
+  const file_listing* files;
+  const qx_cli_place* places;
+  qx_json** states;
+  uint32_t preview_count;
+} folder_files;
+
+typedef struct look_input {
+  const folder_files* folder;
+  uint32_t preview_index;
+} look_input;
+
 typedef struct look_parts {
-  const char* scan_id;
+  const char* id;
   const qx_json* state;
   const qx_json* engine_look_or_null;
 } look_parts;
@@ -128,78 +137,89 @@ static void list_tree(ftw* engine, const char* folder, const char* path_prefix,
   qx_json_free(listed);
 }
 
-static int32_t write_files_json(const void* context, ft_text_buffer* out,
-                                ft_err* error) {
-  (void)error;
-  const file_listing* listing = context;
-  ft_append_text(out, "[");
-  for(size_t index = 0; index < listing->count; index++) {
-    ft_append_text(out, index == 0 ? "[" : ",[");
-    qx_json_write_string(listing->files[index].path, out);
-    ft_append_text(out, ",");
-    qx_json_write_js_number(listing->files[index].size_bytes, out);
-    ft_append_text(out, "]");
-  }
-  ft_append_text(out, "]");
-  return 0;
+static const qx_json* first_item(const qx_json* list) {
+  return list != NULL && list->type == QX_JSON_ARRAY ? list->first : NULL;
 }
 
-static bool has_file(const file_listing* listing, const char* path) {
-  for(size_t index = 0; index < listing->count; index++) {
-    if(strcmp(listing->files[index].path, path) == 0) return true;
+static bool is_named_in_frame(const qx_json* frame, const char* path) {
+  const qx_json* out = qx_json_get(frame, "out");
+  if(qx_json_string_is(qx_json_get(qx_json_get(frame, "raw"), "file"), path) ||
+     qx_json_string_is(qx_json_get(out, "file"), path) ||
+     qx_json_string_is(qx_json_get(out, "thumb"), path)) {
+    return true;
+  }
+  for(const qx_json* earlier = first_item(qx_json_get(frame, "earlier"));
+      earlier != NULL; earlier = earlier->next) {
+    if(qx_json_string_is(earlier, path)) return true;
   }
   return false;
 }
 
-static int32_t scan_folder_path(const char* library_folder, const char* scan_id,
-                                char path[PATH_BYTES], ft_err* error) {
-  int written = snprintf(path, PATH_BYTES, "%s/%s/%s", library_folder,
-                         SCANS_FOLDER, scan_id);
-  if(written < 0 || written >= PATH_BYTES) {
-    return ft_fail(error, "%s: path too long", scan_id);
-  }
-  return 0;
+static bool is_readable(const qx_json* state) {
+  return qx_json_string_is(qx_json_get(state, "state"), "ok");
 }
 
-static qx_json* broken_without_scan_file(ftw* engine, ft_err* error) {
-  return qx_cli_engine_library(engine, "missing", qx_cli_engine_write_text,
-                               "{}", error);
+static bool is_named_in_record(const qx_json* state, const char* path) {
+  if(is_readable(state) == false) return false;
+  const qx_json* scan = qx_json_get(state, "scan");
+  if(qx_json_string_is(qx_json_get(scan, "proxy"), path)) return true;
+  for(const qx_json* frame = first_item(qx_json_get(scan, "frames"));
+      frame != NULL; frame = frame->next) {
+    if(is_named_in_frame(frame, path)) return true;
+  }
+  return false;
 }
 
-qx_json* qx_cli_viewer_read_scan(ftw* engine, const char* library_folder,
-                                 const char* scan_id, ft_err* error) {
-  char folder[PATH_BYTES];
-  char path[PATH_BYTES];
-  if(scan_folder_path(library_folder, scan_id, folder, error) != 0) {
-    return NULL;
+static bool is_first_readable(const folder_files* folder,
+                              uint32_t preview_index) {
+  for(uint32_t index = 0; index < preview_index; index++) {
+    if(is_readable(folder->states[index])) return false;
   }
-  if(is_folder(folder) == false) {
-    ft_fail(error, "scan %s: not in the library", scan_id);
-    return NULL;
-  }
-  if(qx_cli_library_scan_file_path(library_folder, scan_id, SCAN_FILE, path,
-                                   error) != 0) {
-    return NULL;
-  }
-  if(access(path, F_OK) != 0) return broken_without_scan_file(engine, error);
-  char* text = qx_cli_library_read_scan(library_folder, scan_id, error);
-  if(text == NULL) return NULL;
-  int status = ftw_scan_state(engine, text, strlen(text));
-  free(text);
-  return qx_cli_engine_json_answer(engine, status, "scan state", error);
+  return true;
 }
 
-const qx_json* qx_cli_viewer_frame_or_null(const qx_json* scan, int32_t frame) {
-  const qx_json* frames = qx_json_get(scan, "frames");
-  if(frames == NULL || frames->type != QX_JSON_ARRAY) return NULL;
-  for(const qx_json* entry = frames->first; entry != NULL;
-      entry = entry->next) {
-    const qx_json* n = qx_json_get(entry, "n");
-    if(n != NULL && n->type == QX_JSON_NUMBER && n->number == frame) {
-      return entry;
+static bool is_file_of_no_preview(const folder_files* folder,
+                                  const char* path) {
+  for(uint32_t index = 0; index < folder->preview_count; index++) {
+    if(strcmp(folder->places[index].record, path) == 0 ||
+       is_named_in_record(folder->states[index], path)) {
+      return false;
     }
   }
-  return NULL;
+  return true;
+}
+
+static void write_files_json(const look_input* input, ft_text_buffer* out) {
+  const folder_files* folder = input->folder;
+  const qx_json* state = folder->states[input->preview_index];
+  bool shows_the_unnamed = is_first_readable(folder, input->preview_index);
+  ft_append_text(out, "[");
+  bool is_first = true;
+  for(size_t index = 0; index < folder->files->count; index++) {
+    const listed_file* file = &folder->files->files[index];
+    bool is_shown =
+      is_named_in_record(state, file->path) ||
+      (shows_the_unnamed && is_file_of_no_preview(folder, file->path));
+    if(is_shown == false) continue;
+    ft_append_text(out, is_first ? "[" : ",[");
+    is_first = false;
+    qx_json_write_string(file->path, out);
+    ft_append_text(out, ",");
+    qx_json_write_js_number(file->size_bytes, out);
+    ft_append_text(out, "]");
+  }
+  ft_append_text(out, "]");
+}
+
+static int32_t scan_folder_path(const char* library_folder,
+                                const char* scan_folder, char path[PATH_BYTES],
+                                ft_err* error) {
+  int written = snprintf(path, PATH_BYTES, "%s/%s/%s", library_folder,
+                         SCANS_FOLDER, scan_folder);
+  if(written < 0 || written >= PATH_BYTES) {
+    return ft_fail(error, "%s: path too long", scan_folder);
+  }
+  return 0;
 }
 
 static void write_member_or(const qx_json* object, const char* key,
@@ -219,7 +239,7 @@ static int32_t write_look(const void* context, ft_text_buffer* out,
   bool is_ok = qx_json_string_is(qx_json_get(parts->state, "state"), "ok") &&
                parts->engine_look_or_null != NULL;
   ft_append_text(out, "{\"id\":");
-  qx_json_write_string(parts->scan_id, out);
+  qx_json_write_string(parts->id, out);
   ft_append_text(out, ",\"state\":");
   write_member_or(parts->state, "state", "\"broken\"", out);
   ft_append_text(out, ",\"why\":");
@@ -242,73 +262,132 @@ static int32_t write_look(const void* context, ft_text_buffer* out,
   return 0;
 }
 
-static int32_t write_scan_and_files(const void* context, ft_text_buffer* out,
-                                    ft_err* error) {
-  const void* const* parts = context;
+static int32_t write_look_input(const void* context, ft_text_buffer* out,
+                                ft_err* error) {
+  (void)error;
+  const look_input* input = context;
+  const qx_json* state = input->folder->states[input->preview_index];
   ft_append_text(out, "{\"scan\":");
-  qx_json_write(qx_json_get(parts[0], "scan"), out);
+  qx_json_write(qx_json_get(state, "scan"), out);
   ft_append_text(out, ",\"files\":");
-  if(write_files_json(parts[1], out, error) != 0) return -1;
+  write_files_json(input, out);
   ft_append_text(out, "}");
   return 0;
 }
 
-static qx_json* look_of_an_ok_scan(ftw* engine, const qx_json* state,
-                                   const file_listing* files, ft_err* error) {
-  const void* parts[] = {state, files};
-  char* input = qx_write_into_new_text(write_scan_and_files, parts, error);
-  if(input == NULL) return NULL;
-  int status = ftw_library_view_look(engine, input, strlen(input));
-  free(input);
+static qx_json* look_of_a_readable_scan(ftw* engine, const look_input* input,
+                                        ft_err* error) {
+  char* text = qx_write_into_new_text(write_look_input, input, error);
+  if(text == NULL) return NULL;
+  int status = ftw_library_view_look(engine, text, strlen(text));
+  free(text);
   return qx_cli_engine_json_answer(engine, status, "library look", error);
 }
 
-qx_json* qx_cli_viewer_look(ftw* engine, const char* library_folder,
-                            const char* scan_id, ft_err* error) {
-  char folder[PATH_BYTES];
-  if(scan_folder_path(library_folder, scan_id, folder, error) != 0) {
-    return NULL;
-  }
-  file_listing files = {NULL, 0, 0, false};
-  list_tree(engine, folder, "", &files);
-  if(files.is_out_of_memory) {
-    free_files(&files);
-    ft_fail(error, "out of memory");
-    return NULL;
-  }
-  qx_json* state =
-    has_file(&files, SCAN_FILE)
-      ? qx_cli_viewer_read_scan(engine, library_folder, scan_id, error)
-      : broken_without_scan_file(engine, error);
+static qx_json* look_at_a_preview(ftw* engine, const folder_files* folder,
+                                  uint32_t preview_index, ft_err* error) {
+  const qx_json* state = folder->states[preview_index];
   qx_json* engine_look = NULL;
-  if(state != NULL && qx_json_string_is(qx_json_get(state, "state"), "ok")) {
-    engine_look = look_of_an_ok_scan(engine, state, &files, error);
+  if(is_readable(state)) {
+    look_input input = {folder, preview_index};
+    engine_look = look_of_a_readable_scan(engine, &input, error);
+    if(engine_look == NULL) return NULL;
   }
-  free_files(&files);
-  bool has_failed =
-    state == NULL || (engine_look == NULL &&
-                      qx_json_string_is(qx_json_get(state, "state"), "ok"));
-  qx_json* look = NULL;
-  if(has_failed == false) {
-    look_parts parts = {scan_id, state, engine_look};
-    char* text = qx_write_into_new_text(write_look, &parts, error);
-    if(text != NULL) look = qx_json_parse(text, strlen(text), error);
-    free(text);
-  }
-  qx_json_free(state);
+  look_parts parts = {folder->places[preview_index].id, state, engine_look};
+  char* text = qx_write_into_new_text(write_look, &parts, error);
+  qx_json* look =
+    text != NULL ? qx_json_parse(text, strlen(text), error) : NULL;
+  free(text);
   qx_json_free(engine_look);
   return look;
 }
 
-int32_t qx_cli_viewer_check_scan_id(const char* scan_id, ft_err* error) {
-  if(scan_id[0] == '\0' ||
-     strchr(scan_id, '/') != NULL ||
-     strcmp(scan_id, ".") == 0 ||
-     strcmp(scan_id, "..") == 0 ||
-     strlen(scan_id) >= QX_CLI_SCAN_FILE_ID_BYTES) {
-    return ft_fail(error, "%s: not a scan's name (its folder in scans/)",
-                   scan_id);
+void qx_cli_viewer_free_looks(qx_json** looks, uint32_t count) {
+  for(uint32_t index = 0; looks != NULL && index < count; index++) {
+    qx_json_free(looks[index]);
   }
+  free(looks);
+}
+
+static int32_t read_the_states(ftw* engine, const char* library_folder,
+                               const folder_files* folder, ft_err* error) {
+  for(uint32_t index = 0; index < folder->preview_count; index++) {
+    folder->states[index] = qx_cli_library_read_state(
+      engine, library_folder, &folder->places[index], error);
+    if(folder->states[index] == NULL) return -1;
+  }
+  return 0;
+}
+
+qx_json** qx_cli_viewer_looks_or_null(ftw* engine, const char* library_folder,
+                                      const qx_cli_place* places_of_a_folder,
+                                      uint32_t count, ft_err* error) {
+  char path[PATH_BYTES];
+  if(count == 0 ||
+     scan_folder_path(library_folder, places_of_a_folder[0].folder, path,
+                      error) != 0) {
+    return NULL;
+  }
+  file_listing files = {NULL, 0, 0, false};
+  qx_json** states = calloc(count, sizeof *states);
+  qx_json** looks = calloc(count, sizeof *looks);
+  list_tree(engine, path, "", &files);
+  folder_files folder = {&files, places_of_a_folder, states, count};
+  int32_t result = 0;
+  if(states == NULL || looks == NULL || files.is_out_of_memory) {
+    result = ft_fail(error, "out of memory");
+  }
+  if(result == 0) {
+    result = read_the_states(engine, library_folder, &folder, error);
+  }
+  for(uint32_t index = 0; result == 0 && index < count; index++) {
+    looks[index] = look_at_a_preview(engine, &folder, index, error);
+    if(looks[index] == NULL) result = -1;
+  }
+  free_files(&files);
+  qx_cli_viewer_free_looks(states, count);
+  if(result == 0) return looks;
+  qx_cli_viewer_free_looks(looks, count);
+  return NULL;
+}
+
+int32_t qx_cli_viewer_check_scan_name(const char* scan_name, ft_err* error) {
+  if(scan_name[0] == '\0' ||
+     strchr(scan_name, '/') != NULL ||
+     strcmp(scan_name, ".") == 0 ||
+     strcmp(scan_name, "..") == 0 ||
+     strlen(scan_name) >= QX_CLI_PLACE_ID_BYTES) {
+    return ft_fail(error, "%s: not a scan's name (its folder in scans/)",
+                   scan_name);
+  }
+  return 0;
+}
+
+int32_t qx_cli_viewer_find_places(ftw* engine, const char* library_folder,
+                                  const char* scan_name,
+                                  int32_t frame_or_0_for_every_preview,
+                                  qx_cli_place** places, uint32_t* count,
+                                  ft_err* error) {
+  *places = NULL;
+  *count = 0;
+  if(qx_cli_viewer_check_scan_name(scan_name, error) != 0 ||
+     qx_cli_library_check(library_folder, engine, error) != 0) {
+    return -1;
+  }
+  if(frame_or_0_for_every_preview == 0) {
+    return qx_cli_library_places_named(engine, library_folder, scan_name,
+                                       places, count, error);
+  }
+  *places = malloc(sizeof **places);
+  if(*places == NULL) return ft_fail(error, "out of memory");
+  if(qx_cli_library_place_of_frame(engine, library_folder, scan_name,
+                                   frame_or_0_for_every_preview, *places,
+                                   error) != 0) {
+    free(*places);
+    *places = NULL;
+    return -1;
+  }
+  *count = 1;
   return 0;
 }
 
@@ -388,6 +467,12 @@ static int compare_names_for_qsort(const void* a, const void* b) {
   return strcmp(*(char* const*)a, *(char* const*)b);
 }
 
+static void sort_names(name_listing* listing) {
+  if(listing->count == 0) return;
+  qsort(listing->names, listing->count, sizeof *listing->names,
+        compare_names_for_qsort);
+}
+
 static void list_scans(ftw* engine, const char* library_folder,
                        name_listing* scans, name_listing* not_scans) {
   char folder[PATH_BYTES];
@@ -411,10 +496,8 @@ static void list_scans(ftw* engine, const char* library_folder,
     }
   }
   qx_json_free(listed);
-  qsort(scans->names, scans->count, sizeof *scans->names,
-        compare_names_for_qsort);
-  qsort(not_scans->names, not_scans->count, sizeof *not_scans->names,
-        compare_names_for_qsort);
+  sort_names(scans);
+  sort_names(not_scans);
 }
 
 static int32_t write_tiles_input(const void* context, ft_text_buffer* out,
@@ -437,11 +520,12 @@ static void print_tile_words(const qx_json* tile) {
          size[0] != '\0' ? "  " : "", size);
 }
 
-static void print_scan(const char* scan_id, const qx_json* look,
+static void print_scan(const qx_cli_place* place, const qx_json* look,
                        const qx_json* tiles, bool is_json) {
   if(is_json) {
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, scan_id, 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, place->id, 0, NULL},
+      {"folder", QX_CLI_FIELD_TEXT, place->folder, 0, NULL},
       {"state", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(look, "state")},
       {"note", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(tiles, "note")},
       {"bad", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(tiles, "bad")},
@@ -450,7 +534,7 @@ static void print_scan(const char* scan_id, const qx_json* look,
     qx_cli_print_json_line("scan", fields, sizeof fields / sizeof fields[0]);
     return;
   }
-  printf("%s  %s\n", scan_id, qx_cli_text_member_or_empty(tiles, "note"));
+  printf("%s  %s\n", place->id, qx_cli_text_member_or_empty(tiles, "note"));
   const qx_json* list = qx_json_get(tiles, "tiles");
   for(const qx_json* tile =
         list != NULL && list->type == QX_JSON_ARRAY ? list->first : NULL;
@@ -462,23 +546,41 @@ static void print_scan(const char* scan_id, const qx_json* look,
   fflush(stdout);
 }
 
-static int32_t show_scan(ftw* engine, const char* library_folder,
-                         const char* scan_id, const library_state* state,
-                         bool is_json, ft_err* error) {
-  qx_json* look = qx_cli_viewer_look(engine, library_folder, scan_id, error);
-  if(look == NULL) return -1;
+static int32_t show_preview(ftw* engine, const qx_cli_place* place,
+                            const qx_json* look, const library_state* state,
+                            bool is_json, ft_err* error) {
   const void* parts[] = {look, state};
   char* input = qx_write_into_new_text(write_tiles_input, parts, error);
-  qx_json* tiles = NULL;
-  if(input != NULL) {
-    int status = ftw_library_view_tiles(engine, input, strlen(input));
-    tiles = qx_cli_engine_json_answer(engine, status, "library tiles", error);
-  }
+  if(input == NULL) return -1;
+  int status = ftw_library_view_tiles(engine, input, strlen(input));
   free(input);
-  if(tiles != NULL) print_scan(scan_id, look, tiles, is_json);
-  qx_json_free(look);
+  qx_json* tiles =
+    qx_cli_engine_json_answer(engine, status, "library tiles", error);
+  if(tiles == NULL) return -1;
+  print_scan(place, look, tiles, is_json);
   qx_json_free(tiles);
-  return tiles != NULL ? 0 : -1;
+  return 0;
+}
+
+static int32_t show_folder(ftw* engine, const char* library_folder,
+                           const char* folder, const library_state* state,
+                           bool is_json, ft_err* error) {
+  qx_cli_place* places = NULL;
+  uint32_t count = 0;
+  if(qx_cli_library_previews(engine, library_folder, folder, &places, &count,
+                             error) != 0) {
+    return -1;
+  }
+  qx_json** looks =
+    qx_cli_viewer_looks_or_null(engine, library_folder, places, count, error);
+  int32_t result = looks != NULL ? 0 : -1;
+  for(uint32_t index = 0; result == 0 && index < count; index++) {
+    result =
+      show_preview(engine, &places[index], looks[index], state, is_json, error);
+  }
+  qx_cli_viewer_free_looks(looks, count);
+  free(places);
+  return result;
 }
 
 static int32_t write_names_json(const void* context, ft_text_buffer* out,
@@ -557,8 +659,8 @@ qx_cli_exit qx_cli_viewer_list(const char* library_folder, bool is_json) {
     print_library(library_folder, &state, &scans, &not_scans, is_json);
   }
   for(size_t at = scans.count; result == QX_CLI_EXIT_OK && at > 0; at--) {
-    if(show_scan(engine, library_folder, scans.names[at - 1], &state, is_json,
-                 &error) != 0) {
+    if(show_folder(engine, library_folder, scans.names[at - 1], &state, is_json,
+                   &error) != 0) {
       result = QX_CLI_EXIT_FAILED;
     }
   }
@@ -603,29 +705,48 @@ static int32_t remove_tree(const char* path, uint32_t* files_removed,
   return result;
 }
 
-static int32_t delete_scan(const char* library_folder, const char* scan_id,
-                           uint32_t* files_removed, ft_err* error) {
-  if(qx_cli_viewer_check_scan_id(scan_id, error) != 0) return -1;
+static int32_t check_names_a_folder(ftw* engine, const char* library_folder,
+                                    const char* name, ft_err* error) {
+  qx_cli_place place;
+  if(qx_cli_library_place(engine, library_folder, name, &place, error) != 0) {
+    return -1;
+  }
+  if(strcmp(place.folder, name) == 0 ||
+     qx_cli_library_has_folder(library_folder, place.folder) == false) {
+    return 0;
+  }
+  return ft_fail(error,
+                 "%s: a preview, not a folder: qx rm %s deletes the whole "
+                 "folder",
+                 name, place.folder);
+}
+
+static int32_t delete_folder(const char* library_folder, const char* name,
+                             uint32_t* files_removed, ft_err* error) {
+  if(qx_cli_viewer_check_scan_name(name, error) != 0) return -1;
   ftw* engine = ftw_new();
   if(engine == NULL) return ft_fail(error, "out of memory for the engine");
   int32_t result = qx_cli_library_check(library_folder, engine, error);
+  if(result == 0) {
+    result = check_names_a_folder(engine, library_folder, name, error);
+  }
   ftw_free(engine);
   if(result != 0) return -1;
-  char folder[PATH_BYTES];
-  if(scan_folder_path(library_folder, scan_id, folder, error) != 0) return -1;
+  char path[PATH_BYTES];
+  if(scan_folder_path(library_folder, name, path, error) != 0) return -1;
   struct stat seen;
-  if(lstat(folder, &seen) != 0 || S_ISDIR(seen.st_mode) == false) {
-    return ft_fail(error, "scan %s: not in the library", scan_id);
+  if(lstat(path, &seen) != 0 || S_ISDIR(seen.st_mode) == false) {
+    return ft_fail(error, "scan %s: not in the library", name);
   }
-  return remove_tree(folder, files_removed, error);
+  return remove_tree(path, files_removed, error);
 }
 
-qx_cli_exit qx_cli_viewer_delete(const char* library_folder,
-                                 const char* scan_id, bool is_json) {
+qx_cli_exit qx_cli_viewer_delete(const char* library_folder, const char* folder,
+                                 bool is_json) {
   ft_err error = {""};
   uint32_t files_removed = 0;
-  if(delete_scan(library_folder, scan_id, &files_removed, &error) != 0) {
-    fprintf(stderr, "qx: delete %s: %s\n", scan_id, error.message);
+  if(delete_folder(library_folder, folder, &files_removed, &error) != 0) {
+    fprintf(stderr, "qx: delete %s: %s\n", folder, error.message);
     if(files_removed > 0) {
       fprintf(stderr, "qx: %u file%s deleted before it stopped\n",
               (unsigned)files_removed, files_removed == 1 ? "" : "s");
@@ -634,11 +755,11 @@ qx_cli_exit qx_cli_viewer_delete(const char* library_folder,
   }
   if(is_json) {
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, scan_id, 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, folder, 0, NULL},
       {"files", QX_CLI_FIELD_NUMBER, NULL, files_removed, NULL}};
     qx_cli_print_json_line("deleted", fields, sizeof fields / sizeof fields[0]);
   }
-  fprintf(stderr, "qx: deleted %s and its %u file%s\n", scan_id,
+  fprintf(stderr, "qx: deleted %s and its %u file%s\n", folder,
           (unsigned)files_removed, files_removed == 1 ? "" : "s");
   return QX_CLI_EXIT_OK;
 }

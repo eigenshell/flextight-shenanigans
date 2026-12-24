@@ -35,7 +35,7 @@ typedef enum turn_part {
 } turn_part;
 
 typedef struct look_want {
-  const char* scan_id;
+  const qx_cli_place* place;
   int32_t frame;
   const qx_json* scan;
   const qx_json* entry;
@@ -103,7 +103,7 @@ static int32_t write_want(const void* context, ft_text_buffer* out,
   (void)error;
   const look_want* want = context;
   ft_append_text(out, "{\"id\":");
-  qx_json_write_string(want->scan_id, out);
+  qx_json_write_string(want->place->id, out);
   ft_append_format(out, ",\"n\":%d", (int)want->frame);
   write_wanted_print(want, out);
   const qx_json* dust_from =
@@ -158,9 +158,10 @@ static int32_t write_merge_input(const void* context, ft_text_buffer* out,
 }
 
 static qx_json* merge_the_want(ftw* engine, const qx_cli_look_options* options,
-                               const qx_json* wanted, ft_err* error) {
-  qx_json* now = qx_cli_viewer_read_scan(engine, options->library_folder,
-                                         options->scan_id, error);
+                               const qx_cli_place* place, const qx_json* wanted,
+                               ft_err* error) {
+  qx_json* now =
+    qx_cli_library_read_state(engine, options->library_folder, place, error);
   if(now == NULL) return NULL;
   const qx_json* parts[] = {now, wanted};
   char* input = qx_write_into_new_text(write_merge_input, parts, error);
@@ -172,7 +173,8 @@ static qx_json* merge_the_want(ftw* engine, const qx_cli_look_options* options,
     qx_cli_engine_json_answer(engine, status, "editor merge", error);
   const char* why = qx_cli_text_member_or_empty(merged, "why");
   if(merged != NULL && why[0] != '\0') {
-    ft_fail(error, "not kept: %s", why);
+    qx_cli_library_fail_naming_the_record(place, why, error);
+    ft_fail(error, "not kept: %s", error->message);
     qx_json_free(merged);
     return NULL;
   }
@@ -180,13 +182,14 @@ static qx_json* merge_the_want(ftw* engine, const qx_cli_look_options* options,
 }
 
 static int32_t save_the_merged(ftw* engine, const qx_cli_look_options* options,
-                               const qx_json* merged, ft_err* error) {
+                               const qx_cli_place* place, const qx_json* merged,
+                               ft_err* error) {
   char* text = qx_json_to_text(qx_json_get(merged, "scan"));
   if(text == NULL) return ft_fail(error, "out of memory");
   qx_cli_scan_file file;
   memset(&file, 0, sizeof file);
   int32_t result = qx_cli_scan_file_take(&file, engine, options->library_folder,
-                                         options->scan_id, text, error);
+                                         place, text, error);
   if(result == 0) result = qx_cli_scan_file_save(&file, error);
   qx_cli_scan_file_free(&file);
   free(text);
@@ -226,7 +229,7 @@ static qx_json* keep_the_look(ftw* engine, const qx_cli_look_options* options,
   qx_json* detail = NULL;
   char* text = NULL;
   if(ask_the_print_rules(engine, options, &reset, &detail, error) == 0) {
-    look_want want = {options->scan_id,
+    look_want want = {opened->place,
                       options->frame,
                       opened->scan,
                       opened->entry,
@@ -244,10 +247,11 @@ static qx_json* keep_the_look(ftw* engine, const qx_cli_look_options* options,
   if(wanted == NULL) return NULL;
   qx_json* merged = NULL;
   if(check_the_wanted_print(wanted, options->frame, error) == 0) {
-    merged = merge_the_want(engine, options, wanted, error);
+    merged = merge_the_want(engine, options, opened->place, wanted, error);
   }
   qx_json_free(wanted);
-  if(merged != NULL && save_the_merged(engine, options, merged, error) != 0) {
+  if(merged != NULL &&
+     save_the_merged(engine, options, opened->place, merged, error) != 0) {
     qx_json_free(merged);
     return NULL;
   }
@@ -285,12 +289,12 @@ static void print_choices(const char* what, const qx_json* options,
   printf("\n");
 }
 
-static void print_view_words(const qx_cli_look_options* options,
+static void print_view_words(const qx_cli_place* place, int32_t frame,
                              const qx_json* view, const qx_json* scan,
                              const qx_json* entry) {
   const qx_json* papers = qx_json_get(view, "papers");
   const char* paper = qx_cli_text_member_or_empty(scan, "paper");
-  printf("scan %s frame %d: %s\n", options->scan_id, (int)options->frame,
+  printf("scan %s frame %d: %s\n", place->id, (int)frame,
          qx_cli_text_member_or_empty(view, "state"));
   printf("film: %s\n", qx_cli_text_member_or_empty(scan, "emulsion"));
   print_choices("film", qx_json_get(view, "films"), NULL);
@@ -320,8 +324,8 @@ static void print_view_words(const qx_cli_look_options* options,
 }
 
 static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
-                             const qx_json* scan, const qx_json* entry,
-                             ft_err* error) {
+                             const qx_cli_place* place, const qx_json* scan,
+                             const qx_json* entry, ft_err* error) {
   const qx_json* parts[] = {scan, entry};
   char* input = qx_write_into_new_text(write_view_input, parts, error);
   if(input == NULL) return -1;
@@ -332,7 +336,7 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
   if(view == NULL) return -1;
   if(options->is_json) {
     qx_cli_json_field fields[] = {
-      {"id", QX_CLI_FIELD_TEXT, options->scan_id, 0, NULL},
+      {"id", QX_CLI_FIELD_TEXT, place->id, 0, NULL},
       {"frame", QX_CLI_FIELD_NUMBER, NULL, options->frame, NULL},
       {"emulsion", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "emulsion")},
       {"paper", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "paper")},
@@ -348,7 +352,7 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
     }
     qx_cli_print_json_line("look", fields, kept);
   } else {
-    print_view_words(options, view, scan, entry);
+    print_view_words(place, options->frame, view, scan, entry);
   }
   qx_json_free(view);
   return 0;
@@ -646,14 +650,19 @@ static bool has_changes(const qx_cli_look_options* options) {
 static int32_t look_at_the_frame(ftw* engine,
                                  const qx_cli_look_options* options,
                                  ft_err* error) {
-  if(qx_cli_viewer_check_scan_id(options->scan_id, error) != 0 ||
+  if(qx_cli_viewer_check_scan_name(options->scan_name, error) != 0 ||
      qx_cli_library_check(options->library_folder, engine, error) != 0) {
     return -1;
   }
+  qx_cli_place place;
+  if(qx_cli_library_place_of_frame(engine, options->library_folder,
+                                   options->scan_name, options->frame, &place,
+                                   error) != 0) {
+    return -1;
+  }
   qx_cli_recipe_frame opened;
-  int32_t result =
-    qx_cli_recipe_open(&opened, engine, options->library_folder,
-                       options->scan_id, options->frame, NULL, error);
+  int32_t result = qx_cli_recipe_open(&opened, engine, options->library_folder,
+                                      &place, options->frame, NULL, error);
   qx_json* merged = NULL;
   if(result == 0 && has_changes(options)) {
     merged = keep_the_look(engine, options, &opened, error);
@@ -661,8 +670,9 @@ static int32_t look_at_the_frame(ftw* engine,
   }
   const qx_json* scan =
     merged != NULL ? qx_json_get(merged, "scan") : opened.scan;
-  const qx_json* entry = qx_cli_viewer_frame_or_null(scan, options->frame);
-  if(result == 0) result = show_the_view(engine, options, scan, entry, error);
+  const qx_json* entry = qx_cli_library_frame_or_null(scan, options->frame);
+  if(result == 0)
+    result = show_the_view(engine, options, &place, scan, entry, error);
   if(result == 0 && options->compare_folder_or_null != NULL) {
     result = write_the_compare(engine, options, &opened, scan, entry, error);
   }
@@ -688,16 +698,16 @@ qx_cli_exit qx_cli_look(const qx_cli_look_options* options) {
 }
 
 int32_t qx_cli_look_keep_dust_on(ftw* engine, const char* library_folder,
-                                 const char* scan_id, int32_t frame,
+                                 const qx_cli_place* place, int32_t frame,
                                  ft_err* error) {
   qx_cli_look_options options;
   memset(&options, 0, sizeof options);
   options.library_folder = library_folder;
-  options.scan_id = scan_id;
+  options.scan_name = place->id;
   options.frame = frame;
   options.dust_or_null = "on";
   qx_cli_recipe_frame opened;
-  if(qx_cli_recipe_open(&opened, engine, library_folder, scan_id, frame, NULL,
+  if(qx_cli_recipe_open(&opened, engine, library_folder, place, frame, NULL,
                         error) != 0) {
     return -1;
   }

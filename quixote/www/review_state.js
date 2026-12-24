@@ -71,7 +71,7 @@ function autoNamesLate() {
     try {
       for (let key = autoNamesKey(); key !== autoNames.key; key = autoNamesKey()) {
         const numbers = frames.map((f) => f.n),
-          r = await printRule("names", { strip: cur, frames: numbers });
+          r = await printRule("names", { strip: (await libPlace(cur)).folder, frames: numbers });
         if (autoNamesKey() === key) autoNames = { key, names: new Map(numbers.map((n, i) => [n, r.auto[i]])) };
       }
     } finally {

@@ -86,7 +86,7 @@ async function edCtrls() {
   if (!ed) return;
   const e = ed,
     thisCall = ++edCtrlsLatestCall;
-  $("ed-title").textContent = ed.id + " · frame " + NN(ed.n) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "") +
+  $("ed-title").textContent = ed.said + " · frame " + NN(ed.n) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "") +
     (ed.frame && ed.scan ? " · " + (ed.frame.ppi || ed.scan.ppi) + " ppi" : "") +
     (ed.layout ? " · " + ed.layout.columns + " × " + ed.layout.rows + " px" : "");
   $("ed-no").textContent = ed.n;
@@ -142,16 +142,18 @@ async function edOpen(id, n) {
   edBuild();
   await edFlush();
   const openGeneration = ++edLatestOpen,
-    openStartedAt = performance.now();
+    openStartedAt = performance.now(),
+    said = await scanInWords(id);
+  if (openGeneration !== edLatestOpen) return;
   await ft("lookEnd").catch(() => {});
-  ed = { id, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", compare: false };
+  ed = { id, said, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", compare: false };
   $("ed").hidden = false;
   $("lib").classList.add("editing");
   document.body.classList.add("rvon");
   edFit();
   for (const c of ["ed-a", "ed-b"]) $(c).width = $(c).height = 0;
   await edCtrls();
-  logSay("editor", "open scans/" + id + "/scan.json frame " + n);
+  logSay("editor", "open " + id + " frame " + n);
   edSay("opening…");
   try {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");

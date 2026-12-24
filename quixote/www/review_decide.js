@@ -11,7 +11,8 @@ const decide = (d) =>
     .catch((e) => st(textForUser(e, "the frame could not be marked: try again"), 1)));
 function decideNow(d) {
   const f = frame(sel);
-  if (!f) return;
+  if (!f || !mayQueueFrames()) return;
+  if (d === "confirmed" && !sayUnlessItFitsTheFolder(f.n)) return;
   qTouch++;
   const j = jobOf(f.n),
     o = queueTable.decide[f.n];

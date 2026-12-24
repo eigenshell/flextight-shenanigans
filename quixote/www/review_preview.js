@@ -6,93 +6,120 @@ const slideOf = () => scanFacts().film === "slide",
     (await scanRule("header", { head: partHeader || "", px: liveBar.px })).header,
   standardPreviewHeader = () => partHeaderOrStandard("");
 async function streamStart(screenOnlyKeepJob) {
-  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "",
+  streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, live: 1, keep: screenOnlyKeepJob || "", id: openScanId,
                       framesBefore: new Set(frames.map((f) => f.n)), oriented: new Set() };
   if (!screenOnlyKeepJob) orientReady();
   if (!screenOnlyKeepJob) {
     frames = [];
     sel = 0;
+    panelEmpty();
   }
   pickNextSealedFrame = 0;
   pvOk = 0;
   drawMarks();
-  meta = await standardPreviewHeader();
+  const started = streamedPreview,
+    header = await standardPreviewHeader();
+  if (streamedPreview !== started) return;
+  meta = header;
   const alreadyPulledPreview = pvOpen();
   if (alreadyPulledPreview && alreadyPulledPreview.td) pvFollow(alreadyPulledPreview.td);
   await edits();
   jobs();
   drawBig();
 }
-async function streamGrow(p, b) {
-  if (streamedPreview.dead) return;
-  if (b && b.length) streamedPreview.pend.push(b);
+async function streamGrow(p, b, grown) {
+  const left = () => streamedPreview !== grown;
+  if (left() || grown.dead) return;
+  if (b && b.length) grown.pend.push(b);
   try {
-    if (!streamedPreview.begun) {
+    if (!grown.begun) {
       const cal = p.cal();
       if (!cal) throw new Error("the scanner sent no calibration: scan again");
       dmaxFromFreshScan(cal, p.head);
-      await ft("streamBegin", cal, await partHeaderOrStandard(p.head), p.faul, slideOf(), holderOf());
-      streamedPreview.begun = 1;
+      const head = await partHeaderOrStandard(p.head),
+        firstFrame = await libFirstFrame(grown.id);
+      if (left()) return;
+      await ft("streamBegin", cal, head, p.faul, slideOf(), holderOf(), firstFrame);
+      if (left()) return;
+      grown.begun = 1;
       pvOk = 1;
     }
-    while (streamedPreview.pend.length) {
-      const b = streamedPreview.pend.shift();
-      await sealed(await ft.t("streamFeed", [b.buffer], b));
+    while (!left() && grown.pend.length) {
+      const b = grown.pend.shift();
+      await sealed(await ft.t("streamFeed", [b.buffer], b), grown);
     }
   } catch (e) {
-    streamedPreview.dead = 1;
+    grown.dead = 1;
+    if (left()) return;
     st(plainAfterLog("preview", e, "the preview's frames could not be found: " + textForUser(e, "press Preview again")), 1);
   }
 }
-async function sealed(r) {
-  if (!r || streamedPreview.keep) return;
-  if (r.grid) streamedPreview.grid = 1;
+async function sealed(r, followed) {
+  const left = () => streamedPreview !== followed;
+  if (!r || left() || followed.keep) return;
+  if (r.grid) followed.grid = 1;
   if (!r.frames.length) return;
-  if (!jobBeforePreviewAgain) await turnNewPreviewFramesRightSideUp(r.frames.map((f) => f.n));
+  if (!jobBeforePreviewAgain) await turnNewPreviewFramesRightSideUp(r.frames.map((f) => f.n), followed);
+  if (left()) return;
   for (const f of r.frames) frames.push(f);
   drawMarks();
   jobs();
   if (!sel || pickNextSealedFrame) {
     while (qStale()) await qSync();
+    if (left()) return;
     const p = r.frames.find((f) => stateOf(f) === "pending") || r.frames[0];
     await pick(p.n);
   }
 }
-async function turnNewPreviewFramesRightSideUp(numbers) {
-  if (!streamedPreview.framesBefore) return;
-  const fresh = numbers.filter((n) => !streamedPreview.framesBefore.has(n) && !streamedPreview.oriented.has(n));
-  for (const n of fresh) streamedPreview.oriented.add(n);
+async function turnNewPreviewFramesRightSideUp(numbers, followed) {
+  if (!followed.framesBefore) return;
+  const fresh = numbers.filter((n) => !followed.framesBefore.has(n) && !followed.oriented.has(n));
+  for (const n of fresh) followed.oriented.add(n);
   const turned = await orientNewPreviewFrames(fresh);
+  if (streamedPreview !== followed) return;
   for (const t of turned) turns[t.n] = t.rotate;
   if (turned.length) scanSave();
 }
 async function previewDone(ok, j) {
   const s = cur,
+    followed = streamedPreview,
+    left = () => s !== cur || streamedPreview !== followed,
     end = () => {
       j.closed = 1;
       j.state = j.srv;
       streamedPreview.live = 0;
       pvSay();
     };
-  if (streamedPreview.td) await streamedPreview.td.done;
-  if (s !== cur) return;
+  if (followed.td) await followed.td.doneWithItsReplay();
+  if (left()) {
+    const isStartedOverForThisTask = s === cur && stripTasksById.get(j.id) === j;
+    return isStartedOverForThisTask && previewDone(ok, j);
+  }
+  const { ok: isWhole, isLostForGood } = followed.td || {};
   if (!streamedPreview.begun || liveBar.engineRefused || streamedPreview.dead) {
     end();
     if (streamedPreview.keep) {
       pvSay("the scan's preview was not scanned again");
-      return ($("again").hidden = false), st("preview: not scanned again", 1);
+      $("again").hidden = false;
+      st("preview: not scanned again", 1);
+      return false;
     }
     if (j.srv === "failed") st(failureSaid(j), 1);
-    return load();
+    await load();
+    return !left() && !!isLostForGood;
   }
   end();
-  if (ok)
-    await sealed(
-      await ft("streamEnd").catch(
-        (e) => (st("preview: " + textForUser(e, "its last frames could not be found: press Preview again"), 1), null),
-      ),
+  let areAllFramesFound = false;
+  if (ok) {
+    const last = await ft("streamEnd").catch(
+      (e) => (st("preview: " + textForUser(e, "its last frames could not be found: press Preview again"), 1), null),
     );
+    areAllFramesFound = !!last && isWhole;
+    await sealed(last, followed);
+  }
+  if (left()) return false;
   if (ok) await holderCheck();
+  if (left()) return false;
   if (streamedPreview.keep) {
     if (streamedPreview.p) meta = await partHeaderOrStandard(streamedPreview.p.head);
     try {
@@ -103,7 +130,7 @@ async function previewDone(ok, j) {
       st(plainAfterLog("job", e, textForUser(e, "the frames you kept could not be restored")), 1);
     }
     await balanceTheStripOnTheScansPreview(s);
-    if (s !== cur) return;
+    if (s !== cur) return false;
     pvImg = copyBar();
     if (streamedPreview.td) SD.drop(streamedPreview.td);
     if (jobWaitsForPreviewEnd) await putJob();
@@ -114,17 +141,28 @@ async function previewDone(ok, j) {
     if (sel) await redraw();
     else if (first) await pick(first.n);
     await recoverQueue(s);
-    return;
+    return false;
   }
   if (ok && jobBeforePreviewAgain) {
     await redetectNow();
-    await turnNewPreviewFramesRightSideUp(frames.map((f) => f.n));
+    if (left()) return false;
+    await turnNewPreviewFramesRightSideUp(frames.map((f) => f.n), followed);
+    if (left()) return false;
   }
-  if (streamedPreview.p) meta = await partHeaderOrStandard(streamedPreview.p.head);
-  if (ok && frames.length && openScan) openScan.detected = await ft("jobText");
+  if (followed.p) {
+    const header = await partHeaderOrStandard(followed.p.head);
+    if (left()) return false;
+    meta = header;
+  }
+  if (ok && frames.length && openScan) {
+    const detected = await ft("jobText");
+    if (left()) return false;
+    openScan.detected = detected;
+  }
   await previewWrite(s);
-  if (s !== cur) return;
+  if (left()) return false;
   await putJob();
+  if (left()) return false;
   pvImg = copyBar();
   if (streamedPreview.td) SD.drop(streamedPreview.td);
   drawStrip();
@@ -133,6 +171,7 @@ async function previewDone(ok, j) {
     $("again").hidden = false;
     st(ok ? "no frame found" : "stopped: no frame found yet");
   }
+  return !frames.length && (areAllFramesFound || !!isLostForGood);
 }
 async function redetectNow() {
   const old = jobBeforePreviewAgain;
@@ -154,9 +193,11 @@ function pvFollow(td) {
     if (streamedPreview !== followedPreview || e.p && e.p.crop) return;
     if (e.ev === "head") {
       streamedPreview.p = e.p;
-      meta = await partHeaderOrStandard(e.p.head);
+      const header = await partHeaderOrStandard(e.p.head);
+      if (streamedPreview !== followedPreview) return;
+      meta = header;
       await frameResolutionsReadForThePreview(e.p.head || "");
-    } else if (e.ev === "lines") await liveFeed(e.p, e.b);
+    } else if (e.ev === "lines") await liveFeed(e.p, e.b, followedPreview);
   });
 }
 let pvWait = null;

@@ -4,7 +4,7 @@
 async function previewWrite(s) {
   let answer = { proxy: "" };
   try {
-    answer = await scanRule("proxy", { scan: openScan, id: s });
+    answer = await scanRule("proxy", { scan: openScan, id: s, preview_file: (await libPlace(s)).preview_file });
     const t = await ft("dngText", answer.words, localClock()),
       dng = await ft("previewDng", t.description, t.date),
       dirs = await scanDirs(s);
@@ -20,8 +20,7 @@ async function balanceTheStripOnTheScansPreview(s) {
   if (!openScan.proxy) return previewWrite(s);
   try {
     await scanDirs(s);
-    const scanDir = await (await lib.dir.getDirectoryHandle("scans")).getDirectoryHandle(s),
-      f = await libScanFile(s, scanDir, openScan.proxy);
+    const f = await libScanFile(s, await vwScanDir(s), openScan.proxy);
     await ft("previewLoad", new Uint8Array(await f.arrayBuffer()));
   } catch (e) {
     st(plainAfterLog("preview", openScan.proxy + ": " + libErr(e), "the strip's colour balance could not be read: using the new preview's"), 1);

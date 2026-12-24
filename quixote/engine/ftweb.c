@@ -88,6 +88,7 @@
 #endif
 
 #define MM_PER_INCH 25.4
+#define MOST_FIRST_FRAME_NUMBER 9999
 #define DNG_SAMPLE_FULL_SCALE 65535.0f
 #define RAW_BYTES_PER_PIXEL 6
 #define MIN_CUT_SIDE_PIXELS 8
@@ -1700,7 +1701,7 @@ int ftw_preview_load(ftw* w, const unsigned char* dng, size_t n) {
 int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
                      const char* faul, size_t faul_n, const char* meta,
                      size_t meta_n, const char* holder, size_t holder_n,
-                     int slide) {
+                     int slide, int first_frame) {
   char header_holder[FT_HOLDER_ID_MAX];
   (void)holder_n;
   bool has_header_holder =
@@ -1714,6 +1715,12 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
              id != NULL && id[0] ? id : "named");
     return -1;
   }
+  if(first_frame < 1 || first_frame > MOST_FIRST_FRAME_NUMBER) {
+    snprintf(w->err, sizeof w->err,
+             "stream: the first frame number %d is not in 1..%d", first_frame,
+             MOST_FIRST_FRAME_NUMBER);
+    return -1;
+  }
   stream_free(w);
   preview_free(w);
   ft_free_image(&w->strip_balance_image);
@@ -1721,7 +1728,7 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
   if(qx_stream_begin(&w->stream, cal, cal_n, faul, faul_n, meta, meta_n, film,
                      h, &error))
     return fail_e(w, &error);
-  qx_frames_begin_strip(&w->frames, h->id, film);
+  qx_frames_begin_strip(&w->frames, h->id, film, (uint32_t)first_frame);
   return 0;
 }
 
@@ -1740,8 +1747,7 @@ static int32_t take_detected_frame(void* taker, const ft_stream_frame* detected,
                        w->stream.pixels_per_line, &w->stream.axes, &added,
                        &w->preview_frames[w->preview_frame_count], e) < 0)
     return -1;
-  if((int)w->preview_frames[w->preview_frame_count].frame ==
-     (int)detected->index)
+  if((int)w->preview_frames[w->preview_frame_count].frame == (int)added.number)
     w->preview_frame_count++;
   return 0;
 }
@@ -2798,8 +2804,14 @@ int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
     &error);
 }
 
-int ftw_frame_names(ftw* w, double frame) {
-  return out_take_owned_text(w, qx_plan_frame_names(frame));
+int ftw_frame_names(ftw* w, const char* prefix, size_t prefix_n, double frame) {
+  char kept[QX_PLAN_FRAME_PREFIX_BYTES];
+  if(prefix == NULL) prefix_n = 0;
+  if(prefix_n >= sizeof kept)
+    return fail(w, "frame names: the prefix is too long");
+  if(prefix_n > 0) memcpy(kept, prefix, prefix_n);
+  kept[prefix_n] = 0;
+  return out_take_owned_text(w, qx_plan_frame_names(kept, frame));
 }
 
 int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,

@@ -8,7 +8,10 @@ let openScan = null,
   libftVersion = "";
 let lastScanStep = Promise.resolve(null);
 const scanRule = (call, facts) => ft("scanRules", call, JSON.stringify(facts));
-const factsByScan = new WeakMap();
+const factsByScan = new WeakMap(),
+  libraryByScan = new WeakMap();
+const isOpenFromThisLibrary = async (id) =>
+  !!openScan && openScanId === id && isSameLibrary(libraryByScan.get(openScan), lib.dir);
 const NOTHING_KNOWN_BEFORE_THE_ENGINE_ANSWERS = { holder: "", emulsion: "", film: "" };
 let factsWithoutScan = NOTHING_KNOWN_BEFORE_THE_ENGINE_ANSWERS;
 const scanFacts = () => (openScan ? factsByScan.get(openScan) : factsWithoutScan);
@@ -99,7 +102,7 @@ function scanFlush() {
   d.p.then(() => scanWriting === d.p && (scanWriting = null));
   (d.scan === openScan ? scanSync() : lastScanStep).then(() => {
     if (!ctl()) return d.y(false);
-    scanWrite(d.id, d.scan).then(
+    scanWrite(d.id, d.scan, false, libraryByScan.get(d.scan)).then(
       () => d.y(true),
       (e) => {
         st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1);
@@ -122,31 +125,45 @@ async function closeTheLastScanAfterItsPendingSave() {
 }
 const reviewSlim = () => !!openScan && (!openScan.jpeg || canDevelop === false);
 const reviewSlimSync = () => $("rv").classList.toggle("slim", reviewSlim());
-async function scanOpen(s) {
+async function scanOpen(s, isTaskListRead) {
   await libReady();
   if (s !== cur) return false;
+  const openedByIdBeforeTheLibraryCouldBeRead = libReadable() && libIdOpened !== s;
+  if (openedByIdBeforeTheLibraryCouldBeRead) {
+    route();
+    return false;
+  }
+  const { dir } = lib;
   let r;
   try {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");
     if (!libftVersion) libftVersion = await ft("version");
-    r = await scanRead(s);
+    r = await scanRead(s, dir);
     if (r.state === "ok") r.facts = await scanRule("facts", { scan: r.scan });
   } catch (e) {
-    st("scan " + s + ": " + (e.name === "NotFoundError" ? "not in the library" : libErr(e)), 1);
+    const said = await scanInWords(s);
+    if (s === cur) st("scan " + said + ": " + (e.name === "NotFoundError" ? "not in the library" : libErr(e)), 1);
     return false;
   }
   if (s !== cur) return false;
   if (r.state !== "ok") {
-    st("scan " + s + ": " + r.state + ": " + r.why + ": not opened (nothing written)", 1);
+    const said = await scanInWords(s);
+    if (s === cur) st("scan " + said + ": " + r.state + ": " + r.why + ": not opened (nothing written)", 1);
     return false;
   }
   factsByScan.set(r.scan, r.facts);
+  libraryByScan.set(r.scan, dir);
   await developAsk();
-  if (s !== cur) return false;
+  if (s !== cur || !ctl()) return false;
+  const isOtherFilm = isTaskListRead && mayOtherFilmBeInTheHolder(s, lastQ.tasks);
   openScan = r.scan;
   openScanId = s;
   reviewSlimSync();
-  return true;
+  undecidedForOtherFilm = "";
+  waitForTheTaskList = isTaskListRead ? null : { isRecoverHeld: false };
+  if (isOtherFilm || idsToUndecideOnceOpened().has(s))
+    if ((await undecideAsItOpens(s, dir)) && isOtherFilm) undecidedForOtherFilm = s;
+  return s === cur;
 }
 async function edits() {
   const s = cur,
@@ -155,6 +172,7 @@ async function edits() {
   const r = await scanDecode();
   if (!r || s !== cur || openScan !== sc) return;
   dec = r.dec;
+  for (const f of sc.frames) if (!fitsTheFolder(f.n) && !f.raw && dec[f.n] === "confirmed") dec[f.n] = "pending";
   framePpiOverride = r.ppi;
   frameProbeOverride = r.focus_probe;
   frameFastestOverride = r.fastest;

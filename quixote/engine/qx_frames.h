@@ -21,6 +21,7 @@ typedef struct qx_frames {
   ft_job plan;
   bool has_plan;
   uint32_t film_base_generation;
+  uint32_t first_frame_number;
 } qx_frames;
 
 typedef struct qx_frames_edit {
@@ -44,7 +45,7 @@ int32_t qx_frames_load_plan(qx_frames* frames, const char* text, size_t length,
                             ft_err* error_or_null);
 
 void qx_frames_begin_strip(qx_frames* frames, const char* holder_type_id,
-                           ft_film film);
+                           ft_film film, uint32_t first_frame_number);
 
 int32_t qx_frames_add_detected(qx_frames* frames,
                                const ft_stream_frame* detected,

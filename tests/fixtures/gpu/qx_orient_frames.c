@@ -57,7 +57,7 @@ static int32_t stream_the_preview(ftw* engine, const char* base,
        0 &&
      ftw_stream_begin(engine, (const unsigned short*)(const void*)cal,
                       cal_bytes, NULL, 0, (const char*)meta, meta_bytes, NULL,
-                      0, 0) == 0 &&
+                      0, 0, 1) == 0 &&
      ftw_stream_feed(engine, (const unsigned short*)(const void*)raw,
                      raw_bytes) >= 0 &&
      ftw_stream_end(engine) >= 0) {

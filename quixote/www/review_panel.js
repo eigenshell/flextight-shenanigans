@@ -75,9 +75,21 @@ async function fastestSet(n, on) {
   frameCtrls(n);
   await putJob();
 }
+const OFFERED_FOR_A_PICKED_FRAME = ["name", "tl", "tr", "zm", "prev", "skip", "ok", "next"],
+  SET_PER_FRAME = ["ffast", "fdmax", "fprobe", "fdust", "fnr"];
+function panelEmpty() {
+  for (const id of ["fno", "ftab"]) $(id).textContent = "—";
+  for (const id of ["fst", "keys", "fppi"]) $(id).replaceChildren();
+  $("name").value = $("name").placeholder = "";
+  for (const id of SET_PER_FRAME) toggleSet($(id), false);
+  for (const id of [...OFFERED_FOR_A_PICKED_FRAME, ...SET_PER_FRAME, "fppi"]) $(id).disabled = true;
+  dustSay(0);
+  estSay(0);
+}
 async function pick(n) {
   preDrop();
-  const f = frame(n);
+  const f = frame(n),
+    scan = openScan;
   if (f && dmaxOff(ppiOf(n))) {
     while (qStale()) await qSync();
     if (!started(f)) {
@@ -85,10 +97,11 @@ async function pick(n) {
       scanSave();
     }
   }
-  if (!f) return;
+  if (!f || openScan !== scan || !frame(n)) return;
   sel = n;
   pickNextSealedFrame = 0;
   bigPrint = null;
+  for (const id of OFFERED_FOR_A_PICKED_FRAME) $(id).disabled = false;
   $("fno").textContent = n;
   $("ftab").textContent = NN(n);
   $("name").placeholder = autoName(n);

@@ -23,12 +23,12 @@ const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 3
 .prog div{height:100%;width:0;border-right:var(--b);background:repeating-linear-gradient(-45deg,${FRAME_STATE_COLOURS.scanning} 0 10px,var(--yel) 10px 20px) 0 0/28px 28px;transition:width .3s}
 #rv:has(#stop:enabled) #pb{animation:p 1s linear infinite}@keyframes p{to{background-position:28px 0}}
 #rv .st{flex:1;min-height:1.4em}#rv .sts .row{gap:4px 12px}
-.stop:enabled{background:var(--red);color:#fff}.ok{background:${FRAME_STATE_COLOURS.done}}
+.stop:enabled{background:var(--red);color:#fff}.ok:enabled{background:${FRAME_STATE_COLOURS.done}}
 #fz{display:block;width:240px;height:64px;border:var(--b)}
 ${Object.entries(FRAME_STATE_COLOURS)
   .map(([k, c]) => "." + k.split(" ")[0] + "{--c:" + c + "}")
   .join("")}
-.tag{display:inline-block;font:700 11px var(--m);background:var(--c,var(--plate));border:2px solid var(--ink);padding:1px 6px;text-transform:uppercase}
+.tag{display:inline-block;font:700 11px var(--m);background:var(--c,var(--plate));border:2px solid var(--ink);padding:1px 6px;text-transform:uppercase}.tag:empty{visibility:hidden}
 #bw{position:relative;background:var(--bed);border:var(--b);box-shadow:var(--s);overflow:hidden;min-height:0;contain:size;display:flex;align-items:center;justify-content:center}#bw.z{display:block;overflow:auto}
 #big{max-width:100%;vertical-align:top;touch-action:none;flex:none}#bw.z #big{max-width:none}
 #bigwhy{position:absolute;inset:auto 0 0;margin:0;min-height:0;background:var(--paper);pointer-events:none}

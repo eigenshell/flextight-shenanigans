@@ -2,6 +2,7 @@
 #include "qx_plan.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -698,24 +699,40 @@ char* qx_plan_probe_step(const char* text, size_t length, ft_err* error) {
   return out;
 }
 
+typedef struct frame_names_context {
+  const char* prefix;
+  const char* nn;
+} frame_names_context;
+
+static void append_json_string_of(const frame_names_context* names,
+                                  ft_text_buffer* buffer, int suffix) {
+  char text[QX_PLAN_FRAME_NAME_BYTES];
+  if(suffix > 1)
+    snprintf(text, sizeof text, "%s%s_%d", names->prefix, names->nn, suffix);
+  else
+    snprintf(text, sizeof text, "%s%s", names->prefix, names->nn);
+  qx_json_write_string(text, buffer);
+}
+
 static int32_t write_names(const void* context, ft_text_buffer* buffer,
                            ft_err* error) {
   (void)error;
-  const char* nn = context;
+  const frame_names_context* names = context;
   ft_append_text(buffer, "{\"names\":[");
   for(int k = 1; k <= MOST_FILE_BASES_PER_FRAME; k++) {
-    ft_append_text(buffer, k == 1 ? "\"" : ",\"");
-    ft_append_text(buffer, nn);
-    if(k > 1) ft_append_format(buffer, "_%d", k);
-    ft_append_text(buffer, "\"");
+    if(k > 1) ft_append_text(buffer, ",");
+    append_json_string_of(names, buffer, k);
   }
-  ft_append_text(buffer, "],\"full\":\"library: too many ");
-  ft_append_text(buffer, nn);
-  ft_append_text(buffer, " files\"}");
+  ft_append_text(buffer, "],\"full\":");
+  char full[QX_PLAN_FRAME_NAME_BYTES + 32];
+  snprintf(full, sizeof full, "library: too many %s%s files", names->prefix,
+           names->nn);
+  qx_json_write_string(full, buffer);
+  ft_append_text(buffer, "}");
   return 0;
 }
 
-char* qx_plan_frame_names(double frame) {
+char* qx_plan_frame_names(const char* prefix, double frame) {
   char nn[40];
   ft_text_buffer buffer = {nn + 1, sizeof nn - 1, 0};
   qx_json_write_js_number(frame, &buffer);
@@ -724,7 +741,10 @@ char* qx_plan_frame_names(double frame) {
     nn[0] = '0';
     from = nn;
   }
-  return qx_write_into_new_text(write_names, from, NULL);
+  char kept_prefix[QX_PLAN_FRAME_PREFIX_BYTES];
+  snprintf(kept_prefix, sizeof kept_prefix, "%s", prefix != NULL ? prefix : "");
+  frame_names_context names = {kept_prefix, from};
+  return qx_write_into_new_text(write_names, &names, NULL);
 }
 
 double qx_plan_split_cut(double x, double width, double hover_cut_x,

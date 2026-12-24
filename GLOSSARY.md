@@ -138,8 +138,9 @@ resolution and settings they share; afterwards the page cuts it into frames.
 _Avoid_: capture, read, share scan, archive scan
 
 **Scan record**:
-What a scan keeps on disk next to its frames: each frame's raw file and its
-size, the strip's whole preview, and its print choices. Quixote reads it back to open the scan.
+What a preview keeps on disk next to its frames: each frame's raw file and its
+size, the strip's whole preview, and its print choices. A scan folder holds one
+per preview, so several when previews were added. Quixote reads it back to open the scan.
 _Avoid_: scan.json, stored scan, scan metadata
 
 **Preview**:

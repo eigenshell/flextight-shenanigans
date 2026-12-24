@@ -8,12 +8,13 @@
 
 #include "ft.h"
 #include "ftweb.h"
+#include "qx_cli_library.h"
 #include "qx_json.h"
 
 typedef struct qx_cli_recipe_frame {
   ftw* engine;
   const char* library_folder;
-  const char* scan_id;
+  const qx_cli_place* place;
   int32_t frame;
   qx_json* read;
   const qx_json* scan;
@@ -33,8 +34,8 @@ typedef struct qx_cli_recipe {
 } qx_cli_recipe;
 
 int32_t qx_cli_recipe_open(qx_cli_recipe_frame* opened, ftw* engine,
-                           const char* library_folder, const char* scan_id,
-                           int32_t frame,
+                           const char* library_folder,
+                           const qx_cli_place* place, int32_t frame,
                            const qx_json* out_folder_names_or_null,
                            ft_err* error);
 

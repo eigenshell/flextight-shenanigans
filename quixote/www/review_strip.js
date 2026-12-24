@@ -61,19 +61,26 @@ function liveSize(imageLines) {
   liveBar.scannedRows.height = liveBar.px;
   drawMarks();
 }
-async function liveFeed(p, chunkThatStreamGrowMovesLast) {
-  const c = $("live");
+async function liveFeed(p, chunkThatStreamGrowMovesLast, followed) {
+  const c = $("live"),
+    left = () => streamedPreview !== followed;
   if (!liveBar.engineRefused)
     try {
-      if (!liveBar.px) liveBar.px = await ft("previewPx");
+      if (!liveBar.px) {
+        const px = await ft("previewPx");
+        if (left()) return;
+        liveBar.px = px;
+      }
       liveSize(p.lines || liveBar.n);
       if (!liveBar.engineHasCalibration) {
         const cal = p.cal();
         if (!cal) throw new Error("the scanner sent no calibration: scan again");
         await ft("liveBegin", cal, liveBar.px);
+        if (left()) return;
         liveBar.engineHasCalibration = 1;
       }
       const d = await ft("liveRows", chunkThatStreamGrowMovesLast, liveBar.px);
+      if (left()) return;
       const o = new OffscreenCanvas(d.w, d.h);
       o.getContext("2d").putImageData(
         new ImageData(new Uint8ClampedArray(d.rgba.buffer), d.w, d.h),
@@ -89,9 +96,11 @@ async function liveFeed(p, chunkThatStreamGrowMovesLast) {
       }
       liveBar.line += d.h;
     } catch (e) {
+      if (left()) return;
       liveBar.engineRefused = 1;
     }
-  await streamGrow(p, chunkThatStreamGrowMovesLast);
+  await streamGrow(p, chunkThatStreamGrowMovesLast, followed);
+  if (left()) return;
   if (invOn() && invAvailable()) invRender();
 }
 let stripShown = null;

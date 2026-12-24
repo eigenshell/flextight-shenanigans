@@ -91,7 +91,7 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_bytes,
                      const char* faul_or_null, size_t faul_bytes,
                      const char* preview_txt, size_t preview_txt_bytes,
                      const char* holder_or_null, size_t holder_bytes,
-                     int is_slide);
+                     int is_slide, int first_frame_number);
 int ftw_stream_feed(ftw* w, const unsigned short* raw, size_t raw_bytes);
 int ftw_stream_end(ftw* w);
 int ftw_stream_windows(ftw* w, const char* job_text, size_t job_text_bytes);
@@ -263,7 +263,8 @@ int ftw_probe_step(ftw* w, const char* text, size_t n);
 int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
                      double width, double reference, int lean, double dof,
                      const char* what, size_t what_n);
-int ftw_frame_names(ftw* w, double frame);
+int ftw_frame_names(ftw* w, const char* prefix, size_t prefix_bytes,
+                    double frame);
 int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,
                   double tap_x, double frame);
 

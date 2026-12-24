@@ -62,7 +62,6 @@ async function libTree(dir, pathPrefix = "", filesByPath = new Map()) {
     else filesByPath.set(pathPrefix + name, handle);
   return filesByPath;
 }
-const LIB_SCAN_INDEX_NAME = "scan.json";
 async function libRemoveNamedEntry(dir, name, path, isFolder) {
   try {
     await dir.removeEntry(name);
@@ -76,7 +75,7 @@ async function libRemoveNamedEntry(dir, name, path, isFolder) {
 async function libRemoveEntriesOneByOne(parent, name, path) {
   const dir = await parent.getDirectoryHandle(name),
     entries = [...(await libList(dir))],
-    removalOrder = (entry) => (entry[1].kind === "directory" ? 0 : entry[0] === LIB_SCAN_INDEX_NAME ? 2 : 1);
+    removalOrder = ([name, handle]) => (handle.kind === "directory" ? 0 : name.endsWith(".json") ? 2 : 1);
   entries.sort((a, b) => removalOrder(a) - removalOrder(b));
   for (const [child, handle] of entries)
     if (handle.kind === "directory") await libRemoveEntriesOneByOne(dir, child, path + "/" + child);
@@ -117,12 +116,12 @@ function pathsScanJsonNames(scan) {
   return paths.filter((p) => typeof p === "string" && p);
 }
 const libFilesPickedWithoutFolderAccess = new Map();
-function libKeepFilesPickedWithoutFolderAccess(fileList, scanIds) {
+function libKeepFilesPickedWithoutFolderAccess(fileList, scanFolders) {
   let kept = 0;
   for (const file of fileList) {
     const parts = (file.webkitRelativePath || file.name).split("/"),
       scansAt = parts.indexOf("scans"),
-      pickedOneScanFolder = scansAt < 0 && scanIds.includes(parts[0]),
+      pickedOneScanFolder = scansAt < 0 && scanFolders.includes(parts[0]),
       path = scansAt >= 0 ? parts.slice(scansAt).join("/") : pickedOneScanFolder ? "scans/" + parts.join("/") : "";
     if (!path) continue;
     libFilesPickedWithoutFolderAccess.set(path, file);
@@ -138,21 +137,21 @@ async function libFolderAccessRefusesDngNames(dir) {
     return e.name === "TypeError";
   }
 }
-const libPickedFileAt = (id, path) => libFilesPickedWithoutFolderAccess.get("scans/" + id + "/" + path) || null;
+const libPickedFileAt = (folder, path) => libFilesPickedWithoutFolderAccess.get("scans/" + folder + "/" + path) || null;
 async function libScanFile(id, dir, path) {
   try {
     return await (await libFileAt(dir, path)).getFile();
   } catch (e) {
-    const picked = libPickedFileAt(id, path);
+    const picked = libPickedFileAt((await libPlace(id)).folder, path);
     if (picked) return picked;
     throw e;
   }
 }
-function addNamedFilesTheListingHidesFromThePickedOnes(id, scan, files) {
+function addNamedFilesTheListingHidesFromThePickedOnes(folder, scan, files) {
   let hiddenAndNotPicked = false;
   for (const path of pathsScanJsonNames(scan))
     if (!files.has(path)) {
-      const picked = libPickedFileAt(id, path);
+      const picked = libPickedFileAt(folder, path);
       if (picked) files.set(path, { kind: "file", getFile: async () => picked });
       else hiddenAndNotPicked = true;
     }
@@ -199,6 +198,7 @@ async function libRefresh() {
   lib.why = now.why;
   if (typeof outShow === "function") {
     outEnableScanWhenReady();
+    addButtonShow();
     await outShow();
   }
   return lib;
@@ -215,6 +215,7 @@ async function libPermission(askWithPrompt) {
     lib.state = "";
     if (typeof outShow === "function") {
       outEnableScanWhenReady();
+      addButtonShow();
       await outShow();
     }
   }
@@ -287,97 +288,224 @@ async function libReady() {
   return libPermissionClickWait;
 }
 
+const isSameLibrary = async (a, b) => a === b || (!!a && !!b && (await a.isSameEntry(b)));
+const libReadable = () => lib.permission === "granted" && /^(library|newer)$/.test(lib.state);
+const libFolder = async (folder, dir = lib.dir) => (await dir.getDirectoryHandle("scans")).getDirectoryHandle(folder);
+async function libPlace(id, dir = lib.permission === "granted" ? lib.dir : null) {
+  const place = await libRule("place", { id });
+  if (place.folder === id || !dir) return place;
+  try {
+    await libFolder(id, dir);
+  } catch (e) {
+    if (e.name === "NotFoundError" || e.name === "TypeMismatchError") return place;
+    throw e;
+  }
+  return libRule("place", { id, is_folder: true });
+}
+async function scanInWords(id) {
+  const { folder, preview } = await libPlace(id).catch(() => ({ folder: id }));
+  return folder === id ? id : folder + " preview " + preview;
+}
+async function libReadRecord(folderHandle, place) {
+  let read;
+  try {
+    read = await scanState(await libText(await folderHandle.getFileHandle(place.record)));
+  } catch (e) {
+    if (e.name === "NotAllowedError") throw e;
+    if (e.name !== "NotFoundError") return { state: "broken", why: place.record + ": " + libErr(e), scan: null };
+    read = await libMissingScanJson();
+  }
+  read.why = read.why.replace("scan.json", place.record);
+  return read;
+}
+async function libLatest(folder) {
+  const handle = await libFolder(folder),
+    names = [...(await libList(handle)).keys()],
+    newestFirst = (await libRule("previews", { folder, names })).previews.reverse(),
+    newerUnread = [];
+  let newest = null;
+  for (const place of newestFirst) {
+    const read = { ...place, ...(await libReadRecord(handle, place)), newerUnread };
+    if (read.state === "ok") return read;
+    newest = newest || read;
+    newerUnread.push(place.id);
+  }
+  return newest || { id: folder, ...(await libMissingScanJson()), newerUnread };
+}
+async function libNewFolder(date) {
+  const scansEntry = (await libList(lib.dir)).get("scans"),
+    names = scansEntry && scansEntry.kind === "directory" ? [...(await libList(scansEntry)).keys()] : [];
+  return libRule("next", { folder: await ft("libraryName", { date, names }), names: [] });
+}
+async function libReadBelow(preview, folder) {
+  const handle = await libFolder(folder),
+    names = [...(await libTree(handle)).keys()],
+    records = [];
+  for (const place of (await libRule("previews", { folder, names })).previews) {
+    const read = place.preview < preview && (await libReadRecord(handle, place));
+    if (read && read.state === "ok") records.push({ ...place, ...read });
+  }
+  return { names, records };
+}
+const libFirstFrameAfter = async ({ names, records }, preview) =>
+  (await libRule("first_frame", { preview, names, frames: records.flatMap((r) => r.scan.frames.map((f) => f.n)) })).first_frame;
+async function libNextPreview(folder) {
+  const found = await libReadBelow(Infinity, folder),
+    next = await libRule("next", { folder, names: found.names });
+  if ((await libPlace(next.id)).folder !== folder) throw new Error("another scan folder is named " + next.id);
+  return { ...next, latest: found.records.at(-1), firstFrame: await libFirstFrameAfter(found, next.preview) };
+}
+async function libFirstFrame(id) {
+  const { folder, preview } = await libPlace(id);
+  return preview === 1 ? 1 : libFirstFrameAfter(await libReadBelow(preview, folder), preview);
+}
+async function libRemoveNewRecord(dir, place, isNewFolder) {
+  const scans = await dir.getDirectoryHandle("scans");
+  if (isNewFolder) return libRemoveFolder(scans, place.folder, []);
+  return (await scans.getDirectoryHandle(place.folder)).removeEntry(place.record);
+}
+async function libNewestAmong(id, strips) {
+  let newest = await libPlace(id);
+  for (const strip of new Set(strips)) {
+    const place = await libPlace(strip);
+    if (place.folder === newest.folder && place.preview >= newest.preview) newest = place;
+  }
+  return newest.id;
+}
+let libIdOpened = "";
+async function libOpenLatest(name) {
+  await libBooted;
+  const opened = { id: name, folder: name };
+  if (!libReadable()) return opened;
+  try {
+    opened.folder = (await libPlace(name)).folder;
+    opened.id = (await libLatest(opened.folder)).id;
+  } catch (e) {
+    logSay("library", "scans/" + name + ": " + libErr(e));
+  }
+  libIdOpened = opened.id;
+  return opened;
+}
+
 async function libScans(dir = lib.dir) {
   const listing = { scans: [], unknown: [] },
     scansEntry = (await libList(dir)).get("scans");
   if (!scansEntry) return listing;
   if (scansEntry.kind !== "directory") throw new Error("scans is a file, not a folder");
-  for (const [id, handle] of await libList(scansEntry))
-    if (handle.kind === "directory") listing.scans.push(await scanLook(id, handle));
-    else listing.unknown.push("scans/" + id);
+  for (const [folder, handle] of await libList(scansEntry))
+    if (handle.kind === "directory") listing.scans.push(await folderLook(folder, handle));
+    else listing.unknown.push("scans/" + folder);
   listing.scans.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   listing.unknown.sort();
   return listing;
 }
-async function scanLook(id, dir) {
+const isFrameFile = (path) => /^(raw\/(?!(preview\d*|strip)\.dng$)|out\/)/.test(path);
+async function folderLook(folder, dir) {
   const files = await libTree(dir),
-    scanJson = files.get("scan.json"),
-    look = Object.assign({ id }, await libMissingScanJson(), { frames: [], proxy: "none",
-                                                               unknown: [], frameFilesOnDisk: files.size });
-  if (!scanJson) return look;
-  const engineState = await scanState(await libText(scanJson));
-  look.state = engineState.state;
-  look.why = engineState.why;
-  look.frameFilesOnDisk = files.size - 1;
-  if (engineState.state !== "ok") return look;
-  look.scan = engineState.scan;
-  look.frameFilesOnDisk = pathsScanJsonNames(engineState.scan).filter((p) => p !== engineState.scan.proxy && files.has(p)).length;
-  look.namedFilesNotListed = addNamedFilesTheListingHidesFromThePickedOnes(id, engineState.scan, files);
-  const sizes = new Map();
-  for (const f of engineState.scan.frames)
-    if (f.raw && files.has(f.raw.file) && !sizes.has(f.raw.file))
-      sizes.set(f.raw.file, (await files.get(f.raw.file).getFile()).size);
-  const v = await ft("libraryLook", { scan: engineState.scan,
-                                      files: [...files.keys()].map((p) => [p, sizes.has(p) ? sizes.get(p) : null]) });
-  look.proxy = v.proxy;
-  look.frames = v.frames;
-  look.unknown = v.unknown;
+    places = (await libRule("previews", { folder, names: [...files.keys()] })).previews,
+    look = { id: folder, previews: [], namedFilesNotListed: false };
+  for (const place of places.length ? places : [await libRule("place", { id: folder, is_folder: true })]) {
+    const { state, why, scan } = await libReadRecord(dir, place);
+    look.previews.push({ id: place.id, state, why, scan: state === "ok" ? scan : null,
+                         frames: [], proxy: "none", unknown: [] });
+  }
+  const readable = look.previews.filter((p) => p.scan);
+  for (const p of readable)
+    if (addNamedFilesTheListingHidesFromThePickedOnes(folder, p.scan, files)) look.namedFilesNotListed = true;
+  const named = new Set(readable.flatMap((p) => pathsScanJsonNames(p.scan))),
+    unnamed = [...files.keys()].filter((path) => !named.has(path) && !places.some((place) => place.record === path));
+  look.namedFiles = [...named];
+  look.frameFilesOnDisk = readable.length
+    ? new Set([...files.keys(), ...look.namedFiles.filter((path) => path.startsWith("raw/"))].filter(isFrameFile)).size
+    : files.size - places.length;
+  for (const p of readable) {
+    const sizes = new Map([...new Set(pathsScanJsonNames(p.scan)), ...(p === readable[0] ? unnamed : [])]
+      .filter((path) => files.has(path)).map((path) => [path, null]));
+    for (const f of p.scan.frames)
+      if (f.raw && sizes.get(f.raw.file) === null)
+        sizes.set(f.raw.file, (await files.get(f.raw.file).getFile()).size);
+    Object.assign(p, await ft("libraryLook", { scan: p.scan, files: [...sizes] }));
+  }
   return look;
 }
 const scanState = (text) => ft("scanState", text);
 const scanCheck = (scan) => ft("scanCheck", JSON.stringify(scan));
-async function scanName(date, dir = lib.dir) {
-  const scansEntry = (await libList(dir)).get("scans"),
-    names = scansEntry && scansEntry.kind === "directory" ? [...(await libList(scansEntry)).keys()] : [];
-  return ft("libraryName", { date, names });
-}
 async function scanRead(id, dir = lib.dir) {
-  const scanFolder = await (await dir.getDirectoryHandle("scans")).getDirectoryHandle(id);
-  let scanJsonHandle;
-  try {
-    scanJsonHandle = await scanFolder.getFileHandle("scan.json");
-  } catch (e) {
-    if (e.name === "NotFoundError") return libMissingScanJson();
-    throw e;
-  }
-  return scanState(await libText(scanJsonHandle));
+  const place = await libPlace(id, dir);
+  return libReadRecord(await libFolder(place.folder, dir), place);
 }
 const markRejectionHandledLater = (promise) => promise.catch(() => {});
 const scanWriteQueues = new Map();
-function scanWrite(id, scan, isNewScan) {
+async function scanReadAfterItsWrites(id) {
+  await (scanWriteQueues.get(id) || Promise.resolve()).catch(() => {});
+  return scanRead(id);
+}
+const UNDECIDE_ONCE_OPENED = "undecideOnceOpened";
+function idsToUndecideOnceOpened() {
+  try {
+    return new Set(JSON.parse(ls(UNDECIDE_ONCE_OPENED) || "[]"));
+  } catch (e) {
+    return new Set();
+  }
+}
+const keepToUndecideOnceOpened = (id) => ls(UNDECIDE_ONCE_OPENED, JSON.stringify([...idsToUndecideOnceOpened().add(id)]));
+function forgetToUndecide(id) {
+  const ids = idsToUndecideOnceOpened();
+  if (ids.delete(id)) ls(UNDECIDE_ONCE_OPENED, JSON.stringify([...ids]));
+}
+const startsNothingWhenOpened = (scan) => scan.frames.every((f) => f.decision !== "confirmed" || f.raw);
+function scanWrite(id, scan, isNewScan, dir = lib.dir) {
   const text = JSON.stringify(scan, null, 2) + "\n",
-    dir = lib.dir,
-    checked = ft("scanCheck", text).then((why) => {
-      if (why) throw new Error("scan " + id + ": not written: " + why);
+    isUndecided = !!scan && startsNothingWhenOpened(scan),
+    checked = ft("scanCheck", text).then(async (why) => {
+      if (why) throw new Error("scan " + (await scanInWords(id)) + ": not written: " + why);
     }),
     p = (scanWriteQueues.get(id) || Promise.resolve())
       .catch(() => {})
       .then(() => checked)
-      .then(() => scanPut(dir, id, text, isNewScan));
+      .then(() => scanPut(dir, id, text, isNewScan))
+      .then(() => {
+        if (isUndecided) forgetToUndecide(id);
+      });
   markRejectionHandledLater(checked);
   scanWriteQueues.set(id, p);
   return p;
 }
-async function scanPut(dir, id, text, isNewScan) {
-  const refusal = (why) => new Error("scan " + id + ": not written: " + why);
-  if (!libWritable() || lib.dir !== dir) throw refusal("no library open for writing (the Library card)");
-  const scans = await dir.getDirectoryHandle("scans", { create: !!isNewScan });
-  if (isNewScan) {
-    if ((await libList(scans)).has(id)) throw refusal("the name is taken");
-    const scanFolder = await scans.getDirectoryHandle(id, { create: true });
+const WAITS_FOR_AN_ABORTED_WRITE_TO_UNLOCK_MS = [10, 50, 250, 1000];
+async function libRemoveOnceUnlocked(dir, name, options) {
+  for (let tries = 0; ; tries++)
     try {
-      await scanFolder.getDirectoryHandle("raw", { create: true });
-      await (await scanFolder.getDirectoryHandle("out", { create: true }))
-        .getDirectoryHandle("thumbs", { create: true });
-      await libWrite(scanFolder, "scan.json", text);
+      return await dir.removeEntry(name, options);
     } catch (e) {
-      await scans.removeEntry(id, { recursive: true }).catch(() => {});
-      throw refusal(libErr(e));
+      if (e.name !== "NoModificationAllowedError" || tries >= WAITS_FOR_AN_ABORTED_WRITE_TO_UNLOCK_MS.length) throw e;
+      await retryPause(tries, WAITS_FOR_AN_ABORTED_WRITE_TO_UNLOCK_MS).p;
+    }
+}
+async function scanPut(dir, id, text, isNewScan) {
+  const refusal = async (why) => new Error("scan " + (await scanInWords(id)) + ": not written: " + why);
+  if (!libWritable()) throw await refusal("no library open for writing (the Library card)");
+  if (!(await isSameLibrary(lib.dir, dir))) throw await refusal("it belongs to another library");
+  const place = await libPlace(id, dir),
+    scans = await dir.getDirectoryHandle("scans", { create: !!isNewScan });
+  if (isNewScan) {
+    const entry = (await libList(scans)).get(place.folder);
+    if (entry && (entry.kind !== "directory" || (await libList(entry)).has(place.record))) throw await refusal("the name is taken");
+    const folder = await scans.getDirectoryHandle(place.folder, { create: true });
+    try {
+      await folder.getDirectoryHandle("raw", { create: true });
+      await (await folder.getDirectoryHandle("out", { create: true }))
+        .getDirectoryHandle("thumbs", { create: true });
+      await libWrite(folder, place.record, text);
+    } catch (e) {
+      if (entry) await libRemoveOnceUnlocked(folder, place.record).catch(() => {});
+      else await libRemoveOnceUnlocked(scans, place.folder, { recursive: true }).catch(() => {});
+      throw await refusal(libErr(e));
     }
     return;
   }
-  const now = await scanRead(id, dir);
-  if (now.state === "read-only") throw refusal("read only: " + now.why);
-  if (now.state !== "ok") throw refusal("broken: " + now.why);
-  await libWrite(await scans.getDirectoryHandle(id), "scan.json", text);
+  const folder = await scans.getDirectoryHandle(place.folder),
+    now = await libReadRecord(folder, place);
+  if (now.state === "read-only") throw await refusal("read only: " + now.why);
+  if (now.state !== "ok") throw await refusal("broken: " + now.why);
+  await libWrite(folder, place.record, text);
 }

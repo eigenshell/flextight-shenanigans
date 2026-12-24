@@ -488,10 +488,10 @@ static void test_redo_deletes_only_the_ended_tasks_of_that_name(void) {
                            "{\"delete\":[]}"));
 }
 
-static void test_delete_refusal_names_the_first_live_task_of_the_strip(void) {
+static void test_delete_refusal_names_the_first_live_task_of_the_strips(void) {
   CHECK(call_gives_exactly(
     "deleteRefusal",
-    "{\"strip\":\"s\",\"tasks\":["
+    "{\"strips\":[\"s\"],\"tasks\":["
     "{\"strip\":\"s\",\"kind\":\"scan\",\"state\":\"done\"},"
     "{\"strip\":\"t\",\"kind\":\"scan\",\"state\":\"running\"},"
     "{\"strip\":\"s\",\"kind\":\"scan\",\"state\":\"stopped\"},"
@@ -500,11 +500,18 @@ static void test_delete_refusal_names_the_first_live_task_of_the_strip(void) {
     "{\"why\":\"s has a preview queued: stop it first\"}"));
   CHECK(call_gives_exactly(
     "deleteRefusal",
-    "{\"strip\":\"s\",\"tasks\":["
+    "{\"strips\":[\"F\",\"F.preview2\"],\"tasks\":["
+    "{\"strip\":\"F\",\"kind\":\"scan\",\"state\":\"done\"},"
+    "{\"strip\":\"F.preview3\",\"kind\":\"scan\",\"state\":\"running\"},"
+    "{\"strip\":\"F.preview2\",\"kind\":\"scan\",\"state\":\"running\"}]}",
+    "{\"why\":\"F.preview2 has a scan running: stop it first\"}"));
+  CHECK(call_gives_exactly(
+    "deleteRefusal",
+    "{\"strips\":[\"s\"],\"tasks\":["
     "{\"strip\":\"s\",\"kind\":\"scan\",\"state\":\"failed\"}]}",
     "{\"why\":\"\"}"));
-  CHECK(
-    call_gives_exactly("deleteRefusal", "{\"strip\":\"s\"}", "{\"why\":\"\"}"));
+  CHECK(call_gives_exactly("deleteRefusal", "{\"strips\":[\"s\"]}",
+                           "{\"why\":\"\"}"));
 }
 
 #define MANY_MEMBERS 2000
@@ -591,6 +598,6 @@ int main(void) {
   test_nearest_frame_by_middle_first_of_equals();
   test_queue_refuses_an_unknown_call_and_input_not_json();
   test_redo_deletes_only_the_ended_tasks_of_that_name();
-  test_delete_refusal_names_the_first_live_task_of_the_strip();
+  test_delete_refusal_names_the_first_live_task_of_the_strips();
   return TEST_DONE();
 }

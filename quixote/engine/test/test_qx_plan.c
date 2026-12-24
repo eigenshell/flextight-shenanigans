@@ -453,15 +453,30 @@ static void test_a_step_refuses_a_crop_past_every_offset_asked(void) {
 }
 
 static void test_frame_names_are_nn_zero_padded_then_nn_2_up_to_nn_999(void) {
-  char* names = qx_plan_frame_names(7);
+  char* names = qx_plan_frame_names("", 7);
   CHECK(strncmp(names, "{\"names\":[\"07\",\"07_2\",\"07_3\",", 29) == 0);
   CHECK(strstr(names,
                "\"07_999\"],\"full\":\"library: too many 07 "
                "files\"}") != NULL);
   CHECK(strstr(names, "07_1000") == NULL);
   free(names);
-  names = qx_plan_frame_names(12);
+  names = qx_plan_frame_names("", 12);
   CHECK(strncmp(names, "{\"names\":[\"12\",\"12_2\"", 20) == 0);
+  free(names);
+  names = qx_plan_frame_names("2_", 13);
+  CHECK(strncmp(names, "{\"names\":[\"2_13\",\"2_13_2\",\"2_13_3\",", 34) == 0);
+  CHECK(
+    strstr(names, "\"2_13_999\"],\"full\":\"library: too many 2_13 files\"}") !=
+    NULL);
+  free(names);
+  names = qx_plan_frame_names("1_", 7);
+  CHECK(strncmp(names, "{\"names\":[\"1_07\",\"1_07_2\"", 24) == 0);
+  free(names);
+  names = qx_plan_frame_names("", 7);
+  CHECK(strncmp(names, "{\"names\":[\"07\",\"07_2\"", 20) == 0);
+  free(names);
+  names = qx_plan_frame_names("a\"b", 7);
+  CHECK(strncmp(names, "{\"names\":[\"a\\\"b07\",", 19) == 0);
   free(names);
 }
 

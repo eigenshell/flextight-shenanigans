@@ -12,10 +12,13 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_make
-from tests.test_cli import (ALIVE_MS_LONGER_THAN_A_PREVIEW, SCAN_OPTIONS,
-                            Server, address_options, environment,
+from tests.test_cli import (ALIVE_MS_LONGER_THAN_A_PREVIEW, FIRST_RECORD,
+                            SCAN_OPTIONS, Server,
+                            add_preview_2_whose_only_frame_is_7,
+                            address_options, environment,
+                            files_and_their_bytes,
                             has_the_first_open_sent_its_inquiry, json_lines,
-                            library, tools)
+                            library, scan_record, scanned_at_1220, tools)
 from tests.test_ftweb import (SCAN_SERVER_HOLDERS, WASI_SDK,
                               write_synthetic_preview)
 from tests.test_orient import (CLASSES, network_bytes, stand_in_layers,
@@ -512,6 +515,47 @@ def test_strip(tools, tmp_path):
     s.close()
 
 
+def scanned_of(record):
+    return [f for f in record["frames"] if f["out"]]
+
+
+@pytest.mark.dust
+@pytest.mark.skipif(not ON_GPU or not WGPU_NATIVE_DIR,
+                    reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
+                           "(wgpu-native v29.0.1.1, quixote/cli/README.md)")
+@pytest.mark.timeout(600)
+def test_dust_without_a_frame_goes_through_every_preview_of_a_folder(
+        tools, scanned_at_1220, qx_on_wgpu_native, tmp_path):
+    folder = tmp_path / "library"
+    shutil.copytree(scanned_at_1220.parent.parent, folder)
+    at = folder / "scans" / scanned_at_1220.name
+    add_preview_2_whose_only_frame_is_7(at, FIRST_RECORD, "raw/preview1.dng")
+    before = files_and_their_bytes(at)
+    r = subprocess.run([str(qx_on_wgpu_native), "--library", str(folder),
+                        "dust", at.name],
+                       capture_output=True, text=True, timeout=300,
+                       env=dict(environment(tmp_path),
+                                QX_DUST_BIN=str(WWW / "dust.bin")))
+    if r.returncode != 0 and r.stderr.startswith(QX_FOUND_NO_HARDWARE_ADAPTER):
+        pytest.skip("qx has no hardware adapter: " + r.stderr.strip())
+    assert r.returncode == 0, r.stderr
+    after = files_and_their_bytes(at)
+    first, second = (scan_record(at, name)
+                     for name in (FIRST_RECORD, "preview2.json"))
+    assert [(f["n"], f["dust"]) for f in scanned_of(first)] == \
+        [(1, True), (2, True)]
+    assert [(f["n"], f["dust"]) for f in scanned_of(second)] == [(7, True)]
+    assert not [f for f in first["frames"] if not f["out"] and f["dust"]]
+    assert set(before) <= set(after)
+    assert {p for p in after if p not in before} == {
+        "out/1_01-2.jpg", "out/1_02-2.jpg", "out/2_07-2.jpg"}
+    assert [f["out"]["file"] for f in scanned_of(first) + scanned_of(second)] \
+        == ["out/1_01-2.jpg", "out/1_02-2.jpg", "out/2_07-2.jpg"]
+    assert {p for p in before if before[p] != after[p]} == {
+        FIRST_RECORD, "preview2.json", "out/thumbs/1_01.jpg",
+        "out/thumbs/1_02.jpg", "out/thumbs/2_07.jpg"}
+
+
 @pytest.mark.dust
 @pytest.mark.skipif(not ON_GPU or not WGPU_NATIVE_DIR,
                     reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
@@ -537,7 +581,7 @@ def test_a_preview_on_a_gpu_writes_each_turned_frame_into_scan_json(
     [made] = [e for e in events if e["event"] == "scan"]
     found = [e["data"]["n"] for e in events if e["event"] == "frame"]
     assert found and not [e for e in events if e["event"] == "error"]
-    scan = json.loads((folder / "scans" / made["id"] / "scan.json")
+    scan = json.loads((folder / "scans" / made["id"] / "preview1.json")
                       .read_text())
     assert scan["frames"] and {f["n"] for f in scan["frames"]} <= set(found)
     for entry in scan["frames"]:

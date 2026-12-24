@@ -11,8 +11,6 @@
 
 #include "qx_cli_command.h"
 #include "qx_cli_engine.h"
-#include "qx_cli_library.h"
-#include "qx_cli_viewer.h"
 #include "qx_text.h"
 
 #define CMYD_CLICK_COUNT 4
@@ -59,7 +57,7 @@ static qx_json* ask_frame(const qx_cli_recipe_frame* opened,
     qx_cli_engine_json_answer(opened->engine, status, "library frame", error);
   const char* why = qx_cli_text_member_or_empty(answer, "why");
   if(answer != NULL && why[0] != '\0') {
-    ft_fail(error, "%s", why);
+    qx_cli_library_fail_naming_the_record(opened->place, why, error);
     qx_json_free(answer);
     return NULL;
   }
@@ -70,7 +68,7 @@ static FILE* open_scan_file(const qx_cli_recipe_frame* opened,
                             const char* inside, uint64_t* bytes,
                             ft_err* error) {
   char path[QX_CLI_LIBRARY_PATH_BYTES];
-  if(qx_cli_library_scan_file_path(opened->library_folder, opened->scan_id,
+  if(qx_cli_library_scan_file_path(opened->library_folder, opened->place,
                                    inside, path, error) != 0) {
     return NULL;
   }
@@ -87,22 +85,22 @@ static FILE* open_scan_file(const qx_cli_recipe_frame* opened,
 }
 
 int32_t qx_cli_recipe_open(qx_cli_recipe_frame* opened, ftw* engine,
-                           const char* library_folder, const char* scan_id,
-                           int32_t frame,
+                           const char* library_folder,
+                           const qx_cli_place* place, int32_t frame,
                            const qx_json* out_folder_names_or_null,
                            ft_err* error) {
   memset(opened, 0, sizeof *opened);
   opened->engine = engine;
   opened->library_folder = library_folder;
-  opened->scan_id = scan_id;
+  opened->place = place;
   opened->frame = frame;
   opened->read =
-    qx_cli_viewer_read_scan(engine, library_folder, scan_id, error);
+    qx_cli_library_read_state(engine, library_folder, place, error);
   if(opened->read == NULL) return -1;
   opened->scan = qx_json_get(opened->read, "scan");
   opened->check = ask_frame(opened, -1, out_folder_names_or_null, error);
   if(opened->check == NULL) return -1;
-  opened->entry = qx_cli_viewer_frame_or_null(opened->scan, frame);
+  opened->entry = qx_cli_library_frame_or_null(opened->scan, frame);
   opened->raw = open_scan_file(opened, qx_cli_recipe_checked(opened, "raw"),
                                &opened->raw_bytes, error);
   if(opened->raw == NULL) return -1;

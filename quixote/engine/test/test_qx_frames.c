@@ -18,7 +18,7 @@
 
 static qx_frames* new_strip(void) {
   qx_frames* frames = calloc(1, sizeof *frames);
-  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE);
+  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE, 1);
   return frames;
 }
 
@@ -265,7 +265,7 @@ static void test_frame_dragged_past_3x6x6_width_moves_back_inside(void) {
   qx_frames_edit edit;
   ft_err error = {""};
   double box[4];
-  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE, 1);
   box_on_3x6x6(FIRST_FRAME_AT_MM, ACROSS_AT_MM, FRAME_ACROSS_MM, box);
   CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_ON_3X6X6,
                       strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
@@ -285,7 +285,7 @@ static void test_box_over_the_whole_3x6x6_preview_is_clipped_to_the_holder(
   qx_frames_edit edit;
   ft_err error = {""};
   double box[4];
-  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE, 1);
   box_on_3x6x6(FIRST_FRAME_AT_MM, 0, 0, box);
   box[1] = 0;
   box[3] = FT_PREVIEW_PIXEL_COUNT;
@@ -313,7 +313,7 @@ static void test_box_dragged_wholly_past_3x6x6_width_moves_back_across(void) {
   qx_frames_edit edit;
   ft_err error = {""};
   double box[4];
-  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE, 1);
   box_on_3x6x6(FIRST_FRAME_AT_MM, 58, SLIVER_ACROSS_MM, box);
   CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_ON_3X6X6,
                       strlen(PREVIEW_ON_3X6X6), &edit, &error) == 0);
@@ -344,7 +344,7 @@ static void test_3x6x6_edit_on_a_meta_without_holder_uses_the_strips(void) {
   qx_frames_edit edit;
   ft_err error = {""};
   double box[4];
-  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE);
+  qx_frames_begin_strip(frames, "3x6x6", FT_FILM_NEGATIVE, 1);
   box_on_3x6x6(FIRST_FRAME_AT_MM, 20, FRAME_ACROSS_MM, box);
   CHECK(qx_frames_add(frames, &ft_lens_default, box, PREVIEW_WITHOUT_HOLDER,
                       strlen(PREVIEW_WITHOUT_HOLDER), &edit, &error) == 0);
@@ -354,6 +354,86 @@ static void test_3x6x6_edit_on_a_meta_without_holder_uses_the_strips(void) {
                            PREVIEW_WITHOUT_HOLDER,
                            strlen(PREVIEW_WITHOUT_HOLDER), &edit, &error) == 0);
   CHECK_NEAR(frames->base.frames[0].across_start_mm, 30, 0.05);
+  free(frames);
+}
+
+static ft_stream_frame detected_at(int32_t index) {
+  ft_stream_frame detected;
+  memset(&detected, 0, sizeof detected);
+  detected.index = (uint32_t)index;
+  detected.along_start_mm = 10.0 + 40.0 * (index - 1);
+  detected.along_end_mm = detected.along_start_mm + FRAME_ALONG_MM;
+  detected.across_start_mm = ACROSS_AT_MM;
+  detected.across_end_mm = ACROSS_AT_MM + FRAME_ACROSS_MM;
+  return detected;
+}
+
+static void add_detected_frames(qx_frames* frames, int32_t first_index,
+                                int32_t count) {
+  const float base[3] = {0.5f, 0.5f, 0.5f};
+  for(int32_t index = first_index; index < first_index + count; index++) {
+    ft_stream_frame detected = detected_at(index);
+    ft_job_frame added;
+    ft_err error = {""};
+    CHECK(qx_frames_add_detected(frames, &detected, base, true, &added,
+                                 &error) == 0);
+  }
+}
+
+static void test_detected_frames_count_up_from_the_first_frame_number(void) {
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_edit edit;
+  ft_err error = {""};
+  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE, 13);
+  CHECK(frames->base.next_frame_number == 13);
+  add_detected_frames(frames, 1, 3);
+  CHECK(frames->base.frame_count == 3);
+  CHECK(frames->base.frames[0].number == 13);
+  CHECK(frames->base.frames[1].number == 14);
+  CHECK(frames->base.frames[2].number == 15);
+  CHECK(frames->base.next_frame_number == 16);
+  double cut[4];
+  box_at_mm(10.0 + 40.0 + FRAME_ALONG_MM / 2, 0, cut);
+  CHECK(qx_frames_split(frames, &ft_lens_default, 14, cut[0], "", 0, &edit,
+                        &error) == 0);
+  CHECK(
+    edit.number_count == 2 && edit.numbers[0] == 14 && edit.numbers[1] == 16);
+  CHECK(qx_frames_find_slot_or_minus1(&frames->base, 16) >= 0);
+  CHECK(frames->base.next_frame_number == 17);
+  free(frames);
+}
+
+static void test_a_first_detected_index_past_1_keeps_its_offset(void) {
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE, 13);
+  add_detected_frames(frames, 2, 2);
+  CHECK(frames->base.frames[0].number == 14);
+  CHECK(frames->base.frames[1].number == 15);
+  CHECK(frames->base.next_frame_number == 16);
+  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE, 1);
+  add_detected_frames(frames, 2, 1);
+  CHECK(frames->base.frames[0].number == 2);
+  CHECK(frames->base.next_frame_number == 3);
+  free(frames);
+}
+
+static void test_redetect_numbers_new_frames_past_the_first_frame_number(void) {
+  qx_frames* frames = calloc(1, sizeof *frames);
+  qx_frames_edit edit;
+  ft_err error = {""};
+  char old[4096];
+  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE, 13);
+  add_detected_frames(frames, 1, 2);
+  CHECK(ft_format_job(&frames->base, old, sizeof old) > 0);
+  qx_frames_begin_strip(frames, "24x217", FT_FILM_NEGATIVE, 13);
+  add_detected_frames(frames, 1, 3);
+  CHECK(qx_frames_redetect(frames, &ft_lens_default, old, strlen(old), &edit,
+                           &error) == 0);
+  CHECK(frames->base.frame_count == 3);
+  CHECK(frames->base.frames[0].number == 13);
+  CHECK(frames->base.frames[1].number == 14);
+  CHECK(frames->base.frames[2].number == 16);
+  CHECK(frames->base.next_frame_number == 17);
   free(frames);
 }
 
@@ -374,5 +454,8 @@ int main(void) {
   test_preview_meta_without_a_holder_reads_as_offset_0();
   test_box_dragged_wholly_past_3x6x6_width_moves_back_across();
   test_3x6x6_edit_on_a_meta_without_holder_uses_the_strips();
+  test_detected_frames_count_up_from_the_first_frame_number();
+  test_a_first_detected_index_past_1_keeps_its_offset();
+  test_redetect_numbers_new_frames_past_the_first_frame_number();
   return TEST_DONE();
 }

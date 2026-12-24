@@ -312,14 +312,14 @@ static void finish_frame(qx_cli_writer* writer, qx_cli_writer_frame* frame) {
   }
   bool has_why = frame->why[0] != '\0';
   say(writer, frame->n, has_why, "wrote %s/raw/%s.dng%s%s%s",
-      writer->scan->scan_id, frame->base, jpeg, has_why ? "; " : "",
+      writer->scan->place.folder, frame->base, jpeg, has_why ? "; " : "",
       frame->why);
 }
 
 static int32_t open_sink(qx_cli_writer* writer, qx_cli_writer_sink* sink,
                          const char* inside_the_scan, ft_err* error) {
   if(qx_cli_library_scan_file_path(writer->scan->library_folder,
-                                   writer->scan->scan_id, inside_the_scan,
+                                   &writer->scan->place, inside_the_scan,
                                    sink->path, error) != 0) {
     return -1;
   }
@@ -369,7 +369,7 @@ static bool is_base_taken(const qx_cli_writer* writer, const char* base,
     ft_err ignored = {""};
     snprintf(inside, sizeof inside, FORMATS[index], base);
     if(qx_cli_library_scan_file_path(writer->scan->library_folder,
-                                     writer->scan->scan_id, inside, path,
+                                     &writer->scan->place, inside, path,
                                      &ignored) != 0) {
       return true;
     }
@@ -386,9 +386,11 @@ static bool is_base_taken(const qx_cli_writer* writer, const char* base,
 
 static int32_t find_frame_base(qx_cli_writer* writer,
                                qx_cli_writer_frame* frame, ft_err* error) {
+  const char* prefix = writer->scan->place.prefix;
   qx_json* names = qx_cli_engine_json_answer(
-    writer->engine, ftw_frame_names(writer->engine, frame->n), "frame names",
-    error);
+    writer->engine,
+    ftw_frame_names(writer->engine, prefix, strlen(prefix), frame->n),
+    "frame names", error);
   if(names == NULL) return -1;
   const qx_json* list = qx_json_get(names, "names");
   int32_t result = -1;
@@ -444,7 +446,7 @@ static qx_json* ask_dng_text(qx_cli_writer* writer, const qx_json* facts,
     holder != NULL && holder->type == QX_JSON_STRING ? holder->string : "",
     ppi,
     bin,
-    writer->scan->scan_id,
+    writer->scan->place.id,
     emulsion != NULL && emulsion->type == QX_JSON_STRING ? emulsion->string
                                                          : "",
     n};
@@ -549,7 +551,8 @@ static int32_t begin_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   const qx_json* detail =
     member_for_frame(qx_json_get(facts->decoded, "detail"), frame->n);
   if(qx_json_is_object(detail) == false) {
-    return ft_fail(error, "frame %d: no detail in scan.json", (int)frame->n);
+    return ft_fail(error, "frame %d: no detail in %s", (int)frame->n,
+                   writer->scan->place.record);
   }
   if(ask_recipe(writer, frame, facts, detail, error) != 0) return -1;
   const qx_json* sensor = qx_json_get(detail, "nr_sensor");
@@ -658,8 +661,8 @@ static int32_t begin_each_frame(qx_cli_writer* writer, const qx_json* facts,
     if(frame->has_jpeg && begin_jpeg(writer, frame, jpeg, error) != 0) {
       return -1;
     }
-    say(writer, frame->n, false, "writing %s/raw/%s.dng", writer->scan->scan_id,
-        frame->base);
+    say(writer, frame->n, false, "writing %s/raw/%s.dng",
+        writer->scan->place.folder, frame->base);
   }
   return 0;
 }
@@ -739,8 +742,8 @@ static int32_t close_dng(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   if(result == 0 && writer->hooks.file_written != NULL) {
     char inside[INSIDE_THE_SCAN_BYTES];
     snprintf(inside, sizeof inside, "raw/%s.dng", frame->base);
-    writer->hooks.file_written(writer->hooks.context, writer->scan->scan_id,
-                               inside);
+    writer->hooks.file_written(writer->hooks.context,
+                               writer->scan->place.folder, inside);
   }
   return result;
 }
@@ -773,8 +776,8 @@ static void say_files_written(qx_cli_writer* writer,
   for(size_t index = 0; index < sizeof FORMATS / sizeof FORMATS[0]; index++) {
     char inside[INSIDE_THE_SCAN_BYTES];
     snprintf(inside, sizeof inside, FORMATS[index], frame->base);
-    writer->hooks.file_written(writer->hooks.context, writer->scan->scan_id,
-                               inside);
+    writer->hooks.file_written(writer->hooks.context,
+                               writer->scan->place.folder, inside);
   }
 }
 

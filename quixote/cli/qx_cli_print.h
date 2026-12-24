@@ -22,7 +22,7 @@ typedef struct qx_cli_print_settings {
 
 typedef struct qx_cli_print_options {
   const char* library_folder;
-  const char* scan_id;
+  const char* scan_name;
   int32_t frame_or_0_for_every_scanned_frame;
   qx_cli_print_settings settings;
   bool is_json;
