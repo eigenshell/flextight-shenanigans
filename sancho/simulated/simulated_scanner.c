@@ -302,6 +302,55 @@ static void put_the_scanner_id_into_a_factory_page_read(const uint8_t* cdb,
   }
 }
 
+#define FAULTY_TABLE_SEGMENT_HIGH_BYTE 0xe0
+#define FAULTY_TABLE_OFFSET 0x400
+#define ERASED_FLASH_BYTE 0xff
+#define FAULTY_TABLE_FILE_VARIABLE "FTIO_FAKE_FAULTY_TABLE"
+#define FAULTY_TABLE_LONGEST_READ_VARIABLE \
+  "FTIO_FAKE_FAULTY_TABLE_LONGER_READS_FAIL"
+#define FAULTY_TABLE_LONGEST_REPLY_VARIABLE \
+  "FTIO_FAKE_FAULTY_TABLE_REPLIES_AT_MOST"
+static const char TABLE_WITHOUT_ENTRIES[] =
+  "Faul Pixs\0  0\n  0\n  0\n100\t  0\n100\t  0\n100\t  0\n0\n";
+#define TABLE_WITHOUT_ENTRIES_BYTES (sizeof TABLE_WITHOUT_ENTRIES - 1)
+
+static bool is_faulty_table_read(const uint8_t* cdb) {
+  return cdb[0] == READ_BUFFER_OPCODE &&
+         cdb[2] == FAULTY_TABLE_SEGMENT_HIGH_BYTE &&
+         cdb[3] == 0 &&
+         read_big_endian16_at(cdb + 4) == FAULTY_TABLE_OFFSET;
+}
+
+static uint32_t read_environment_number_or(const char* name,
+                                           uint32_t otherwise) {
+  const char* text = getenv(name);
+  return text != NULL ? (uint32_t)strtoul(text, NULL, 10) : otherwise;
+}
+
+static int32_t read_the_faulty_table(uint8_t* data, uint32_t data_len) {
+  if(data_len >
+     read_environment_number_or(FAULTY_TABLE_LONGEST_READ_VARIABLE, data_len)) {
+    return -3;
+  }
+  memset(data, ERASED_FLASH_BYTE, data_len);
+  const char* path = getenv(FAULTY_TABLE_FILE_VARIABLE);
+  if(path == NULL) {
+    memcpy(data, TABLE_WITHOUT_ENTRIES,
+           data_len < TABLE_WITHOUT_ENTRIES_BYTES
+             ? data_len
+             : TABLE_WITHOUT_ENTRIES_BYTES);
+  } else {
+    FILE* file = fopen(path, "rb");
+    if(file == NULL) return -3;
+    size_t bytes_before_the_erased_flash = fread(data, 1, data_len, file);
+    (void)bytes_before_the_erased_flash;
+    fclose(file);
+  }
+  uint32_t longest =
+    read_environment_number_or(FAULTY_TABLE_LONGEST_REPLY_VARIABLE, data_len);
+  return (int32_t)(data_len < longest ? data_len : longest);
+}
+
 static long read_drum_position_big_endian(const uint8_t* data) {
   const uint8_t* drum = data + DESCRIPTOR_DRUM_OFFSET;
   return ((long)drum[0] << 24) |
@@ -427,6 +476,7 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
       memcpy(data, g_data_segment + address, data_len);
       return (int)data_len;
     }
+    if(is_faulty_table_read(cdb)) return read_the_faulty_table(data, data_len);
     for(i = 0; i < data_len; i++) data[i] = (uint8_t)i;
     put_the_scanner_id_into_a_factory_page_read(cdb, data, data_len);
     return (int)data_len;

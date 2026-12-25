@@ -120,6 +120,7 @@ typedef char FRAME3F_END_SESSION6_SEQ296339_is_84
 #define BYTES_PER_PIXEL 6
 
 #define PAGE_BUFFER_LENGTH 1024
+#define STORED_LIST_ONLY "; only the stored faulty pixels are repaired\n"
 #define SETTLE_TIMEOUT_MS 120000
 #define BATCH_MOVE_MIN_MS 1000
 #define BATCH_MOVE_TIMEOUT_MS 30000
@@ -180,16 +181,56 @@ static void read_page_burst(io_scanner_handle scanner,
   }
 }
 
+static uint8_t g_faulty_pixels_table_too_long_for_the_scan_threads_stack
+  [SC_FAULTY_PIXELS_TABLE_MAX_BYTES];
+
+static uint16_t find_faulty_pixels_table_bytes_or_0(
+  io_scanner_handle scanner, const sc_message_target* message) {
+  uint8_t header[SC_FAULTY_PIXELS_HEADER_BYTES];
+  int32_t response = sc_read_faulty_pixels(scanner, header, sizeof header);
+  if(response < 0) {
+    sc_say(message, SC_MESSAGE_OUT, "Faul Pixs header: %s" STORED_LIST_ONLY,
+           io_describe_last_failure(response));
+    return 0;
+  }
+  uint16_t table_bytes = 0;
+  switch(sc_classify_faulty_pixels_header(header, &table_bytes)) {
+    case SC_FAULTY_PIXELS_TABLE_FOLLOWS:
+      break;
+    case SC_FAULTY_PIXELS_MARKER_MISSING:
+      sc_say(message, SC_MESSAGE_OUT,
+             "Faul Pixs: the scanner has no table" STORED_LIST_ONLY);
+      break;
+    case SC_FAULTY_PIXELS_COUNTS_SENSELESS:
+      sc_say(message, SC_MESSAGE_OUT,
+             "Faul Pixs: the counts are damaged or add up to over "
+             "%d" STORED_LIST_ONLY,
+             SC_FAULTY_PIXELS_ENTRIES_MAX);
+      break;
+  }
+  return table_bytes;
+}
+
 static void read_faulty_pixels(io_scanner_handle scanner,
                                const sc_scan_sinks* sinks,
                                const sc_message_target* message) {
-  uint8_t table[SC_FAULTY_PIXELS_LENGTH];
-  int32_t response = sc_read_faulty_pixels(scanner, table);
+  uint16_t table_bytes = find_faulty_pixels_table_bytes_or_0(scanner, message);
+  if(table_bytes == 0) {
+    sinks->faulty_pixels(sinks->context, NULL, 0);
+    return;
+  }
+  uint8_t* table = g_faulty_pixels_table_too_long_for_the_scan_threads_stack;
+  int32_t response = sc_read_faulty_pixels(scanner, table, table_bytes);
   if(response < 0) {
-    sc_say(message, SC_MESSAGE_OUT, "Faul Pixs: %s\n",
+    sc_say(message, SC_MESSAGE_OUT, "Faul Pixs: %s" STORED_LIST_ONLY,
            io_describe_last_failure(response));
     sinks->faulty_pixels(sinks->context, NULL, 0);
     return;
+  }
+  if(response < table_bytes) {
+    sc_say(message, SC_MESSAGE_OUT,
+           "Faul Pixs: only %" PRId32 " of %u bytes came\n", response,
+           (unsigned)table_bytes);
   }
   sinks->faulty_pixels(sinks->context, table, (uint32_t)response);
 }

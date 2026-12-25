@@ -131,6 +131,20 @@ uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
   return count[0] + count[1] + count[2];
 }
 
+uint32_t ft_count_faulty_pixels_without_room(const char* faul_pixs_text,
+                                             size_t text_length_bytes) {
+  uint32_t count_per_channel[CHANNELS] = {0};
+  uint32_t without_room = 0;
+  table_reader reader = start_reading(faul_pixs_text, text_length_bytes);
+  while(is_table_left(&reader)) {
+    if(read_table_line(&reader) != LINE_WITH_A_FAULTY_PIXEL) continue;
+    uint32_t* count = &count_per_channel[reader.channel];
+    (*count)++;
+    if(*count > FT_FAULTY_PIXELS_PER_CHANNEL_MAX) without_room++;
+  }
+  return without_room;
+}
+
 static void copy_list_line_cut_to_fit(const char* text, size_t text_length,
                                       size_t* position, char* line,
                                       size_t line_capacity) {

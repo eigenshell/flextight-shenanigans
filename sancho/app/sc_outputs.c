@@ -299,9 +299,28 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
   return push_text(stream, SC_DATA_HEADER, text);
 }
 
+typedef char the_longest_table_read_fills_every_channel
+  [SC_FAULTY_PIXELS_ENTRIES_MAX ==
+       RGB_CHANNELS * FT_FAULTY_PIXELS_PER_CHANNEL_MAX
+     ? 1
+     : -1];
+
+static void say_the_scanners_pixels_a_channel_has_no_room_for(
+  const scan_stream* stream, const uint8_t* table, uint32_t length) {
+  uint32_t without_room =
+    ft_count_faulty_pixels_without_room((const char*)table, length);
+  if(without_room == 0) return;
+  char text[128];
+  snprintf(text, sizeof text,
+           "Faul Pixs: %" PRIu32 " left out: a channel holds %d\n",
+           without_room, FT_FAULTY_PIXELS_PER_CHANNEL_MAX);
+  say_for_stream(stream, SC_MESSAGE_OUT, text);
+}
+
 static void push_faulty_pixels_record(void* context, const uint8_t* table,
                                       uint32_t length) {
   scan_stream* stream = context;
+  say_the_scanners_pixels_a_channel_has_no_room_for(stream, table, length);
   const ft_defects* stored = &g_stored_faulty_pixels.of_the_running_task;
   if(stored->count == 0 ||
      stream->is_broken ||

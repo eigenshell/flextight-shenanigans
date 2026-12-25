@@ -49,9 +49,31 @@ extern const sc_read_buffer_page
 int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,
                      uint8_t* page_length_bytes_zeroed_first);
 
-#define SC_FAULTY_PIXELS_LENGTH 0x13e
+#define SC_FAULTY_PIXELS_CHANNELS 3
+#define SC_FAULTY_PIXELS_ENTRIES_MAX (SC_FAULTY_PIXELS_CHANNELS * 64)
+#define SC_FAULTY_PIXELS_HEADER_BYTES 22
+#define SC_FAULTY_PIXELS_CHANNEL_LINE_BYTES 8
+#define SC_FAULTY_PIXELS_ENTRY_BYTES 10
+#define SC_FAULTY_PIXELS_LAST_LINE_BYTES 2
+#define SC_FAULTY_PIXELS_TABLE_BYTES(entries)                        \
+  (SC_FAULTY_PIXELS_HEADER_BYTES +                                   \
+   SC_FAULTY_PIXELS_CHANNELS * SC_FAULTY_PIXELS_CHANNEL_LINE_BYTES + \
+   SC_FAULTY_PIXELS_ENTRY_BYTES * (entries) +                        \
+   SC_FAULTY_PIXELS_LAST_LINE_BYTES)
+#define SC_FAULTY_PIXELS_TABLE_MAX_BYTES \
+  SC_FAULTY_PIXELS_TABLE_BYTES(SC_FAULTY_PIXELS_ENTRIES_MAX)
 
-int32_t sc_read_faulty_pixels(io_scanner_handle scanner,
-                              uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]);
+typedef enum {
+  SC_FAULTY_PIXELS_TABLE_FOLLOWS,
+  SC_FAULTY_PIXELS_MARKER_MISSING,
+  SC_FAULTY_PIXELS_COUNTS_SENSELESS
+} sc_faulty_pixels_header;
+
+sc_faulty_pixels_header sc_classify_faulty_pixels_header(
+  const uint8_t header[SC_FAULTY_PIXELS_HEADER_BYTES],
+  uint16_t* table_bytes_when_it_follows);
+
+int32_t sc_read_faulty_pixels(io_scanner_handle scanner, uint8_t* buffer,
+                              uint16_t length_from_the_marker_on);
 
 #endif

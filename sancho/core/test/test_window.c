@@ -41,7 +41,14 @@
 #define MEDIUM_PREVIEW_RESOLUTION_FIELD 0x0028b0ab
 #define PREVIEW_DRUM_STEPS_WITH_THE_LEAD 12500
 
+#define FAULTY_TABLE_FILE "core/test/test_faulty_table.bin"
+#define FAULTY_TABLE_HEADER_BYTES 22
+#define FAULTY_TABLE_OF_27_ENTRIES_BYTES 318
+#define FAULTY_TABLE_OF_192_ENTRIES_BYTES 1968
+#define FAULTY_TABLE_TEST_BYTES_MAX 4096
+
 static char last_error[MESSAGE_MAX];
+static char g_faulty_pixels_said[MESSAGE_MAX];
 static char last_hold_said[MESSAGE_MAX];
 
 static void keep_message(void* context, sc_message_stream stream,
@@ -52,6 +59,9 @@ static void keep_message(void* context, sc_message_stream stream,
   }
   if(stream == SC_MESSAGE_OUT && strncmp(text, "holding ", 8) == 0) {
     snprintf(last_hold_said, sizeof last_hold_said, "%s", text);
+  }
+  if(strncmp(text, "Faul Pixs", 9) == 0) {
+    snprintf(g_faulty_pixels_said, sizeof g_faulty_pixels_said, "%s", text);
   }
 }
 
@@ -85,10 +95,16 @@ static void note_sink(const char* name) {
   g_last_sink_count = 1;
 }
 
+static uint8_t g_table_delivered[FAULTY_TABLE_TEST_BYTES_MAX];
+static uint32_t g_table_delivered_bytes;
+static bool g_is_table_delivered_null;
+
 static void note_table(void* context, const uint8_t* table, uint32_t length) {
   (void)context;
-  (void)table;
-  (void)length;
+  CHECK(length <= sizeof g_table_delivered);
+  g_is_table_delivered_null = table == NULL;
+  g_table_delivered_bytes = length;
+  if(table != NULL) memcpy(g_table_delivered, table, length);
   note_sink("faulty_pixels");
 }
 
@@ -1395,6 +1411,174 @@ static void test_line_period_byte_is_set_capped_and_restored_in_one_scan(void) {
   free(log);
 }
 
+typedef struct faulty_table {
+  char bytes[FAULTY_TABLE_TEST_BYTES_MAX];
+  uint32_t length;
+} faulty_table;
+
+static const char RECORDED_FAULTY_TABLE[] =
+  "Faul Pixs\0  7\n  6\n 14\n"
+  "100\t  0\n 125\t+999\n1884\t+999\n5679\t+999\n 122\t+999\n1178\t+999\n"
+  "1905\t+999\n3135\t+999\n"
+  "100\t  0\n1885\t+999\n5679\t+999\n 123\t+999\n3977\t-105\n4694\t+999\n"
+  "5676\t+999\n"
+  "100\t  0\n  98\t-48\n\0 127\t+999\n 741\t+999\n1885\t+999\n1913\t+999\n"
+  "3661\t-55\n\0004916\t-77\n\0005679\t+999\n6786\t+999\n3541\t-106\n"
+  "3867\t+999\n4694\t+999\n5676\t+999\n6973\t-80\n\0001\n";
+typedef char the_recorded_faulty_table_has_the_scanners_length
+  [sizeof RECORDED_FAULTY_TABLE - 1 == FAULTY_TABLE_OF_27_ENTRIES_BYTES ? 1
+                                                                        : -1];
+
+static faulty_table get_recorded_faulty_table(void) {
+  faulty_table table;
+  table.length = sizeof RECORDED_FAULTY_TABLE - 1;
+  memcpy(table.bytes, RECORDED_FAULTY_TABLE, table.length);
+  return table;
+}
+
+static faulty_table make_faulty_table(int32_t red, int32_t green,
+                                      int32_t blue) {
+  const int32_t counts[3] = {red, green, blue};
+  faulty_table table;
+  size_t used = (size_t)snprintf(table.bytes, sizeof table.bytes,
+                                 "Faul Pixs%c%3d\n%3d\n%3d\n", 0, (int)red,
+                                 (int)green, (int)blue);
+  for(int32_t channel = 0; channel < 3; channel++) {
+    used += (size_t)snprintf(table.bytes + used, sizeof table.bytes - used,
+                             "100\t  0\n");
+    for(int32_t entry = 0; entry < counts[channel]; entry++) {
+      used += (size_t)snprintf(table.bytes + used, sizeof table.bytes - used,
+                               "%4d\t+999\n", (int)(200 + entry));
+    }
+  }
+  used +=
+    (size_t)snprintf(table.bytes + used, sizeof table.bytes - used, "1\n");
+  CHECK(used < sizeof table.bytes);
+  table.length = (uint32_t)used;
+  return table;
+}
+
+static uint32_t find_longest_read_of_the_faulty_table_after_the_page_burst(
+  void) {
+  static const char LAST_PAGE_OF_THE_BURST[] = "3c00e000000000040000";
+  static const char READ_AT_THE_TABLE[] = "3c00e0000400";
+  long length = 0;
+  char* log = read_file(getenv("FTIO_FAKE_LOG"), &length);
+  CHECK(log != NULL);
+  const char* at = after_line(log, LAST_PAGE_OF_THE_BURST);
+  uint32_t longest = 0;
+  while((at = strstr(at, READ_AT_THE_TABLE)) != NULL) {
+    char digits[5];
+    at += strlen(READ_AT_THE_TABLE) + 2;
+    memcpy(digits, at, 4);
+    digits[4] = 0;
+    uint32_t bytes = (uint32_t)strtoul(digits, NULL, 16);
+    if(bytes > longest) longest = bytes;
+  }
+  free(log);
+  return longest;
+}
+
+static uint32_t scan_with_faulty_table(const faulty_table* table) {
+  FILE* file = fopen(FAULTY_TABLE_FILE, "wb");
+  CHECK(file != NULL);
+  CHECK(fwrite(table->bytes, 1, table->length, file) == table->length);
+  CHECK(fclose(file) == 0);
+  CHECK(setenv("FTIO_FAKE_FAULTY_TABLE", FAULTY_TABLE_FILE, 1) == 0);
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  sc_window window = make_window(5000, 5000, 5000, 5000, 1000, 0, 0);
+  g_faulty_pixels_said[0] = 0;
+  g_table_delivered_bytes = 0;
+  CHECK(sc_scan_window(g_scanner, &window, 3, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  CHECK(result.kept_lines == 3);
+  flush_sink_trace();
+  CHECK(strncmp(g_sink_trace, "faulty_pixels calibration_begin ", 32) == 0);
+  CHECK(unsetenv("FTIO_FAKE_FAULTY_TABLE") == 0);
+  remove(FAULTY_TABLE_FILE);
+  return find_longest_read_of_the_faulty_table_after_the_page_burst();
+}
+
+static void check_table_delivered_whole(faulty_table table) {
+  CHECK(scan_with_faulty_table(&table) == table.length);
+  CHECK(g_is_table_delivered_null == false);
+  CHECK(g_table_delivered_bytes == table.length);
+  CHECK(memcmp(g_table_delivered, table.bytes, table.length) == 0);
+  CHECK(strcmp(g_faulty_pixels_said, "") == 0);
+}
+
+static void check_no_table(const faulty_table* table, uint32_t longest_read,
+                           const char* said) {
+  CHECK(scan_with_faulty_table(table) == longest_read);
+  CHECK(g_is_table_delivered_null);
+  CHECK(g_table_delivered_bytes == 0);
+  if(strcmp(g_faulty_pixels_said, said) != 0) {
+    fprintf(stderr, "got: %swant: %s", g_faulty_pixels_said, said);
+  }
+  CHECK(strcmp(g_faulty_pixels_said, said) == 0);
+}
+
+static void test_a_faulty_table_is_read_at_the_length_its_counts_give(void) {
+  check_table_delivered_whole(get_recorded_faulty_table());
+  check_table_delivered_whole(make_faulty_table(0, 0, 0));
+  check_table_delivered_whole(make_faulty_table(7, 6, 15));
+  check_table_delivered_whole(make_faulty_table(12, 40, 0));
+  check_table_delivered_whole(make_faulty_table(64, 0, 0));
+  check_table_delivered_whole(make_faulty_table(3, 70, 5));
+  faulty_table longest = make_faulty_table(64, 64, 64);
+  CHECK(longest.length == FAULTY_TABLE_OF_192_ENTRIES_BYTES);
+  check_table_delivered_whole(longest);
+}
+
+static void check_damaged_counts(const char counts[13]) {
+  faulty_table table = get_recorded_faulty_table();
+  memcpy(table.bytes + sizeof "Faul Pixs", counts, 12);
+  check_no_table(&table, FAULTY_TABLE_HEADER_BYTES,
+                 "Faul Pixs: the counts are damaged or add up to over 192; "
+                 "only the stored faulty pixels are repaired\n");
+}
+
+static void test_a_faulty_table_with_a_bad_header_is_no_table(void) {
+  faulty_table table = get_recorded_faulty_table();
+  table.bytes[0] = 'f';
+  check_no_table(&table, FAULTY_TABLE_HEADER_BYTES,
+                 "Faul Pixs: the scanner has no table; only the stored faulty "
+                 "pixels are repaired\n");
+  check_damaged_counts("  7\n  6\n999\n");
+  check_damaged_counts(" 64\n 65\n 64\n");
+  check_damaged_counts("  7\n -6\n 14\n");
+  check_damaged_counts("  7\n   \n 14\n");
+  check_damaged_counts("  7\n1 6\n 14\n");
+  check_damaged_counts("  7\n  6 \n14\n");
+  check_damaged_counts("\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff");
+}
+
+static void test_a_failed_read_of_the_faulty_table_is_no_table(void) {
+  faulty_table table = get_recorded_faulty_table();
+  CHECK(setenv("FTIO_FAKE_FAULTY_TABLE_LONGER_READS_FAIL", "0", 1) == 0);
+  check_no_table(&table, FAULTY_TABLE_HEADER_BYTES,
+                 "Faul Pixs header: fake code -3; only the stored faulty "
+                 "pixels are repaired\n");
+  CHECK(setenv("FTIO_FAKE_FAULTY_TABLE_LONGER_READS_FAIL", "22", 1) == 0);
+  check_no_table(&table, FAULTY_TABLE_OF_27_ENTRIES_BYTES,
+                 "Faul Pixs: fake code -3; only the stored faulty pixels are "
+                 "repaired\n");
+  CHECK(unsetenv("FTIO_FAKE_FAULTY_TABLE_LONGER_READS_FAIL") == 0);
+}
+
+static void test_a_faulty_table_that_comes_short_is_used_and_said(void) {
+  faulty_table table = get_recorded_faulty_table();
+  CHECK(setenv("FTIO_FAKE_FAULTY_TABLE_REPLIES_AT_MOST", "100", 1) == 0);
+  CHECK(scan_with_faulty_table(&table) == FAULTY_TABLE_OF_27_ENTRIES_BYTES);
+  CHECK(unsetenv("FTIO_FAKE_FAULTY_TABLE_REPLIES_AT_MOST") == 0);
+  CHECK(g_table_delivered_bytes == 100);
+  CHECK(memcmp(g_table_delivered, table.bytes, 100) == 0);
+  CHECK(strcmp(g_faulty_pixels_said,
+               "Faul Pixs: only 100 of 318 bytes came\n") == 0);
+}
+
 static int32_t unplug_the_scanner_on_an_image_line(void* context,
                                                    const uint8_t* line,
                                                    uint32_t length) {
@@ -1528,6 +1712,10 @@ int main(int argc, char** argv) {
       test_preview_on_3x6x6_runs_its_ppi_and_length();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       test_exposure_slows_the_drum_in_the_descriptor();
+      test_a_faulty_table_is_read_at_the_length_its_counts_give();
+      test_a_faulty_table_with_a_bad_header_is_no_table();
+      test_a_failed_read_of_the_faulty_table_is_no_table();
+      test_a_faulty_table_that_comes_short_is_used_and_said();
       break;
     case MODE_UNPLUG:
       test_a_microcode_upload_forgets_a_line_period_byte_left_unrestored();

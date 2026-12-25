@@ -135,6 +135,37 @@ static void test_the_longest_list_grows_a_table_no_more_than_promised(void) {
   }
 }
 
+static uint32_t count_without_room_in_a_table_of(uint32_t red, uint32_t green) {
+  static char table[8192];
+  const uint32_t entries[2] = {red, green};
+  size_t used = (size_t)snprintf(table, sizeof table, "Faul Pixs\n");
+  for(int channel = 0; channel < 2; channel++) {
+    used += (size_t)snprintf(table + used, sizeof table - used, "100\t  0\n");
+    for(uint32_t entry = 0; entry < entries[channel]; entry++) {
+      used +=
+        (size_t)snprintf(table + used, sizeof table - used,
+                         "%4u\t+999\n1500\t-105\n", (unsigned)(200 + entry));
+    }
+  }
+  ft_faulty_pixels faulty = parse(table, used);
+  uint32_t without_room = ft_count_faulty_pixels_without_room(table, used);
+  CHECK(faulty.count_per_channel[0] +
+          faulty.count_per_channel[GREEN] +
+          without_room ==
+        red + green);
+  return without_room;
+}
+
+static void test_the_tables_entries_past_a_full_channel_are_counted(void) {
+  CHECK(count_without_room_in_a_table_of(0, 0) == 0);
+  CHECK(count_without_room_in_a_table_of(64, 64) == 0);
+  CHECK(count_without_room_in_a_table_of(3, 70) == 6);
+  CHECK(count_without_room_in_a_table_of(65, 66) == 3);
+  CHECK(ft_count_faulty_pixels_without_room(RECORDED_TABLE,
+                                            RECORDED_TABLE_BYTES) == 0);
+  CHECK(ft_count_faulty_pixels_without_room(NULL, 0) == 0);
+}
+
 static void test_a_bad_list_names_its_line(void) {
   ft_defects stored;
   ft_err error;
@@ -154,6 +185,7 @@ int main(void) {
   test_a_pixel_listed_as_merely_dim_is_added();
   test_pixels_a_full_channel_has_no_room_for_are_counted();
   test_the_longest_list_grows_a_table_no_more_than_promised();
+  test_the_tables_entries_past_a_full_channel_are_counted();
   test_a_bad_list_names_its_line();
   return TEST_DONE();
 }

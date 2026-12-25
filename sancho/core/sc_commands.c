@@ -17,6 +17,8 @@ static const uint8_t CDB_READ_BUFFER[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 #define READ_BUFFER_LENGTH_BE16_AT 7
 #define FAULTY_PIXELS_SEGMENT_HIGH_BYTE 0xe0
 #define FAULTY_PIXELS_OFFSET 0x000400
+#define FAULTY_PIXELS_COUNT_DIGITS_MAX 3
+#define FAULTY_PIXELS_COUNT_LINE_BYTES (FAULTY_PIXELS_COUNT_DIGITS_MAX + 1)
 #define LOADER_COMMAND_WRITE 0x01
 #define WRITE_HEADER_PORT_BE16_AT 1
 #define WRITE_HEADER_FLAGS_AT 9
@@ -27,6 +29,16 @@ static const uint8_t CDB_READ_BUFFER[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 #define WRITE_BUFFER_OPCODE 0x3b
 #define WRITE_BUFFER_MODE_VENDOR_SPECIFIC 0x01
 #define WRITE_BUFFER_LENGTH_LOW_BYTE_AT 8
+
+static const char FAULTY_PIXELS_MARKER[] = "Faul Pixs";
+typedef char the_marker_and_the_counts_fill_the_faulty_pixels_header
+  [sizeof FAULTY_PIXELS_MARKER +
+         SC_FAULTY_PIXELS_CHANNELS * FAULTY_PIXELS_COUNT_LINE_BYTES ==
+       SC_FAULTY_PIXELS_HEADER_BYTES
+     ? 1
+     : -1];
+typedef char the_longest_faulty_pixels_table_fits_uint16_t
+  [SC_FAULTY_PIXELS_TABLE_MAX_BYTES <= UINT16_MAX ? 1 : -1];
 
 static int32_t read_big_endian16(const uint8_t bytes[2]) {
   return (bytes[0] << 8) | bytes[1];
@@ -156,11 +168,47 @@ int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,
                          SC_COMMAND_TIMEOUT_MS);
 }
 
-static const sc_read_buffer_page faulty_pixels_page = {
-  FAULTY_PIXELS_SEGMENT_HIGH_BYTE, FAULTY_PIXELS_OFFSET,
-  SC_FAULTY_PIXELS_LENGTH, "FaulPixs table"};
+static bool is_digit(uint8_t byte) { return byte >= '0' && byte <= '9'; }
 
-int32_t sc_read_faulty_pixels(io_scanner_handle scanner,
-                              uint8_t buffer[SC_FAULTY_PIXELS_LENGTH]) {
-  return sc_read_page(scanner, &faulty_pixels_page, buffer);
+static int32_t read_entry_count_or_minus_one(
+  const uint8_t line[FAULTY_PIXELS_COUNT_LINE_BYTES]) {
+  uint32_t at = 0;
+  while(at < FAULTY_PIXELS_COUNT_DIGITS_MAX - 1 && line[at] == ' ') at++;
+  int32_t count = 0;
+  for(; at < FAULTY_PIXELS_COUNT_DIGITS_MAX; at++) {
+    if(is_digit(line[at]) == false) return -1;
+    count = count * 10 + (line[at] - '0');
+  }
+  return line[FAULTY_PIXELS_COUNT_DIGITS_MAX] == '\n' ? count : -1;
+}
+
+sc_faulty_pixels_header sc_classify_faulty_pixels_header(
+  const uint8_t header[SC_FAULTY_PIXELS_HEADER_BYTES],
+  uint16_t* table_bytes_when_it_follows) {
+  if(memcmp(header, FAULTY_PIXELS_MARKER, sizeof FAULTY_PIXELS_MARKER) != 0) {
+    return SC_FAULTY_PIXELS_MARKER_MISSING;
+  }
+  int32_t entries = 0;
+  for(uint32_t channel = 0; channel < SC_FAULTY_PIXELS_CHANNELS; channel++) {
+    int32_t count =
+      read_entry_count_or_minus_one(header +
+                                    sizeof FAULTY_PIXELS_MARKER +
+                                    channel * FAULTY_PIXELS_COUNT_LINE_BYTES);
+    if(count < 0) return SC_FAULTY_PIXELS_COUNTS_SENSELESS;
+    entries += count;
+  }
+  if(entries > SC_FAULTY_PIXELS_ENTRIES_MAX) {
+    return SC_FAULTY_PIXELS_COUNTS_SENSELESS;
+  }
+  *table_bytes_when_it_follows =
+    (uint16_t)SC_FAULTY_PIXELS_TABLE_BYTES(entries);
+  return SC_FAULTY_PIXELS_TABLE_FOLLOWS;
+}
+
+int32_t sc_read_faulty_pixels(io_scanner_handle scanner, uint8_t* buffer,
+                              uint16_t length_from_the_marker_on) {
+  sc_read_buffer_page page = {FAULTY_PIXELS_SEGMENT_HIGH_BYTE,
+                              FAULTY_PIXELS_OFFSET, length_from_the_marker_on,
+                              "FaulPixs table"};
+  return sc_read_page(scanner, &page, buffer);
 }

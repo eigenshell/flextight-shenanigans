@@ -715,7 +715,8 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
         assert {want.index(l) for l in sc["image"]} == set(range(5))
         assert want[0][3:5] == b"\xff\xff"
         assert all(len(l) == 3996 for l in sc["cal"])
-        assert len(sc["cal"]) == 250 and len(sc["faul"]) == 318
+        assert len(sc["cal"]) == 250
+        assert sc["faul"] == SIMULATED_FAULTY_TABLE
         sh = s.add(scan_task())
         hs = records_per_scan(sock_all(s, sh))[0]["header"]
         assert s.wait(sh)["state"] == "done"
@@ -2122,6 +2123,11 @@ def test_dmax_txt(ctl):
 
 
 
+CHANNEL_LINE = b"100\t  0\n"
+SIMULATED_FAULTY_TABLE = (b"Faul Pixs\0  0\n  0\n  0\n" + 3 * CHANNEL_LINE +
+                          b"0\n")
+
+
 def faulty_table_of_a_scan(s, name, task=scan_task):
     tid = s.add(task(name=name))
     [first, *_] = records_per_scan(sock_all(s, tid)).values()
@@ -2130,10 +2136,14 @@ def faulty_table_of_a_scan(s, name, task=scan_task):
 
 
 def stored_pixels_after(scanners_own_table, sent_table):
-    assert sent_table.startswith(scanners_own_table)
-    channels = sent_table[len(scanners_own_table):].decode().split("100\t0\n")
-    return [[int(line.split("\t")[0]) for line in channel.splitlines()
-             if line.endswith("\t+999")] for channel in channels[1:]]
+    own_header, *own = scanners_own_table.split(CHANNEL_LINE)
+    sent_header, *sent = sent_table.split(CHANNEL_LINE)
+    assert (sent_header, len(own), len(sent)) == (own_header, 3, 3)
+    assert all(map(bytes.endswith, sent, own))
+    added = [channel[:len(channel) - len(scanners)].decode().splitlines()
+             for channel, scanners in zip(sent, own)]
+    assert all(line.endswith("\t+999") for lines in added for line in lines)
+    return [[int(line.split("\t")[0]) for line in lines] for lines in added]
 
 
 def test_faulty_txt_joins_the_table_of_the_next_scan(binary, tmp_path):
