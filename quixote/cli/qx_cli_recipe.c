@@ -13,8 +13,6 @@
 #include "qx_cli_engine.h"
 #include "qx_text.h"
 
-#define CMYD_CLICK_COUNT 4
-
 typedef struct frame_question {
   const qx_json* read;
   int32_t frame;
@@ -128,17 +126,23 @@ static int32_t js_int32_of(const qx_json* value) {
   return (int32_t)value->number;
 }
 
+static void copy_four_numbers(const qx_json* list_or_null,
+                              int32_t numbers[QX_CLI_RECIPE_NUMBERS_PER_LIST]) {
+  const qx_json* number = list_or_null != NULL ? list_or_null->first : NULL;
+  for(uint32_t index = 0;
+      index < QX_CLI_RECIPE_NUMBERS_PER_LIST && number != NULL; index++) {
+    numbers[index] = js_int32_of(number);
+    number = number->next;
+  }
+}
+
 void qx_cli_recipe_of_the_frame(const qx_json* scan, const qx_json* entry,
                                 qx_cli_recipe* recipe) {
   memset(recipe, 0, sizeof *recipe);
   recipe->emulsion_or_null = text_or_null(qx_json_get(scan, "emulsion"));
   recipe->paper_or_null = text_or_null(qx_json_get(scan, "paper"));
-  const qx_json* cmyd = qx_json_get(entry, "cmyd");
-  const qx_json* click = cmyd != NULL ? cmyd->first : NULL;
-  for(uint32_t index = 0; index < CMYD_CLICK_COUNT && click != NULL; index++) {
-    recipe->cmyd_clicks[index] = js_int32_of(click);
-    click = click->next;
-  }
+  copy_four_numbers(qx_json_get(entry, "cmyd"), recipe->cmyd_clicks);
+  copy_four_numbers(qx_json_get(entry, "tone"), recipe->tone);
   recipe->clockwise_degrees = js_int32_of(qx_json_get(entry, "rotate"));
   const qx_json* detail = qx_json_get(entry, "detail");
   recipe->detail_or_null = qx_json_is_js_truthy(detail) ? detail : NULL;
@@ -172,6 +176,13 @@ int32_t qx_cli_recipe_set(ftw* target, int32_t frame,
                          ftw_print_clicks(target, frame, clicks[0], clicks[1],
                                           clicks[2], clicks[3]),
                          error);
+  }
+  if(result == 0) {
+    const int32_t* tone = recipe->tone;
+    result = engine_step(
+      target,
+      ftw_print_set_tone(target, frame, tone[0], tone[1], tone[2], tone[3]),
+      error);
   }
   if(result == 0) {
     result = engine_step(

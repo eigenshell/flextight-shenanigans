@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdbool.h>
 #include <stdlib.h>
 
 #include "ft_emulsion.h"
@@ -9,7 +10,9 @@ enum {
   CLASSIC_NEGATIVE,
   FINISH_WITH_COLOUR_STAGE,
   FINISH_WITHOUT_COLOUR_STAGE,
-  BLACK_AND_WHITE
+  BLACK_AND_WHITE,
+  CLASSIC_NEGATIVE_WITH_TONE,
+  BLACK_AND_WHITE_WITH_TONE
 };
 
 #define SATURATION_THAT_GIVES_A_FINISH_ITS_COLOUR_STAGE 1.3f
@@ -20,16 +23,24 @@ ft_print_render* ref_print_or_null_unless_of_kind(int32_t kind) {
   ft_recipe recipe;
   ft_err error;
   int32_t status = -1;
+  bool is_black_and_white =
+    kind == BLACK_AND_WHITE || kind == BLACK_AND_WHITE_WITH_TONE;
+  bool has_tone =
+    kind == CLASSIC_NEGATIVE_WITH_TONE || kind == BLACK_AND_WHITE_WITH_TONE;
+  bool has_finish =
+    kind == FINISH_WITH_COLOUR_STAGE || kind == FINISH_WITHOUT_COLOUR_STAGE;
+  bool has_colour_stage =
+    kind == FINISH_WITH_COLOUR_STAGE || kind == CLASSIC_NEGATIVE_WITH_TONE;
+  const ft_tone tone =
+    has_tone ? (ft_tone){60, 80, -70, 40} : (ft_tone){0, 0, 0, 0};
   ft_init_recipe(&recipe,
-                 kind == BLACK_AND_WHITE ? FT_RENDER_BW : FT_RENDER_NEGATIVE);
+                 is_black_and_white ? FT_RENDER_BW : FT_RENDER_NEGATIVE);
   if(!print) return NULL;
-  if(kind == CLASSIC_NEGATIVE)
-    status =
-      ft_compile_print(ft_find_emulsion("generic-neg"), &recipe, print, &error);
-  if(kind == BLACK_AND_WHITE)
-    status =
-      ft_compile_print(ft_find_emulsion("generic-bw"), &recipe, print, &error);
-  if(kind == FINISH_WITH_COLOUR_STAGE || kind == FINISH_WITHOUT_COLOUR_STAGE) {
+  if(has_finish == false)
+    status = ft_compile_print(
+      ft_find_emulsion(is_black_and_white ? "generic-bw" : "generic-neg"),
+      &recipe, tone, print, &error);
+  if(has_finish) {
     ft_finish_parameters finish = ft_finish_neutral;
     if(kind == FINISH_WITH_COLOUR_STAGE)
       finish.saturation_factor =
@@ -39,10 +50,10 @@ ft_print_render* ref_print_or_null_unless_of_kind(int32_t kind) {
   }
   ft_borrow_print_tables(print, &tables);
   if(status ||
-     (kind == FINISH_WITH_COLOUR_STAGE ||
-      kind == FINISH_WITHOUT_COLOUR_STAGE) != (tables.is_finish != 0) ||
-     (kind == FINISH_WITH_COLOUR_STAGE) != (tables.has_colour_stage != 0) ||
-     (kind == BLACK_AND_WHITE) != (tables.is_black_and_white != 0)) {
+     (has_finish || kind == CLASSIC_NEGATIVE_WITH_TONE) !=
+       (tables.is_finish != 0) ||
+     has_colour_stage != (tables.has_colour_stage != 0) ||
+     is_black_and_white != (tables.is_black_and_white != 0)) {
     ft_free_print_render(print);
     return NULL;
   }

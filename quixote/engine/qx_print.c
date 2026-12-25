@@ -62,6 +62,7 @@ int32_t qx_print_change_emulsion(qx_print* print, const char* emulsion_id,
     if(ft_check_print_clicks(emulsion, frame->clicks, NULL) ||
        ft_set_print_clicks(&changed, frame->frame_number, frame->clicks, NULL))
       dropped++;
+    ft_set_print_tone(&changed, frame->frame_number, frame->tone, NULL);
     ft_set_print_rotation(&changed, frame->frame_number,
                           frame->clockwise_rotation_degrees, NULL);
     ft_set_print_name(&changed, frame->frame_number, frame->file_name_or_empty,
@@ -112,6 +113,19 @@ int32_t qx_print_set_clicks(qx_print* print, int32_t frame, ft_cmyd clicks,
   return 0;
 }
 
+int32_t qx_print_tone_of(const qx_print* print, int32_t frame, ft_tone* tone,
+                         ft_err* error_or_null) {
+  if(print->has_file == false) return fail_without_a_print(error_or_null);
+  *tone = ft_get_print_tone(&print->file, frame);
+  return 0;
+}
+
+int32_t qx_print_set_tone(qx_print* print, int32_t frame, ft_tone tone,
+                          ft_err* error_or_null) {
+  if(print->has_file == false) return fail_without_a_print(error_or_null);
+  return ft_set_print_tone(&print->file, frame, tone, error_or_null);
+}
+
 int32_t qx_print_set_rotation(qx_print* print, int32_t frame,
                               int32_t clockwise_degrees,
                               ft_err* error_or_null) {
@@ -156,10 +170,13 @@ int32_t qx_print_state_json(const qx_print* print, qx_out* reply,
     const ft_print_file_frame* frame = &print->file.frames[index];
     status = qx_out_append_format(
       reply, error_or_null,
-      "%s{\"n\":%d,\"cmyd\":[%d,%d,%d,%d],\"rot\":%d,\"name\":",
+      "%s{\"n\":%d,\"cmyd\":[%d,%d,%d,%d],\"tone\":[%d,%d,%d,%d],\"rot\":%d,"
+      "\"name\":",
       index ? "," : "", (int)frame->frame_number, (int)frame->clicks.cyan,
       (int)frame->clicks.magenta, (int)frame->clicks.yellow,
-      (int)frame->clicks.density, (int)frame->clockwise_rotation_degrees);
+      (int)frame->clicks.density, (int)frame->tone.blacks,
+      (int)frame->tone.shadows, (int)frame->tone.highlights,
+      (int)frame->tone.whites, (int)frame->clockwise_rotation_degrees);
     if(status == 0)
       status = qx_out_append_json_string(reply, frame->file_name_or_empty,
                                          error_or_null);
@@ -185,6 +202,11 @@ int32_t qx_print_from_scan_record(qx_print* print,
       if(qx_print_set_clicks(print, frame->frame_number, clicks, error_or_null))
         return -1;
     }
+    ft_tone tone = {frame->tone[0], frame->tone[1], frame->tone[2],
+                    frame->tone[3]};
+    if(ft_is_tone_zero(tone) == false &&
+       qx_print_set_tone(print, frame->frame_number, tone, error_or_null))
+      return -1;
     if(frame->has_rotate &&
        qx_print_set_rotation(print, frame->frame_number, frame->rotate_degrees,
                              error_or_null))
@@ -281,6 +303,7 @@ int32_t qx_print_make_frame_print(qx_print* print, int32_t frame,
                         ? &print->paper_finish
                         : NULL,
                       ft_get_print_clicks(&print->file, frame),
+                      ft_get_print_tone(&print->file, frame),
                       qx_print_clockwise_degrees(print, frame),
                       detail_of_frame_or_share_default(print, frame));
   return 0;
@@ -290,10 +313,12 @@ int32_t qx_print_make_whole_strip_print(qx_print* print,
                                         qx_frame_print* frame_print,
                                         ft_err* error_or_null) {
   static const ft_cmyd no_clicks;
+  static const ft_tone no_tone;
   if(qx_print_make_frame_print(print, QX_PRINT_WHOLE_WINDOW_FRAME, frame_print,
                                error_or_null))
     return -1;
   frame_print->clicks = no_clicks;
+  frame_print->tone = no_tone;
   frame_print->clockwise_degrees = 0;
   return 0;
 }
@@ -394,7 +419,8 @@ static float* print_transmittance(const qx_frame_print* frame_print,
     ft_fail(error_or_null, "out of memory");
     return NULL;
   }
-  if(ft_compile_print(emulsion, &recipe, render, error_or_null)) {
+  if(ft_compile_print(emulsion, &recipe, frame_print->tone, render,
+                      error_or_null)) {
     ft_free_print_render(render);
     return NULL;
   }

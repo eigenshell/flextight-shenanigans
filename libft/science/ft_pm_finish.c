@@ -306,6 +306,33 @@ static void set_finish_recipe_paper(const void* parameters, ft_recipe* recipe) {
   recipe->paper_white_density = finish->paper_white_density;
 }
 
+static void open_colour_cube(ft_print_finish* finish) {
+  finish->has_colour_stage = true;
+  finish->cube.nodes_per_axis = FT_FINISH_CUBE_NODES_PER_AXIS;
+  finish->cube.nodes = finish->nodes;
+}
+
+void ft_get_colour_cube_node_colour(uint32_t node, double linear_rec2020[3]) {
+  const uint32_t size = FT_FINISH_CUBE_NODES_PER_AXIS;
+  const uint32_t steps[3] = {node % size, node / size % size,
+                             node / (size * size)};
+  for(uint32_t channel = 0; channel < 3; channel++) {
+    double sqrt_linear = (double)steps[channel] / (size - 1);
+    linear_rec2020[channel] = sqrt_linear * sqrt_linear;
+  }
+}
+
+void ft_fill_colour_cube_unchanged(ft_print_finish* finish) {
+  open_colour_cube(finish);
+  for(uint32_t node = 0; node < FT_FINISH_CUBE_NODES; node++) {
+    double linear[3];
+    ft_get_colour_cube_node_colour(node, linear);
+    for(uint32_t channel = 0; channel < 3; channel++) {
+      finish->nodes[3 * node + channel] = (float)linear[channel];
+    }
+  }
+}
+
 static int32_t compile_finish(const void* parameters, const ft_recipe* recipe,
                               ft_print_render* render, ft_err* error) {
   ft_finish_parameters guarded;
@@ -326,26 +353,15 @@ static int32_t compile_finish(const void* parameters, const ft_recipe* recipe,
   }
 
   compiled->has_colour_stage = finish_changes_colour(finish, recipe->mode);
-  compiled->cube.nodes_per_axis = FT_FINISH_CUBE_NODES_PER_AXIS;
-  compiled->cube.nodes = compiled->nodes;
   if(compiled->has_colour_stage == false) return 0;
-  const uint32_t size = FT_FINISH_CUBE_NODES_PER_AXIS;
-  for(uint32_t blue = 0; blue < size; blue++) {
-    for(uint32_t green = 0; green < size; green++) {
-      for(uint32_t red = 0; red < size; red++) {
-        double sqrt_linear[3] = {(double)red / (size - 1),
-                                 (double)green / (size - 1),
-                                 (double)blue / (size - 1)};
-        double linear[3];
-        double coloured[3];
-        for(uint32_t k = 0; k < 3; k++) {
-          linear[k] = sqrt_linear[k] * sqrt_linear[k];
-        }
-        ft_apply_finish_colour(finish, recipe->mode, linear, coloured);
-        float* node =
-          compiled->nodes + 3 * ((blue * size + green) * size + red);
-        for(uint32_t k = 0; k < 3; k++) node[k] = (float)coloured[k];
-      }
+  open_colour_cube(compiled);
+  for(uint32_t node = 0; node < FT_FINISH_CUBE_NODES; node++) {
+    double linear[3];
+    double coloured[3];
+    ft_get_colour_cube_node_colour(node, linear);
+    ft_apply_finish_colour(finish, recipe->mode, linear, coloured);
+    for(uint32_t k = 0; k < 3; k++) {
+      compiled->nodes[3 * node + k] = (float)coloured[k];
     }
   }
   return 0;

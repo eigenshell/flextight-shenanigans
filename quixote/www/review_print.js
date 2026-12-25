@@ -3,11 +3,13 @@
 
 const PRINT_NOT_READ = "the frames' colour settings could not be read: reload the page";
 const kOf = (n) => kk[n] || [0, 0, 0, 0],
+  toneOf = (n) => tones[n] || [0, 0, 0, 0],
   turnOf = (n) => turns[n] || 0;
 async function printSync() {
-  const G = (printEditGenerations = { k: {}, t: {} });
+  const G = (printEditGenerations = noPrintEdits());
   nm = {};
   kk = {};
+  tones = {};
   turns = {};
   let ps;
   try {
@@ -20,6 +22,7 @@ async function printSync() {
   for (const p of ps) {
     nm[p.n] = p.name;
     kk[p.n] = p.cmyd;
+    tones[p.n] = p.tone;
     turns[p.n] = p.rot;
   }
   G.isPrintRead = 1;
@@ -62,6 +65,7 @@ async function filmCtrls() {
     ...fit.map((p) => opt(p.id, p.name, p.id === f.paper)),
   );
   $("ppaper").disabled = !fit.length;
+  if (frame(sel)) keys(sel);
 }
 async function setFilm(op, id) {
   preDrop();
@@ -74,7 +78,6 @@ async function setFilm(op, id) {
   }
   await printSync();
   await filmCtrls();
-  if (frame(sel)) keys(kOf(sel));
   scanSave();
   drawStrip();
   redraw();
@@ -82,10 +85,12 @@ async function setFilm(op, id) {
 async function readPrint(n) {
   const generationsAsked = printEditGenerations,
     clicksGenerationAsked = generationsAsked.k[n],
+    toneGenerationAsked = generationsAsked.tone[n],
     turnGenerationAsked = generationsAsked.t[n];
-  let k, r;
+  let k, tone, r;
   try {
     k = await ft("printGet", n);
+    tone = await ft("printGetTone", n);
     r = await ft("rotation", n);
   } catch (e) {
     st(textForUser(e, PRINT_NOT_READ), 1);
@@ -94,8 +99,10 @@ async function readPrint(n) {
   const isPrintLeftBehind = printEditGenerations !== generationsAsked;
   if (isPrintLeftBehind) return;
   const clicksUnchangedSinceAsked = generationsAsked.k[n] === clicksGenerationAsked,
+    toneUnchangedSinceAsked = generationsAsked.tone[n] === toneGenerationAsked,
     turnUnchangedSinceAsked = generationsAsked.t[n] === turnGenerationAsked;
   if (clicksUnchangedSinceAsked) kk[n] = k;
+  if (toneUnchangedSinceAsked) tones[n] = tone;
   if (turnUnchangedSinceAsked) turns[n] = r;
 }
 function countEditOnlyOnceThePrintIsRead(n, f) {
@@ -106,36 +113,43 @@ function countEditOnlyOnceThePrintIsRead(n, f) {
 async function resync(n, e) {
   await readPrint(n);
   if (n === sel) {
-    keys(kOf(n));
+    keys(n);
     redraw();
   }
   st(textForUser(e, "frame " + n + ": this change could not be made: nothing changed"), 1);
 }
-function click(i, d) {
-  preDrop();
-  const n = sel;
-  if (!frame(n)) return;
-  if (!countEditOnlyOnceThePrintIsRead(n, "k")) return;
-  const k = kOf(n).slice();
-  k[i] += d;
-  kk[n] = k;
-  keys(k);
-  ft("clicks", n, k).catch((e) => resync(n, e));
+function printMoved(n) {
+  if (n === sel) keys(n);
   redraw();
   scanSave();
   drawMarks();
 }
+function setClicks(n, clicks) {
+  if (!frame(n) || !countEditOnlyOnceThePrintIsRead(n, "k")) return;
+  kk[n] = clicks;
+  ft("clicks", n, clicks).catch((e) => resync(n, e));
+  printMoved(n);
+}
+function setTone(n, tone) {
+  if (!frame(n) || !countEditOnlyOnceThePrintIsRead(n, "tone")) return;
+  tones[n] = tone;
+  ft("tone", n, tone).catch((e) => resync(n, e));
+  printMoved(n);
+}
+function click(i, d) {
+  preDrop();
+  setClicks(sel, kOf(sel).with(i, kOf(sel)[i] + d));
+}
+function moveSlider(list, i, value) {
+  preDrop();
+  if (list === "tone") setTone(sel, toneOf(sel).with(i, value));
+  else setClicks(sel, kOf(sel).with(i, value));
+  keys(sel);
+}
 function reset() {
   preDrop();
-  const n = sel;
-  if (!frame(n)) return;
-  if (!countEditOnlyOnceThePrintIsRead(n, "k")) return;
-  kk[n] = PRINT_RESET.cmyd.slice();
-  keys(kk[n]);
-  ft("clicks", n, kk[n]).catch((e) => resync(n, e));
-  redraw();
-  scanSave();
-  drawMarks();
+  setClicks(sel, PRINT_RESET.cmyd.slice());
+  setTone(sel, PRINT_RESET.tone.slice());
 }
 function turn(d) {
   preDrop();

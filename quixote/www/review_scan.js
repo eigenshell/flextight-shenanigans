@@ -69,7 +69,7 @@ function scanSync() {
     fastest: frameFastestOverride,
     dust: dusts,
     detail: nrs,
-    print: printEditGenerations.isPrintRead ? { name: nm, cmyd: kk, rotate: turns } : undefined,
+    print: printEditGenerations.isPrintRead ? { name: nm, cmyd: kk, tone: tones, rotate: turns } : undefined,
     film,
   });
   change.catch(() => null);

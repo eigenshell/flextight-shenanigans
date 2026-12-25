@@ -1134,6 +1134,7 @@ static int merge_choices(qx_json* scan, qx_json* frame, const qx_json* want) {
        0 ||
      set_copy_or_drop_undefined(scan, "paper", member(want, "paper")) != 0 ||
      set_copy_or_drop_undefined(frame, "cmyd", member(want, "cmyd")) != 0 ||
+     set_copy_or_drop_undefined(frame, "tone", member(want, "tone")) != 0 ||
      set_copy_or_drop_undefined(frame, "rotate", member(want, "rotate")) != 0 ||
      set_copy_or_drop_undefined(frame, "dust", member(want, "dust")) != 0)
     return -1;

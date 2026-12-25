@@ -244,7 +244,7 @@ function draw_negative() {
 }
 
 function recipe_for_own(frame) {
-  return { frame, emulsion: state.emulsion, paper: state.paper, cmyd: clicks_of(frame).slice(), rotate: 0,
+  return { frame, emulsion: state.emulsion, paper: state.paper, cmyd: clicks_of(frame).slice(), tone: [0, 0, 0, 0], rotate: 0,
            edge: OWN_LOOK_LONG_SIDE_PX };
 }
 

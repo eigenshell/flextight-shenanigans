@@ -15,6 +15,7 @@ typedef struct ft_print_file_frame {
   int32_t frame_number;
   uint32_t source_line_number;
   ft_cmyd clicks;
+  ft_tone tone;
   int32_t clockwise_rotation_degrees;
   char file_name_or_empty[FT_PRINT_NAME_BYTES];
 } ft_print_file_frame;
@@ -41,6 +42,11 @@ ft_cmyd ft_get_print_clicks(const ft_print_file* print_file, int32_t frame);
 
 int32_t ft_set_print_clicks(ft_print_file* print_file, int32_t frame,
                             ft_cmyd clicks, ft_err* error);
+
+ft_tone ft_get_print_tone(const ft_print_file* print_file, int32_t frame);
+
+int32_t ft_set_print_tone(ft_print_file* print_file, int32_t frame,
+                          ft_tone tone, ft_err* error);
 
 int32_t ft_get_print_clockwise_degrees(const ft_print_file* print_file,
                                        int32_t frame);

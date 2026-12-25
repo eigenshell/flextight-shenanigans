@@ -52,7 +52,7 @@ const post = (body) => fetch("/result", { method: "POST", body: JSON.stringify(b
     if (!state.canDevelop) throw new Error("the page cannot develop on the GPU: " + state.why);
     const dng = new Uint8Array(await (await fetch("frame.bin")).arrayBuffer()),
       headBytes = await ft("dngHeadBytes", []),
-      recipe = { frame: 1, emulsion: "generic-neg", paper: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null,
+      recipe = { frame: 1, emulsion: "generic-neg", paper: "", cmyd: [0, 0, 0, 0], tone: [0, 0, 0, 0], rotate: 0, job: null,
                  thumb: %(thumb)d };
     const develop = async () => {
       const head = dng.slice(0, headBytes), started = performance.now();

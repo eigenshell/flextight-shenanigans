@@ -103,6 +103,7 @@ static void drop_frame_if_empty(ft_print_file* print_file, int32_t slot) {
   if(slot < 0) return;
   const ft_print_file_frame* frame = &print_file->frames[slot];
   if(are_clicks_auto(frame->clicks) == false ||
+     ft_is_tone_zero(frame->tone) == false ||
      frame->clockwise_rotation_degrees != 0 ||
      frame->file_name_or_empty[0] != '\0') {
     return;
@@ -120,6 +121,7 @@ typedef struct parser {
   int32_t current_slot;
   uint32_t line_number;
   bool has_clicks;
+  bool has_tone;
   bool has_rotation;
   bool has_name;
 } parser;
@@ -152,8 +154,27 @@ static int32_t start_frame(parser* state, char* section_without_brackets,
   state->print_file->frames[state->current_slot].source_line_number =
     state->line_number;
   state->has_clicks = false;
+  state->has_tone = false;
   state->has_rotation = false;
   state->has_name = false;
+  return 0;
+}
+
+static int32_t read_tone(parser* state, const char* value,
+                         ft_print_file_frame* frame, ft_err* error) {
+  unsigned line_number = state->line_number;
+  int32_t values[4];
+  if(state->has_tone) {
+    return ft_fail(error, "line %u: tone: set twice", line_number);
+  }
+  if(parse_whole_numbers(value, 4, FT_TONE_MAX, values) == false) {
+    return ft_fail(error,
+                   "line %u: tone: '%.40s' is not four whole numbers "
+                   "(blacks shadows highlights whites, -%d..%d)",
+                   line_number, value, FT_TONE_MAX, FT_TONE_MAX);
+  }
+  frame->tone = (ft_tone){values[0], values[1], values[2], values[3]};
+  state->has_tone = true;
   return 0;
 }
 
@@ -225,6 +246,7 @@ static int32_t read_key_value(parser* state, const char* key, const char* value,
     state->has_rotation = true;
     return 0;
   }
+  if(strcmp(key, "tone") == 0) return read_tone(state, value, frame, error);
   if(strcmp(key, "cmyd") != 0) {
     return ft_fail(error, "line %u: unknown key '%.40s' in [frame %d]",
                    line_number, key, (int)frame->frame_number);
@@ -312,6 +334,20 @@ int32_t ft_parse_print_file(const char* text, size_t text_length,
   return 0;
 }
 
+static void append_four_numbers(ft_text_buffer* buffer, const char* key,
+                                int32_t first, int32_t second, int32_t third,
+                                int32_t fourth) {
+  ft_append_text(buffer, key);
+  ft_append_integer(buffer, first);
+  ft_append_text(buffer, " ");
+  ft_append_integer(buffer, second);
+  ft_append_text(buffer, " ");
+  ft_append_integer(buffer, third);
+  ft_append_text(buffer, " ");
+  ft_append_integer(buffer, fourth);
+  ft_append_text(buffer, "\n");
+}
+
 size_t ft_format_print_file(const ft_print_file* print_file, char* text,
                             size_t text_capacity_bytes) {
   ft_text_buffer buffer = {
@@ -337,17 +373,16 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
       ft_append_text(&buffer, "\n");
     }
     bool is_alone = frame->clockwise_rotation_degrees == 0 &&
-                    frame->file_name_or_empty[0] == '\0';
+                    frame->file_name_or_empty[0] == '\0' &&
+                    ft_is_tone_zero(frame->tone);
     if(are_clicks_auto(*clicks) == false || is_alone) {
-      ft_append_text(&buffer, "cmyd = ");
-      ft_append_integer(&buffer, clicks->cyan);
-      ft_append_text(&buffer, " ");
-      ft_append_integer(&buffer, clicks->magenta);
-      ft_append_text(&buffer, " ");
-      ft_append_integer(&buffer, clicks->yellow);
-      ft_append_text(&buffer, " ");
-      ft_append_integer(&buffer, clicks->density);
-      ft_append_text(&buffer, "\n");
+      append_four_numbers(&buffer, "cmyd = ", clicks->cyan, clicks->magenta,
+                          clicks->yellow, clicks->density);
+    }
+    if(ft_is_tone_zero(frame->tone) == false) {
+      append_four_numbers(&buffer, "tone = ", frame->tone.blacks,
+                          frame->tone.shadows, frame->tone.highlights,
+                          frame->tone.whites);
     }
     if(frame->clockwise_rotation_degrees != 0) {
       ft_append_text(&buffer, "rotate = ");
@@ -411,6 +446,29 @@ int32_t ft_set_print_clicks(ft_print_file* print_file, int32_t frame,
   }
   if(slot < 0) return 0;
   print_file->frames[slot].clicks = clicks;
+  drop_frame_if_empty(print_file, slot);
+  return 0;
+}
+
+ft_tone ft_get_print_tone(const ft_print_file* print_file, int32_t frame) {
+  static const ft_tone ZERO = {0, 0, 0, 0};
+  int32_t slot = find_frame_slot_or_minus_1(print_file, frame);
+  return slot < 0 ? ZERO : print_file->frames[slot].tone;
+}
+
+int32_t ft_set_print_tone(ft_print_file* print_file, int32_t frame,
+                          ft_tone tone, ft_err* error) {
+  if(is_frame_number(frame) == false) {
+    return ft_fail(error, "frame %d (0..%d)", (int)frame, MAX_FRAME_NUMBER);
+  }
+  if(ft_check_tone(tone, error) != 0) return -1;
+  int32_t slot;
+  if(get_or_create_slot(print_file, frame, ft_is_tone_zero(tone) == false,
+                        &slot, error) != 0) {
+    return -1;
+  }
+  if(slot < 0) return 0;
+  print_file->frames[slot].tone = tone;
   drop_frame_if_empty(print_file, slot);
   return 0;
 }

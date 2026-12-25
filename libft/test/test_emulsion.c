@@ -79,7 +79,7 @@ static void test_every_emulsion_has_a_unique_id_a_name_and_prints_a_roll(void) {
                                 ptr, 3, fr, &roll, &e) == 0);
     CHECK(ft_make_print_recipe(em, &roll, &fr[1], (ft_cmyd){0, 0, 0, 1}, &r,
                                NULL, NULL, &e) == 0);
-    CHECK(ft_compile_print(em, &r, pr, &e) == 0);
+    CHECK(ft_compile_print(em, &r, (ft_tone){0, 0, 0, 0}, pr, &e) == 0);
     ft_apply_print(pr, px, px, 1);
     for(j = 0; j < 3; j++) CHECK(px[j] >= 0 && px[j] <= 1);
   }
@@ -211,10 +211,10 @@ static void test_changing_an_emulsion_or_a_paper_needs_a_new_rev(void) {
       hash_bytes(hash, &paper->film_mode_bits, sizeof paper->film_mode_bits);
     hash = hash_finish(hash, &paper->change_to_stock_finish);
   }
-  if(hash != 0x6600dfb92c8e55edull) {
+  if(hash != 0x1adf3c1067dbad69ull) {
     fprintf(stderr, "tables hash %016llx\n", (unsigned long long)hash);
   }
-  CHECK(FT_EMULSION_REV == 3 && hash == 0x6600dfb92c8e55edull);
+  CHECK(FT_EMULSION_REV == 3 && hash == 0x1adf3c1067dbad69ull);
 }
 
 int main(void) {

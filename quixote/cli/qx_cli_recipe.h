@@ -24,10 +24,13 @@ typedef struct qx_cli_recipe_frame {
   uint64_t raw_bytes;
 } qx_cli_recipe_frame;
 
+#define QX_CLI_RECIPE_NUMBERS_PER_LIST 4
+
 typedef struct qx_cli_recipe {
   const char* emulsion_or_null;
   const char* paper_or_null;
-  int32_t cmyd_clicks[4];
+  int32_t cmyd_clicks[QX_CLI_RECIPE_NUMBERS_PER_LIST];
+  int32_t tone[QX_CLI_RECIPE_NUMBERS_PER_LIST];
   int32_t clockwise_degrees;
   const qx_json* detail_or_null;
   const qx_json* job_or_null;

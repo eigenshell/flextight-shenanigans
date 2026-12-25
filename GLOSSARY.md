@@ -184,16 +184,20 @@ The photographic paper a print is made on.
 The Cyan, Magenta, Yellow, and Density filter adjustments (C, M, Y, D) that set a print's colour.
 _Avoid_: filter values, steps
 
+**Tone**:
+The Blacks, Shadows, Highlights and Whites adjustments, -100 to 100 each, that change how light a frame's finished print is between its own black and white. At 0 the print is what its film and paper make.
+_Avoid_: levels, curve, contrast
+
 **Look**:
 The tone and colour settings applied to a frame in the editor.
 _Avoid_: grade, filter
 
 **Strip print**:
-The strip's print choices, kept as strip.print: its stock and paper, and each frame's clicks, rotation, name and noise reduction. Every frame print is made from it.
+The strip's print choices, kept as strip.print: its stock and paper, and each frame's clicks, tone, rotation, name and noise reduction. Every frame print is made from it.
 _Avoid_: print file, print state
 
 **Frame print**:
-Everything that decides how one frame prints: emulsion and paper finish, its measured balance, its clicks, rotation and noise reduction. Built in one place; the screen preview and every file written for the frame print from the same one.
+Everything that decides how one frame prints: emulsion and paper finish, its measured balance, its clicks, tone, rotation and noise reduction. Built in one place; the screen preview and every file written for the frame print from the same one.
 _Avoid_: print settings, print bundle
 
 **Develop**:

@@ -106,37 +106,15 @@ async function pick(n) {
   $("ftab").textContent = NN(n);
   $("name").placeholder = autoName(n);
   $("name").value = nm[n] || "";
-  keys(kOf(n));
+  keys(n);
   stateCtrls(n);
   drawStrip();
   await redraw();
   prefetch();
 }
-function keys(k) {
-  $("keys").innerHTML = "";
-  "CMYD".split("").forEach((c, i) => {
-    const s = document.createElement("div");
-    s.className = "k";
-    s.innerHTML =
-      "<i>" +
-      c +
-      "</i><b>" +
-      (k[i] > 0 ? "+" : "") +
-      k[i] +
-      "</b><span><kbd>" +
-      keyFor(c.toLowerCase() + "+") +
-      "</kbd><kbd>" +
-      keyFor(c.toLowerCase() + "-") +
-      '</kbd></span><button aria-label="' +
-      c +
-      ' minus">−</button><button aria-label="' +
-      c +
-      ' plus">+</button>';
-    const b = s.querySelectorAll("button");
-    b[0].onclick = () => click(i, -1);
-    b[1].onclick = () => click(i, 1);
-    $("keys").append(s);
-  });
+function keys(n) {
+  printSlidersShow($("keys"), { cmyd: kOf(n), tone: toneOf(n) },
+                   { isBlackAndWhite: filmIsBlackAndWhite(film ? film.emulsion : scanStockId()) }, moveSlider);
   for (const [id, a] of [
     ["prev", "prev"],
     ["skip", "skip"],

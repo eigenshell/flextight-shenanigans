@@ -42,7 +42,7 @@ int32_t ft_measure_frame_balance(const ft_emulsion* emulsion,
 int32_t ft_format_frame_print_text(char* text_or_null, size_t capacity,
                                    const ft_emulsion* emulsion,
                                    int32_t frame_number_or_negative,
-                                   ft_cmyd clicks,
+                                   ft_cmyd clicks, ft_tone tone,
                                    const ft_print_auto* automatic,
                                    const ft_recipe* recipe,
                                    const ft_look_detail* detail);

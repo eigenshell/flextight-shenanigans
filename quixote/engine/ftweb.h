@@ -63,6 +63,9 @@ int ftw_print_paper(ftw* w, const char* paper);
 int ftw_print_film(ftw* w);
 int ftw_print_get(ftw* w, int frame, int* cmyd);
 int ftw_print_clicks(ftw* w, int frame, int c, int m, int y, int d);
+int ftw_print_get_tone(ftw* w, int frame, int* tone);
+int ftw_print_set_tone(ftw* w, int frame, int blacks, int shadows,
+                       int highlights, int whites);
 int ftw_print_rotate(ftw* w, int frame, int clockwise_degrees);
 int ftw_print_rotation(ftw* w, int frame);
 int ftw_print_set_name(ftw* w, int frame, const char* name);

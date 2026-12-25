@@ -35,15 +35,14 @@ ${Object.entries(FRAME_STATE_COLOURS)
 aside{box-shadow:8px 8px 0 var(--blue);margin:0}aside .row{margin-top:10px}#fds:empty{display:none}#fds{margin:8px 0 0}
 .n{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;align-items:end;justify-items:start;border-bottom:3px dashed #0003;padding-bottom:6px}#fno{font:900 44px/.9 var(--d);grid-row:span 2}
 #rv aside #name{font-size:15px;letter-spacing:.04em;min-height:36px;padding:4px 8px}
-.k{display:grid;grid-template-columns:22px 3em minmax(0,1fr) 44px 44px;gap:8px;align-items:center;padding:6px 0;border-bottom:3px dashed #0002}
-.k i{font:900 22px var(--d)}.k button{padding:0}
+#keys{margin-top:8px}#rv aside .row:has(#pfilm) select{flex:1 0 100%}
 kbd{font:700 10px var(--m);background:var(--yel);color:var(--ink);border:2px solid var(--ink);padding:0 3px;margin-right:3px;white-space:nowrap;text-transform:none}
 .acts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.acts button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px}#rv .acts.step{grid-template-columns:48px minmax(0,1fr) minmax(0,1.5fr) 48px}
 .ctl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-top:10px}.ctl>.full{grid-column:1/-1}.ctl .tog{font-size:10px;padding:2px 8px;white-space:nowrap;overflow:hidden}
 #rv .ctl [aria-pressed=true]:not(:disabled,.greyed){translate:none;box-shadow:4px 4px 0 var(--ink)}#rv .ctl .greyed{cursor:pointer}
 .seg{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:var(--b);box-shadow:4px 4px 0 var(--ink)}.seg:has(:disabled){box-shadow:none}#rv .seg button{border:0;box-shadow:none;translate:none}#rv .seg button+button{border-left:var(--b)}
 .est{display:flex;align-items:baseline;justify-content:flex-end;gap:8px;margin:14px 0 0;padding-top:8px;border-top:3px dashed #0002}.est span{font:700 11px var(--m);text-transform:uppercase;color:var(--dim)}#fest{font:900 24px/1 var(--d);letter-spacing:.03em}#fest.na{color:var(--dim)}
-@media (hover:none){.k span,.acts kbd{visibility:hidden}}
+@media (hover:none){.acts kbd{visibility:hidden}}
 
 
 #toast{position:fixed;right:16px;bottom:16px;left:108px;max-width:480px;margin-left:auto;background:var(--ink);color:var(--paper);box-shadow:8px 8px 0 var(--red);padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;z-index:5}
@@ -52,7 +51,7 @@ dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 
 #rv.slim :is(#keys,#fdust,#fnr,#fgap),#rv.slim .row:has(#pfilm){display:none}
 #km{position:fixed;inset:4% 6% auto;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:12px;z-index:6;columns:2 300px}
 #km .row{column-span:all}#km table{display:contents}#km tr{display:block;break-inside:avoid}#km td{padding:1px 10px 1px 0;border:0}
-@media (min-width:701px){#rv :is(.pr,.sts) button{min-height:30px;padding:2px 12px}#rv aside :is(button,select){min-height:34px}#rv .k button{min-height:30px}#rv aside .row{margin-top:6px;gap:6px 10px}#rv .k{padding:2px 0}#rv .acts{gap:8px}#rv .acts button{padding:3px 2px}}
+@media (min-width:701px){#rv :is(.pr,.sts) button{min-height:30px;padding:2px 12px}#rv aside :is(button,select){min-height:34px}#rv aside .row{margin-top:6px;gap:6px 10px}#rv .acts{gap:8px}#rv .acts button{padding:3px 2px}}
 @media (max-width:700px){#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}#bw{display:block;text-align:center;contain:none}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
 const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab"></div><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="pr"><div class="prog"><div id="pb"></div></div><button id="stop" class="stop" disabled>Stop</button></div>

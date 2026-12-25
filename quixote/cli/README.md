@@ -26,6 +26,7 @@ qx focusmap get > map.txt      # the scanner's focus map
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001.preview1/w01.02_h1a2b3c4d@7.3.rec
 QX_LIBRARY=~/Film qx ls
 QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 90
+QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --tone 15,30,0,0
 QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 QX_LIBRARY=~/Film qx dust 2026-12-09_001 --frame 3
 qx microcode status            # the scanner's microcode
@@ -115,15 +116,17 @@ refuses a folder while a task still scans any of its previews. `print`
 takes the scan screen's print rules (`--emulsion` drops the clicks a
 film cannot take, `--paper own` prints on no paper, `--name ""` the
 automatic name) and keeps them in the scan record as the scan screen
-does, then renders. `look` shows the editor's film, paper, clicks, turn
-and state for a frame; `--emulsion`, `--paper`, `--clicks`, `--rotate`,
+does, then renders. `--tone` takes the four tone sliders, blacks,
+shadows, highlights and whites, -100 to 100 each. `look` shows the
+editor's film, paper, clicks, tone, turn and state for a frame;
+`--emulsion`, `--paper`, `--clicks`, `--tone`, `--rotate`,
 `--nr on|off` (noise reduction) and `--dust on|off` (dust removal)
-change them as the editor does and `--reset` sets clicks, noise
+change them as the editor does and `--reset` sets clicks, tone, noise
 reduction and dust removal back as its Reset does (checked by the
 engine, kept in the scan record, not rendered: `render --frame N` does
 that); `--compare DIR` writes the editor's look (`current.ppm`, cleaned
-of dust when dust removal is on) and its base without clicks or dust
-removal (`base.ppm`), turned as shown. `dust` turns dust removal on as
+of dust when dust removal is on) and its base without clicks, tone or
+dust removal (`base.ppm`), turned as shown. `dust` turns dust removal on as
 the editor's toggle does and renders each frame whose JPEG was made
 without it (frame N always).
 

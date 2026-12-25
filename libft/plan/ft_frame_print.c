@@ -82,7 +82,7 @@ static const char* get_film_word(ft_render_mode mode) {
 int32_t ft_format_frame_print_text(char* text, size_t capacity,
                                    const ft_emulsion* emulsion,
                                    int32_t frame_number, ft_cmyd clicks,
-                                   const ft_print_auto* automatic,
+                                   ft_tone tone, const ft_print_auto* automatic,
                                    const ft_recipe* recipe,
                                    const ft_look_detail* detail) {
   ft_text_buffer buffer = {.text = text, .capacity = capacity, .length = 0};
@@ -98,6 +98,10 @@ int32_t ft_format_frame_print_text(char* text, size_t capacity,
   ft_append_format(&buffer, "cmyd=%d %d %d %d\n", (int)clicks.cyan,
                    (int)clicks.magenta, (int)clicks.yellow,
                    (int)clicks.density);
+  if(ft_is_tone_zero(tone) == false) {
+    ft_append_format(&buffer, "tone=%d %d %d %d\n", (int)tone.blacks,
+                     (int)tone.shadows, (int)tone.highlights, (int)tone.whites);
+  }
   append_float(&buffer, "auto_exposure", automatic->exposure_stops);
   append_triple(&buffer, "auto_tint", automatic->tint_cc);
   ft_append_format(&buffer, "film=%s\n", get_film_word(recipe->mode));

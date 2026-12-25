@@ -31,7 +31,7 @@ typedef enum field_kind {
   KIND_OUT_FILE,
   KIND_OUT_FILE_LIST,
   KIND_THUMB_FILE,
-  KIND_CMYD_CLICKS,
+  KIND_FOUR_WHOLE_NUMBERS,
   KIND_CROP_LIST,
   KIND_OFFSET_AND_SCORE,
   KIND_FRAMES,
@@ -84,7 +84,8 @@ static const field OUT_JPEG_AND_RECIPE[] = {
   {"libft", KIND_STRING, false, NULL},
   {"emulsion", KIND_STRING, false, NULL},
   {"paper", KIND_STRING, false, NULL},
-  {"cmyd", KIND_CMYD_CLICKS, false, NULL},
+  {"cmyd", KIND_FOUR_WHOLE_NUMBERS, false, NULL},
+  {"tone", KIND_FOUR_WHOLE_NUMBERS, false, NULL},
   {"rotate", KIND_ROTATE_DEGREES, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
   {"detail", KIND_OBJECT, false, DETAIL_NOISE_REDUCTION},
@@ -99,7 +100,8 @@ static const field FRAME[] = {
   {"fastest", KIND_BOOL, false, NULL},
   {"hdr", KIND_BOOL, false, NULL},
   {"name", KIND_STRING, false, NULL},
-  {"cmyd", KIND_CMYD_CLICKS, false, NULL},
+  {"cmyd", KIND_FOUR_WHOLE_NUMBERS, false, NULL},
+  {"tone", KIND_FOUR_WHOLE_NUMBERS, false, NULL},
   {"rotate", KIND_ROTATE_DEGREES, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
   {"detail", KIND_OBJECT, false, DETAIL_NOISE_REDUCTION},
@@ -423,7 +425,7 @@ static bool check_value(const qx_json* value, const field* rule,
     case KIND_THUMB_FILE:
       return is_unhidden_file_right_in_folder(value, "out/thumbs") ||
              fail_saying_is_not(why, at, "a file in out/thumbs/");
-    case KIND_CMYD_CLICKS:
+    case KIND_FOUR_WHOLE_NUMBERS:
       return check_whole_number_list(value, 4, at, why);
     case KIND_CROP_LIST:
       return check_each_element(value, KIND_OFFSET_AND_SCORE, NULL, at, why);
@@ -738,6 +740,25 @@ static int bring_up_v8_to_v9(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(9));
 }
 
+static int set_v10_tone_not_moved(qx_json* object) {
+  static const char TONE_NOT_MOVED[] = "[0,0,0,0]";
+  ft_err error;
+  return qx_json_set(
+    object, "tone",
+    qx_json_parse(TONE_NOT_MOVED, sizeof TONE_NOT_MOVED - 1, &error));
+}
+
+static int bring_up_v9_to_v10(qx_json* record) {
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    if(set_v10_tone_not_moved(frame) != 0) return -1;
+    qx_json* out = qx_json_get(frame, "out");
+    if(qx_json_is_object(out) && set_v10_tone_not_moved(out) != 0) return -1;
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(10));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -825,6 +846,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 6) rc = bring_up_v6_to_v7(record);
   if(rc == 0 && number <= 7) rc = bring_up_v7_to_v8(record);
   if(rc == 0 && number <= 8) rc = bring_up_v8_to_v9(record);
+  if(rc == 0 && number <= 9) rc = bring_up_v9_to_v10(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

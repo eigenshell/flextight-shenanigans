@@ -301,7 +301,7 @@ async function vwRenderNow(id, n, tell, library) {
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
     const head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
-      recipe = { frame: n, emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), rotate: f.rotate,
+      recipe = { frame: n, emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), tone: f.tone.slice(), rotate: f.rotate,
                  detail: f.detail, job: s.job || s.detected, thumb: await thumbLongSidePx() };
     rendering = true;
     const layout = await ft.t("renderBegin", [head.buffer], recipe, head, raw.size);

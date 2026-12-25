@@ -18,7 +18,7 @@ enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 static const char NEW_FRAME_ENTRY[] =
   "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","
-  "\"cmyd\":[0,0,0,0],\"rotate\":0,"
+  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
   "\"focus\":null,\"raw\":null,"
   "\"failed\":null,\"out\":null,\"earlier\":[]}";
@@ -206,6 +206,8 @@ static int sync_frames(qx_json* frames, const qx_json* change,
       rc |= set_js_or(entry, "name", qx_json_get(print, "name"), "\"\"");
       rc |= set_copy_or_remove_when_missing(entry, "cmyd",
                                             qx_json_get(print, "cmyd"));
+      rc |= set_copy_or_remove_when_missing(entry, "tone",
+                                            qx_json_get(print, "tone"));
       rc |= set_copy_or_remove_when_missing(entry, "rotate",
                                             qx_json_get(print, "rotate"));
     }
@@ -460,8 +462,8 @@ char* qx_scan_record_change(const char* frames_json,
 
 char* qx_scan_record_out(const char* args_json, size_t args_json_length_bytes,
                          ft_err* error) {
-  static const char* const KEYS[] = {"libft", "emulsion", "paper", "cmyd",
-                                     "rotate"};
+  static const char* const KEYS[] = {"libft", "emulsion", "paper",
+                                     "cmyd",  "tone",     "rotate"};
   qx_json* args = qx_json_parse(args_json, args_json_length_bytes, error);
   qx_json* out = parse_own_json_text("{}");
   int rc = args == NULL || out == NULL ? -1 : 0;
@@ -629,6 +631,14 @@ static int read_print_frame(const qx_json* entry,
   for(click = cmyd->first; click != NULL; click = click->next)
     if(click->type != QX_JSON_NUMBER || click->number != 0)
       frame->has_clicks = true;
+  const qx_json* tone = qx_json_get(entry, "tone");
+  if(tone != NULL && tone->type != QX_JSON_ARRAY)
+    return ft_fail(error, "scan record: a frame's tone is not a list");
+  const qx_json* slider = tone != NULL ? tone->first : NULL;
+  for(uint32_t i = 0; i < 4 && slider != NULL; i++) {
+    frame->tone[i] = js_to_int32(slider);
+    slider = slider->next;
+  }
   const qx_json* rotate = qx_json_get(entry, "rotate");
   frame->has_rotate = qx_json_is_js_truthy(rotate);
   frame->rotate_degrees = js_to_int32(rotate);

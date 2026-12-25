@@ -10,7 +10,7 @@
   "{\"n\":" n                                                    \
   ",\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null," \
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","               \
-  "\"cmyd\":[0,0,0,0],\"rotate\":0,"                             \
+  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"          \
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}," \
   "\"focus\":null,\"raw\":null," rest "}"
 #define NOT_FAILED_NO_JPEG "\"failed\":null,\"out\":null,\"earlier\":[]"
@@ -38,7 +38,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":9,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":10,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"emulsion\":\"portra400\","
@@ -101,11 +101,12 @@ static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
       "\"hdr\":true,"
       "\"dust\":true,\"detail\":{\"nr_sensor\":0,"
       "\"nr_chroma\":0},"
-      "\"print\":{\"cmyd\":[1,0,0,0],\"rotate\":90}}],"
+      "\"print\":{\"cmyd\":[1,0,0,0],"
+      "\"tone\":[0,9,0,0],\"rotate\":90}}],"
       "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
     "{\"frames\":[{\"n\":2,\"decision\":\"pending\",\"ppi\":null,"
     "\"focus_probe\":1,\"fastest\":true,\"hdr\":true,\"name\":\"\","
-    "\"cmyd\":[1,0,0,0],"
+    "\"cmyd\":[1,0,0,0],\"tone\":[0,9,0,0],"
     "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":0,"
     "\"nr_chroma\":0},\"focus\":null,"
     "\"raw\":null," NOT_FAILED_NO_JPEG
@@ -199,12 +200,13 @@ static void test_jpeg_record_never_takes_dust_off_that_needs_the_whole_dng(
   ft_err error;
   const char* args =
     "{\"base\":\"02\",\"libft\":\"1\",\"emulsion\":\"s\","
-    "\"paper\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
+    "\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[9,0,0,-9],\"rotate\":0,"
     "\"detail\":{\"nr_sensor\":1}}";
   CHECK(is_and_free(qx_scan_record_out(args, strlen(args), &error),
                     "{\"file\":\"out/02.jpg\",\"thumb\":\"out/thumbs/02.jpg\","
                     "\"libft\":\"1\",\"emulsion\":\"s\",\"paper\":\"\","
-                    "\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
+                    "\"cmyd\":[0,0,0,0],\"tone\":[9,0,0,-9],\"rotate\":0,"
+                    "\"dust\":false,"
                     "\"detail\":{\"nr_sensor\":1}}"));
 }
 
@@ -287,7 +289,7 @@ static void test_print_read_sets_only_what_is_truthy(void) {
   const char* scan =
     "{\"emulsion\":\"portra400\",\"paper\":\"\",\"frames\":[{\"n\":1,"
     "\"cmyd\":[0,0,0,0],\"rotate\":0,\"name\":\"\"},{\"n\":2,"
-    "\"cmyd\":[0,-1,0,0],\"rotate\":90,\"name\":\"x\"}]}";
+    "\"cmyd\":[0,-1,0,0],\"tone\":[0,30,0,-40],\"rotate\":90,\"name\":\"x\"}]}";
   qx_scan_record_print print;
   ft_err error;
   CHECK(qx_scan_record_print_read(scan, strlen(scan), &print, &error) == 0);
@@ -300,6 +302,8 @@ static void test_print_read_sets_only_what_is_truthy(void) {
         print.frames[0].name == NULL);
   CHECK(print.frames[1].has_clicks &&
         print.frames[1].cmyd_clicks[1] == -1 &&
+        print.frames[1].tone[1] == 30 &&
+        print.frames[1].tone[3] == -40 &&
         print.frames[1].has_rotate &&
         print.frames[1].rotate_degrees == 90 &&
         strcmp(print.frames[1].name, "x") == 0);

@@ -995,7 +995,7 @@ PAGE_LIBRARY_RENDER_IN_NODE_JS = r"""
       raw = bytes(at + "/" + f.raw.file),
       head = raw.slice(0, await ft("dngHeadBytes")),
       recipe = { frame: n, emulsion: s.emulsion, paper: s.paper,
-                 cmyd: f.cmyd.slice(), rotate: f.rotate, detail: f.detail,
+                 cmyd: f.cmyd.slice(), tone: f.tone.slice(), rotate: f.rotate, detail: f.detail,
                  job: s.job || s.detected, thumb: 512 },
       layout = await ft("renderBegin", recipe, head, raw.length),
       parts = [];
@@ -1043,7 +1043,8 @@ def test_render_and_print_write_the_jpegs_the_pages_library_writes(
         ["scans/%s/out/1_01.jpg" % at.name,
          "scans/%s/out/thumbs/1_01.jpg" % at.name]
     r = qx_offline(tools, folder, "print", at.name, "--frame", "2",
-                   "--clicks", "1,0,-1,2", "--rotate", "90", "--name",
+                   "--clicks", "1,0,-1,2", "--tone", "20,60,-30,10",
+                   "--rotate", "90", "--name",
                    "Night", config=tmp_path)
     assert r.returncode == 0, r.stderr
     frames = {f["n"]: f for f in scan_record(at)["frames"]}
@@ -1054,6 +1055,15 @@ def test_render_and_print_write_the_jpegs_the_pages_library_writes(
     assert (two["out"]["file"], two["out"]["thumb"], two["earlier"]) == \
         ("out/1_02-2.jpg", "out/thumbs/1_02.jpg", ["out/1_02.jpg"])
     assert (two["out"]["cmyd"], two["out"]["rotate"]) == ([1, 0, -1, 2], 90)
+    assert two["tone"] == two["out"]["tone"] == [20, 60, -30, 10]
+    assert one["tone"] == one["out"]["tone"] == [0, 0, 0, 0]
+    r = qx_offline(tools, folder, "print", at.name, "--frame", "2",
+                   "--tone", "0,101,0,0", config=tmp_path)
+    assert r.returncode == EXIT_FAILED, r.stderr
+    assert "tone: shadows 101 is out of range (-100..100)" in r.stderr
+    r = qx_offline(tools, folder, "print", at.name, "--frame", "2",
+                   "--tone", "1,2,3", config=tmp_path)
+    assert "--tone 1,2,3: four whole numbers" in r.stderr, r.stderr
     assert (at / "out/1_02.jpg").exists()
     page = the_pages_render(wasm, at, [1, 2], tmp_path / "page")
     for n, jpg in ((1, "out/1_01.jpg"), (2, "out/1_02-2.jpg")):
@@ -1364,17 +1374,38 @@ def test_look_turns_noise_reduction_and_resets_as_the_editor_does(
         return [f for f in scan_record(at)["frames"] if f["n"] == 2][0]
     r = qx_offline(tools, folder, "look", at.name, "--frame", "2", "--nr",
                    "off", "--dust", "on", "--clicks", "1,0,0,0",
+                   "--tone", "0,40,0,-20",
                    config=tmp_path)
     assert r.returncode == 0 and "dust removal: on, noise reduction: off" \
         in r.stdout, r.stderr
     assert (frame_two()["cmyd"], frame_two()["detail"], frame_two()["dust"]) \
         == ([1, 0, 0, 0], {"nr_sensor": 0, "nr_chroma": 0}, True)
+    assert frame_two()["tone"] == [0, 40, 0, -20]
+    assert "tone blacks,shadows,highlights,whites: 0,40,0,-20" in r.stdout
     r = qx_offline(tools, folder, "look", at.name, "--frame", "2", "--reset",
                    config=tmp_path)
     assert r.returncode == 0 and "noise reduction: on" in r.stdout, r.stderr
     two = frame_two()
     assert (two["cmyd"], two["detail"], two["dust"]) == \
         ([0, 0, 0, 0], {"nr_sensor": 1, "nr_chroma": 2}, False)
+    assert two["tone"] == [0, 0, 0, 0]
+
+
+def test_look_with_only_a_tone_saves_it_or_says_why_not(tools, scanned,
+                                                        tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+
+    def tone_of_frame_two():
+        return [f["tone"] for f in scan_record(at)["frames"] if f["n"] == 2][0]
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "2",
+                   "--tone", "5,0,-6,0", config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert tone_of_frame_two() == [5, 0, -6, 0]
+    r = qx_offline(tools, folder, "look", at.name, "--frame", "2",
+                   "--tone", "0,101,0,0", config=tmp_path)
+    assert r.returncode == EXIT_FAILED
+    assert "tone: shadows 101 is out of range (-100..100)" in r.stderr
+    assert tone_of_frame_two() == [5, 0, -6, 0]
 
 
 def test_dust_without_wgpu_native_says_why_and_changes_nothing(

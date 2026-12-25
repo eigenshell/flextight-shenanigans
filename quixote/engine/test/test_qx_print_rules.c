@@ -36,7 +36,7 @@ static void test_detail_is_noise_reduction_on_or_off(void) {
 
 static void test_reset_is_no_clicks_noise_reduction_on_and_no_dust(void) {
   CHECK(call_gives_exactly("reset", "{}",
-                           "{\"cmyd\":[0,0,0,0],"
+                           "{\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],"
                            "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
                            "\"dust\":false}"));
 }

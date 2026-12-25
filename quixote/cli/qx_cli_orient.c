@@ -124,6 +124,7 @@ static int32_t write_sync_of_the_turned(const void* context,
     ft_append_format(out,
                      "%s{\"n\":%d," NEW_FRAME_SETTINGS
                      ",\"print\":{\"name\":\"\",\"cmyd\":[0,0,0,0],"
+                     "\"tone\":[0,0,0,0],"
                      "\"rotate\":%d}}",
                      is_first ? "" : ",", (int)qx_json_get(frame, "n")->number,
                      (int)qx_json_get(frame, "rotate")->number);

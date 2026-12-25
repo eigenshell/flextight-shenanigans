@@ -1508,7 +1508,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
   const noneBegun = await said(ft("sha256Update", b.subarray(0, 4)));
   const head = b.subarray(0, Math.min(b.length, 262144));
   const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
-    cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
+    cmyd: [3, -2, 0, 1], tone: [0, 0, 0, 0], rotate: 90, job: fs.readFileSync(job, "utf8"),
     thumb: 96 }, head, b.length);
   const parts = [r.jpg];
   let balanceBandsMeasuredBeforeTheJpeg = 0;
@@ -1535,7 +1535,7 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
     after: await said(ft("renderRows", b.subarray(0, 6))),
     review: await ft("printGet", 2),
     bad: await said(ft("renderBegin", { frame: 1, emulsion: "generic-neg",
-      paper: "", cmyd: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
+      paper: "", cmyd: [0, 0, 0, 0], tone: [0, 0, 0, 0], rotate: 0, job: null, thumb: 0 },
       new TextEncoder().encode("not a dng"), b.length)) }));
 })().then(() => process.stdout.write("", () => process.exit(0)), e => {
   console.error(e.stack || e.message);
@@ -1664,7 +1664,7 @@ LOST_GPU_IN_NODE_JS = r"""
   const head = b.subarray(0, Math.min(b.length, 262144));
   const develop = async () => {
     const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
-      cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
+      cmyd: [3, -2, 0, 1], tone: [0, 0, 0, 0], rotate: 90, job: fs.readFileSync(job, "utf8"),
       thumb: 96 }, head, b.length);
     for (let at = r.data; ; at += 64 * r.rowBytes)
       if (!(await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes))).left) break;
@@ -1861,7 +1861,7 @@ REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS + r"""
   const head = b.subarray(0, Math.min(b.length, 262144));
   const developOnce = async () => {
     const r = await ft("renderBegin", { frame: 2, emulsion: "generic-neg", paper: "",
-      cmyd: [3, -2, 0, 1], rotate: 90, job: fs.readFileSync(job, "utf8"),
+      cmyd: [3, -2, 0, 1], tone: [0, 0, 0, 0], rotate: 90, job: fs.readFileSync(job, "utf8"),
       thumb: 96 }, head, b.length);
     for (let at = r.data; ; at += 64 * r.rowBytes)
       if (!(await ft("renderMeasure", b.subarray(at, at + 64 * r.rowBytes))).left) break;
@@ -3127,8 +3127,8 @@ def test_wasm_scan_record_ops(wasm):
                       "out": None}]}
     renamed = {"stock": "emulsion", "look": "paper"}
     want = {renamed.get(k, k): v for k, v in v2.items()}
-    want.update(schema=9, focus=None,
-                frames=[dict(v2["frames"][0], dust=False, earlier=[],
+    want.update(schema=10, focus=None,
+                frames=[dict(v2["frames"][0], tone=[0, 0, 0, 0], dust=False, earlier=[],
                              fastest=False, hdr=False, focus_probe=None,
                              detail={"nr_sensor": 0.5, "nr_chroma": 0})])
     del want["focus_checked"]
@@ -3137,17 +3137,17 @@ def test_wasm_scan_record_ops(wasm):
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 10}']],
+        ["scanState", ['{"schema": 11}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 9}']]])
+        ["scanCheck", ['{"schema": 10}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v9 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v10 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 10, this page "
-        "knows 9)")
+        "made by a newer version of this page (scan schema 11, this page "
+        "knows 10)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -3899,14 +3899,15 @@ def test_wasm_scan_change_ops(wasm):
                       "paper": "", "cmyd": [0, 0, 0, 0], "rotate": 0,
                       "detail": {"nr_sensor": 1}}]],
         ["printFrom", [{"emulsion": "generic-neg", "paper": "", "frames": [
-            {"n": 3, "cmyd": [0, 0, 0, 0], "rotate": 90, "name": "x"}]}]],
+            {"n": 3, "cmyd": [0, 0, 0, 0], "tone": [1, -2, 3, -4],
+             "rotate": 90, "name": "x"}]}]],
         ["printState", []],
         ["printFrom", [{"emulsion": "nope", "frames": []}]]])
     assert list(new) == ["schema", "created", "versions", "holder", "ppi",
                          "jpeg", "emulsion", "paper", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (9, "2026-12-01T09:05:00", "0.9")
+        (10, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],
@@ -3917,8 +3918,8 @@ def test_wasm_scan_change_ops(wasm):
     assert (out["file"], out["thumb"], out["dust"]) == \
         ("out/02.jpg", "out/thumbs/02.jpg", False)
     assert printed is None
-    assert state == [{"n": 3, "cmyd": [0, 0, 0, 0], "rot": 90,
-                      "name": "x"}]
+    assert state == [{"n": 3, "cmyd": [0, 0, 0, 0], "tone": [1, -2, 3, -4],
+                      "rot": 90, "name": "x"}]
     assert unknown == {"error": "not an emulsion"}
 
 
@@ -4008,7 +4009,8 @@ def test_wasm_scan_rules_op(wasm):
             "decision": {"2": "skipped"}, "ppi": {"2": 1600},
             "focus_probe": {"2": 0}, "fastest": {"2": True},
             "dust": {"1": True},
-            "print": {"name": {"1": "a"}, "cmyd": {}, "rotate": {"2": 90}},
+            "print": {"name": {"1": "a"}, "cmyd": {},
+                      "tone": {"2": [0, 30, 0, 0]}, "rotate": {"2": 90}},
             "film": {"emulsion": "e", "paper": "p"}}
     facts, header, standard, proxy, synced, refused = worker_ops(wasm, [
         ["scanRules", ["facts", json.dumps({"scan": {
@@ -4032,10 +4034,11 @@ def test_wasm_scan_rules_op(wasm):
     assert synced == {"op": "sync", "frames": [
         {"n": 1, "ppi": 3200, "focus_probe": 1, "fastest": False,
          "hdr": False, "dust": True, "detail": on,
-         "print": {"name": "a", "cmyd": [0, 0, 0, 0], "rotate": 0}},
+         "print": {"name": "a", "cmyd": [0, 0, 0, 0], "tone": [0, 0, 0, 0],
+                   "rotate": 0}},
         {"n": 2, "decision": "skipped", "ppi": 1600, "focus_probe": 0,
          "fastest": True, "hdr": False, "dust": False, "detail": on,
-         "print": {"cmyd": [0, 0, 0, 0], "rotate": 90}}],
+         "print": {"cmyd": [0, 0, 0, 0], "tone": [0, 30, 0, 0], "rotate": 90}}],
         "film": {"emulsion": "e", "paper": "p"}}
     assert refused["error"] == "no scan rule nothing"
 
@@ -4128,7 +4131,7 @@ def test_wasm_page_rules_the_cli_shares(wasm):
 @needs_wasm
 def test_wasm_library_and_print_rules_the_cli_shares(wasm):
     scan = {"emulsion": "e", "frames": [
-        {"n": 1, "cmyd": [1, 2, 3, 4], "rotate": 90,
+        {"n": 1, "cmyd": [1, 2, 3, 4], "tone": [5, 6, 7, 8], "rotate": 90,
          "raw": {"file": "raw/a.dng", "columns": None},
          "out": {"file": "out/old.jpg"}, "earlier": []}]}
     tasks = [{"strip": "s", "kind": "scan", "state": "done"},
@@ -4158,7 +4161,7 @@ def test_wasm_library_and_print_rules_the_cli_shares(wasm):
         ["printRules", ["nothing", "{}"]]])
     out_record = {"file": "out/a.jpg", "thumb": "out/thumbs/a.jpg",
                   "libft": "v", "emulsion": "e", "cmyd": [1, 2, 3, 4],
-                  "rotate": 90, "detail": {}}
+                  "tone": [5, 6, 7, 8], "rotate": 90, "detail": {}}
     recorded, = worker_ops(wasm, [
         ["libraryRules", ["record", json.dumps(
             {"read": {"state": "ok", "why": "", "scan": scan}, "n": 1,
@@ -4176,7 +4179,7 @@ def test_wasm_library_and_print_rules_the_cli_shares(wasm):
     assert free == {"why": ""}
     assert detail_on == {"nr_sensor": 1, "nr_chroma": 2}
     assert detail_off == {"nr_sensor": 0, "nr_chroma": 0}
-    assert reset == {"cmyd": [0, 0, 0, 0], "detail": detail_on,
+    assert reset == {"cmyd": [0, 0, 0, 0], "tone": [0, 0, 0, 0], "detail": detail_on,
                      "dust": False}
     assert name == {"name": "", "auto": "roll_frame03"}
     assert names == {"auto": ["s_frame01", "s_frame100"]}
@@ -4533,20 +4536,26 @@ def test_engine_print_name_is_file_safe_and_empty_clears(wasm):
 @needs_wasm
 def test_engine_print_state_is_every_frame_by_number_returning_the_count(
         wasm):
-    count, state, cmyd = engine_exports(wasm, """
+    count, state, cmyd, tone = engine_exports(wasm, """
         X.ftw_print_new(w, s("generic-neg")[0]);
         X.ftw_print_clicks(w, 9, 3, -2, 0, 1);
+        X.ftw_print_set_tone(w, 9, 0, 40, -100, 100);
         X.ftw_print_rotate(w, 2, 90);
         const n = X.ftw_print_state(w);
         const st = json();
         const [cmyd] = i32([0, 0, 0, 0]);
         X.ftw_print_get(w, 9, cmyd);
-        return [n, st, Array.from(new Int32Array(
-            X.memory.buffer, cmyd, 4))];""")
+        const [tone] = i32([0, 0, 0, 0]);
+        X.ftw_print_get_tone(w, 9, tone);
+        const four = (p) => Array.from(new Int32Array(X.memory.buffer, p, 4));
+        return [n, st, four(cmyd), four(tone)];""")
     assert count == 2
-    assert state == [{"n": 2, "cmyd": [0, 0, 0, 0], "rot": 90, "name": ""},
-                     {"n": 9, "cmyd": [3, -2, 0, 1], "rot": 0, "name": ""}]
+    assert state == [{"n": 2, "cmyd": [0, 0, 0, 0], "tone": [0, 0, 0, 0],
+                      "rot": 90, "name": ""},
+                     {"n": 9, "cmyd": [3, -2, 0, 1], "tone": [0, 40, -100, 100],
+                      "rot": 0, "name": ""}]
     assert cmyd == [3, -2, 0, 1]
+    assert tone == [0, 40, -100, 100]
 
 
 @needs_cc

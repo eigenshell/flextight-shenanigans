@@ -136,7 +136,7 @@ static void test_the_classic_chain_is_estimate_recipe_bit_for_bit(void) {
   one_frame(&CLASSIC, &im, NONE, &r);
   CHECK(memcmp(&r, &a, sizeof r) == 0);
   CHECK(ft_compile_render(&a, ref, &e) == 0);
-  CHECK(ft_compile_print(&CLASSIC, &r, pr, &e) == 0);
+  CHECK(ft_compile_print(&CLASSIC, &r, (ft_tone){0, 0, 0, 0}, pr, &e) == 0);
   CHECK(pr->kind == FT_PRINT_KIND_RENDER);
   ft_apply_render(ref, im.pixels, out1.pixels, (size_t)W * H);
   ft_apply_print(pr, im.pixels, out2.pixels, (size_t)W * H);
@@ -405,7 +405,8 @@ static void test_print_tables_name_the_kind(void) {
   ft_recipe recipe;
   ft_err err;
   ft_init_recipe(&recipe, FT_RENDER_NEGATIVE);
-  CHECK(ft_compile_print(&CLASSIC, &recipe, pr, &err) == 0);
+  CHECK(ft_compile_print(&CLASSIC, &recipe, (ft_tone){0, 0, 0, 0}, pr, &err) ==
+        0);
   ft_borrow_print_tables(pr, &t);
   CHECK(t.is_finish == 0 && t.has_colour_stage == 0);
   CHECK(t.is_black_and_white == 0);
@@ -426,7 +427,7 @@ static void test_print_tables_name_the_kind(void) {
   CHECK(t.film_to_linear == &pr->compiled.finish.render.film_to_linear[0][0]);
 
   ft_init_recipe(&recipe, FT_RENDER_BW);
-  CHECK(ft_compile_print(&BW, &recipe, pr, &err) == 0);
+  CHECK(ft_compile_print(&BW, &recipe, (ft_tone){0, 0, 0, 0}, pr, &err) == 0);
   ft_borrow_print_tables(pr, &t);
   CHECK(t.is_black_and_white == 1 && t.is_finish == 0);
 
@@ -464,7 +465,8 @@ static void test_output_curve_is_the_clipped_square_gpu_js_recomputes(void) {
   ft_recipe recipe;
   ft_err err;
   ft_init_recipe(&recipe, FT_RENDER_NEGATIVE);
-  CHECK(ft_compile_print(&CLASSIC, &recipe, pr, &err) == 0);
+  CHECK(ft_compile_print(&CLASSIC, &recipe, (ft_tone){0, 0, 0, 0}, pr, &err) ==
+        0);
   ft_borrow_print_tables(pr, &t);
   CHECK(t.is_finish == 0 && t.is_black_and_white == 0);
   CHECK(count_output_curve_entries_apart_from_the_square_gpu_js_uses(&t) == 0);
@@ -478,7 +480,7 @@ static void test_output_curve_is_the_clipped_square_gpu_js_recomputes(void) {
   CHECK(count_output_curve_entries_apart_from_the_square_gpu_js_uses(&t) == 0);
 
   ft_init_recipe(&recipe, FT_RENDER_BW);
-  CHECK(ft_compile_print(&BW, &recipe, pr, &err) == 0);
+  CHECK(ft_compile_print(&BW, &recipe, (ft_tone){0, 0, 0, 0}, pr, &err) == 0);
   ft_borrow_print_tables(pr, &t);
   CHECK(t.is_black_and_white == 1);
   CHECK(count_output_curve_entries_apart_from_the_square_gpu_js_uses(&t) == 0);

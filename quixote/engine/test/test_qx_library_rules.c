@@ -48,13 +48,14 @@ static void test_out_copies_the_scans_print_of_the_frame(void) {
   CHECK(call_gives_exactly(
     "out",
     "{\"scan\":{\"emulsion\":\"e\",\"paper\":null,\"frames\":["
-    "{\"n\":2,\"cmyd\":[1,2,3,4],\"rotate\":90,\"dust\":true,"
+    "{\"n\":2,\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],\"rotate\":90,"
+    "\"dust\":true,"
     "\"detail\":{\"nr_sensor\":0}}]},"
     "\"n\":2,\"file\":\"out/a.jpg\",\"thumb\":\"out/thumbs/a.jpg\","
     "\"libft\":\"1.0\"}",
     "{\"file\":\"out/a.jpg\",\"thumb\":\"out/thumbs/a.jpg\",\"libft\":\"1.0\","
-    "\"emulsion\":\"e\",\"paper\":null,\"cmyd\":[1,2,3,4],\"rotate\":90,"
-    "\"dust\":true,\"detail\":{\"nr_sensor\":0}}"));
+    "\"emulsion\":\"e\",\"paper\":null,\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],"
+    "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":0}}"));
   CHECK(call_gives_exactly(
     "out",
     "{\"scan\":{\"frames\":[{\"n\":1}]},\"n\":1,\"file\":\"f\","

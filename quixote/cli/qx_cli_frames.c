@@ -379,6 +379,8 @@ void qx_cli_frames_write_print(const qx_json* print_state,
   write_print_map(print_state, "name", out);
   ft_append_text(out, ",\"cmyd\":");
   write_print_map(print_state, "cmyd", out);
+  ft_append_text(out, ",\"tone\":");
+  write_print_map(print_state, "tone", out);
   ft_append_text(out, ",\"rotate\":");
   write_print_map(print_state, "rot", out);
   ft_append_text(out, "}");
