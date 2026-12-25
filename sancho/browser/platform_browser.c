@@ -27,10 +27,8 @@ typedef struct record_in_memory {
 } record_in_memory;
 
 static record_in_memory g_records[] = {
-  {"focus.txt", NULL, 0},
-  {"dmax.txt", NULL, 0},
-  {"faulty.txt", NULL, 0},
-  {"focusmap", NULL, 0},
+  {"focus.txt", NULL, 0}, {"dmax.txt", NULL, 0},   {"faulty.txt", NULL, 0},
+  {"focusmap", NULL, 0},  {"darklevels", NULL, 0},
 };
 
 static const sc_server* g_server_or_null;

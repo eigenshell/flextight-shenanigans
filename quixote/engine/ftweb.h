@@ -192,6 +192,21 @@ int ftw_decode_table(ftw* w, const char* encoding);
 int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t cal_bytes,
                      int samples_per_line);
 
+int ftw_dark_collect(ftw* w, const unsigned short* cal, size_t cal_bytes,
+                     const char* part_head, size_t part_head_bytes,
+                     const char* faul_or_null, size_t faul_bytes, int boot,
+                     int task);
+int ftw_dark_fold(ftw* w, const unsigned char* history_or_null,
+                  size_t history_bytes, const char* faulty_txt,
+                  size_t faulty_txt_bytes, const char* scanner_id_or_empty);
+int ftw_dark_forget(ftw* w, int count);
+int ftw_faulty_state(ftw* w, const unsigned char* history_or_null,
+                     size_t history_bytes, const char* faulty_txt,
+                     size_t faulty_txt_bytes, const char* scanner_id_or_empty);
+int ftw_faulty_change(ftw* w, const char* faulty_txt, size_t faulty_txt_bytes,
+                      const char* scanner_id_or_empty, int action,
+                      int ccd_pixel, int channel_bits);
+
 int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n);
 
 int ftw_scan_state(ftw* w, const char* text, size_t n);

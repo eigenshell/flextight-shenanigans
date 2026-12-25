@@ -23,6 +23,7 @@ typedef struct qx_cli_part {
   size_t cal_length;
   size_t cal_capacity;
   uint32_t cal_from_crop;
+  bool is_dark_checked;
   uint8_t* faul;
   size_t faul_length;
   bool has_faul;
@@ -35,6 +36,9 @@ typedef struct qx_cli_part {
 
 typedef struct qx_cli_parts {
   ftw* engine;
+  bool is_dark_to_check;
+  uint32_t boot;
+  uint32_t task_id;
   const ft_defects* more_faulty_pixels_or_null;
   qx_cli_part parts[QX_CLI_PART_CROPS];
   int32_t current_crop;
@@ -53,6 +57,9 @@ void qx_cli_parts_begin(qx_cli_parts* parts, ftw* engine);
 
 void qx_cli_parts_repair_too(qx_cli_parts* parts,
                              const ft_defects* more_faulty_pixels_or_null);
+
+void qx_cli_parts_check_dark_lines_of_new_scan(qx_cli_parts* parts,
+                                               uint32_t boot, uint32_t task_id);
 
 void qx_cli_parts_keep_lines_of(qx_cli_parts* parts, int32_t crop);
 

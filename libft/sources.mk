@@ -10,7 +10,7 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_line_period.c core/ft_motor_positions.c
 CODEC = codec/ft_dng.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_jpeg_blocks_cpu.c codec/ft_icc.c \
   codec/ft_output.c codec/ft_output_heap.c
-SCIENCE = science/ft_faulty_pixels.c science/ft_calib.c science/ft_stream.c \
+SCIENCE = science/ft_faulty_pixels.c science/ft_faulty_list.c science/ft_dark_history.c science/ft_calib.c science/ft_stream.c \
   science/ft_stream_detect.c science/ft_develop.c \
   science/ft_render.c science/ft_render_auto.c \
   science/ft_resize.c science/ft_atrous.c science/ft_noise_model.c science/ft_nr.c science/ft_nr_cpu.c science/ft_nr_stream.c \
@@ -48,7 +48,7 @@ SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
 WEB = $(PURE) core/ft_image.o core/ft_job.o \
       core/ft_focus_text.o core/ft_progress.o \
       codec/ft_jpeg.o plan/ft_scan_cut.o codec/ft_dng.o \
-      science/ft_faulty_pixels.o science/ft_calib.o science/ft_develop.o \
+      science/ft_faulty_pixels.o science/ft_faulty_list.o science/ft_dark_history.o science/ft_calib.o science/ft_develop.o \
       core/ft_preview.o plan/ft_frame_print.o science/ft_stream_detect.o \
       plan/ft_scan_request.o \
       science/ft_sharpness.o core/ft_focusmap.o \

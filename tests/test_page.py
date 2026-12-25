@@ -759,11 +759,15 @@ def fake_scanner_preview_raw(tmp):
 def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
              make_library_in=None, is_orientation_served=False,
-             holder="24x217", ppi=0, faulty_txt=None, is_film_blank=False):
+             holder="24x217", ppi=0, faulty_txt=None, faulty_table=None,
+             is_film_blank=False):
     box = tmp_path / "box"
     box.mkdir()
     if faulty_txt:
         (box / "faulty.txt").write_text(faulty_txt)
+    if faulty_table:
+        (box / "faulty.table").write_bytes(faulty_table)
+        env = dict(env, FTIO_FAKE_FAULTY_TABLE=str(box / "faulty.table"))
     dl = tmp_path / "dl"
     dl.mkdir()
     raw = pages.raw
@@ -2002,6 +2006,76 @@ def test_page_setup_imports_a_motor_positions_file_as_the_focus_curve(
     assert out["afterStatus"]["store_failed"] is False
     assert (box / "focusmap.txt").read_text() == out["after"]["focusmap"]
 
+
+FLICKERING_CCD_PIXEL = 2600
+faultypixels = run_fixture(
+    "faultypixels", "faultypixels",
+    env={"FTIO_FAKE_SCANNER_ID": CONNECTED_SCANNER_ID,
+         "FTIO_FAKE_FLICKERING_CCD_PIXEL": str(FLICKERING_CCD_PIXEL)},
+    faulty_table=b"Faul Pixs\0  1\n  2\n  0\n100\t  0\n1884\t+999\n"
+                 b"100\t  0\n1884\t+999\n5000\t+999\n 741\t -48\n100\t  0\n0\n")
+FAULTY_PIXEL_SUGGESTION = (
+    "Pixel %d green looks faulty: its dark level flickered or changed in two"
+    " scans. Add it to the list?" % FLICKERING_CCD_PIXEL)
+
+
+@needs_chrome
+def test_page_setup_adds_and_removes_faulty_pixels(faultypixels):
+    out, _, _ = faultypixels
+    empty = out["empty"]
+    assert (empty["added"], empty["suggested"], empty["marks"]) == ([], [], 0)
+    assert empty["when"] == "Changes apply from the next scan."
+    assert empty["disabled"] == []
+    assert empty["own"].startswith("No pixels seen in it yet.")
+    assert out["once"]["own"] == "1884 red, green · 5000 green"
+    assert out["added"]["added"] == ["2709 green", "4630 red, blue"]
+    assert out["addedText"].startswith("2709 g\n4630 rb\n")
+    assert out["refused"]["said"] == \
+        "a CCD pixel is a number from 143 to 8134"
+    assert out["refused"]["added"] == out["added"]["added"]
+    assert out["notANumber"]["said"] == "Type the number of a CCD pixel."
+    assert out["notANumber"]["elementsMadeOfText"] == 0
+    assert out["removed"]["added"] == ["2709 green"]
+
+
+@needs_chrome
+def test_page_setup_cannot_change_the_list_while_a_scan_runs(faultypixels):
+    out, _, _ = faultypixels
+    assert out["running"]["when"] == \
+        "A scan is running: the list can be changed when it ends."
+    assert out["running"]["enabled"] == []
+    assert out["once"]["disabled"] == []
+
+
+@needs_chrome
+def test_page_suggests_a_pixel_seen_flickering_in_two_scans(faultypixels):
+    out, box, _ = faultypixels
+    assert out["levelsAfterTheBinnedScan"] == 0
+    assert out["levelsStoredInTheScan"] == 0
+    assert out["levelsAfterTheScan"] > 100
+    assert (out["once"]["suggested"], out["once"]["marks"]) == ([], 0)
+    assert out["suggested"]["suggested"] == [FAULTY_PIXEL_SUGGESTION]
+    assert out["suggested"]["marks"] == 2
+    assert out["suggested"]["added"] == ["2709 green"]
+    for shown in (out["ignored"], out["ignoredAfterAReload"]):
+        assert (shown["suggested"], shown["marks"]) == ([], 0)
+        assert shown["added"] == ["2709 green"]
+    assert out["suggestionAdded"]["added"] == ["2600 green"]
+    assert out["suggestionAdded"]["suggested"] == []
+    assert out["suggestionAddedText"] == \
+        "2600 g\n# scanner %s\n" % CONNECTED_SCANNER_ID
+
+
+@needs_chrome
+def test_page_setup_says_whose_list_it_is_with_another_scanner(faultypixels):
+    out, _, _ = faultypixels
+    shown = out["ofAnother"]
+    assert shown["other"] == (
+        "This list belongs to scanner ZZ00000001. Scanner %s is connected, so"
+        " neither the list nor its dark levels are used. Remove the pixels to"
+        " start a list for this scanner." % CONNECTED_SCANNER_ID)
+    assert shown["added"] == ["2709 green", "4630 green"]
+    assert shown["enabled"] == ["Remove", "Remove"]
 
 
 def answer_crops_with_amplitudes(table):

@@ -119,6 +119,8 @@ class Server:
             data = json.dumps(body).encode()
         elif isinstance(body, str):
             data = body.encode()
+        elif isinstance(body, bytes):
+            data = body
         r = urllib.request.Request("%s://127.0.0.1:%d%s"
                                    % (self.scheme, self.port, path),
                                    data=data, method=method)
@@ -1410,6 +1412,8 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/dmax.txt", "junk\n"),
     ("GET", "/api/faulty.txt", None),
     ("PUT", "/api/faulty.txt", "junk\n"),
+    ("GET", "/api/darklevels", None),
+    ("PUT", "/api/darklevels", "junk\n"),
     ("PUT", "/api/focusmap", "junk\n"),
     ("DELETE", "/api/focusmap", None),
 ])
@@ -2122,7 +2126,6 @@ def test_dmax_txt(ctl):
         == (422, {"error": "dmax file line 2: values out of range"})
 
 
-
 CHANNEL_LINE = b"100\t  0\n"
 SIMULATED_FAULTY_TABLE = (b"Faul Pixs\0  0\n  0\n  0\n" + 3 * CHANNEL_LINE +
                           b"0\n")
@@ -2142,7 +2145,8 @@ def stored_pixels_after(scanners_own_table, sent_table):
     assert all(map(bytes.endswith, sent, own))
     added = [channel[:len(channel) - len(scanners)].decode().splitlines()
              for channel, scanners in zip(sent, own)]
-    assert all(line.endswith("\t+999") for lines in added for line in lines)
+    assert all(line.endswith("\t+999\tadded")
+               for lines in added for line in lines)
     return [[int(line.split("\t")[0]) for line in lines] for lines in added]
 
 
@@ -2185,6 +2189,63 @@ def test_faulty_txt_survives_a_restart(binary, tmp_path):
         assert stored_pixels_after(
             scanners_own, faulty_table_of_a_scan(s, "w01")) == \
             [[40], [2710], [40]]
+    finally:
+        s.close()
+
+
+THIS_SCANNER, ANOTHER_SCANNER = "AB12345678", "ZZ00000001"
+
+
+def test_faulty_txt_belongs_to_the_scanner_it_was_used_with(binary, tmp_path):
+    s = server_keeping_data_until_acked(
+        binary, tmp_path, env={"FTIO_FAKE_SCANNER_ID": THIS_SCANNER})
+    try:
+        assert s.req("PUT", "/api/faulty.txt", "2710 g")[0] == 200
+        scanners_own = SIMULATED_FAULTY_TABLE
+        assert stored_pixels_after(
+            scanners_own, faulty_table_of_a_scan(s, "w01")) == \
+            [[], [2710], []]
+        named = "2710 g\n# scanner %s\n" % THIS_SCANNER
+        t0 = time.time()
+        while (s.cwd / "faulty.txt").read_text() != named:
+            assert time.time() - t0 < 10
+            time.sleep(0.02)
+    finally:
+        s.close()
+    s = server_keeping_data_until_acked(
+        binary, tmp_path, env={"FTIO_FAKE_SCANNER_ID": ANOTHER_SCANNER})
+    try:
+        assert faulty_table_of_a_scan(s, "w01") == scanners_own
+        assert (s.cwd / "faulty.txt").read_text() == named
+        assert "faulty.txt: not used: it belongs to scanner %s, not to %s" % \
+            (THIS_SCANNER, ANOTHER_SCANNER) in s.output()
+    finally:
+        s.close()
+
+
+DARK_HISTORY = b"DKH1" + bytes(range(256))
+
+
+def test_dark_levels_are_kept_between_scans_and_restarts(binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        assert s.req("GET", "/api/darklevels", raw=True)[0] == 404
+        assert s.req("PUT", "/api/darklevels", "junk") == \
+            (422, {"error": "not a history of dark levels"})
+        assert s.req("PUT", "/api/darklevels", DARK_HISTORY) == \
+            (200, {"ok": True})
+        tid = s.add(scan_task(name="w01"))
+        assert s.req("PUT", "/api/darklevels", DARK_HISTORY[:-1]) == \
+            (409, {"error": "a scan runs: send them after it"})
+        sock_all(s, tid)
+        assert s.wait(tid)["state"] == "done"
+        assert s.req("PUT", "/api/darklevels", DARK_HISTORY[:-1])[0] == 200
+    finally:
+        s.close()
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        assert s.req("GET", "/api/darklevels", raw=True) == \
+            (200, DARK_HISTORY[:-1])
     finally:
         s.close()
 

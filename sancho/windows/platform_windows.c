@@ -41,9 +41,9 @@ typedef struct record_file {
 } record_file;
 
 static record_file g_record_files[] = {
-  {"focus.txt", "focus.txt", false},   {"dmax.txt", "dmax.txt", false},
-  {"faulty.txt", "faulty.txt", false}, {"focusmap", "focusmap.txt", false},
-  {SC_TLS_RECORD_NAME, NULL, false},
+  {"focus.txt", "focus.txt", false},       {"dmax.txt", "dmax.txt", false},
+  {"faulty.txt", "faulty.txt", false},     {"focusmap", "focusmap.txt", false},
+  {"darklevels", "darklevels.dat", false}, {SC_TLS_RECORD_NAME, NULL, false},
 };
 
 static const char* www_directory;

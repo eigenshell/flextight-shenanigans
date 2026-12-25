@@ -127,6 +127,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_focus_calibration \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check \
+	ftw_dark_collect ftw_dark_fold ftw_dark_forget ftw_faulty_state ftw_faulty_change \
 	ftw_scan_state ftw_scan_check \
 	ftw_job_is_structural ftw_job_changed ftw_job_with_probes \
 	ftw_dust_open ftw_dust_begin ftw_dust_rows ftw_dust_end \

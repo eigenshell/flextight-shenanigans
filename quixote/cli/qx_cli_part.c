@@ -161,10 +161,28 @@ static int32_t take_window_line(qx_cli_parts* parts, const qx_cli_part* part,
   return 0;
 }
 
+static void check_dark_lines(const qx_cli_parts* parts, qx_cli_part* part) {
+  if(parts->is_dark_to_check == false ||
+     part->is_dark_checked ||
+     part->cal_length == 0) {
+    return;
+  }
+  part->is_dark_checked = true;
+  if(ftw_dark_collect(parts->engine,
+                      (const unsigned short*)(const void*)part->cal,
+                      part->cal_length, part->header, part->header_length,
+                      (const char*)part->faul, part->faul_length,
+                      (int)parts->boot, (int)parts->task_id) != 0) {
+    fprintf(stderr, "qx: dark lines not checked: %s\n",
+            ftw_error(parts->engine));
+  }
+}
+
 static int32_t take_image(qx_cli_parts* parts, const qx_cli_record* record,
                           ft_err* error) {
   if(parts->current_crop == NO_CROP) return 0;
   qx_cli_part* part = &parts->parts[parts->current_crop];
+  check_dark_lines(parts, part);
   if(part->is_companded &&
      part->has_dark_offsets == false &&
      find_dark_offsets(parts, part, error) != 0) {
@@ -206,6 +224,14 @@ void qx_cli_parts_begin(qx_cli_parts* parts, ftw* engine) {
 void qx_cli_parts_repair_too(qx_cli_parts* parts,
                              const ft_defects* more_faulty_pixels_or_null) {
   parts->more_faulty_pixels_or_null = more_faulty_pixels_or_null;
+}
+
+void qx_cli_parts_check_dark_lines_of_new_scan(qx_cli_parts* parts,
+                                               uint32_t boot,
+                                               uint32_t task_id) {
+  parts->is_dark_to_check = true;
+  parts->boot = boot;
+  parts->task_id = task_id;
 }
 
 void qx_cli_parts_keep_lines_of(qx_cli_parts* parts, int32_t crop) {

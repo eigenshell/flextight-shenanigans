@@ -3224,6 +3224,67 @@ async function motorpositions(out) {
 const serverFocusTxtAndMap = () => ev(`(async()=>({focusTxt:await fetch("/api/focus.txt",{headers:H()}).then(r=>r.text()),
   focusmap:await fetch("/api/focusmap",{headers:H()}).then(r=>r.text())}))()`);
 
+const FAULTY_PIXELS_SHOWN = `(()=>{const text=id=>document.getElementById(id).textContent,rows=id=>[...document.querySelectorAll("#"+id+" .row")].map(row=>row.querySelector("span").textContent);
+  return {suggested:rows("fp-suggested"),added:rows("fp-added"),own:text("fp-own"),other:text("fp-other"),when:text("fp-when"),said:text("fp-say"),isError:document.getElementById("fp-say").classList.contains("err"),
+    disabled:[...document.querySelectorAll("#fp-set button")].filter(b=>b.disabled).map(b=>b.textContent),
+    enabled:[...document.querySelectorAll("#fp-set button")].filter(b=>!b.disabled).map(b=>b.textContent),
+    marks:document.querySelectorAll('a[href="#settings"] .fp-mark').length,elementsMadeOfText:document.querySelectorAll("#fp-set img").length}})()`;
+const clickInFaultyPixels = label => ev(`document.querySelector('#fp-set [aria-label="${label}"]').click()`);
+const addFaultyPixel = (pixel, colours) => ev(`(()=>{document.getElementById("fp-pixel").value=${JSON.stringify(pixel)};
+  for(const letter of "rgb")toggleSet(document.getElementById("fp-"+letter),${JSON.stringify(colours)}.includes(letter));document.getElementById("fp-add").click()})()`);
+const faultyPixelsSaid = said => until(`document.getElementById("fp-say").textContent===${JSON.stringify(said)}`, said, 20000);
+const FAULTY_TXT_NOW = 'fetch("/api/faulty.txt",{headers:H()}).then(r=>r.status===404?null:r.text())';
+const scanOneWindow = (name, h, bin) => ev(`(async()=>{const {id}=await post("/api/tasks",{strip:"dark",kind:"scan",name:"${name}",
+  window:{x:5000,y:5000,w:2000,h:${h},ppi:${3460 / bin},bin:${bin}},focus:{offset:0},frames:[1],then:"home",holder:"24x217"});
+  const {boot}=await api("/api/tasks");SD.open({strip:"dark",name:"${name}",id,boot,live:1,keep:false});return id})()`);
+const NO_SCAN_RUNS = 'lastQ.tasks.length>0 && !fpIsScanRunning() && fpMeasuredCount===0 && !fpIsFolding';
+const KEPT_DARK_LEVELS_BYTES = 'fetch("/api/darklevels",{headers:H()}).then(async r=>r.ok?(await r.arrayBuffer()).byteLength:0)';
+async function faultypixels(out) {
+  await ev('location.hash="#settings"');
+  await until('!document.getElementById("settings").hidden && ctl() && fpState && ' + NO_SCAN_RUNS, "setup screen after the preview");
+  out.empty = await ev(FAULTY_PIXELS_SHOWN);
+  await addFaultyPixel("2709", "g");
+  await faultyPixelsSaid("Pixel 2709 added.");
+  await addFaultyPixel("4630", "rb");
+  await faultyPixelsSaid("Pixel 4630 added.");
+  out.added = await ev(FAULTY_PIXELS_SHOWN);
+  out.addedText = await ev(FAULTY_TXT_NOW);
+  await addFaultyPixel("9", "g");
+  await until('document.getElementById("fp-say").classList.contains("err")', "refusal", 20000);
+  out.refused = await ev(FAULTY_PIXELS_SHOWN);
+  await addFaultyPixel("<img src=x>", "g");
+  out.notANumber = await ev(FAULTY_PIXELS_SHOWN);
+  await clickInFaultyPixels("Remove pixel 4630 red, blue");
+  await faultyPixelsSaid("Pixel 4630 removed.");
+  out.removed = await ev(FAULTY_PIXELS_SHOWN);
+  await scanOneWindow("binned", 1000, 2);
+  await until(NO_SCAN_RUNS, "the binned scan's end", 60000);
+  out.levelsAfterTheBinnedScan = await ev(KEPT_DARK_LEVELS_BYTES);
+  await scanOneWindow("w01", 60000, 1);
+  await until('fpIsScanRunning() && document.getElementById("fp-add").disabled', "disabled while a scan runs", 60000);
+  out.running = await ev(FAULTY_PIXELS_SHOWN);
+  await until("fpMeasuredCount===1", "measured in the scan", 60000);
+  out.levelsStoredInTheScan = await ev(KEPT_DARK_LEVELS_BYTES);
+  await until(NO_SCAN_RUNS, "the first scan's end", 120000);
+  out.once = await ev(FAULTY_PIXELS_SHOWN);
+  out.levelsAfterTheScan = await ev(KEPT_DARK_LEVELS_BYTES);
+  await scanOneWindow("w02", 1000, 1);
+  await until(NO_SCAN_RUNS + ' && document.querySelector("#fp-suggested .row")', "the suggestion", 120000);
+  out.suggested = await ev(FAULTY_PIXELS_SHOWN);
+  await clickInFaultyPixels("Ignore pixel 2600 green");
+  await faultyPixelsSaid("Pixel 2600 ignored: it is not suggested again.");
+  out.ignored = await ev(FAULTY_PIXELS_SHOWN);
+  await reload();
+  await until('typeof fpState!=="undefined" && fpState', "setup after a reload");
+  out.ignoredAfterAReload = await ev(FAULTY_PIXELS_SHOWN);
+  await ev('api("/api/faulty.txt",{method:"PUT",body:""}).then(fpRefresh)');
+  await clickInFaultyPixels("Add pixel 2600 green");
+  await faultyPixelsSaid("Pixel 2600 added.");
+  out.suggestionAdded = await ev(FAULTY_PIXELS_SHOWN);
+  out.suggestionAddedText = await ev(FAULTY_TXT_NOW);
+  await ev('api("/api/faulty.txt",{method:"PUT",body:"2709 g\\n4630 g\\n# scanner ZZ00000001\\n"}).then(fpRefresh)');
+  out.ofAnother = await ev(FAULTY_PIXELS_SHOWN);
+}
 async function nogpu(out) {
   out.scanFile = await ev(SCAN_JSON);
   await previewEnd();
@@ -3835,7 +3896,7 @@ async function scanscreen(out) {
   await quiet();
   out.postedWhileBOpens = await ev("tasksPosted.length");
 }
-const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, faultypixels, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);

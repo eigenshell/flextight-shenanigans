@@ -6,8 +6,9 @@
 #include <string.h>
 #include <time.h>
 
-#include "ft_faulty_pixels.h"
+#include "ft_faulty_list.h"
 #include "io_scsi.h"
+#include "sc_internal.h"
 #include "sc_outputs.h"
 #include "sc_thread.h"
 #include "test/ftest.h"
@@ -333,10 +334,10 @@ static const char SCANNERS_OWN_TABLE[] =
 #define SCANNERS_OWN_TABLE_BYTES (sizeof SCANNERS_OWN_TABLE - 1)
 
 static void store_faulty_pixels(const char* list) {
-  ft_defects stored;
+  ft_faulty_list stored;
   ft_err error;
-  CHECK(ft_parse_defects(list, strlen(list), &stored, &error) == 0);
-  sc_outputs_change_faulty_pixels(&stored);
+  CHECK(ft_parse_faulty_list(list, strlen(list), &stored, &error) == 0);
+  sc_outputs_change_faulty_pixels(&stored.added, stored.scanner_id_or_empty);
 }
 
 static const char* faulty_record_of_a_crop(uint32_t task, uint32_t crop,
@@ -379,11 +380,11 @@ static void test_a_scan_sends_the_stored_faulty_pixels_with_the_scanners(void) {
   store_faulty_pixels("2710 g\n1885 g\n");
   CHECK(strcmp(faulty_record_of_a_crop(2, CROP, SCANNERS_OWN_TABLE,
                                        SCANNERS_OWN_TABLE_BYTES),
-               "Faul Pixs\n100\t0\n125\t+999\n100\t0\n2710\t+999\n"
+               "Faul Pixs\n100\t0\n125\t+999\n100\t0\n2710\t+999\tadded\n"
                "1885\t+999\n100\t0\n") == 0);
   CHECK(strcmp(faulty_record_of_a_crop(3, CROP, NULL, 0),
-               "Faul Pixs\n100\t0\n100\t0\n2710\t+999\n1885\t+999\n"
-               "100\t0\n") == 0);
+               "Faul Pixs\n100\t0\n100\t0\n2710\t+999\tadded\n"
+               "1885\t+999\tadded\n100\t0\n") == 0);
   CHECK(is_logged_starting("faulty.txt") == false);
 }
 
@@ -400,6 +401,25 @@ static void test_a_new_list_waits_for_the_next_task(void) {
   CHECK(strstr(faulty_record_of_a_crop(2, 1, SCANNERS_OWN_TABLE,
                                        SCANNERS_OWN_TABLE_BYTES),
                "2710") == NULL);
+}
+
+static void test_a_list_of_another_scanner_is_not_used(void) {
+  start_outputs();
+  store_faulty_pixels("2710 g\n# scanner ZZ00000001\n");
+  CHECK(strstr(faulty_record_of_a_crop(1, 1, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               "2710") != NULL);
+  sc_keep_scanner_id_from_flash((const uint8_t*)"AB12345678");
+  CHECK(strcmp(faulty_record_of_a_crop(2, 1, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               SCANNERS_OWN_TABLE) == 0);
+  CHECK(
+    is_logged_starting("faulty.txt: not used: it belongs to scanner "
+                       "ZZ00000001, not to AB12345678"));
+  sc_keep_scanner_id_from_flash((const uint8_t*)"ZZ00000001");
+  CHECK(strstr(faulty_record_of_a_crop(3, 1, SCANNERS_OWN_TABLE,
+                                       SCANNERS_OWN_TABLE_BYTES),
+               "2710") != NULL);
 }
 
 static void test_pixels_a_full_channel_leaves_out_are_logged(void) {
@@ -458,6 +478,7 @@ static void test_a_scan_without_room_for_the_stored_pixels_fails(void) {
 int main(void) {
   test_a_scan_sends_the_stored_faulty_pixels_with_the_scanners();
   test_a_new_list_waits_for_the_next_task();
+  test_a_list_of_another_scanner_is_not_used();
   test_pixels_a_full_channel_leaves_out_are_logged();
   test_the_scanners_pixels_past_a_full_channel_are_logged();
   test_a_scan_without_room_for_the_stored_pixels_fails();

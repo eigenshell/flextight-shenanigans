@@ -169,6 +169,7 @@ async function withPutWaiting(args, callWithPointerLengthPairs) {
     heapPointers.forEach(p => p && X.ftw_release(p));
   }
 }
+const FAULTY_ACTIONS = ["add", "remove", "ignore"];
 const load = fn => t => (withPut([t], (...a) => ok(fn(w, ...a))), null);
 function withInts(numbers, callWithPointerCount) {
   if (numbers == null || numbers.length === 0) return callWithPointerCount(0, 0);
@@ -276,6 +277,20 @@ const ops = {
   motorPositionsImport: t => withPut([t], (...a) => (ok(X.ftw_motor_positions_import(w, ...a)), JSON.parse(text()))),
   motorPositionsExport: (focusTxt, focusmap, scannerId) =>
     withPut([focusTxt, focusmap, scannerId], (...a) => (ok(X.ftw_motor_positions_export(w, ...a)), JSON.parse(text()))),
+  darkCollect: (calBytes, partHead, faulBytes, boot, task) =>
+    withPut([calBytes, partHead, faulBytes], (...a) => (ok(X.ftw_dark_collect(w, ...a, boot, task)), null)),
+  darkFold: (historyBytes, faultyTxt, scannerId) =>
+    withPut([historyBytes, faultyTxt, scannerId], (ph, nh, pf, nf, ps) => {
+      const count = ok(X.ftw_dark_fold(w, ph, nh, pf, nf, ps));
+      return { count, history: out() };
+    }),
+  darkForget: count => (ok(X.ftw_dark_forget(w, count)), null),
+  faultyState: (historyBytes, faultyTxt, scannerId) =>
+    withPut([historyBytes, faultyTxt, scannerId], (ph, nh, pf, nf, ps) =>
+      (ok(X.ftw_faulty_state(w, ph, nh, pf, nf, ps)), JSON.parse(text()))),
+  faultyChange: (faultyTxt, scannerId, action, pixel, channelBits) =>
+    withPut([faultyTxt, scannerId], (pf, nf, ps) =>
+      (ok(X.ftw_faulty_change(w, pf, nf, ps, FAULTY_ACTIONS.indexOf(action), pixel, channelBits)), text())),
   dmaxLoad: t => load(X.ftw_dmax_load)(t),
   dmaxMeasure: (calBytes, metaText, takenDate) =>
     withPut([calBytes, metaText, takenDate], (...a) => (ok(X.ftw_dmax_measure(w, ...a)), text())),

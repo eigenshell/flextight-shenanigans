@@ -44,7 +44,7 @@ static void test_a_stored_pixel_joins_its_channel_of_the_recorded_table(void) {
   CHECK(before.count_per_channel[0] == 7 && after.count_per_channel[0] == 7);
   CHECK(before.count_per_channel[1] == 5 && after.count_per_channel[1] == 6);
   CHECK(before.count_per_channel[2] == 9 && after.count_per_channel[2] == 9);
-  static const char added[] = "2710\t+999\n";
+  static const char added[] = "2710\t+999\tadded\n";
   const char* at = strstr(g_merged + sizeof "Faul Pixs", added);
   CHECK(at != NULL);
   if(at == NULL) return;
@@ -54,6 +54,20 @@ static void test_a_stored_pixel_joins_its_channel_of_the_recorded_table(void) {
   CHECK(memcmp(g_merged, RECORDED_TABLE, before_it) == 0);
   CHECK(memcmp(at + added_bytes, RECORDED_TABLE + before_it,
                RECORDED_TABLE_BYTES - before_it) == 0);
+}
+
+static void test_an_added_pixel_is_told_from_the_scanners_own(void) {
+  merge(RECORDED_TABLE, RECORDED_TABLE_BYTES, "2710 g\n1885 g\n");
+  ft_faulty_pixels own;
+  CHECK(ft_parse_scanners_own_faulty_pixels(g_merged, g_merged_bytes, &own) ==
+        21);
+  ft_faulty_pixels recorded = parse(RECORDED_TABLE, RECORDED_TABLE_BYTES);
+  for(int channel = 0; channel < 3; channel++) {
+    uint32_t count = recorded.count_per_channel[channel];
+    CHECK(own.count_per_channel[channel] == count);
+    CHECK(memcmp(own.ccd_pixels[channel], recorded.ccd_pixels[channel],
+                 count * sizeof(int32_t)) == 0);
+  }
 }
 
 static void test_no_stored_pixel_leaves_the_table_as_it_is(void) {
@@ -177,6 +191,7 @@ static void test_a_bad_list_names_its_line(void) {
 
 int main(void) {
   test_a_stored_pixel_joins_its_channel_of_the_recorded_table();
+  test_an_added_pixel_is_told_from_the_scanners_own();
   test_no_stored_pixel_leaves_the_table_as_it_is();
   test_a_missing_table_is_made_of_the_stored_pixels();
   test_a_table_cut_short_gets_the_channels_it_lacks();

@@ -13,6 +13,7 @@
 #define CHANNEL_MARKER_PIXEL 100
 #define CHANNEL_MARKER_VALUE "0"
 #define FAULTY_PIXEL_VALUE "+999"
+#define ADDED_TO_THE_SCANNERS_OWN "added"
 #define NO_CHANNEL_YET -1
 #define FARTHEST_FAULTY_PIXEL_BOUND 100000000
 #define DEFECT_MAP_CCD_PIXEL_MAX 65535
@@ -25,6 +26,8 @@ typedef enum {
   LINE_WITH_A_FAULTY_PIXEL
 } table_line;
 
+typedef enum { EVERY_PIXEL, ONLY_THE_SCANNERS_OWN } wanted_pixels;
+
 typedef struct table_reader {
   const char* text;
   size_t length;
@@ -32,6 +35,7 @@ typedef struct table_reader {
   bool is_past_header;
   int32_t channel;
   int32_t faulty_pixel;
+  bool is_faulty_pixel_added;
 } table_reader;
 
 static bool read_number_and_word(const char* line, long* number,
@@ -76,7 +80,7 @@ static void copy_table_line_cut_to_fit(table_reader* reader, char* line,
 }
 
 static table_reader start_reading(const char* text, size_t length) {
-  table_reader reader = {text, length, 0, false, NO_CHANNEL_YET, 0};
+  table_reader reader = {text, length, 0, false, NO_CHANNEL_YET, 0, false};
   return reader;
 }
 
@@ -110,12 +114,14 @@ static table_line read_table_line(table_reader* reader) {
                    strcmp(word, FAULTY_PIXEL_VALUE) == 0;
   if(is_faulty == false) return LINE_WITHOUT_A_FAULTY_PIXEL;
   reader->faulty_pixel = (int32_t)pixel;
+  reader->is_faulty_pixel_added =
+    strstr(line, ADDED_TO_THE_SCANNERS_OWN) != NULL;
   return LINE_WITH_A_FAULTY_PIXEL;
 }
 
-uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
-                                size_t text_length_bytes,
-                                ft_faulty_pixels* faulty_out) {
+static uint32_t parse_table(const char* faul_pixs_text,
+                            size_t text_length_bytes, wanted_pixels wanted,
+                            ft_faulty_pixels* faulty_out) {
   uint32_t* count = faulty_out->count_per_channel;
   count[0] = 0;
   count[1] = 0;
@@ -123,12 +129,29 @@ uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
   table_reader reader = start_reading(faul_pixs_text, text_length_bytes);
   while(is_table_left(&reader)) {
     if(read_table_line(&reader) != LINE_WITH_A_FAULTY_PIXEL) continue;
+    if(wanted == ONLY_THE_SCANNERS_OWN && reader.is_faulty_pixel_added) {
+      continue;
+    }
     int32_t channel = reader.channel;
     if(count[channel] == FT_FAULTY_PIXELS_PER_CHANNEL_MAX) continue;
     faulty_out->ccd_pixels[channel][count[channel]] = reader.faulty_pixel;
     count[channel]++;
   }
   return count[0] + count[1] + count[2];
+}
+
+uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
+                                size_t text_length_bytes,
+                                ft_faulty_pixels* faulty_out) {
+  return parse_table(faul_pixs_text, text_length_bytes, EVERY_PIXEL,
+                     faulty_out);
+}
+
+uint32_t ft_parse_scanners_own_faulty_pixels(const char* faul_pixs_text,
+                                             size_t text_length_bytes,
+                                             ft_faulty_pixels* faulty_out) {
+  return parse_table(faul_pixs_text, text_length_bytes, ONLY_THE_SCANNERS_OWN,
+                     faulty_out);
 }
 
 uint32_t ft_count_faulty_pixels_without_room(const char* faul_pixs_text,
@@ -250,7 +273,8 @@ static uint32_t append_defects_of_channel(table_writer* table,
     listed->ccd_pixels[channel][*count] = ccd_pixel;
     (*count)++;
     char entry[sizeof FT_FAULTY_TABLE_LONGEST_ENTRY];
-    ft_format(entry, sizeof entry, "%d\t" FAULTY_PIXEL_VALUE "\n",
+    ft_format(entry, sizeof entry,
+              "%d\t" FAULTY_PIXEL_VALUE "\t" ADDED_TO_THE_SCANNERS_OWN "\n",
               (int)ccd_pixel);
     append_text(table, entry);
   }

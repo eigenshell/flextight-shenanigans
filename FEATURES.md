@@ -58,6 +58,8 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Feature | How to reach it | Works when |
 |---|---|---|
 | Settings & maintenance | Rail "Setup" | under construction |
+| Faulty CCD pixels | "Added by you": type a CCD pixel's number, pick red, green, blue, Add; Remove beside each (`#fp-set`); below it, the scanner's own table, read-only | the page controls the scanner and no scan runs (else the buttons are off and the line beside them says why); a change applies from the next scan. With another scanner connected the list is not used and Setup says so |
+| Suggested faulty pixels | A red dot on "Setup", and there a line for each pixel with Add and Ignore | the pixel flickered, or its dark level changed by more than 10 units, in the dark calibration lines of two scans (binned scans are not checked); nothing is repaired until it is added, and an ignored pixel is not suggested again |
 
 ## Outputs (in the library folder)
 

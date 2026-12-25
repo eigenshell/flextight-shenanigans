@@ -42,8 +42,8 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `stop --queued` | `DELETE /api/tasks?state=queued` | the queued tasks |
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<folder>/preview1.json` |
-| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/1_*.dng`, `out/1_*.jpg`, `out/thumbs/`, `raw/preview1.dng` (the whole preview the scanner sent), `preview1.json` with its job, frames and focus |
-| `scan --window x,y,w,h --ppi N --holder H` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
+| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `GET /api/faulty.txt`, `GET\|PUT /api/darklevels`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/1_*.dng`, `out/1_*.jpg`, `out/thumbs/`, `raw/preview1.dng` (the whole preview the scanner sent), `preview1.json` with its job, frames and focus |
+| `scan --window x,y,w,h --ppi N --holder H` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `GET /api/faulty.txt`, `GET\|PUT /api/darklevels`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
 | `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
 | `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
 | `faulty get` | `POST /api/session`, `GET /api/faulty.txt`, `DELETE /api/session` | the faulty CCD pixels the scan server repairs beside the scanner's own |
@@ -165,6 +165,11 @@ crops, measures each, asks the engine for a sweep (more crops), the
 focus (`PUT /api/tasks/ID/focus`, kept in the scan record) or to drop the
 window, as the page's answer does, and posts the next windows once it
 is answered.
+
+Before a scan or a raw window gives control back, the dark calibration
+lines it received are added to the dark levels the scan server keeps
+(`PUT /api/darklevels`), as the page does, so that a pixel gone faulty is
+suggested in the page's Setup. `qx` itself suggests and repairs nothing.
 
 `scan --window x,y,w,h --ppi N --holder H [--bin B]` (bench use, what
 `ft crop` was) scans one raw window with no preview, no library and no

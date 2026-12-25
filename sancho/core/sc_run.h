@@ -100,6 +100,7 @@ typedef struct sc_scan_result {
   int64_t wanted_lines_after_cap, kept_lines;
   bool has_image_flood_run;
   bool is_calibration_reused;
+  uint8_t line_period_byte;
   ft_holder_code_outcome holder_code_outcome;
   uint16_t holder_code_or_0;
   const char* previewed_holder_id_or_null;

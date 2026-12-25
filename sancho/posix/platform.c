@@ -45,6 +45,7 @@ static record_file g_record_files[] = {
   {"dmax.txt", "dmax.txt", false, false},
   {"faulty.txt", "faulty.txt", false, false},
   {"focusmap", "focusmap.txt", false, false},
+  {"darklevels", "darklevels.dat", false, false},
   {SC_TLS_RECORD_NAME, NULL, false, true},
 };
 
