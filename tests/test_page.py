@@ -2821,7 +2821,7 @@ leftunread = run_fixture("leftunread", "leftunread")
 def test_page_stopped_and_cleared_frames_never_scan_the_next_film(
         stopthenadd):
     out, _, _ = stopthenadd
-    assert out["saidCleared"] == "queue cleared: its frames to retry (Confirm)"
+    assert "queue cleared: its frames to retry (Confirm)" in out["said"]
     assert out["isClearShown"] is False
     assert out["labels"] == ["1 done", "2 retry", "3 retry"] + \
         [f"{n} pending" for n in (4, 5, 6)]

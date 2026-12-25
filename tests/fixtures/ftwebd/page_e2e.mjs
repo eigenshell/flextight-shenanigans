@@ -2449,6 +2449,8 @@ async function stoppreview(out) {
   out.decisions = await ev(DECISIONS_IN(f));
   out.numbers2 = await ev(countsOf);
 }
+const KEEP_EVERY_STATUS_SAID = '(()=>{window.__said=[];const rst=document.getElementById("rst");' +
+  'new MutationObserver(()=>__said.push(rst.textContent)).observe(rst,{childList:true,characterData:true,subtree:true})})()';
 async function frame2StoppedAndFrame3Cleared(out) {
   await frame1ScannedThenFrame2AtTheGate();
   await until("framesWithDngInLibrary.includes(1)&&" + NOTHING_OPEN, "frame 1 written", 120000);
@@ -2456,6 +2458,7 @@ async function frame2StoppedAndFrame3Cleared(out) {
   await quiet();
   const f = out.folder;
   out.raw1ShaBefore = (await ev(SHA_OF_FOLDER_FILES(f)))["raw/1_01.dng"];
+  await ev(KEEP_EVERY_STATUS_SAID);
   holdNextStreamAtGate();
   await confirmFrame(2);
   await until("/frame 2: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 2 partly written", 120000);
@@ -2465,12 +2468,12 @@ async function frame2StoppedAndFrame3Cleared(out) {
   await until(SHOWN("clr"), "clear queue shown", 20000);
   await click("clr");
   await until(markIs(3, "retry"), "the queue cleared", 20000);
-  out.saidCleared = await rst();
   out.isClearShown = await ev(SHOWN("clr"));
   await click("stop");
   await until('document.getElementById("rst").textContent==="stopping …"', "stopping said", 20000);
   releaseGatedStream();
   await until(NOTHING_LIVE + "&&" + markIs(2, "retry"), "stopped", 60000);
+  out.said = await ev("__said");
   await ev(WR_IDLE);
   await quiet();
   out.labels = await labels();

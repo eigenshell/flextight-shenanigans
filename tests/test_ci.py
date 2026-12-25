@@ -242,8 +242,8 @@ def commit_shared_file(cwd, changed_line, text, message):
     return git(cwd, "rev-parse", "HEAD")
 
 
-def forge_answering(open_pull_requests):
-    class Forge(http.server.BaseHTTPRequestHandler):
+def forgejo_answering(open_pull_requests):
+    class Forgejo(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             answer = []
             if "/pulls?state=open" in self.path:
@@ -259,13 +259,13 @@ def forge_answering(open_pull_requests):
 
         def log_message(self, *args):
             pass
-    return Forge
+    return Forgejo
 
 
 @contextmanager
-def forge_serving(open_pull_requests):
+def forgejo_serving(open_pull_requests):
     with http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0), forge_answering(open_pull_requests)) as server:
+            ("127.0.0.1", 0), forgejo_answering(open_pull_requests)) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield "http://127.0.0.1:%d" % server.server_port
         server.shutdown()
@@ -289,7 +289,7 @@ def draft_beside_another_pr(tmp_path, other_line, my_line, open_numbers):
     config.mkdir(parents=True)
     (config / "token").write_text("token\n")
     pulls = [{"number": n, "title": f"PR {n}"} for n in open_numbers]
-    with forge_serving(pulls) as url:
+    with forgejo_serving(pulls) as url:
         (config / "url").write_text(url + "\n")
         return subprocess.run(
             ["bash", str(ROOT / "tools" / "pr.sh"), "draft"], cwd=work,
@@ -605,3 +605,89 @@ def test_agents_cannot_raise_the_ram_budget(tmp_path, tool_input, refused):
     assert (guard.returncode != 0) == refused, guard.stderr
     if refused:
         assert "never rises" in guard.stderr
+
+
+SERVER_NAME_CHECK = ROOT / ".forgejo" / "server-name.sh"
+NICKNAME = "for" "ge"
+SERVER_NAMES = [
+    (f"wait for the {NICKNAME}'s CI", True),
+    (f"{NICKNAME.upper()}_URL = 1", True),
+    (f"def {NICKNAME}_serving(pulls):", True),
+    (f"const the{NICKNAME.title()} = 1;", True),
+    (f"const {NICKNAME}Url = 1;", True),
+    (f"two {NICKNAME}s", True),
+    ("wait for Forgejo's CI", False),
+    ("FORGEJO_URL and .forgejo/workflows", False),
+    ("static void forget_the_key(void);", False),
+    (f"refuses a {NICKNAME}d request", False),
+]
+
+
+def repo_with_one_commit(tmp_path, text="hello\n", message="one",
+                         name="a.txt"):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / name).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", message)
+    return repo
+
+
+def server_name_check(cwd, *args, text=""):
+    return subprocess.run(["bash", str(SERVER_NAME_CHECK), *args], cwd=cwd,
+                          input=text, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("text, refused", SERVER_NAMES)
+def test_the_git_server_is_called_forgejo_in_files_and_messages(
+        tmp_path, git_identity, text, refused):
+    repo = repo_with_one_commit(tmp_path, text + "\n")
+    tree = server_name_check(repo, "tree")
+    message = server_name_check(repo, "text", "commit message", text=text)
+    assert tree.returncode == message.returncode == int(refused), \
+        tree.stderr + message.stderr
+    if refused:
+        assert "a.txt:1:" in tree.stderr
+        assert "say Forgejo" in tree.stderr
+
+
+def test_a_file_named_after_the_nickname_is_refused(tmp_path, git_identity):
+    repo = repo_with_one_commit(tmp_path, name=f"{NICKNAME}_api.py")
+    assert server_name_check(repo, "tree").returncode == 1
+
+
+@pytest.mark.parametrize("text, message, branch, refused", [
+    ("hello", "one", "topic", False),
+    (f"the {NICKNAME}", "one", "topic", True),
+    ("hello", f"wait for the {NICKNAME}", "topic", True),
+    ("hello", "one", f"checkout-from-{NICKNAME}", True),
+])
+@pytest.mark.parametrize("target", ["refs/for/main", "refs/heads/x"])
+def test_a_push_with_the_nickname_in_it_never_leaves(
+        tmp_path, git_identity, text, message, branch, refused, target):
+    repo = repo_with_one_commit(tmp_path, text, message)
+    git(repo, "checkout", "-qb", branch)
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(repo, "config", "core.hooksPath", str(ROOT / ".githooks"))
+    push = subprocess.run(["git", "push", "-q", "origin", f"HEAD:{target}"],
+                          cwd=repo, capture_output=True, text=True)
+    assert (push.returncode != 0) == refused, push.stderr
+    arrived = git(tmp_path / "origin.git", "for-each-ref")
+    assert (arrived == "") == refused
+
+
+def test_a_branch_named_after_the_nickname_can_still_be_deleted(
+        tmp_path, git_identity):
+    repo = repo_with_one_commit(tmp_path)
+    git(tmp_path, "init", "-q", "--bare", "origin.git")
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{NICKNAME}")
+    git(repo, "config", "core.hooksPath", str(ROOT / ".githooks"))
+    git(repo, "push", "-q", "origin", "--delete", NICKNAME)
+    assert git(tmp_path / "origin.git", "for-each-ref") == ""
+
+
+def test_ci_checks_the_server_s_name_in_a_required_job():
+    assert "run: .forgejo/server-name.sh tree" in ci_job("hygiene")
