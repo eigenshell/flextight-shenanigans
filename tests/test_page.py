@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import ROOT, WASI_SDK, jpeg_size
+from tests.page_clock import PageClock
 from tests.test_ftweb import (FTWEB, LISTED_PPIS, NODE,
                                PHOTOMETRIC_LINEAR_RAW, SCAN_SERVER_HOLDERS, TIFF_BITS_PER_SAMPLE,
                                TIFF_IMAGE_DESCRIPTION, TIFF_ORIENTATION,
@@ -37,11 +38,14 @@ CHROME = next((c for c in (shutil.which(n) for n in (
     if c), None)
 PAGE_RUN_HUNG_AFTER_S = 240
 A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S = 900
+LAST_RESORT_ON_THE_WALL_CLOCK_FOR_A_HANG_OUTSIDE_THE_PAGE_S = 1800
+HUNG_IS_LOOKED_FOR_EVERY_S = 1
 pytestmark = [pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     not (WASI_SDK / "bin" / "clang").exists() or NODE is None,
     reason="needs make, cc, the wasi-sdk (WASI_SDK) and node >= 22 (NODE)"),
-    pytest.mark.timeout(A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S)]
+    pytest.mark.timeout(
+        LAST_RESORT_ON_THE_WALL_CLOCK_FOR_A_HANG_OUTSIDE_THE_PAGE_S)]
 
 
 @pytest.fixture(scope="module")
@@ -104,8 +108,9 @@ def one_request_per_connection_so_each_takes_its_own_rule(data):
 
 
 class Proxy:
-    def __init__(self, port, rule):
+    def __init__(self, port, rule, clock):
         self.up, self.rule, self.open, self.cut = port, rule, False, []
+        self.clock = clock
         self.heads = []
         self.data_opened_at = []
         self.data_closed_with = []
@@ -128,6 +133,11 @@ class Proxy:
                 return
             threading.Thread(target=self.one, args=(c,), daemon=True).start()
 
+    def hold(self, file, at_most_s):
+        t0 = self.clock.now_s()
+        while Path(file).exists() and self.clock.now_s() - t0 < at_most_s:
+            time.sleep(0.05)
+
     def one(self, c):
         data = b""
         while b"\r\n\r\n" not in data:
@@ -147,12 +157,9 @@ class Proxy:
         n, amp, status = None, None, None
         for what, v in self.rule(self, head) or []:
             if what == "hold":
-                t0 = time.time()
-                while Path(v).exists() and \
-                        time.time() - t0 < HOLD_UNDER_THE_SWEEP_TIMEOUT_S:
-                    time.sleep(0.05)
+                self.hold(v, HOLD_UNDER_THE_SWEEP_TIMEOUT_S)
             elif what == "delay":
-                time.sleep(v)
+                self.clock.sleep(v)
             elif what == "crop":
                 amp = v
             elif what == "cut":
@@ -225,12 +232,9 @@ class Proxy:
         n, recs, cut_at_its_end = None, {}, False
         for what, v in self.rule(self, line) or []:
             if what == "hold":
-                t0 = time.time()
-                while Path(v).exists() and \
-                        time.time() - t0 < HOLD_UNDER_THE_SWEEP_TIMEOUT_S:
-                    time.sleep(0.05)
+                self.hold(v, HOLD_UNDER_THE_SWEEP_TIMEOUT_S)
             elif what == "delay":
-                time.sleep(v)
+                self.clock.sleep(v)
             elif what == "cut":
                 n = v
                 self.cut.append((line, n))
@@ -254,7 +258,7 @@ class Proxy:
                 raise Cut
             c.sendall(frame)
             box["sent"] += len(frame)
-        return Shaper(recs, emit)
+        return Shaper(recs, emit, self.hold)
 
     def ws_pipe(self, c, data):
         u = socket.create_connection(("127.0.0.1", self.up))
@@ -322,7 +326,7 @@ class Proxy:
                 op, payload, raw = f
                 if op == WS_CLOSE and len(payload) >= 2:
                     code = struct.unpack_from(">H", payload)[0]
-                    self.data_closed_with.append((time.time(), code))
+                    self.data_closed_with.append((self.clock.now_s(), code))
                     self.note("data close %d" % code)
                 with lock:
                     shaper = cur["shaper"]
@@ -345,7 +349,8 @@ class Proxy:
 
     def tasks_now(self):
         with urllib.request.urlopen(
-                "http://127.0.0.1:%d/api/tasks" % self.up, timeout=5) as r:
+                "http://127.0.0.1:%d/api/tasks" % self.up,
+                timeout=PAGE_RUN_HUNG_AFTER_S) as r:
             return {t["id"]: t for t in json.load(r)["tasks"]}
 
     def task_snapshot(self, tid):
@@ -353,7 +358,7 @@ class Proxy:
             try:
                 with urllib.request.urlopen(
                         "http://127.0.0.1:%d/api/tasks" % self.up,
-                        timeout=5) as r:
+                        timeout=PAGE_RUN_HUNG_AFTER_S) as r:
                     for t in json.load(r)["tasks"]:
                         self.tasks[t["id"]] = t
             except OSError:
@@ -411,8 +416,8 @@ def server_websocket_frame(op, payload):
 
 class Shaper:
 
-    def __init__(self, r, emit):
-        self.r, self.emit = r, emit
+    def __init__(self, r, emit, hold):
+        self.r, self.emit, self.hold = r, emit, hold
         self.amp, self.at, self.sent, self.mb = None, 0, 0, 0
         self.image_line_held_until_the_next_record = None
         self.crop, self.crop0_lines_so_far, self.gate_line = 0, 0, None
@@ -423,11 +428,6 @@ class Shaper:
         if self.r.get("pace") and self.sent >> 20 > self.mb:
             self.mb = self.sent >> 20
             time.sleep(self.r["pace"])
-
-    def wait(self, f):
-        t0 = time.time()
-        while f and Path(f).exists() and time.time() - t0 < GATE_MAX_S:
-            time.sleep(0.02)
 
     def rec(self, t, i, body):
         r = self.r
@@ -450,11 +450,11 @@ class Shaper:
             m = re.match(rb"crop=(\d+)", body)
             k = int(m.group(1)) if m else 0
             if k == 0:
-                self.wait(r["end_gate"])
+                self.hold(r["end_gate"], GATE_MAX_S)
         elif t == REC_IMAGE and self.crop == 0 and self.gate_line is not None:
             self.crop0_lines_so_far += 1
             if self.crop0_lines_so_far == self.gate_line:
-                self.wait(r["gate"])
+                self.hold(r["gate"], GATE_MAX_S)
         elif t == REC_IMAGE and self.amp is not None:
             body = striped_focus_crop(len(body), self.amp, self.at)
             self.at += len(body) // 2
@@ -590,10 +590,12 @@ def page_rule(rule, hold, crops, gate, is_orientation_served=False):
 
 class Driver:
 
-    def __init__(self, tmp):
+    def __init__(self, tmp, clock):
+        self.clock = clock
         self.err = open(tmp / ("driver%d.err" % time.monotonic_ns()), "w+")
         self.p = subprocess.Popen(
-            [NODE, "--no-warnings", str(FIX / "page_e2e.mjs"), CHROME],
+            [NODE, "--no-warnings", str(FIX / "page_e2e.mjs"), CHROME,
+             str(clock.path)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err,
             text=True)
         self.lock = threading.Lock()
@@ -626,10 +628,13 @@ class Driver:
             except OSError:
                 self.dead = True
                 return None
-        try:
-            return q.get(timeout=timeout)
-        except queue.Empty:
-            return None
+        hung_at_s = self.clock.now_s() + timeout
+        while self.clock.now_s() < hung_at_s:
+            try:
+                return q.get(timeout=HUNG_IS_LOOKED_FOR_EVERY_S)
+            except queue.Empty:
+                pass
+        return None
 
     def stderr(self):
         self.err.seek(0)
@@ -661,12 +666,14 @@ class Pages:
     def __init__(self, tmp_path_factory, names):
         self.tmp = tmp_path_factory.mktemp("page")
         self.raw = fake_scanner_preview_raw(self.tmp)
+        self.clock = PageClock(self.tmp / "page_clock")
         self.lock = threading.Lock()
         self.drivers = []
         self.tmps = {n: tmp_path_factory.mktemp(n)
                      for n in RUN_PAGE_KEYWORDS_BY_FIXTURE
                      if n in names}
         self.done = {n: threading.Event() for n in self.tmps}
+        self.page_and_wall_s = {}
         self.res = {}
         self.todo = queue.Queue()
         alone = [n for n in self.tmps
@@ -693,7 +700,7 @@ class Pages:
     def live_driver(self):
         with self.lock:
             if not self.drivers or self.drivers[-1].dead:
-                self.drivers.append(Driver(self.tmp))
+                self.drivers.append(Driver(self.tmp, self.clock))
             return self.drivers[-1]
 
     def work(self):
@@ -702,16 +709,22 @@ class Pages:
                 n = self.todo.get_nowait()
             except queue.Empty:
                 return
+            page_s, wall_s = self.clock.now_s(), time.monotonic()
             try:
                 self.res[n] = (True, run_page(self, self.tmps[n],
                                               **RUN_PAGE_KEYWORDS_BY_FIXTURE[
                                                   n]))
             except BaseException as e:
                 self.res[n] = (False, e)
+            self.page_and_wall_s[n] = (self.clock.now_s() - page_s,
+                                       time.monotonic() - wall_s)
             self.done[n].set()
 
     def get(self, name):
-        self.done[name].wait()
+        hung_at_s = self.clock.now_s() + \
+            A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S
+        while not self.done[name].wait(HUNG_IS_LOOKED_FOR_EVERY_S):
+            assert self.clock.now_s() < hung_at_s, "%s hung" % name
         ok, r = self.res[name]
         if not ok:
             raise r
@@ -722,6 +735,7 @@ class Pages:
             t.join()
         for d in self.drivers:
             d.close()
+        self.clock.close()
 
 
 @pytest.fixture(scope="module")
@@ -732,6 +746,18 @@ def pages(built, tmp_path_factory, request):
     ps = Pages(tmp_path_factory, names)
     yield ps
     ps.close()
+    capture = request.config.pluginmanager.getplugin("capturemanager")
+    with capture.global_and_fixture_disabled():
+        print(table_of_page_time_against_wall_time(ps.page_and_wall_s))
+
+
+def table_of_page_time_against_wall_time(page_and_wall_s):
+    return "\npage time against wall time, a run a line:\n" + "".join(
+        "%-20s %6.1f s of %6.1f s  %3.0f %%%s\n" % (
+            name, page_s, wall_s, 100 * page_s / wall_s,
+            "  alone" if name in
+            RUNS_TIMING_THE_PAGE_AGAINST_THE_SCANNER_SO_RUN_ALONE else "")
+        for name, (page_s, wall_s) in page_and_wall_s.items())
 
 
 def run_fixture(name, mode, alone=False, **kw):
@@ -780,12 +806,13 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     if gate:
         gf.write_text("")
     srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
-                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw)),
-                 alive_ms=30000,
+                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw),
+                          FTWEBD_SIMULATED_PAGE_CLOCK=str(pages.clock.path)),
+                 alive_ms=30000, now_s=pages.clock.now_s,
                  args=args(tmp_path) if callable(args) else args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
                                    gate and (gf, gate, gate_at, end_gate),
-                                   is_orientation_served))
+                                   is_orientation_served), pages.clock)
     cmd = {"url": "http://127.0.0.1:%d/" % px.port, "dl": str(dl),
            "mode": mode, "hold": str(hold), "gate": str(gf),
            "holder": holder, "ppi": ppi}
@@ -873,12 +900,11 @@ def jpeg_comment(b):
 FIRST_WINDOW_CUT_BYTES = 8 << 20
 
 
-def cut_the_first_window_then_drop_its_resume(px, head):
+def cut_the_first_window_then_drop_every_resume(px, head):
     if not is_window(px, head):
         return None
     px.n = getattr(px, "n", 0) + 1
-    n = {1: FIRST_WINDOW_CUT_BYTES, 2: 0}.get(px.n)
-    return None if n is None else [("cut", n)]
+    return [("cut", FIRST_WINDOW_CUT_BYTES if px.n == 1 else 0)]
 
 
 RUN_PAGE_KEYWORDS_BY_FIXTURE["full"] = dict(mode="full", gate="preview",
@@ -1223,8 +1249,8 @@ def test_page_each_probing_frame_starts_from_the_last_result(full):
     assert m and m.group(1).count("/3/") >= 1, out["map"]
 
 
-broken = run_fixture("broken", "broken",
-                     rule=cut_the_first_window_then_drop_its_resume)
+broken = run_fixture("broken", "broken", alone=True,
+                     rule=cut_the_first_window_then_drop_every_resume)
 
 
 @needs_chrome
@@ -1232,8 +1258,7 @@ def test_page_a_transfer_broken_past_a_second_stops_the_scan_and_says_so(
         broken):
     out, box, _ = broken
     cuts = [n for _, n in out["cut"]]
-    assert cuts in ([FIRST_WINDOW_CUT_BYTES], [FIRST_WINDOW_CUT_BYTES, 0]), \
-        cuts
+    assert cuts[0] == FIRST_WINDOW_CUT_BYTES and not any(cuts[1:]), cuts
     [(wid, state, frames, _)] = out["tasks"]
     assert (state, frames) == ("failed", [1]), out["tasks"]
     opens = [int(m.group(2)) for m in map(WS_OPEN_TASK_FROM.match,
@@ -1274,7 +1299,8 @@ def data_opens_of(out, task):
 
 
 @needs_chrome
-def test_page_a_cut_transfer_never_holds_up_the_next_tasks_data(cutnext):
+def test_page_a_cut_transfer_never_holds_up_the_next_tasks_data(
+        cutnext, pages):
     out, _, _ = cutnext
     [(first, *one), (second, *six)] = out["tasks"]
     assert (one[:2], six[:2]) == (["done", [1]], ["done", [6]]), out["tasks"]
@@ -1285,9 +1311,10 @@ def test_page_a_cut_transfer_never_holds_up_the_next_tasks_data(cutnext):
         all(o > 0 for o in firsts[1:]), firsts
     second_ran_at_s = out["ranAtMs"][str(second)] / 1000
     second_opened_at_s = data_opens_of(out, second)[0][0]
-    assert second_opened_at_s - second_ran_at_s < \
-        A_RUNNING_TASKS_DATA_SOCKET_OPENS_WITHIN_S, \
-        (second_opened_at_s - second_ran_at_s, out["dataOpenedAt"])
+    opened_after_s = pages.clock.at_s(second_opened_at_s) - \
+        pages.clock.at_s(second_ran_at_s)
+    assert opened_after_s < A_RUNNING_TASKS_DATA_SOCKET_OPENS_WITHIN_S, \
+        (opened_after_s, out["dataOpenedAt"])
     assert second_opened_at_s < data_opens_of(out, first)[-1][0], \
         out["dataOpenedAt"]
     assert "nothing kept" not in out["said"], out["said"]
@@ -1300,7 +1327,7 @@ NEXT_TASK_BEGUN_AFTER_IT_RUNS_S = 0.3
 
 
 def records_gone_closed_for(px, s):
-    return any(code == RECORDS_GONE and time.time() - at >= s
+    return any(code == RECORDS_GONE and px.clock.now_s() - at >= s
                for at, code in px.data_closed_with)
 
 
@@ -1543,7 +1570,7 @@ def withhold_window_data_until_proxy_opened(px, head):
     return [("cut", 0)] if is_window(px, head) and not px.open else None
 
 
-lostwin = run_fixture("lostwin", "fail",
+lostwin = run_fixture("lostwin", "fail", alone=True,
                       rule=withhold_window_data_until_proxy_opened)
 
 
@@ -1784,8 +1811,8 @@ def test_page_frame_seen_again_prints_from_the_cache(speed):
 
 @needs_chrome
 def test_page_quick_call_passes_a_queued_heavy_one(speed):
-    assert speed["jump"] == ["<stripPrint", "<previewPrint",
-                             "<stripPrint"], speed["jump"]
+    assert speed["jump"] == ["stripPrint", "previewPrint",
+                             "stripPrint"], speed["jump"]
 
 
 two = run_fixture("two", "viewer")
@@ -4105,7 +4132,7 @@ def scanner_waits_per_scan(box):
         r"longest (\d+) ms", log)]
 
 
-slowfolder = run_fixture("slowfolder", "slowfolder", alone=True)
+stuckfolder = run_fixture("stuckfolder", "stuckfolder", alone=True)
 
 
 def order_of_the_failure(out, box):
@@ -4124,9 +4151,9 @@ PAGE_FELL_BEHIND = ("crop 0: this computer fell behind the scanner: "
 
 
 @needs_chrome
-def test_page_a_folder_slower_than_its_spool_stops_the_scan_and_says_why(
-        slowfolder):
-    out, box, _ = slowfolder
+def test_page_a_stuck_folder_stops_the_scan_and_says_why(
+        stuckfolder):
+    out, box, _ = stuckfolder
     assert out["files"] == \
         library_files_after_scan(out["folder"], first_preview([1]),
                                  jpeg=False), out["files"]
@@ -4144,6 +4171,17 @@ def test_page_a_folder_slower_than_its_spool_stops_the_scan_and_says_why(
     assert window6.longest_ms >= 1000, waits
     assert not any(full for _, full in out["spool1"]), out["spool1"]
     assert any(full for _, full in out["spool6"]), out["spool6"]
+
+
+blocksitself = run_fixture("blocksitself", "blocksitself", alone=True)
+
+
+@needs_chrome
+def test_page_that_blocks_its_own_main_thread_fails_its_scan(blocksitself):
+    out, box, _ = blocksitself
+    assert page_lag_failures(box) == [1000], page_lag_failures(box)
+    [(_, state, frames, _)] = out["tasks"]
+    assert (state, frames) == ("failed", [1]), out["tasks"]
 
 
 short = run_fixture("short", "short",
@@ -4185,7 +4223,8 @@ def test_page_preview_turns_frames_with_the_shipped_network(orient):
                     % SIMULATOR_FRAMES_THE_SHIPPED_V3_NETWORK_TURNS)
 
 
-recover = run_fixture("recover", "recover", gate="window", gate_at=0.25)
+recover = run_fixture("recover", "recover", gate="window", gate_at=0.25,
+                      alone=True)
 
 
 @needs_chrome
