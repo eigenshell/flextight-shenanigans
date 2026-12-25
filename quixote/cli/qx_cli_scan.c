@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "ftweb.h"
+#include "qx_cli_dark.h"
 #include "qx_cli_data.h"
 #include "qx_cli_develop.h"
 #include "qx_cli_dmax.h"
@@ -713,6 +714,8 @@ static qx_cli_exit stream_the_preview(scan_run* run) {
   qx_cli_data_tasks_close(&reading->tasks);
   qx_cli_preview_begin(&preview, run->engine, run->is_slide, run->first_frame,
                        print_frames_found, run);
+  qx_cli_parts_check_dark_lines_of_new_scan(&preview.parts, run->boot,
+                                            run->preview_task_id);
   qx_cli_preview_set_holder(&preview, run->options->holder);
   qx_cli_preview_on_first_image(&preview, measure_the_previews_dmax, run);
   preview.test_stall_before_the_image_ms = run->options->test_engine_stall_ms;
@@ -789,6 +792,8 @@ static void write_one_window(scan_run* run, uint32_t index,
   qx_cli_follow_begin(follow, &facts);
   run->following = follow;
   qx_cli_writer_begin(writer, run->engine, &run->scan, &task, &hooks);
+  qx_cli_parts_check_dark_lines_of_new_scan(&writer->parts, run->boot,
+                                            posted->id);
   qx_cli_spool* spool = &run->spools[index];
   qx_cli_writer_write_spool(writer, spool, spool->path, run->options->stop,
                             &reading->list[index].error);
@@ -1042,6 +1047,8 @@ qx_cli_exit qx_cli_scan(qx_cli_client* client,
       result = fail_with(&error);
     } else {
       result = scan_in_control(run);
+      qx_cli_dark_store_what_the_scans_showed(client, run->session.token,
+                                              run->engine);
       qx_cli_keeper_stop(&keeper);
     }
     qx_cli_release_control(client, &run->session);

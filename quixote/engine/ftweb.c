@@ -50,6 +50,7 @@
 #include "ft_stream_detect.h"
 #include "ft_version.h"
 #include "qx_box_average.h"
+#include "qx_dark.h"
 #include "qx_dust.h"
 #include "qx_estimate.h"
 #include "qx_exposure.h"
@@ -176,6 +177,7 @@ struct ftw {
   qx_dust_network dust_network;
   qx_dust* dust_cleaners[DUST_FRAMES_AT_ONCE];
   qx_orient_network orient_network;
+  qx_dark_collector dark_lines_of_new_scans;
   qx_out out;
   char* fields_json;
   char text[FT_FRAME_PRINT_TEXT_BYTES];
@@ -294,6 +296,7 @@ void ftw_free(ftw* w) {
     qx_dust_free(w->dust_cleaners[handle]);
   qx_dust_network_close(&w->dust_network);
   qx_orient_network_close(&w->orient_network);
+  qx_dark_forget_oldest(&w->dark_lines_of_new_scans, UINT32_MAX);
   qx_out_free(&w->out);
   free(w->fields_json);
   free(w);
@@ -2292,6 +2295,63 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
     ft_companding_dark_take_line(&dark, cal + at, (uint32_t)samples_per_line);
   ft_companding_dark_offsets(&dark, offsets);
   return out_copy_little_endian_host_bytes(w, offsets, sizeof offsets);
+}
+
+int ftw_dark_collect(ftw* w, const unsigned short* cal, size_t cal_bytes,
+                     const char* part_head, size_t part_head_bytes,
+                     const char* faul_or_null, size_t faul_bytes, int boot,
+                     int task) {
+  qx_dark_calibration calibration = {
+    cal,          cal_bytes,  part_head,      part_head_bytes,
+    faul_or_null, faul_bytes, (uint32_t)boot, (uint32_t)task};
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_dark_collect(&w->dark_lines_of_new_scans, &calibration, &error),
+    &error);
+}
+
+int ftw_dark_fold(ftw* w, const unsigned char* history_or_null,
+                  size_t history_bytes, const char* faulty_txt,
+                  size_t faulty_txt_bytes, const char* scanner_id_or_empty) {
+  qx_dark_stored stored = {history_or_null, history_bytes, faulty_txt,
+                           faulty_txt_bytes, scanner_id_or_empty};
+  ft_err error = {""};
+  if(qx_dark_fold_into_history(&w->dark_lines_of_new_scans, &stored, &w->out,
+                               &error) != 0) {
+    return fail_e(w, &error);
+  }
+  return (int)w->dark_lines_of_new_scans.count;
+}
+
+int ftw_dark_forget(ftw* w, int count) {
+  qx_dark_forget_oldest(&w->dark_lines_of_new_scans, (uint32_t)count);
+  return 0;
+}
+
+int ftw_faulty_state(ftw* w, const unsigned char* history_or_null,
+                     size_t history_bytes, const char* faulty_txt,
+                     size_t faulty_txt_bytes, const char* scanner_id_or_empty) {
+  qx_dark_stored stored = {history_or_null, history_bytes, faulty_txt,
+                           faulty_txt_bytes, scanner_id_or_empty};
+  ft_err error = {""};
+  return status_or_fail(w, qx_dark_write_setup_state(&stored, &w->out, &error),
+                        &error);
+}
+
+int ftw_faulty_change(ftw* w, const char* faulty_txt, size_t faulty_txt_bytes,
+                      const char* scanner_id_or_empty, int action,
+                      int ccd_pixel, int channel_bits) {
+  static const ft_faulty_list_action ACTIONS[] = {
+    FT_FAULTY_LIST_ADD, FT_FAULTY_LIST_REMOVE, FT_FAULTY_LIST_IGNORE};
+  if(action < 0 || action >= (int)(sizeof ACTIONS / sizeof ACTIONS[0]))
+    return fail(w, "faulty pixels: no such change");
+  qx_dark_stored stored = {NULL, 0, faulty_txt, faulty_txt_bytes,
+                           scanner_id_or_empty};
+  ft_faulty_list_change change = {ACTIONS[action], ccd_pixel,
+                                  (uint8_t)channel_bits};
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_dark_change_list(&stored, &change, &w->out, &error), &error);
 }
 
 int ftw_microcode_check(ftw* w, const unsigned char* image, size_t n) {

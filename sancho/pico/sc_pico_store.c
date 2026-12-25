@@ -28,14 +28,15 @@ static const place places[] = {
   {"tls", &store_flash, 0x1C000u, 0x1000u},
   {SC_API_WEDGE_RECORD_NAME, &store_flash, 0x1E000u, 0x1000u},
   {"faulty.txt", &data_flash, SC_APP_MICROCODE_END, 0x2000u},
+  {"darklevels", &data_flash, SC_APP_MICROCODE_END + 0x4000u, 0x4000u},
 };
 
 #define PLACE_COUNT (sizeof places / sizeof places[0])
 
 typedef char wedge_place_ends_inside_store_partition
   [0x1E000u + 2u * 0x1000u <= SC_PICO_STORE_PARTITION_BYTES ? 1 : -1];
-typedef char faulty_place_ends_inside_data_partition
-  [SC_APP_MICROCODE_END + 0x4000u <= SC_PICO_DATA_PARTITION_BYTES ? 1 : -1];
+typedef char dark_levels_place_ends_inside_data_partition
+  [SC_APP_MICROCODE_END + 0xC000u <= SC_PICO_DATA_PARTITION_BYTES ? 1 : -1];
 
 static bool is_open;
 

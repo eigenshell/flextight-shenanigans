@@ -103,6 +103,57 @@
       "withinMs": 2500
     },
     {
+      "name": "faulty-pixel-added",
+      "user": "adds a faulty CCD pixel to the list in setup",
+      "reach": [
+        {
+          "open": "#settings"
+        },
+        {
+          "type": [
+            "CCD pixel number",
+            "2709"
+          ]
+        },
+        {
+          "click": "green"
+        },
+        {
+          "click": "Add"
+        }
+      ],
+      "proves": [
+        {
+          "text": "Pixel 2709 added."
+        },
+        {
+          "text": "2709 green"
+        }
+      ],
+      "withinMs": 2500
+    },
+    {
+      "name": "faulty-pixel-removed",
+      "user": "removes a pixel from the list of faulty ones",
+      "reach": [
+        {
+          "open": "#settings"
+        },
+        {
+          "click": "Remove pixel 2709 green"
+        }
+      ],
+      "proves": [
+        {
+          "text": "Pixel 2709 removed."
+        },
+        {
+          "text": "None."
+        }
+      ],
+      "withinMs": 2500
+    },
+    {
       "name": "back-to-scan",
       "user": "comes back to the scan screen from another screen",
       "reach": [

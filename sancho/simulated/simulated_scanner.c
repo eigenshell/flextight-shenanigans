@@ -1977,10 +1977,34 @@ static void draw_marks_line(uint8_t* buf, uint16_t len) {
 #define DARK_NOISE_STEPS 5
 #define DARK_NOISE_MIDDLE 2
 
+#define FLICKERING_CCD_PIXEL_VARIABLE "FTIO_FAKE_FLICKERING_CCD_PIXEL"
+#define CCD_PIXEL_AT_WINDOW_X_0 143
+#define FLICKER_COUNTS 60
+#define FLICKER_HALF_PERIOD_LINES 6
+
+static void flicker_in_green(uint8_t* buf, uint16_t len) {
+  static uint32_t lines_filled;
+  const char* flickering = getenv(FLICKERING_CCD_PIXEL_VARIABLE);
+  if(flickering == NULL) return;
+  int64_t pixel = strtol(flickering, NULL, 10) -
+                  CCD_PIXEL_AT_WINDOW_X_0 -
+                  (int64_t)g_film_window.first_pixel;
+  bool is_high = lines_filled++ / FLICKER_HALF_PERIOD_LINES % 2 == 0;
+  if(is_high == false ||
+     g_film_window.bin != 1 ||
+     pixel < 0 ||
+     (pixel + 1) * BYTES_PER_PIXEL > len) {
+    return;
+  }
+  write_little_endian16(buf + pixel * BYTES_PER_PIXEL + 2,
+                        DARK_COUNTS + FLICKER_COUNTS);
+}
+
 static void fill_dark_line(uint8_t* buf, uint16_t len) {
   static uint32_t lines_filled;
   if(getenv(DARK_NOISE_VARIABLE) == NULL) {
     fill_little_endian_counts(buf, len, DARK_COUNTS);
+    flicker_in_green(buf, len);
     return;
   }
   for(uint16_t at = 0; at + 1 < len; at += 2) {

@@ -709,6 +709,7 @@ function sdPage() {
       } else if (r.t === REC.FAUL) p.faul = b;
       else if (r.t === REC.IMAGE) {
         if (p.table && !p.darkOffsets) return this.offsetsOf(p);
+        if (!p.lineCount && p.calb.length && SD.onCalibration) SD.onCalibration(this, p);
         const img = p.table ? decodeCompandedLineAsSanchoEncodedIt(b, p.table, p.darkOffsets) : b,
           len = img.length / r.n,
           need = (p.lineCount + r.n) * len;
@@ -830,6 +831,7 @@ function sdPage() {
     remove: (strip, name) => IO.postMessage({ op: "rm", strip, name }),
     onspool: null,
     onSpoolHeldByOtherTab: null,
+    onCalibration: null,
     spoolCapBytesOrNull: null,
     async list(strip) {
       const r = [];

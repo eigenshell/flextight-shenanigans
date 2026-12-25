@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "ftweb.h"
+#include "qx_cli_dark.h"
 #include "qx_cli_data.h"
 #include "qx_cli_develop.h"
 #include "qx_cli_engine.h"
@@ -509,7 +510,11 @@ static qx_cli_exit window_in_control(window_run* run, dng_sink* sink) {
     return fail_with(&error);
   }
   result = post_the_window(run);
-  if(result == QX_CLI_EXIT_OK) result = stream_the_window(run, sink);
+  if(result == QX_CLI_EXIT_OK) {
+    qx_cli_parts_check_dark_lines_of_new_scan(&sink->parts, run->boot,
+                                              run->task_id);
+    result = stream_the_window(run, sink);
+  }
   if(result == QX_CLI_EXIT_OK) say_written(run, sink);
   if(result != QX_CLI_EXIT_OK) delete_the_task(run);
   drop_the_dng(sink);
@@ -546,6 +551,8 @@ qx_cli_exit qx_cli_window(qx_cli_client* client,
       result = fail_with(&error);
     } else {
       result = window_in_control(run, sink);
+      qx_cli_dark_store_what_the_scans_showed(client, run->session.token,
+                                              run->engine);
       qx_cli_keeper_stop(&keeper);
     }
     qx_cli_release_control(client, &run->session);

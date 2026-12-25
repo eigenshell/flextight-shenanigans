@@ -55,10 +55,15 @@ typedef struct scan_stream {
 
 static scan_stream g_stream;
 
+typedef struct scanners_faulty_pixels {
+  ft_defects pixels;
+  char scanner_id_or_empty[SC_SCANNER_ID_LENGTH + 1];
+} scanners_faulty_pixels;
+
 typedef struct stored_faulty_pixels {
   sc_lock lock;
-  ft_defects for_the_next_task;
-  ft_defects of_the_running_task;
+  scanners_faulty_pixels for_the_next_task;
+  scanners_faulty_pixels of_the_running_task;
   uint32_t running_task;
 } stored_faulty_pixels;
 
@@ -123,10 +128,14 @@ void sc_outputs_init(const sc_outputs_config* config) {
                SC_LOCK_HELD_ALONE);
 }
 
-void sc_outputs_change_faulty_pixels(const ft_defects* for_the_next_task) {
+void sc_outputs_change_faulty_pixels(const ft_defects* for_the_next_task,
+                                     const char* scanner_id_or_empty) {
   stored_faulty_pixels* stored = &g_stored_faulty_pixels;
   sc_lock_take(&stored->lock);
-  stored->for_the_next_task = *for_the_next_task;
+  stored->for_the_next_task.pixels = *for_the_next_task;
+  snprintf(stored->for_the_next_task.scanner_id_or_empty,
+           sizeof stored->for_the_next_task.scanner_id_or_empty, "%s",
+           scanner_id_or_empty);
   sc_lock_give(&stored->lock);
 }
 
@@ -278,7 +287,7 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
   snprintf(text, sizeof text,
            "crop=%" PRIu32 "\npreset=%s\nppi=%s\npx=%" PRIu32 "\nx=%" PRIu32
            "\nlines=%" PRId64 "\ny=%" PRIu32
-           "\nbin=%u\nblklen=%u\ncal_lines=%d%s\nccd=%" PRIu32
+           "\nbin=%u\nline_period=%u\nblklen=%u\ncal_lines=%d%s\nccd=%" PRIu32
            "\noptic=%" PRIu32 "\nlamp=%u\nbits=%" PRIu32
            "\nencoding=%s"
            "\nimage_base=%" PRId64 "\n%s%s%s",
@@ -287,7 +296,7 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
            ft_read_big_endian32(descriptor, DESCRIPTOR_X_OFFSET),
            r->wanted_lines_after_cap,
            ft_read_big_endian32(descriptor, DESCRIPTOR_Y_OFFSET),
-           descriptor[SC_RUN_BIN_OFFSET], r->line_bytes,
+           descriptor[SC_RUN_BIN_OFFSET], r->line_period_byte, r->line_bytes,
            is_calibration_reused ? 0 : SC_RUN_CALIBRATION_LINES,
            is_calibration_reused ? "\ncal_from=1" : "",
            ft_read_big_endian32(descriptor, FT_SET_WINDOW_CCD_BE32_OFFSET),
@@ -317,12 +326,31 @@ static void say_the_scanners_pixels_a_channel_has_no_room_for(
   say_for_stream(stream, SC_MESSAGE_OUT, text);
 }
 
+static bool is_the_stored_list_of_another_scanner(const scan_stream* stream) {
+  const scanners_faulty_pixels* stored =
+    &g_stored_faulty_pixels.of_the_running_task;
+  char connected[SC_SCANNER_ID_LENGTH + 1];
+  if(stored->pixels.count == 0 ||
+     stored->scanner_id_or_empty[0] == '\0' ||
+     sc_copy_kept_scanner_id(connected) == false ||
+     strcmp(stored->scanner_id_or_empty, connected) == 0) {
+    return false;
+  }
+  char text[128];
+  snprintf(text, sizeof text,
+           "faulty.txt: not used: it belongs to scanner %s, not to %s\n",
+           stored->scanner_id_or_empty, connected);
+  say_for_stream(stream, SC_MESSAGE_OUT, text);
+  return true;
+}
+
 static void push_faulty_pixels_record(void* context, const uint8_t* table,
                                       uint32_t length) {
   scan_stream* stream = context;
   say_the_scanners_pixels_a_channel_has_no_room_for(stream, table, length);
-  const ft_defects* stored = &g_stored_faulty_pixels.of_the_running_task;
+  const ft_defects* stored = &g_stored_faulty_pixels.of_the_running_task.pixels;
   if(stored->count == 0 ||
+     is_the_stored_list_of_another_scanner(stream) ||
      stream->is_broken ||
      stream->is_dropping_lines_the_page_fell_behind_on) {
     push_waiting_while_full(stream, SC_DATA_FAUL, table, length);

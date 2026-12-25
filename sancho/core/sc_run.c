@@ -613,6 +613,7 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   result->line_bytes = block_length;
   result->wanted_lines_after_cap = wanted;
   result->is_calibration_reused = request->is_calibration_reused;
+  result->line_period_byte = travel.line_period_byte;
   int64_t lead = kept_lead_lines(descriptor);
   sc_say(message, SC_MESSAGE_OUT,
          "%s: %s\n  %" PRIu32 " ppi, %" PRIu32 " px from %" PRIu32 " x %" PRIu32

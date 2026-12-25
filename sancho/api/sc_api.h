@@ -20,6 +20,7 @@
 
 #define SC_API_REASON_MAX 200
 #define SC_API_WEDGE_RECORD_NAME "wedge.txt"
+#define SC_API_DARK_LEVELS_NAME "darklevels"
 
 typedef int32_t sc_api_check_file_function(void* context, const char* file_name,
                                            const char* text, size_t text_length,

@@ -313,6 +313,15 @@ static bool route_scanner_file(sc_api* api, const sc_api_request* request,
   return true;
 }
 
+static bool route_dark_levels(sc_api* api, const sc_api_request* request,
+                              method m, sc_api_reply* reply) {
+  if(m.is_put && sc_queue_has_job(api->config.queue)) {
+    sc_api_reply_error(reply, 409, "a scan runs: send them after it");
+    return true;
+  }
+  return route_scanner_file(api, request, SC_API_DARK_LEVELS_NAME, m, reply);
+}
+
 typedef struct focusmap_text {
   sc_focusmap* focusmap;
   uint32_t next;
@@ -502,6 +511,11 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
       strcmp(name, "dmax.txt") == 0 ||
       strcmp(name, "faulty.txt") == 0) &&
      route_scanner_file(api, request, name, m, reply)) {
+    return SC_API_REPLIED;
+  }
+  if(n == 2 &&
+     strcmp(name, SC_API_DARK_LEVELS_NAME) == 0 &&
+     route_dark_levels(api, request, m, reply)) {
     return SC_API_REPLIED;
   }
   if(n == 2 && strcmp(name, SC_API_WEDGE_RECORD_NAME) == 0 && m.is_get) {

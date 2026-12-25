@@ -45,7 +45,8 @@ Options as on Linux (`ftwebd.exe --help` lists them). Every default is
 the working folder, which is the exe's folder when double-clicked:
 `www\` for the page, and the scan server's own files: `sancho.tls` (its HTTPS key
 and certificate), `microcode.flash` (the microcode the page handed
-over), `focus.txt`, `dmax.txt`, `faulty.txt` and `focusmap.txt`.
+over), `focus.txt`, `dmax.txt`, `faulty.txt`, `focusmap.txt` and
+`darklevels.dat`.
 
 On the PC alone, `ftwebd.exe --no-tls` and `http://localhost:8080/`
 need no certificate warning: a browser treats localhost as secure.

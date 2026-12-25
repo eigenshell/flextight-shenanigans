@@ -143,6 +143,17 @@ size, the strip's whole preview, and its print choices. A scan folder holds one
 per preview, so several when previews were added. Quixote reads it back to open the scan.
 _Avoid_: scan.json, stored scan, scan metadata
 
+**Faulty pixel**:
+A CCD pixel that reads wrong and is repaired from its neighbours in every scan:
+one in the scanner's own table, or one the user added to the scan server's list.
+Any other is only suggested.
+_Avoid_: stuck pixel, dead pixel, hot pixel, defect
+
+**Dark level**:
+What a CCD pixel reads in the calibration lines taken in the dark, compared with
+the pixels beside it.
+_Avoid_: black level, dark current, offset
+
 **Preview**:
 A quick low-resolution pass over the strip, used to find its frames and
 set them up before they are scanned.

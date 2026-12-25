@@ -676,6 +676,13 @@ static void test_routes(void) {
         strcmp(g_last_file_stored, "faulty.txt") == 0);
   route("GET", "/api/focus.txt", token, "", false);
   CHECK(code() == 200 && strcmp(body(), "focus.txt") == 0);
+  route("GET", "/api/darklevels", token, "", false);
+  CHECK(code() == 200 && strcmp(body(), "darklevels") == 0);
+  route("GET", "/api/darklevels", "", "", false);
+  CHECK(code() == 401);
+  route("PUT", "/api/darklevels", token, "DKH1", false);
+  CHECK(code() == 409 && strstr(body(), "a scan runs") != NULL);
+  CHECK(strcmp(g_stored_name, "faulty.txt") == 0);
   route("POST", "/api/focus.txt", token, "", false);
   CHECK(code() == 404);
 

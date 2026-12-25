@@ -22,6 +22,10 @@ uint32_t ft_parse_faulty_pixels(const char* faul_pixs_text,
 uint32_t ft_count_faulty_pixels_without_room(const char* faul_pixs_text,
                                              size_t text_length_bytes);
 
+uint32_t ft_parse_scanners_own_faulty_pixels(const char* faul_pixs_text,
+                                             size_t text_length_bytes,
+                                             ft_faulty_pixels* faulty_out);
+
 #define FT_DEFECT_MAP_ENTRIES_MAX 64
 
 #define FT_DEFECT_RED 1
@@ -38,7 +42,7 @@ typedef struct ft_defects {
 int32_t ft_parse_defects(const char* text, size_t text_length_bytes,
                          ft_defects* defects_out, ft_err* error);
 
-#define FT_FAULTY_TABLE_LONGEST_ENTRY "65535\t+999\n"
+#define FT_FAULTY_TABLE_LONGEST_ENTRY "65535\t+999\tadded\n"
 #define FT_FAULTY_TABLE_GROWS_AT_MOST_BYTES         \
   (sizeof "\nFaul Pixs\n100\t0\n100\t0\n100\t0\n" + \
    3 *                                              \

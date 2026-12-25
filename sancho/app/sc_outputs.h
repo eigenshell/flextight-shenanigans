@@ -28,7 +28,8 @@ typedef struct sc_outputs_config {
 
 void sc_outputs_init(const sc_outputs_config* config);
 
-void sc_outputs_change_faulty_pixels(const ft_defects* for_the_next_task);
+void sc_outputs_change_faulty_pixels(const ft_defects* for_the_next_task,
+                                     const char* scanner_id_or_empty);
 
 sc_data* sc_outputs_data_ring(void);
 
