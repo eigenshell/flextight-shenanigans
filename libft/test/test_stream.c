@@ -7,7 +7,7 @@
 #include "ft_stream.h"
 #include "test/ftest.h"
 
-enum { P = 37, L = 61, CL = 250, FIRST_CCD_PIXEL = 144 };
+enum { P = 37, L = 61, CL = 250, FIRST_TABLE_PIXEL = 143 };
 static unsigned short raw[L * P * 3], cal[CL * P * 3];
 
 static unsigned rng = 12345;
@@ -40,8 +40,8 @@ static void fill_noisy_calibration_and_clipping_scan(void) {
   for(i = 0; i < L * P * 3; i++) raw[i] = (unsigned short)(250 + rnd() % 6000);
 }
 
-static int get_ccd_pixel(int window_first_pixel, int output_pixel, int bin) {
-  return (window_first_pixel + output_pixel) * bin + FIRST_CCD_PIXEL;
+static int get_table_pixel(int window_first_pixel, int output_pixel, int bin) {
+  return (window_first_pixel + output_pixel) * bin + FIRST_TABLE_PIXEL;
 }
 
 static void check_stream_matches_whole_image_develop_bit_for_bit(int bin) {
@@ -59,10 +59,10 @@ static void check_stream_matches_whole_image_develop_bit_for_bit(int bin) {
   snprintf(faul, sizeof faul,
            "Faul Pixs\n100\t0\n%d\t+999\n100\t0\n%d\t+999\n100\t0\n"
            "%d\t+999\n%d\t+999\n",
-           get_ccd_pixel(x, red_faulty, bin),
-           get_ccd_pixel(x, green_faulty, bin),
-           get_ccd_pixel(x, blue_faulty_first, bin),
-           get_ccd_pixel(x, blue_faulty_last, bin));
+           get_table_pixel(x, red_faulty, bin),
+           get_table_pixel(x, green_faulty, bin),
+           get_table_pixel(x, blue_faulty_first, bin),
+           get_table_pixel(x, blue_faulty_last, bin));
   memset(&o, 0, sizeof o);
   o.window_first_pixel = x;
   o.bin = bin;

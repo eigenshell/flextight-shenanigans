@@ -533,6 +533,7 @@ REF_CALIBRATION_LINES = 250
 REF_WHITE_FROM_LINE = 185
 REF_PIXELS, REF_FIRST_PIXEL, REF_PPI = 48, 5, 3150
 REF_CCD_LEAD_IN_PIXELS = 144
+REF_FAULTY_TABLE_LEAD_IN_PIXELS = 143
 REF_IMAGE_LINES_BY_BIN = {1: 60, 2: 40}
 REF_DATE_TIME = "2026:11:17 12:00:00"
 REF_ARCHIVE_DNG_SHA256_BY_BIN = {
@@ -565,7 +566,7 @@ def write_ref_window(raw, b):
     Path(str(raw) + ".cal").write_bytes(
         ref_lines(REF_CALIBRATION_LINES, ref_calibration_value))
     faulty_red_then_blue = (4, 9, 10)
-    ccd = [(p + REF_FIRST_PIXEL) * b + REF_CCD_LEAD_IN_PIXELS
+    ccd = [(p + REF_FIRST_PIXEL) * b + REF_FAULTY_TABLE_LEAD_IN_PIXELS
            for p in faulty_red_then_blue]
     Path(str(raw) + ".faul").write_bytes(
         ("Faul Pixs\n100\t0\n%d\t+999\n100\t0\n100\t0\n%d\t+999\n"
@@ -2693,7 +2694,7 @@ def write_scan_with_its_own_calibration(path, rgb, calibration, first_pixel,
         calibration.astype("<u2").tobytes())
     (path.parent / (path.name + ".txt")).write_text(
         "preset=crop\npx=%d\nx=%d\nbin=1\n" % (rgb.shape[1], first_pixel))
-    ccd = [c + REF_CCD_LEAD_IN_PIXELS for c in faulty_columns]
+    ccd = [c + REF_FAULTY_TABLE_LEAD_IN_PIXELS for c in faulty_columns]
     (path.parent / (path.name + ".faul")).write_bytes(
         ("Faul Pixs\n100\t0\n%d\t+999\n100\t0\n100\t0\n%d\t+999\n"
          "%d\t+999\n" % tuple(ccd)).encode())
@@ -5926,9 +5927,9 @@ def scan_with_a_stuck_green_column(scan, folder, binning, stuck_dn):
         r"(?m)^bin=1$", "bin=%d" % binning, re.sub(
             r"(?m)^x=\d+$", "x=%d" % first_pixel,
             Path(str(scan) + ".raw.txt").read_text())))
-    first_ccd_pixel = (first_pixel + STUCK_COLUMN) * binning + \
-        REF_CCD_LEAD_IN_PIXELS
-    return base, first_ccd_pixel
+    first_table_pixel = (first_pixel + STUCK_COLUMN) * binning + \
+        REF_FAULTY_TABLE_LEAD_IN_PIXELS
+    return base, first_table_pixel
 
 
 def green_faulty_table(ccd_pixel):

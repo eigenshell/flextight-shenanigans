@@ -17,7 +17,7 @@
 #define PIXELS_PER_LINE 48
 #define DESCRIPTOR_FIRST_PIXEL 5
 #define PPI 3150
-#define CCD_LEAD_IN_PIXELS 144
+#define FIRST_TABLE_PIXEL 143
 #define BIN1_SCANNED_LINES 60
 #define BIN2_SCANNED_LINES 40
 #define DATE_TIME "2026:11:17 12:00:00"
@@ -76,9 +76,8 @@ static uint64_t compute_fnv1a64(const uint8_t* bytes, size_t length) {
   return hash;
 }
 
-static int ccd_pixel_of_output_pixel(int output_pixel, uint32_t bin) {
-  return (output_pixel + DESCRIPTOR_FIRST_PIXEL) * (int)bin +
-         CCD_LEAD_IN_PIXELS;
+static int table_pixel_of_output_pixel(int output_pixel, uint32_t bin) {
+  return (output_pixel + DESCRIPTOR_FIRST_PIXEL) * (int)bin + FIRST_TABLE_PIXEL;
 }
 
 static void test_window_dng_matches_the_archive_bytes(uint32_t bin,
@@ -97,9 +96,9 @@ static void test_window_dng_matches_the_archive_bytes(uint32_t bin,
   int faulty_length = snprintf(
     faulty_pixels_table, sizeof faulty_pixels_table,
     "Faul Pixs\n100\t0\n%d\t+999\n100\t0\n100\t0\n%d\t+999\n%d\t+999\n",
-    ccd_pixel_of_output_pixel(red_faulty_output_pixel, bin),
-    ccd_pixel_of_output_pixel(blue_faulty_output_pixels[0], bin),
-    ccd_pixel_of_output_pixel(blue_faulty_output_pixels[1], bin));
+    table_pixel_of_output_pixel(red_faulty_output_pixel, bin),
+    table_pixel_of_output_pixel(blue_faulty_output_pixels[0], bin),
+    table_pixel_of_output_pixel(blue_faulty_output_pixels[1], bin));
 
   ft_flatfield flatfield;
   ft_err error;

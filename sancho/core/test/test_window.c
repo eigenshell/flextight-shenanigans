@@ -328,6 +328,35 @@ static void check_3x6x6_windows_are_refused_with_the_holder_named(void) {
                          "(x+w <= 57600 um, y+h <= 232000 um)\n");
 }
 
+static int32_t check_crop_of_1_mm(const ft_holder* holder, double output_ppi,
+                                  double x_across_mm) {
+  sc_crop_window crop;
+  memset(&crop, 0, sizeof crop);
+  crop.output_ppi = output_ppi;
+  crop.x_across_mm = x_across_mm;
+  crop.y_along_mm = 5;
+  crop.w_mm = 1;
+  crop.h_mm = 5;
+  crop.ccd_steps_or_curve = -1;
+  int64_t ccd = 0;
+  int64_t lens = 0;
+  last_error[0] = 0;
+  return sc_check_crop(&crop, &ft_lens_default, holder, &ccd, &lens,
+                       &KEEP_MESSAGE);
+}
+
+static void check_crop_starts_on_the_first_ccd_pixel_to_the_um(void) {
+  static const char* off_the_ccd =
+    "crop: window runs off the CCD at this scale\n";
+  const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
+  CHECK(check_crop_of_1_mm(standard_holder(), 6300, 0.802) == 0);
+  CHECK(check_crop_of_1_mm(standard_holder(), 6300, 0.801) == -1);
+  CHECK(strcmp(last_error, off_the_ccd) == 0);
+  CHECK(check_crop_of_1_mm(medium, 3500, 0.784) == 0);
+  CHECK(check_crop_of_1_mm(medium, 3500, 0.783) == -1);
+  CHECK(strcmp(last_error, off_the_ccd) == 0);
+}
+
 static void check_refused_plan_leaves_fields_untouched(void) {
   sc_window_fields fields;
   memset(&fields, 0xAB, sizeof fields);
@@ -716,6 +745,7 @@ static void test_pins(void) {
   check_both_mappings_agree_at_the_3x6x6_edges();
   check_3x6x6_windows_are_refused_with_the_holder_named();
   check_refused_plan_leaves_fields_untouched();
+  check_crop_starts_on_the_first_ccd_pixel_to_the_um();
 
   expect_plan_refusal(make_window(5000, 5000, 5000, 5000, 524, 0, 0),
                       "window: ppi 525..6300\n");

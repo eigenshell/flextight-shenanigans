@@ -6,7 +6,7 @@
 #include "ft_calib.h"
 #include "test/ftest.h"
 
-enum { PX = 4, CL = 250, FIRST_CCD_PIXEL = 144 };
+enum { PX = 4, CL = 250, FIRST_TABLE_PIXEL = 143 };
 static unsigned short cal[CL * PX * 3];
 static float dark[PX * 3], white[PX * 3];
 
@@ -169,8 +169,8 @@ static void test_faulty_pixels_interpolate_from_good_neighbours(void) {
   for(i = 0; i < 10; i++) t[i * 3] = i * 0.1f;
   t[4 * 3] = 9;
   t[5 * 3] = 9;
-  faulty.ccd_pixels[0][0] = FIRST_CCD_PIXEL + 4;
-  faulty.ccd_pixels[0][1] = FIRST_CCD_PIXEL + 5;
+  faulty.ccd_pixels[0][0] = FIRST_TABLE_PIXEL + 4;
+  faulty.ccd_pixels[0][1] = FIRST_TABLE_PIXEL + 5;
   ft_repair_faulty_pixels(t, 1, 10, &faulty, 0, 1);
   CHECK_NEAR(t[4 * 3], 0.4, 1e-6);
   CHECK_NEAR(t[5 * 3], 0.5, 1e-6);
@@ -219,7 +219,7 @@ static void test_faulty_ccd_pixel_at_bin_4_repairs_its_column_on_every_line(
   fill_two_repair_lines();
   t[3 * 3] = 9;
   t[(10 + 3) * 3] = 9;
-  faulty.ccd_pixels[0][0] = FIRST_CCD_PIXEL + 4 * 5;
+  faulty.ccd_pixels[0][0] = FIRST_TABLE_PIXEL + 4 * 5;
   CHECK(ft_repair_faulty_pixels(t, 2, 10, &faulty, 2, 4) == 0);
   CHECK_NEAR(t[3 * 3], 0.3, 1e-6);
   CHECK_NEAR(t[(10 + 3) * 3], 1.3, 1e-6);
@@ -231,7 +231,7 @@ static void test_faulty_ccd_pixel_at_bin_4_repairs_its_column_on_every_line(
 static void test_repair_refuses_bin_0(void) {
   ft_faulty_pixels faulty = {.count_per_channel = {1, 0, 0}};
   memset(faulty.ccd_pixels, 0, sizeof faulty.ccd_pixels);
-  faulty.ccd_pixels[0][0] = FIRST_CCD_PIXEL + 4 * 5;
+  faulty.ccd_pixels[0][0] = FIRST_TABLE_PIXEL + 4 * 5;
   CHECK(ft_repair_faulty_pixels(repair_lines, 2, 10, &faulty, 0, 0) == -1);
 }
 
@@ -242,10 +242,10 @@ static void test_faulty_edge_pixel_copies_its_one_neighbour(void) {
   u[0] = 7;
   u[3] = 8;
   u[6] = 9;
-  faulty.ccd_pixels[0][0] = FIRST_CCD_PIXEL;
+  faulty.ccd_pixels[0][0] = FIRST_TABLE_PIXEL;
   CHECK(ft_repair_faulty_pixels(u, 1, 3, &faulty, 0, 1) == 0);
   CHECK_NEAR(u[0], 8, 1e-9);
-  faulty.ccd_pixels[0][0] = FIRST_CCD_PIXEL + 2;
+  faulty.ccd_pixels[0][0] = FIRST_TABLE_PIXEL + 2;
   CHECK(ft_repair_faulty_pixels(u, 1, 3, &faulty, 0, 1) == 0);
   CHECK_NEAR(u[6], 8, 1e-9);
 }
@@ -257,9 +257,9 @@ static void test_all_faulty_line_stays_as_it_is(void) {
   u[0] = 1;
   u[3] = 2;
   u[6] = 3;
-  faulty.ccd_pixels[0][0] = FIRST_CCD_PIXEL;
-  faulty.ccd_pixels[0][1] = FIRST_CCD_PIXEL + 1;
-  faulty.ccd_pixels[0][2] = FIRST_CCD_PIXEL + 2;
+  faulty.ccd_pixels[0][0] = FIRST_TABLE_PIXEL;
+  faulty.ccd_pixels[0][1] = FIRST_TABLE_PIXEL + 1;
+  faulty.ccd_pixels[0][2] = FIRST_TABLE_PIXEL + 2;
   CHECK(ft_repair_faulty_pixels(u, 1, 3, &faulty, 0, 1) == 0);
   CHECK_NEAR(u[0], 1, 1e-9);
   CHECK_NEAR(u[3], 2, 1e-9);
