@@ -891,6 +891,26 @@ int ftw_print_clicks(ftw* w, int frame, int c, int m, int y, int d) {
     w, qx_print_set_clicks(&w->print, frame, clicks, &error), &error);
 }
 
+int ftw_print_get_tone(ftw* w, int frame, int* tone) {
+  ft_err error = {""};
+  ft_tone kept;
+  if(qx_print_tone_of(&w->print, frame, &kept, &error))
+    return fail_e(w, &error);
+  tone[0] = kept.blacks;
+  tone[1] = kept.shadows;
+  tone[2] = kept.highlights;
+  tone[3] = kept.whites;
+  return 0;
+}
+
+int ftw_print_set_tone(ftw* w, int frame, int blacks, int shadows,
+                       int highlights, int whites) {
+  ft_tone tone = {blacks, shadows, highlights, whites};
+  ft_err error = {""};
+  return status_or_fail(w, qx_print_set_tone(&w->print, frame, tone, &error),
+                        &error);
+}
+
 int ftw_print_rotate(ftw* w, int frame, int deg) {
   ft_err error = {""};
   return status_or_fail(w, qx_print_set_rotation(&w->print, frame, deg, &error),
@@ -1573,10 +1593,11 @@ int ftw_look_scanned_dng_rows(ftw* w) {
   return out_image_as_dng_samples(w, &l->copy[COPY_AS_SCANNED].image);
 }
 
-static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
-                      int* pw, int* ph) {
+static int look_print(ftw* w, look_copy c, bool is_base, int long_edge, int* pw,
+                      int* ph) {
   editor_look* l = w->look;
   const ft_cmyd no_clicks = {0, 0, 0, 0};
+  const ft_tone no_tone = {0, 0, 0, 0};
   qx_frame_print print;
   if(!l) return fail(w, "look: none begun");
   if(l->copy[c].dng_rows_in < l->copy[c].dng_rows)
@@ -1607,7 +1628,10 @@ static int look_print(ftw* w, look_copy c, bool base_clicks, int long_edge,
   snprintf(w->text, sizeof w->text, "orientation=%u\n",
            (unsigned)qx_output_exif_orientation_after_turn(
              l->dng_orientation, print.clockwise_degrees));
-  if(base_clicks) print.clicks = no_clicks;
+  if(is_base) {
+    print.clicks = no_clicks;
+    print.tone = no_tone;
+  }
   qx_frame_print_set_balance(&print, &l->balance_roll, &l->balance_frame);
   return out_print_rgba(w, &print, &l->resized[c], 0, pw, ph);
 }

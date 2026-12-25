@@ -123,8 +123,31 @@ async function reload(s = R().sid, query = "granted") {
   throw new Error("timed out: reload");
 }
 const key = (k, s = R().sid) => ev('dispatchEvent(new KeyboardEvent("keydown",{key:' + JSON.stringify(k) + '}))', s);
-const mouse = (type, x, y) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left",
-  buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 }, R().sid);
+const mouse = (type, x, y, clickCount = 1) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left",
+  buttons: type === "mouseReleased" ? 0 : 1, clickCount }, R().sid);
+const pressRealKey = async (name) => {
+  for (const type of ["keyDown", "keyUp"])
+    await cdp("Input.dispatchKeyEvent", { type, key: name, code: name,
+      windowsVirtualKeyCode: { ArrowLeft: 37, ArrowRight: 39 }[name] }, R().sid);
+};
+const sliderAt = (box, name, share) => ev(`(()=>{const i=document.querySelector('#${box} input[aria-label="${name}"]');
+  i.scrollIntoView({block:"nearest"});const r=i.getBoundingClientRect();return [r.left+r.width*${share},r.top+r.height/2]})()`);
+async function dragSlider(box, name, fromShare, toShare) {
+  const [x0, y] = await sliderAt(box, name, fromShare), [x1] = await sliderAt(box, name, toShare);
+  await mouse("mousePressed", x0, y);
+  for (let i = 1; i <= 8; i++) await mouse("mouseMoved", x0 + (x1 - x0) * i / 8, y);
+  await mouse("mouseReleased", x1, y);
+}
+async function doubleClickSlider(box, name) {
+  const [x, y] = await sliderAt(box, name, 0.5);
+  for (const count of [1, 2]) {
+    await mouse("mousePressed", x, y, count);
+    await mouse("mouseReleased", x, y, count);
+  }
+}
+const slidersIn = (box) => ev(`Object.fromEntries([...document.querySelectorAll("#${box} .sl")]
+  .filter((r)=>r.offsetParent).map((r)=>[r.querySelector("i").textContent,
+    [r.querySelector("b").textContent,+r.querySelector("input").value]]))`);
 const BIG_LEFT_QUARTER_OF_FRAME_INSIDE_THE_HANDLES = '(async()=>{await new Promise(requestAnimationFrame);' +
   'const S=toScreen(frame(sel)),inset=8*devicePixelRatio,' +
   'd=document.getElementById("big").getContext("2d").getImageData(Math.ceil(S.x+inset),Math.ceil(S.y+inset),' +
@@ -302,7 +325,7 @@ async function full(out) {
   await ev(COUNTDOWN_NEVER_ENDS);
   out.scanFile = await ev(SCAN_JSON);
   for (const k of ["w", "w", "d"]) await key(k);
-  await until('[...document.querySelectorAll("#keys b")].map(b=>b.textContent).join() === "+2,-1,0,0"', "clicks");
+  await until('[...document.querySelectorAll("#keys [data-slider^=cmyd] b")].map(b=>b.textContent).join() === "+2,-1,0,0"', "clicks");
   await key("g");
   await until(printIs(1, "2 -1 0 0", 90), "frame 1 saved");
   await key("Enter");
@@ -313,7 +336,7 @@ async function full(out) {
   await ev('localStorage.setItem("keys","dvorak")');
   await key("i");
   await key("'");
-  await until('[...document.querySelectorAll("#keys b")].map(b=>b.textContent).join() === "0,0,0,+1"', "dvorak D+");
+  await until('[...document.querySelectorAll("#keys [data-slider^=cmyd] b")].map(b=>b.textContent).join() === "0,0,0,+1"', "dvorak D+");
   await ev('(()=>{const n=document.getElementById("name");n.value="dog";n.dispatchEvent(new Event("change"))})()');
   await until(scanHas('F(2).name==="dog"&&F(2).cmyd.join(" ")==="0 0 0 1"&&F(2).rotate===90'), "frame 2 saved");
   await key("Enter");
@@ -699,6 +722,7 @@ async function live(out) {
   await until(invOff, "plain once more");
   out.back = await ev(barNow);
   out.togglePrints = (await ev("__ops.stripPrint||0")) - out.stripPrints;
+  await until("!scanDue && !scanWriting", "no save on its way that brings the old film back");
   await ev('(async()=>{openScan.emulsion="generic-bw";factsByScan.set(openScan,await scanRule("facts",{scan:openScan}));await ft("printEmulsion","generic-bw")})()');
   await ev('invToggle()');
   await until(invOn + ' && inv.key.includes("|generic-bw|")', "inverted, generic-bw", 30000);
@@ -731,8 +755,44 @@ async function onlyFrame1() {
   await ev("countdownMs=300");
   await ev("maybeStart()");
 }
-const keysNow = '[...document.querySelectorAll("#keys b")].map(b=>b.textContent).join()';
+const keysNow = '[...document.querySelectorAll("#keys [data-slider^=cmyd] b")].map(b=>b.textContent).join()';
 const bigSum = '(()=>{const c=document.getElementById("big"),d=c.getContext("2d").getImageData(0,0,c.width,c.height).data;let s=0;for(let i=0;i<d.length;i+=4)s+=d[i]+d[i+1]+d[i+2];return [c.width,c.height,s]})()';
+async function sliders(out) {
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await pick(1);
+  await until(IDLE, "idle");
+  out.atRest = await slidersIn("keys");
+  out.bigAtRest = await ev(bigSum);
+  await dragSlider("keys", "Shadows", 0.5, 1);
+  await until(IDLE, "shadows drawn");
+  out.dragged = await slidersIn("keys");
+  out.bigDragged = await ev(bigSum);
+  out.focusAfterDrag = await ev("document.activeElement.tagName");
+  await until(scanHas('F(1).tone.join(" ")==="0 100 0 0"'), "the tone saved");
+  await pressRealKey("ArrowRight");
+  await until("sel===2", "the arrow key picks the next frame");
+  out.other = await slidersIn("keys");
+  await pick(1);
+  out.afterArrow = await slidersIn("keys");
+  await doubleClickSlider("keys", "Shadows");
+  await until(IDLE, "back at 0");
+  out.doubleClicked = await slidersIn("keys");
+  out.bigDoubleClicked = await ev(bigSum);
+  await ev("(()=>{for(let i=0;i<34;i++)click(0,1)})()");
+  await until(IDLE, "clicks past the end");
+  out.beyond = await slidersIn("keys");
+  await dragSlider("keys", "Cyan", 0.98, 0.75);
+  await until(IDLE, "cyan moved");
+  out.movedFromBeyond = await slidersIn("keys");
+  await dragSlider("keys", "Whites", 0.5, 0);
+  await ev('setFilm("printEmulsion","kodak-t-max-100")');
+  await until(IDLE, "black and white");
+  out.blackAndWhite = await slidersIn("keys");
+  await ev("reset()");
+  await until(scanHas('F(1).tone.join(" ")==="0 0 0 0"&&F(1).cmyd.join(" ")==="0 0 0 0"'), "reset saved");
+  out.reset = await slidersIn("keys");
+}
 async function speed(out) {
   await ev(COUNTDOWN_NEVER_ENDS);
   await previewEnd();
@@ -1560,19 +1620,19 @@ async function recover(out) {
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
 const NN2 = (n) => String(n).padStart(2, "0");
-const V9_FRAME = (n, o = {}) => Object.assign({
+const V10_FRAME = (n, o = {}) => Object.assign({
   n, decision: "confirmed", ppi: null, focus_probe: null, fastest: false, hdr: false, name: "",
-  cmyd: [0, 0, 0, 0],
+  cmyd: [0, 0, 0, 0], tone: [0, 0, 0, 0],
   rotate: 0, dust: false, detail: { nr_sensor: 0, nr_chroma: 0 }, focus: null,
   raw: null, failed: null, out: null, earlier: [] }, o);
-const V9_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
+const V10_RAW = (n, bytes) => ({ file: "raw/" + NN2(n) + ".dng", bytes, sha256: "ab".repeat(32),
                                 task: 7, boot: 1, columns: null, rows: null });
-const V9_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
-                         libft: "1.0.0-alpha1", emulsion: "portra400", paper: "", cmyd: [0, 0, 0, 0],
+const V10_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" + NN2(n) + ".jpg",
+                         libft: "1.0.0-alpha1", emulsion: "portra400", paper: "", cmyd: [0, 0, 0, 0], tone: [0, 0, 0, 0],
                          rotate: 0, dust: false,
                          detail: { nr_sensor: 1, nr_chroma: 2 } });
-const V9_SCAN = (frames, o = {}) => Object.assign({
-  schema: 9, created: "2026-11-26T10:00:00",
+const V10_SCAN = (frames, o = {}) => Object.assign({
+  schema: 10, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   emulsion: "portra400", paper: "", proxy: null, detected: null, job: null, focus: null,
@@ -1592,16 +1652,16 @@ async function library(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const s1 = V9_SCAN([
-    V9_FRAME(1, { raw: V9_RAW(1, 10), out: V9_OUT(1) }),
-    V9_FRAME(2, { raw: V9_RAW(2, 10) }),
-    V9_FRAME(3, { raw: V9_RAW(3, 10) }),
-    V9_FRAME(4, { raw: V9_RAW(4, 10), out: V9_OUT(4) }),
-    V9_FRAME(5, { raw: V9_RAW(5, 10), out: V9_OUT(5) }),
-    V9_FRAME(6, { raw: V9_RAW(6, 10), out: V9_OUT(6) }),
-    V9_FRAME(7, { decision: "pending" }),
+  const s1 = V10_SCAN([
+    V10_FRAME(1, { raw: V10_RAW(1, 10), out: V10_OUT(1) }),
+    V10_FRAME(2, { raw: V10_RAW(2, 10) }),
+    V10_FRAME(3, { raw: V10_RAW(3, 10) }),
+    V10_FRAME(4, { raw: V10_RAW(4, 10), out: V10_OUT(4) }),
+    V10_FRAME(5, { raw: V10_RAW(5, 10), out: V10_OUT(5) }),
+    V10_FRAME(6, { raw: V10_RAW(6, 10), out: V10_OUT(6) }),
+    V10_FRAME(7, { decision: "pending" }),
   ], { proxy: "raw/strip.dng" });
-  const one = V9_SCAN([V9_FRAME(1, { raw: V9_RAW(1, 4) })]);
+  const one = V10_SCAN([V10_FRAME(1, { raw: V10_RAW(1, 4) })]);
   const lib1 = '{"format": "flextight-library", "schema": 1}\n';
   await inPage(async (s1, one, lib1) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2);
@@ -1636,7 +1696,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 10, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 11, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -1746,7 +1806,7 @@ async function library(out) {
                                                ccd: null, lens: null, expected: null, peak: null,
                                                top: null, crops: [], check: null }));
     const v8Print = (o) => {
-      const { emulsion, paper, ...rest } = o;
+      const { emulsion, paper, tone, ...rest } = o;
       return Object.assign({}, rest, { stock: emulsion, look: paper });
     };
     const v8Detail = (d) => Object.assign({}, d, { nr_grain: 0, sharpen: 0 });
@@ -1919,8 +1979,16 @@ async function editorBaseAndReset(out) {
   await ev('edOpen("2026-11-26_001", 2)');
   await until("ed&&ed.ready", "the editor ready", 60000);
   out.title = await ev('document.getElementById("ed-title").textContent');
-  await ev(`document.querySelector('#ed-keys button[aria-label="C plus"]').click()`);
+  await key(await ev('keyFor("c+")'));
   await until(`${FRAME_2_OF_001}.then(f=>f.cmyd[0]===4)`, "C+ kept", 30000);
+  await dragSlider("ed-keys", "Highlights", 0.5, 0);
+  await until(`${FRAME_2_OF_001}.then(f=>f.tone[2]===-100)`, "the highlights kept", 30000);
+  out.toned = { sliders: await slidersIn("ed-keys"), focus: await ev("document.activeElement.tagName") };
+  out.afterOverlappingRefusals = await ev(`(async()=>{
+    await Promise.all([edSlide("tone",1,500),edSlide("tone",0,10)]);
+    const refused=ed.frame.tone.slice();
+    await edSlide("tone",3,7);
+    return {refused,next:ed.frame.tone.slice()}})()`);
   await ev('document.getElementById("ed-cmp").click()');
   await until('!document.getElementById("ed-fb").hidden&&document.getElementById("ed-b").width>0', "base beside current", 30000);
   out.compare = await ev(`({pressed:document.getElementById("ed-cmp").getAttribute("aria-pressed"),
@@ -1928,7 +1996,7 @@ async function editorBaseAndReset(out) {
     differ:(()=>{const p=(id)=>{const c=document.getElementById(id);return [...c.getContext("2d").getImageData(0,0,c.width,c.height).data]};
       const a=p("ed-a"),b=p("ed-b");return a.length===b.length&&a.some((v,i)=>v!==b[i])})()})`);
   await ev('document.getElementById("ed-reset").click()');
-  await until(`${FRAME_2_OF_001}.then(f=>f.cmyd.every(c=>c===0))`, "reset kept", 30000);
+  await until(`${FRAME_2_OF_001}.then(f=>f.cmyd.concat(f.tone).every(c=>c===0))`, "reset kept", 30000);
   out.reset = await ev(FRAME_2_OF_001);
   await ev('document.getElementById("ed-render").click()');
   await until(`vw.renderingFrameKey===""&&document.getElementById("ed-render").textContent==="Develop"`, "the editor's render", 120000);
@@ -1996,7 +2064,7 @@ async function mixedfolder(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const numbered = (n) => V9_FRAME(n, { raw: Object.assign(V9_RAW(n, 4), { file: "raw/2_" + NN2(n) + ".dng" }) });
+  const numbered = (n) => V10_FRAME(n, { raw: Object.assign(V10_RAW(n, 4), { file: "raw/2_" + NN2(n) + ".dng" }) });
   await inPage(async (old, second, one) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2), a = "lib/scans/2026-12-24_001/";
     await P("lib/library.json", '{"format": "flextight-library", "schema": 1}\n');
@@ -2010,9 +2078,9 @@ async function mixedfolder(out) {
     await P("lib/scans/My film.preview2/scan.json", J(one));
     await P("lib/scans/My film.preview2/raw/01.dng", 4);
     await libPick();
-  }, V9_SCAN([V9_FRAME(1, { raw: V9_RAW(1, 4), out: V9_OUT(1) })]),
-  V9_SCAN([numbered(7)], { emulsion: "generic-neg", holder: { choice: "35mm of preview 2", type: null, code: null, note: "" } }),
-  V9_SCAN([V9_FRAME(1, { raw: V9_RAW(1, 4) })]));
+  }, V10_SCAN([V10_FRAME(1, { raw: V10_RAW(1, 4), out: V10_OUT(1) })]),
+  V10_SCAN([numbered(7)], { emulsion: "generic-neg", holder: { choice: "35mm of preview 2", type: null, code: null, note: "" } }),
+  V10_SCAN([V10_FRAME(1, { raw: V10_RAW(1, 4) })]));
   out.latest = await ev('libLatest("2026-12-24_001").then(r=>r.id)');
   await ev("recentShow()");
   out.recent = await ev('[...document.querySelectorAll("#recent a")].map(a=>decodeURIComponent(a.hash.slice(3)))');
@@ -2045,7 +2113,7 @@ async function mixedfolder(out) {
     for (const left of folders) await scans.removeEntry(left, { recursive: true });
     window.__fail = async () => {};
     return { next, firsts, refused, names, folders };
-  }, V9_SCAN([]));
+  }, V10_SCAN([]));
   const after = await ev(FIRST_FOLDER_FILES);
   out.filesUntouched = JSON.stringify(Object.entries(before).sort()) === JSON.stringify(Object.entries(after).sort());
   await ev('location.hash="#lib"');
@@ -2074,7 +2142,7 @@ async function unreadablerecord(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
   await ev(KIT);
-  const withRaw = (n, base) => V9_SCAN([V9_FRAME(n, { raw: Object.assign(V9_RAW(n, 4), { file: "raw/" + base + ".dng" }) })]);
+  const withRaw = (n, base) => V10_SCAN([V10_FRAME(n, { raw: Object.assign(V10_RAW(n, 4), { file: "raw/" + base + ".dng" }) })]);
   await inPage(async (first, second, old, unscanned) => {
     const P = __kit.put, J = (o) => JSON.stringify(o, null, 2), at = "lib/scans/";
     await P("lib/library.json", '{"format": "flextight-library", "schema": 1}\n');
@@ -2090,7 +2158,7 @@ async function unreadablerecord(out) {
     await P(at + "C/out/thumbs/2_13.jpg", 4);
     await libPick();
   }, withRaw(3, "1_03"), withRaw(9, "2_09"), withRaw(1, "01"),
-  Object.assign(V9_SCAN([V9_FRAME(1, { decision: "pending" })]), { proxy: "raw/preview1.dng" }));
+  Object.assign(V10_SCAN([V10_FRAME(1, { decision: "pending" })]), { proxy: "raw/preview1.dng" }));
   await ev('location.hash="s=A.preview1"');
   await until('openScanId==="A.preview2"&&cur===openScanId', "preview 2 of A", 30000);
   await quiet(300);
@@ -2225,7 +2293,7 @@ async function secondpreview(out) {
   await until(VW_DRAWN(1), "the library", 30000);
   await ev(`edOpen(${JSON.stringify(id)},7)`);
   await until("ed&&ed.ready", "the editor ready", 60000);
-  await ev(`document.querySelector('#ed-keys button[aria-label="C plus"]').click()`);
+  await key(await ev('keyFor("c+")'));
   await until(frame7 + ".then(f=>f.cmyd[0]===1)", "C+ kept", 30000);
   await ev('document.getElementById("ed-render").click()');
   await until(frame7 + '.then(f=>f.out.cmyd[0]===1)&&vw.renderingFrameKey===""', "developed again", 120000);
@@ -2582,7 +2650,7 @@ async function leftunread(out) {
   await ev(COUNTDOWN_NEVER_ENDS);
   await quiet();
   await ev(KIT);
-  const record = V9_SCAN([V9_FRAME(1), V9_FRAME(2, { raw: { ...V9_RAW(2, 4), file: "raw/1_02.dng" } }), V9_FRAME(3, { decision: "skipped" })]);
+  const record = V10_SCAN([V10_FRAME(1), V10_FRAME(2, { raw: { ...V10_RAW(2, 4), file: "raw/1_02.dng" } }), V10_FRAME(3, { decision: "skipped" })]);
   const put = (at, text) => inPage((at, text) => __kit.put("lib/scans/" + at + "/preview1.json", text), at, text);
   for (const folder of ["T", "W", "X"]) await put(folder, JSON.stringify(record));
   await put("U", "{");
@@ -2647,9 +2715,9 @@ async function openPlantedLibrary() {
 async function addtoold(out) {
   await openPlantedLibrary();
   const rawless = [3, 4, 5],
-    frames = [1, 2, 3, 4, 5, 6].map((n) => V9_FRAME(n, {
+    frames = [1, 2, 3, 4, 5, 6].map((n) => V10_FRAME(n, {
       decision: n === 4 ? "skipped" : n === 5 ? "pending" : "confirmed",
-      raw: rawless.includes(n) ? null : V9_RAW(n, 4), out: n === 1 ? V9_OUT(1) : null })),
+      raw: rawless.includes(n) ? null : V10_RAW(n, 4), out: n === 1 ? V10_OUT(1) : null })),
     film = { emulsion: "kodak-t-max-100", paper: "ilford-fb-grade-4",
              holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } };
   await inPage(async (scan) => {
@@ -2660,7 +2728,7 @@ async function addtoold(out) {
     await __kit.put(at + "out/01.jpg", 6);
     await __kit.put(at + "out/thumbs/01.jpg", 7);
     await libPick();
-  }, V9_SCAN(frames, film));
+  }, V10_SCAN(frames, film));
   const old = SHA_OF_FOLDER_FILES("2025-01-02_001"), record = RECORD_OF("2025-01-02_001", "scan.json"),
     before = await ev(old);
   out.recordBefore = await ev(record);
@@ -2748,7 +2816,7 @@ async function folderfull(out) {
   await inPage(async (scan) => {
     await __kit.put("lib/scans/A/preview1.json", JSON.stringify(scan));
     await libPick();
-  }, V9_SCAN([V9_FRAME(97, { decision: "pending" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  }, V10_SCAN([V10_FRAME(97, { decision: "pending" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
   await ev(COUNTDOWN_NEVER_ENDS);
   await ev('location.hash="s=A"');
   await until("openScanId===cur&&" + ADD_ENABLED, "add scan offered", 30000);
@@ -2823,7 +2891,7 @@ async function refusedstart(out) {
   await until(ADD_ENABLED, "buttons on", 20000);
   out.savedOnTheSecondTry = await clickRefused("add");
   out.onDisk2 = (JSON.parse(await ev(RECORD_OF(out.folder, "preview1.json")))).frames.find((x) => x.n === 2).decision;
-  await ev('openScan.frames.find(x=>x.n===1).raw=' + JSON.stringify(V9_RAW(1, 4)) +
+  await ev('openScan.frames.find(x=>x.n===1).raw=' + JSON.stringify(V10_RAW(1, 4)) +
     ';dec[1]="confirmed";framesWithDngInLibrary.push(1);rescan.add(1);qSync()');
   out.todoWithARescan = await ev(afterQueueTableSync("queueTable.todo"));
   out.rescanWaiting = await clickRefused("add");
@@ -2891,7 +2959,7 @@ async function twolibraries(out) {
     await __kit.put("lib2/scans/" + folder + "/preview1.json", JSON.stringify(scan) + "\n");
     await __kit.put("lib2/scans/" + folder + "/raw/preview1.dng", 9);
     await __kit.put("lib2/scans/" + folder + "/raw/1_01.dng", 4);
-  }, f, V9_SCAN([V9_FRAME(1, { raw: { ...V9_RAW(1, 4), file: "raw/1_01.dng" } })], { proxy: "raw/preview1.dng" }));
+  }, f, V10_SCAN([V10_FRAME(1, { raw: { ...V10_RAW(1, 4), file: "raw/1_01.dng" } })], { proxy: "raw/preview1.dng" }));
   await ev('location.hash=""');
   await until(LANDING_SHOWN, "landing");
   await ev('window.__pick="lib2"');
@@ -3134,8 +3202,8 @@ async function panel(out) {
   await key("Enter");
   await until(decIs(1, "confirmed"), "frame 1 confirmed");
   await pick(1);
-  await until("started(frame(1))&&" + OFF("ffast") + "&&" + EST_IS_A_TIME, "frame 1 started");
-  out.locked = await ev(PANEL_STATE);
+  out.locked = await until("started(frame(1))&&" + OFF("ffast") + "&&" + EST_IS_A_TIME + "&&" + PANEL_STATE,
+                           "frame 1 started");
   out.afterTheQueue = {};
   for (const n of [2, 1]) {
     await ev(EST_UNSAID);
@@ -3184,6 +3252,9 @@ const MP_SOURCE = 'document.getElementById("mp-source").textContent';
 const FOCUS_TXT_NOW = 'fetch("/api/focus.txt",{headers:H()}).then(r=>r.status===404?null:r.text())';
 const answerConfirmWith = yes => ev(`window.confirm=m=>((window.mpAsked=m),${yes})`);
 async function motorpositions(out) {
+  await until("ctl()", "in control before the setup screen opens");
+  await until(MP_SOURCE + '!==""', "the page's first look at the focus curve");
+  await ev('document.getElementById("mp-source").textContent=""');
   await ev('location.hash="#settings"');
   await until('!document.getElementById("settings").hidden && document.getElementById("mp-import") && ctl()', "setup screen");
   out.button = await ev('document.getElementById("mp-import").textContent');
@@ -3622,7 +3693,7 @@ async function takeoverleft(out) {
     scan.frames.find((x) => x.n === 4).decision = "pending";
     Object.assign(scan.frames.find((x) => x.n === 5), { decision: "confirmed", raw });
     await scanWrite(id, scan);
-  }).toString() + `)(${JSON.stringify(id)},${JSON.stringify({ ...V9_RAW(5, 4), file: "raw/1_05.dng" })})`, b);
+  }).toString() + `)(${JSON.stringify(id)},${JSON.stringify({ ...V10_RAW(5, 4), file: "raw/1_05.dng" })})`, b);
   const written = await ev(RECORD_OF(f, "preview1.json"));
   await TAKE_OVER(a);
   await newScanWithoutKnowingF(a);
@@ -3639,7 +3710,7 @@ async function leftforanother(out) {
   await quiet();
   await ev(KIT);
   await inPage((scan) => __kit.put("lib/scans/G/preview1.json", JSON.stringify(scan)),
-    V9_SCAN([V9_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+    V10_SCAN([V10_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
   await ev('location.hash=""');
   await until(LANDING_SHOWN, "landing");
   await ev('location.hash="s=G"');
@@ -3661,7 +3732,7 @@ async function newerunread(out) {
     for (const n of [1, 2, 3]) await __kit.put("lib/scans/L/preview" + n + ".json", JSON.stringify(scan));
     await libPick();
     ls("last", "L");
-  }, V9_SCAN([V9_FRAME(1)]));
+  }, V10_SCAN([V10_FRAME(1)]));
   await ev(`(()=>{const p=FileSystemFileHandle.prototype,get=p.getFile;window.__readable=()=>{p.getFile=get};
     p.getFile=function(){return /^preview[23]\\.json$/.test(this.name)?Promise.reject(new DOMException("changed","NotReadableError")):get.call(this)}})()`);
   await until('document.getElementById("holder").options.length>1&&!document.getElementById("scan").disabled', "new scan offered", 30000);
@@ -3780,7 +3851,7 @@ async function readonlyscan(out) {
   await quiet();
   await ev(KIT);
   await inPage((scan) => __kit.put("lib/scans/G/preview1.json", JSON.stringify(scan)),
-    V9_SCAN([V9_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+    V10_SCAN([V10_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
   await ev('location.hash="s=G"');
   await until('openScanId==="G.preview1"&&' + ADD_ENABLED, "G open", 30000);
   await quiet();
@@ -3800,7 +3871,7 @@ async function addbuttons(out) {
   await inPage(async (folders, scan) => {
     for (const folder of folders) await __kit.put("lib/scans/" + folder + "/preview1.json", JSON.stringify(scan));
     await libPick();
-  }, ["A", "B", "My film", longest, tooLong], V9_SCAN([V9_FRAME(1, { decision: "skipped" })]));
+  }, ["A", "B", "My film", longest, tooLong], V10_SCAN([V10_FRAME(1, { decision: "skipped" })]));
   const openIn = async (folder) => {
       await ev("location.hash=" + JSON.stringify("s=" + encodeURIComponent(folder)));
       await until(`openScanId===${JSON.stringify(folder + ".preview1")}&&stripWhoseReviewHandlesItsQueue===cur&&addTarget.folder===${JSON.stringify(folder)}`, folder + " open", 30000);
@@ -3839,7 +3910,7 @@ async function scanscreen(out) {
   await inPage(async (scan) => {
     await __kit.put("lib/scans/A/preview1.json", JSON.stringify(scan));
     await libPick();
-  }, V9_SCAN([V9_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+  }, V10_SCAN([V10_FRAME(1, { decision: "skipped" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
   const scanSays = async () => {
     await ev('st("")');
     const whilePressed = await ev(`(document.getElementById("scan").click(),${BUTTON("scan")})`);
@@ -3881,7 +3952,7 @@ async function scanscreen(out) {
   }
   await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
   await inPage((scan) => __kit.put("lib/scans/B/preview1.json", JSON.stringify(scan)),
-    V9_SCAN([V9_FRAME(1, { raw: { ...V9_RAW(1, 4), file: "raw/1_01.dng" } })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
+    V10_SCAN([V10_FRAME(1, { raw: { ...V10_RAW(1, 4), file: "raw/1_01.dng" } })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
   await ev('tasksPosted.length=0;location.hash="lib"');
   await until(VW_DRAWN(2), "the library with B", 30000);
   await ev('edOpen("B.preview1",1)');
@@ -3899,7 +3970,7 @@ async function scanscreen(out) {
   await quiet();
   out.postedWhileBOpens = await ev("tasksPosted.length");
 }
-const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, faultypixels, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, faultypixels, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, sliders, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);

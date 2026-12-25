@@ -9,6 +9,7 @@
 #define QX_PRINT_RULES_NOISE_REDUCTION_ON "{\"nr_sensor\":1,\"nr_chroma\":2}"
 #define QX_PRINT_RULES_NOISE_REDUCTION_OFF "{\"nr_sensor\":0,\"nr_chroma\":0}"
 #define QX_PRINT_RULES_CLICKS_RESET "[0,0,0,0]"
+#define QX_PRINT_RULES_TONE_RESET "[0,0,0,0]"
 #define QX_PRINT_RULES_AUTO_NAME_JOIN "_frame"
 #define QX_PRINT_RULES_AUTO_NAME_DIGITS 2
 

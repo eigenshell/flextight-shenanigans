@@ -275,8 +275,9 @@ static int32_t open_frame_jpeg(qx_output_jpeg* j, const qx_frame_print* print,
     status = fail_because(error_or_null, &e);
   if(!status) {
     len = ft_format_frame_print_text(
-      j->text, sizeof j->text, emulsion, j->frame, j->print.clicks, &automatic,
-      &j->recipe, is_noise_reduction_on(j) ? &j->noise_reduction : &no_detail);
+      j->text, sizeof j->text, emulsion, j->frame, j->print.clicks,
+      j->print.tone, &automatic, &j->recipe,
+      is_noise_reduction_on(j) ? &j->noise_reduction : &no_detail);
     if(j->print.clockwise_degrees && len >= 0 && len < (int)sizeof j->text)
       len += snprintf(j->text + len, sizeof j->text - (size_t)len,
                       "rotate=%d\n", (int)j->print.clockwise_degrees);
@@ -392,7 +393,7 @@ static int32_t open_develop(qx_output_jpeg* j, ft_err* error_or_null) {
   j->print_render = ft_new_print_render();
   if(!j->print_render) return ft_fail(error_or_null, "out of memory");
   if(ft_compile_print(qx_frame_print_emulsion(&j->print), &j->recipe,
-                      j->print_render, &e))
+                      j->print.tone, j->print_render, &e))
     return fail_because(error_or_null, &e);
   frame.print = j->print_render;
   frame.output = j->srgb;

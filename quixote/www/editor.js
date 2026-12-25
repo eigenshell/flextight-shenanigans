@@ -9,8 +9,7 @@ const ED_CSS = `#ed .ed-work{display:grid;grid-template-columns:minmax(0,1fr) 34
 #ed aside{grid-area:1/2/3/3;align-self:start;max-height:100%;display:flex;flex-direction:column;padding:30px 10px 10px 14px;box-shadow:8px 8px 0 var(--blue);margin:0}
 #ed .pan{overflow:auto;min-height:0;padding:0 4px 6px 0}#ed aside .row{margin-top:8px;gap:4px 14px}
 #ed .ed-n{display:flex;align-items:end;gap:12px;border-bottom:3px dashed #0003;padding-bottom:6px}#ed-no{font:900 56px/.9 var(--d)}
-#ed .k{display:grid;grid-template-columns:22px 3em 1fr 40px 40px;gap:8px;align-items:center;padding:3px 0;border-bottom:3px dashed #0002}
-#ed .k i{font:900 22px var(--d)}#ed .k button{padding:0}#ed aside :is(button,select){min-height:36px}#ed aside label{min-height:30px;border:0;gap:6px}
+#ed-keys{margin-top:8px}#ed aside .row:has(#ed-film) select{flex:1 0 100%}#ed aside :is(button,select){min-height:36px}#ed aside label{min-height:30px;border:0;gap:6px}
 #ed kbd{font:700 10px var(--m);background:var(--yel);color:var(--ink);border:2px solid var(--ink);padding:0 3px;margin-right:3px;white-space:nowrap;text-transform:none}
 #ed .acts{display:grid;grid-template-columns:1fr 2fr 1fr}#ed-render{background:var(--yel)}
 #lib.editing>:not(#ed){display:none}
@@ -22,7 +21,7 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 <div class="ed-n"><b id="ed-no">—</b><span id="ed-st" class="vw-st"></span></div>
 <div class="row"><select id="ed-film" aria-label="Film" title="the film stock the whole scan prints as"></select><select id="ed-paper" aria-label="Paper" title="the paper the whole scan prints on"></select></div>
 <div id="ed-keys"></div>
-<div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the base beside it: no C/M/Y/D clicks, no dust removal">Base / current</button><button id="ed-reset" title="back to base: C/M/Y/D to 0, dust removal off, noise reduction as a new scan has it">Reset<kbd></kbd></button></div>
+<div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the base beside it: no C/M/Y/D, no tone sliders, no dust removal">Base / current</button><button id="ed-reset" title="back to base: every slider to 0, dust removal off, noise reduction as a new scan has it">Reset<kbd></kbd></button></div>
 <div class="row"><button class="tog" id="ed-dust" aria-pressed="false">Dust removal</button><button class="tog" id="ed-nr" aria-pressed="false">Noise reduction</button></div>
 <div class="row acts"><button id="ed-prev" aria-label="previous frame">‹<kbd></kbd></button><button id="ed-render">Develop</button><button id="ed-next" aria-label="next frame">›<kbd></kbd></button></div>
 <p class="note" id="ed-note"></p></div></aside></div>`;
@@ -104,21 +103,7 @@ async function edCtrls() {
     ...v.papers.map((x) => option(x.id, x.name, x.selected)));
   $("ed-film").disabled = !on;
   $("ed-paper").disabled = !on || !v.papers.length;
-  $("ed-keys").innerHTML = "";
-  "CMYD".split("").forEach((c, i) => {
-    const r = document.createElement("div"),
-      k = f.cmyd[i];
-    r.className = "k";
-    r.innerHTML = "<i>" + c + "</i><b>" + (k > 0 ? "+" : "") + k + "</b><span><kbd>" +
-      keyFor(c.toLowerCase() + "+") + "</kbd><kbd>" + keyFor(c.toLowerCase() + "-") +
-      '</kbd></span><button aria-label="' + c + ' minus">−</button><button aria-label="' + c +
-      ' plus">+</button>';
-    const b = r.querySelectorAll("button");
-    b[0].onclick = () => edClick(i, -1);
-    b[1].onclick = () => edClick(i, 1);
-    b[0].disabled = b[1].disabled = !on;
-    $("ed-keys").append(r);
-  });
+  printSlidersShow($("ed-keys"), f, { isBlackAndWhite: filmIsBlackAndWhite(ed.scan.emulsion), isDisabled: !on }, edSlide);
   for (const [id, a] of [["ed-tl", "left"], ["ed-tr", "right"], ["ed-prev", "prev"], ["ed-next", "next"],
                          ["ed-reset", "reset"], ["ed-close", "esc"]])
     $(id).querySelector("kbd").textContent = a === "esc" ? "Esc" : keyFor(a);
@@ -198,6 +183,7 @@ async function edOpen(id, n) {
         ed.dustState = textForUser(e, ED_DUST_FAILED);
       }
     }
+    ed.printChoicesAccepted = edPrintChoices();
     ed.ready = true;
     logSay("editor", "frame " + n + " opened in " + Math.round(performance.now() - openStartedAt) + " ms" +
       (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + (f.dust ? ", dust " + ed.dustState : ""));
@@ -213,7 +199,7 @@ async function edOpen(id, n) {
   edRedraw();
 }
 async function edRecipe() {
-  return { frame: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(),
+  return { frame: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(), tone: ed.frame.tone.slice(),
            rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: (await libSizes()).look_long_side_px };
 }
 async function edReadRowsOneIn(rowStep, firstKeptRow, keptRowCount) {
@@ -322,14 +308,19 @@ async function edDrawNow() {
   $("ed-ca").textContent = cmp ? "current" : "";
 }
 
+const edPrintChoices = () =>
+  JSON.stringify([ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate]);
 async function edChange(applyChange) {
   if (!ed || !ed.ready) return;
-  const recipeBefore = JSON.stringify([ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate]);
   applyChange();
+  const opened = ed,
+    asked = edPrintChoices();
   try {
     await ft("lookSet", await edRecipe());
+    opened.printChoicesAccepted = asked;
   } catch (e) {
-    [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.rotate] = JSON.parse(recipeBefore);
+    if (ed !== opened) return;
+    [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate] = JSON.parse(ed.printChoicesAccepted);
     await ft("lookSet", await edRecipe()).catch(() => {});
     await edCtrls();
     return edSay(textForUser(e, "this change could not be made: nothing changed"), true);
@@ -346,10 +337,14 @@ async function edReset() {
     reset = await ft("printRules", "reset", "{}");
   if (ed !== opened) return;
   ed.frame.detail = reset.detail;
-  await edChange(() => (ed.frame.cmyd = reset.cmyd));
+  await edChange(() => {
+    ed.frame.cmyd = reset.cmyd;
+    ed.frame.tone = reset.tone;
+  });
   if (ed && !!ed.frame.dust !== reset.dust) await edDust(reset.dust);
 }
 const edClick = (cmydIndex, clicks) => edChange(() => (ed.frame.cmyd[cmydIndex] += clicks));
+const edSlide = (list, at, value) => edChange(() => (ed.frame[list][at] = value));
 const edTurn = (degrees) => edChange(() => (ed.frame.rotate = (ed.frame.rotate + degrees + 360) % 360));
 async function edDust(on) {
   if (!ed || !ed.ready) return;
@@ -388,7 +383,7 @@ async function edNr(on) {
 let edPendingWrite = null,
   edWriteInFlight = null;
 function edSave() {
-  const want = { id: ed.id, n: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(),
+  const want = { id: ed.id, n: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(), tone: ed.frame.tone.slice(),
                  rotate: ed.frame.rotate, dust: ed.frame.dust, detail: Object.assign({}, ed.frame.detail) };
   const pendingIsOtherFrame = edPendingWrite && (edPendingWrite.want.id !== want.id || edPendingWrite.want.n !== want.n);
   if (pendingIsOtherFrame) edFlush();

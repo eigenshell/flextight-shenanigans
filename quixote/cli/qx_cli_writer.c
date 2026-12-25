@@ -10,10 +10,10 @@
 
 #include "qx_cli_engine.h"
 #include "qx_cli_preview.h"
+#include "qx_cli_recipe.h"
 #include "qx_cli_replay.h"
 #include "qx_text.h"
 
-#define CMYD_CLICKS 4
 #define INSIDE_THE_SCAN_BYTES \
   (QX_CLI_WRITER_BASE_BYTES + sizeof "out/thumbs/" ".jpg")
 #define JPEG_WORDS_BYTES \
@@ -49,7 +49,8 @@ typedef struct out_call {
   const char* base;
   const char* libft;
   const qx_json* film;
-  int32_t cmyd[CMYD_CLICKS];
+  int32_t cmyd[QX_CLI_RECIPE_NUMBERS_PER_LIST];
+  int32_t tone[QX_CLI_RECIPE_NUMBERS_PER_LIST];
   int32_t rotate;
   const qx_json* detail;
 } out_call;
@@ -490,9 +491,10 @@ static int32_t begin_dng(qx_cli_writer* writer, qx_cli_writer_frame* frame,
                        ftw_out_len(writer->engine), error);
 }
 
-static void write_cmyd(const int32_t cmyd[CMYD_CLICKS], ft_text_buffer* out) {
-  ft_append_format(out, "[%d,%d,%d,%d]", (int)cmyd[0], (int)cmyd[1],
-                   (int)cmyd[2], (int)cmyd[3]);
+static void write_four_numbers(
+  const int32_t numbers[QX_CLI_RECIPE_NUMBERS_PER_LIST], ft_text_buffer* out) {
+  ft_append_format(out, "[%d,%d,%d,%d]", (int)numbers[0], (int)numbers[1],
+                   (int)numbers[2], (int)numbers[3]);
 }
 
 static int32_t write_out_call(const void* context, ft_text_buffer* out,
@@ -508,7 +510,9 @@ static int32_t write_out_call(const void* context, ft_text_buffer* out,
   ft_append_text(out, ",\"paper\":");
   qx_json_write(qx_json_get(call->film, "paper"), out);
   ft_append_text(out, ",\"cmyd\":");
-  write_cmyd(call->cmyd, out);
+  write_four_numbers(call->cmyd, out);
+  ft_append_text(out, ",\"tone\":");
+  write_four_numbers(call->tone, out);
   ft_append_format(out, ",\"rotate\":%d,\"detail\":", (int)call->rotate);
   qx_json_write(call->detail, out);
   ft_append_text(out, "}");
@@ -530,8 +534,9 @@ static const qx_json* member_for_frame(const qx_json* object, int32_t n) {
 static int32_t ask_recipe(qx_cli_writer* writer, qx_cli_writer_frame* frame,
                           const jpeg_facts* facts, const qx_json* detail,
                           ft_err* error) {
-  out_call call = {frame->base, facts->libft, facts->film, {0}, 0, detail};
-  if(ftw_print_get(writer->engine, frame->n, (int*)call.cmyd) < 0) {
+  out_call call = {frame->base, facts->libft, facts->film, {0}, {0}, 0, detail};
+  if(ftw_print_get(writer->engine, frame->n, (int*)call.cmyd) < 0 ||
+     ftw_print_get_tone(writer->engine, frame->n, (int*)call.tone) < 0) {
     return ft_fail(error, "print: %s", ftw_error(writer->engine));
   }
   int rotate = ftw_print_rotation(writer->engine, frame->n);

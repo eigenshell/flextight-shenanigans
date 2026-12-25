@@ -10,6 +10,7 @@
 #include "ft_image.h"
 #include "ft_render.h"
 #include "ft_render_auto.h"
+#include "ft_tone.h"
 
 #define FT_PRINT_CLICK_DENSITY 0.025
 #define FT_PRINT_CLICKS_MAX 99
@@ -142,7 +143,7 @@ int32_t ft_make_print_recipe(const ft_emulsion* emulsion,
                              bool* was_clamped_or_null, ft_err* error);
 
 int32_t ft_compile_print(const ft_emulsion* emulsion, const ft_recipe* recipe,
-                         ft_print_render* render, ft_err* error);
+                         ft_tone tone, ft_print_render* render, ft_err* error);
 
 void ft_apply_print(const ft_print_render* render, const float* transmittance,
                     float* linear_rec2020, size_t pixel_count);

@@ -8,9 +8,12 @@
 #include "ft_print_private.h"
 #include "ft_render_auto.h"
 #include "ft_resize.h"
+#include "ft_stats.h"
 
 #define MAX_EXPOSURE_STOPS 6
 #define MAX_TINT_CC 50
+#define GREEN_CHANNEL 1
+#define STOPS_THAT_PRINT_A_NEGATIVE_FILLING_THE_RANGE_NORMALLY 0.34
 
 static void sort_few_values_ascending(double* values, uint32_t count) {
   for(uint32_t index = 1; index < count; index++) {
@@ -222,14 +225,94 @@ int32_t ft_make_print_recipe(const ft_emulsion* emulsion,
   return 0;
 }
 
-int32_t ft_compile_print(const ft_emulsion* emulsion, const ft_recipe* recipe,
-                         ft_print_render* render, ft_err* error) {
+static double get_white_density_above_base(const ft_recipe* recipe,
+                                           uint32_t channel) {
+  double range = recipe->highlight_above_base_density[channel];
+  double stops_darker = STOPS_THAT_PRINT_A_NEGATIVE_FILLING_THE_RANGE_NORMALLY -
+                        recipe->print_exposure_stops;
+  if(stops_darker < 0) stops_darker = 0;
+  return range + stops_darker *
+                   log10(2) *
+                   range /
+                   recipe->highlight_above_base_density[GREEN_CHANNEL];
+}
+
+static ft_print_ends measure_print_ends(const ft_recipe* recipe,
+                                        const ft_print_render* render) {
+  bool is_slide = recipe->mode == FT_RENDER_SLIDE;
+  double ends_srgb[2];
+  for(uint32_t end = 0; end < 2; end++) {
+    bool is_white = end == 1;
+    float transmittance[3];
+    float printed[3];
+    for(uint32_t channel = 0; channel < 3; channel++) {
+      uint32_t from = recipe->mode == FT_RENDER_BW ? GREEN_CHANNEL : channel;
+      double density = recipe->base_or_slide_black_density[from];
+      if(is_white && is_slide) density = 0;
+      if(is_white && is_slide == false) {
+        density += get_white_density_above_base(recipe, from);
+      }
+      transmittance[channel] = (float)pow(10, -density);
+    }
+    ft_apply_print(render, transmittance, printed, 1);
+    ends_srgb[end] = ft_encode_srgb(ft_get_rec2020_luminance(
+      (const double[3]){printed[0], printed[1], printed[2]}));
+  }
+  return (ft_print_ends){ends_srgb[0], ends_srgb[1]};
+}
+
+static void move_grey_print(ft_tone tone, const ft_print_ends* ends,
+                            float film_to_linear[FT_RENDER_INPUT_SIZE]) {
+  for(uint32_t index = 0; index < FT_RENDER_INPUT_SIZE; index++) {
+    film_to_linear[index] =
+      (float)ft_move_grey_tone(tone, ends, film_to_linear[index]);
+  }
+}
+
+static void move_colour_print(ft_tone tone, const ft_print_ends* ends,
+                              ft_print_render* render) {
+  render->kind = FT_PRINT_KIND_FINISH;
+  ft_print_finish* finish = &render->compiled.finish;
+  if(finish->has_colour_stage == false) ft_fill_colour_cube_unchanged(finish);
+  for(uint32_t node = 0; node < FT_FINISH_CUBE_NODES; node++) {
+    float* colour = finish->nodes + 3 * node;
+    double moved[3];
+    ft_move_colour_tone(
+      tone, ends, (const double[3]){colour[0], colour[1], colour[2]}, moved);
+    for(uint32_t channel = 0; channel < 3; channel++) {
+      colour[channel] = (float)moved[channel];
+    }
+  }
+}
+
+static int32_t compile_print_without_tone(const ft_emulsion* emulsion,
+                                          const ft_recipe* recipe,
+                                          ft_print_render* render,
+                                          ft_err* error) {
   if(emulsion->print->compile != NULL) {
     return emulsion->print->compile(emulsion->print_parameters, recipe, render,
                                     error);
   }
   render->kind = FT_PRINT_KIND_RENDER;
+  render->compiled.finish.has_colour_stage = false;
   return ft_compile_render(recipe, &render->compiled.render, error);
+}
+
+int32_t ft_compile_print(const ft_emulsion* emulsion, const ft_recipe* recipe,
+                         ft_tone tone, ft_print_render* render, ft_err* error) {
+  if(ft_check_tone(tone, error) != 0) return -1;
+  if(compile_print_without_tone(emulsion, recipe, render, error) != 0) {
+    return -1;
+  }
+  if(ft_is_tone_zero(tone)) return 0;
+  ft_print_ends ends = measure_print_ends(recipe, render);
+  if(recipe->mode == FT_RENDER_BW) {
+    move_grey_print(tone, &ends,
+                    render->compiled.render.film_to_linear[GREEN_CHANNEL]);
+  } else {
+    move_colour_print(tone, &ends, render);
+  }
+  return 0;
 }
 
 void ft_borrow_print_tables(const ft_print_render* render,

@@ -243,6 +243,7 @@ function lookRecipe(recipe) {
   withPut([recipe.emulsion], p => lookOk(X.ftw_print_new(lookEngine, p)));
   withPut([recipe.paper], p => lookOk(X.ftw_print_paper(lookEngine, p)));
   lookOk(X.ftw_print_clicks(lookEngine, recipe.frame, recipe.cmyd[0], recipe.cmyd[1], recipe.cmyd[2], recipe.cmyd[3]));
+  lookOk(X.ftw_print_set_tone(lookEngine, recipe.frame, ...recipe.tone));
   lookOk(X.ftw_print_rotate(lookEngine, recipe.frame, recipe.rotate));
 }
 
@@ -321,6 +322,8 @@ const ops = {
   printFilm: () => (ok(X.ftw_print_film(w)), JSON.parse(text())),
   printGet: f => ints(4, p => (ok(X.ftw_print_get(w, f, p)), 4)),
   clicks: (f, k) => (ok(X.ftw_print_clicks(w, f, k[0], k[1], k[2], k[3])), null),
+  printGetTone: f => ints(4, p => (ok(X.ftw_print_get_tone(w, f, p)), 4)),
+  tone: (f, tone) => (ok(X.ftw_print_set_tone(w, f, ...tone)), null),
   rotate: (f, deg) => (ok(X.ftw_print_rotate(w, f, deg)), null),
   rotation: f => ok(X.ftw_print_rotation(w, f)),
   setName: (f, n) => withPut([n], p => (ok(X.ftw_print_set_name(w, f, p)), null)),
@@ -433,6 +436,7 @@ const ops = {
       withPut([recipe.emulsion], p => renderOk(X.ftw_print_new(renderEngine, p)));
       withPut([recipe.paper], p => renderOk(X.ftw_print_paper(renderEngine, p)));
       renderOk(X.ftw_print_clicks(renderEngine, recipe.frame, recipe.cmyd[0], recipe.cmyd[1], recipe.cmyd[2], recipe.cmyd[3]));
+      renderOk(X.ftw_print_set_tone(renderEngine, recipe.frame, ...recipe.tone));
       renderOk(X.ftw_print_rotate(renderEngine, recipe.frame, recipe.rotate));
       if (recipe.detail) renderOk(X.ftw_detail(renderEngine, recipe.frame, recipe.detail.nr_sensor, recipe.detail.nr_chroma));
       if (recipe.job) withPut([recipe.job], (p, n) => renderOk(X.ftw_job_load(renderEngine, p, n)));
@@ -650,7 +654,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
                        "sha256Update", "lookRows", "dustRows"]);
-const QUICK_OPS = new Set(["gpuState", "queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "rotate", "setName", "printGet", "rotation",
+const QUICK_OPS = new Set(["gpuState", "queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "tone", "rotate", "setName", "printGet", "printGetTone", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",
                       "view", "libraryWords", "editorView", "editorFit", "editorCanvas", "detail"]);

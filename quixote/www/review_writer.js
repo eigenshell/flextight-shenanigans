@@ -156,7 +156,7 @@ async function wrBegin(q, p) {
     if (jpg && !f.jpegOnlyFromWholeDng) {
       const nr = nrOf(n),
         rec = ft("scanOut", { base: f.base, libft: libftVersion, emulsion: film ? film.emulsion : openScan.emulsion,
-                              paper: film ? film.paper : openScan.paper, cmyd: kOf(n), rotate: turnOf(n), detail: nr });
+                              paper: film ? film.paper : openScan.paper, cmyd: kOf(n), tone: toneOf(n), rotate: turnOf(n), detail: nr });
       await ft("detail", n, nr);
       f.recipe = await rec;
       const r = await ft("jpegBegin", n, cal, mt, p.faul, await thumbLongSidePx());

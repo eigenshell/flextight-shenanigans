@@ -5,7 +5,7 @@ const printCache = new Map(),
   PRINT_CACHE_MAX_ENTRIES = 8,
   PRINT_CACHE_MAX_BYTES = 64 << 20;
 const bcKey = (n, edge, src, nr) =>
-  [n, edge, src, kOf(n).join(" "), turnOf(n), dustOf(n) ? "dust" : "",
+  [n, edge, src, kOf(n).join(" "), toneOf(n).join(" "), turnOf(n), dustOf(n) ? "dust" : "",
    nr.nr_sensor + "/" + nr.nr_chroma, scanStockId(), printInputGeneration].join("|");
 function bcGet(key) {
   const e = printCache.get(key);

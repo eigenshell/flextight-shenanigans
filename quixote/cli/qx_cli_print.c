@@ -16,7 +16,6 @@
 #include "qx_cli_viewer.h"
 #include "qx_text.h"
 
-#define CMYD_CLICK_COUNT 4
 #define FOCUS_PROBE_TOGGLE_OFF_AS_THE_CLI_SCANS 0
 #define WORDS_BYTES 256
 
@@ -43,26 +42,42 @@ int32_t qx_cli_print_read_whole_number(const char* text, const char* what,
   return 0;
 }
 
-int32_t qx_cli_print_read_clicks(const char* text, int32_t cmyd_clicks[4],
-                                 ft_err* error) {
+static int32_t read_four_numbers(
+  const char* option, const char* text, const char* names_and_example,
+  int32_t numbers[QX_CLI_RECIPE_NUMBERS_PER_LIST], ft_err* error) {
   const char* at = text;
-  for(uint32_t index = 0; index < CMYD_CLICK_COUNT; index++) {
+  for(uint32_t index = 0; index < QX_CLI_RECIPE_NUMBERS_PER_LIST; index++) {
     char* end = NULL;
     errno = 0;
     long value = strtol(at, &end, 10);
-    char wanted_after = index + 1 < CMYD_CLICK_COUNT ? ',' : '\0';
+    char wanted_after = index + 1 < QX_CLI_RECIPE_NUMBERS_PER_LIST ? ',' : '\0';
     if(end == at ||
        *end != wanted_after ||
        errno != 0 ||
        value < INT32_MIN ||
        value > INT32_MAX) {
-      return ft_fail(
-        error, "--clicks %s: four whole numbers c,m,y,d (as 1,0,-2,0)", text);
+      return ft_fail(error, "%s %s: four whole numbers %s", option, text,
+                     names_and_example);
     }
-    cmyd_clicks[index] = (int32_t)value;
+    numbers[index] = (int32_t)value;
     at = end + 1;
   }
   return 0;
+}
+
+int32_t qx_cli_print_read_clicks(
+  const char* text, int32_t cmyd_clicks[QX_CLI_RECIPE_NUMBERS_PER_LIST],
+  ft_err* error) {
+  return read_four_numbers("--clicks", text, "c,m,y,d (as 1,0,-2,0)",
+                           cmyd_clicks, error);
+}
+
+int32_t qx_cli_print_read_tone(const char* text,
+                               int32_t tone[QX_CLI_RECIPE_NUMBERS_PER_LIST],
+                               ft_err* error) {
+  return read_four_numbers("--tone", text,
+                           "blacks,shadows,highlights,whites (as 10,40,0,-5)",
+                           tone, error);
 }
 
 const char* qx_cli_print_paper_id(const char* paper_word) {
@@ -72,6 +87,7 @@ const char* qx_cli_print_paper_id(const char* paper_word) {
 
 bool qx_cli_print_has_frame_settings(const qx_cli_print_settings* settings) {
   return settings->has_clicks ||
+         settings->has_tone ||
          settings->has_rotate ||
          settings->name_or_null != NULL;
 }
@@ -152,6 +168,13 @@ static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
                          ftw_print_clicks(engine, frame, clicks[0], clicks[1],
                                           clicks[2], clicks[3]),
                          "--clicks", error);
+  }
+  if(result == 0 && settings->has_tone) {
+    const int32_t* tone = settings->tone;
+    result = engine_step(
+      engine,
+      ftw_print_set_tone(engine, frame, tone[0], tone[1], tone[2], tone[3]),
+      "--tone", error);
   }
   if(result == 0 && settings->has_rotate) {
     result = engine_step(

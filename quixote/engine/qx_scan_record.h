@@ -26,6 +26,7 @@ typedef struct qx_scan_record_print_frame {
   int32_t frame_number;
   bool has_clicks;
   int32_t cmyd_clicks[4];
+  int32_t tone[4];
   bool has_rotate;
   int32_t rotate_degrees;
   char* name;

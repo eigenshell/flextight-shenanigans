@@ -215,8 +215,9 @@ LIBFT_SOURCES_A_PRINT_AND_ITS_OUTPUT_NEED = (
     "core/ft_format.c", "core/ft_decimal.c", "codec/ft_output.c",
     "codec/ft_jpeg.c", "codec/ft_output_heap.c",
     "science/ft_print_heap.c", "science/ft_render.c", "science/ft_render_auto.c",
-    "science/ft_print.c", "science/ft_pm_classic.c", "science/ft_pm_stock.c",
-    "science/ft_pm_frontier.c", "science/ft_pm_finish.c",
+    "science/ft_print.c", "science/ft_tone.c", "science/ft_pm_classic.c",
+    "science/ft_pm_stock.c", "science/ft_pm_frontier.c",
+    "science/ft_pm_finish.c",
     "science/ft_paper.c", "science/ft_emulsion.c")
 
 
@@ -254,7 +255,7 @@ def build_reference_with_qx_develop_cpu_renamed_on_cpu(tmp_path):
     return ref
 
 
-DEVELOP_CASES_WITH_A_THUMBNAIL = 4 * 6
+DEVELOP_CASES_WITH_A_THUMBNAIL = 6 * 6
 DEVELOP_CASES_WITHOUT_A_THUMBNAIL = 1
 DEVELOP_CASE_COUNT = (DEVELOP_CASES_WITH_A_THUMBNAIL
                       + DEVELOP_CASES_WITHOUT_A_THUMBNAIL)

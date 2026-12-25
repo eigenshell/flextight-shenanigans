@@ -56,8 +56,8 @@ static void make_a_frame(void) {
   print = ft_new_print_render();
   output = ft_new_output();
   CHECK(print && output);
-  CHECK(ft_compile_print(ft_find_emulsion("generic-neg"), &recipe, print,
-                         &error) == 0);
+  CHECK(ft_compile_print(ft_find_emulsion("generic-neg"), &recipe,
+                         (ft_tone){0, 0, 0, 0}, print, &error) == 0);
   CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_SOFT, output, &error) == 0);
   for(int column = 0; column < WIDTH; column++)
     thumb_column_of_column[column] = (uint32_t)(column * THUMB_WIDTH / WIDTH);

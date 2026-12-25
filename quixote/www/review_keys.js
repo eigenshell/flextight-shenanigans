@@ -69,7 +69,7 @@ function keymap() {
     ls("keys", $("kp").value);
     k.hidden = true;
     keymap();
-    if (frame(sel)) keys(kOf(sel));
+    if (frame(sel)) keys(sel);
   };
   $("kx").onclick = keymap;
   k.hidden = false;

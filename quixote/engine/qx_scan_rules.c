@@ -18,6 +18,7 @@
 #define RAW_FOLDER_SLASH "raw/"
 #define MOST_PREVIEW_FILE_BYTES 200
 #define CMYD_CLICKS_WHEN_NONE "[0,0,0,0]"
+#define TONE_WHEN_NONE "[0,0,0,0]"
 
 #define FOR_EACH_MEMBER(m, list)                                           \
   for(const qx_json* m = (list) != NULL ? (list)->first : NULL; m != NULL; \
@@ -226,6 +227,7 @@ static void write_print(const qx_json* print, const qx_json* frame,
                         ft_text_buffer* out) {
   const qx_json* name = member_for_frame(qx_json_get(print, "name"), frame);
   const qx_json* cmyd = member_for_frame(qx_json_get(print, "cmyd"), frame);
+  const qx_json* tone = member_for_frame(qx_json_get(print, "tone"), frame);
   const qx_json* rotate = member_for_frame(qx_json_get(print, "rotate"), frame);
   ft_append_text(out, ",\"print\":{");
   if(name != NULL) {
@@ -235,6 +237,8 @@ static void write_print(const qx_json* print, const qx_json* frame,
   }
   ft_append_text(out, "\"cmyd\":");
   write_copy_or(cmyd, qx_json_is_js_truthy(cmyd), CMYD_CLICKS_WHEN_NONE, out);
+  ft_append_text(out, ",\"tone\":");
+  write_copy_or(tone, qx_json_is_js_truthy(tone), TONE_WHEN_NONE, out);
   ft_append_text(out, ",\"rotate\":");
   write_copy_or(rotate, qx_json_is_js_truthy(rotate), "0", out);
   ft_append_text(out, "}");

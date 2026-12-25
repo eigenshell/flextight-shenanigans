@@ -59,6 +59,12 @@ int32_t qx_print_clicks_of(const qx_print* print, int32_t frame,
 int32_t qx_print_set_clicks(qx_print* print, int32_t frame, ft_cmyd clicks,
                             ft_err* error_or_null);
 
+int32_t qx_print_tone_of(const qx_print* print, int32_t frame, ft_tone* tone,
+                         ft_err* error_or_null);
+
+int32_t qx_print_set_tone(qx_print* print, int32_t frame, ft_tone tone,
+                          ft_err* error_or_null);
+
 int32_t qx_print_set_rotation(qx_print* print, int32_t frame,
                               int32_t clockwise_degrees, ft_err* error_or_null);
 

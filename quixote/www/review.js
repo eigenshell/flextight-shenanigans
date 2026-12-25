@@ -31,9 +31,10 @@ async function review(s) {
   framesWithDngInLibrary = [];
   sel = 0;
   kk = {};
+  tones = {};
   turns = {};
   nm = {};
-  printEditGenerations = { k: {}, t: {} };
+  printEditGenerations = noPrintEdits();
   scanning.clear();
   stripTasksById.clear();
   framesToRetry.clear();

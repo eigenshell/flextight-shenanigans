@@ -29,6 +29,7 @@ static ft_print_roll roll;
 static ft_recipe r;
 static ft_print_auto a;
 static const ft_cmyd k = {0, 2, 0, -1};
+static const ft_tone NO_TONE = {0, 0, 0, 0};
 static float base[3] = {0.2f, 0.4f, 0.6f};
 static ft_err e;
 
@@ -77,18 +78,23 @@ static void test_print_text_order_frame_line_finish_and_snprintf_length(void) {
     .nr_sensor_sigmas = 1, .nr_chroma_times_sensor = 2, .sharpen_amount = 0.5};
   int len;
   CHECK(ft_make_print_recipe(em, &roll, &pf, k, &r, &a, NULL, &e) == 0);
-  len = ft_format_frame_print_text(text, sizeof text, em, 4, k, &a, &r, &none);
+  len = ft_format_frame_print_text(text, sizeof text, em, 4, k, NO_TONE, &a, &r,
+                                   &none);
   CHECK(len == (int)strlen(text));
   CHECK(strncmp(text, "emulsion=generic-neg\nscience=", 29) == 0);
-  CHECK(strstr(text, "\nframe=4\ncmyd=0 2 0 -1\n") != NULL);
+  CHECK(strstr(text, "\nframe=4\ncmyd=0 2 0 -1\nauto_exposure=") != NULL);
+  ft_format_frame_print_text(t2, sizeof t2, em, 4, k, (ft_tone){5, 0, -7, 1},
+                             &a, &r, &none);
+  CHECK(strstr(t2, "\ncmyd=0 2 0 -1\ntone=5 0 -7 1\nauto_exposure=") != NULL);
   CHECK(strstr(text, "\nnr_sensor=0\nnr_chroma=0\nnr_grain=0\nsharpen=0\n") !=
         NULL);
-  CHECK(ft_format_frame_print_text(NULL, 0, em, 4, k, &a, &r, &none) == len);
+  CHECK(ft_format_frame_print_text(NULL, 0, em, 4, k, NO_TONE, &a, &r, &none) ==
+        len);
   int frame_line_bytes = 8;
   int no_frame_line = -1;
-  CHECK(ft_format_frame_print_text(t2, sizeof t2, em, no_frame_line, k, &a, &r,
-                                   &none) == len - frame_line_bytes);
-  ft_format_frame_print_text(t2, sizeof t2, em, 4, k, &a, &r, &finish);
+  CHECK(ft_format_frame_print_text(t2, sizeof t2, em, no_frame_line, k, NO_TONE,
+                                   &a, &r, &none) == len - frame_line_bytes);
+  ft_format_frame_print_text(t2, sizeof t2, em, 4, k, NO_TONE, &a, &r, &finish);
   CHECK(strstr(t2, "\nnr_sensor=1\nnr_chroma=2\nnr_grain=0\nsharpen=0.5\n") !=
         NULL);
 }

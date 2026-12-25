@@ -1463,9 +1463,9 @@ def test_preview_task(ctl):
     assert t == {"id": 1, "strip": "a", "kind": "preview", "name": "pv",
                  "frames": [], "state": "done", "reason": "", "crops": 0}
     assert_sancho_keeps_no_scan_file(ctl)
-    assert ctl.cdb()[-3:] == [FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED,
-                              SCANNER_READY_POLL_AS_LOGGED,
-                              SCANNER_READY_POLL_AS_LOGGED]
+    ctl.wait_for(lambda: ctl.cdb()[-3:] == [
+        FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED, SCANNER_READY_POLL_AS_LOGGED,
+        SCANNER_READY_POLL_AS_LOGGED])
     snap = ctl.tasks()
     assert snap["is_park_failed"] is False and "is_ledger_failed" not in snap
 

@@ -126,6 +126,7 @@ static int32_t call_out(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   write_copy_unless_missing("emulsion", qx_json_get(scan, "emulsion"), out);
   write_copy_unless_missing("paper", qx_json_get(scan, "paper"), out);
   write_copy_unless_missing("cmyd", qx_json_get(entry, "cmyd"), out);
+  write_copy_unless_missing("tone", qx_json_get(entry, "tone"), out);
   write_copy_unless_missing("rotate", qx_json_get(entry, "rotate"), out);
   write_copy_unless_missing("dust", qx_json_get(entry, "dust"), out);
   const qx_json* detail = qx_json_get(entry, "detail");

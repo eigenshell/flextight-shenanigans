@@ -34,7 +34,8 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Frame numbers | The strip's thumbnails and names | frames count on through the folder: a preview added after one that found 12 frames starts at 13, and a skipped frame leaves its number unused. A folder holds 99 frames: a frame past that cannot be confirmed ("press New scan"), and Add scan is greyed once the next preview would start past 99 |
 | Frame decisions | One frame at a time: Confirm (`#ok`, Enter), Skip (`#skip`, x), back to pending (Backspace), prev/next (arrows) | the frame's state shows in the strip; confirmed frames queue for the full scan |
 | Frame edits | Crop on the frame, Split (`#sp`) / Merge (`#mg`), turn left/right, name, 1:1 zoom (`#zm`), Invert strip (i) | the frame redraws; Undo (`#un`, Ctrl-Z) / Redo (`#rd`, Ctrl-Shift-Z) restore it |
-| Colour | C/M/Y/D up and down per frame (keymap), reset (0) | the frame's print changes; each frame is balanced on itself |
+| Colour | Cyan, Magenta, Yellow and Density sliders per frame, -30 to 30 (`#keys`; C/M/Y/D up and down in the keymap can go further), double-click for 0, reset (0) | the frame's print changes; each frame is balanced on itself. Black and white shows only Density |
+| Tone | Blacks, Shadows, Highlights and Whites sliders per frame, -100 to 100 (`#keys`), double-click for 0, reset (0) | the frame's print changes within the film and paper picked, in the preview, the scan's JPEG and Develop; kept when the film or paper changes. Shadows leaves the deepest black alone, Highlights the brightest white. After a slider is let go the keyboard shortcuts work |
 | Film and paper | "Film" and "Paper" selects in the review | every frame reprints with that film/paper (strip-wide) |
 | Resolution | Per frame only: the list beside 1:1 (`#fppi`), or resolution up/down (keymap); it holds what the holder can scan (24x217: 1220-6300 ppi, 3x6x6: 1220-3460), its tooltip the measured Dmax | a frame starts on the last resolution picked in this browser (1730 before any pick), or the nearest lower one the holder can scan; a pick changes that frame alone |
 | Focus peek | m, per frame | the peek shows a focus crop before its window |
@@ -51,7 +52,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Feature | How to reach it | Works when |
 |---|---|---|
 | Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | every scan folder shows, in scan-id (date) order, with the frames of all its previews |
-| Editor | "Edit" on a frame: Film/Paper for the whole scan, turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D clicks, no dust removal |
+| Editor | "Edit" on a frame: Film/Paper for the whole scan, the colour and tone sliders (`#ed-keys`), turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D, no tone sliders, no dust removal |
 
 ## Setup (`#settings`)
 

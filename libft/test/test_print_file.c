@@ -280,7 +280,37 @@ static void test_paper_comes_after_the_emulsion_and_must_suit_it(void) {
   CHECK(ft_set_print_paper(&pf, "", &e) == 0 && pf.paper_id_or_empty[0] == 0);
 }
 
+static void test_tone_is_kept_per_frame_and_only_written_when_moved(void) {
+  static const char* const MOVED =
+    "emulsion = generic-bw\n\n[frame 2]\ntone = 20 -5 0 100\n\n"
+    "[frame 3]\ncmyd = 0 0 0 2\ntone = 0 1 0 0\nrotate = 90\n";
+  ft_tone tone;
+  CHECK(parse(MOVED, &e) == 0);
+  tone = ft_get_print_tone(&pf, 2);
+  CHECK(tone.blacks == 20 &&
+        tone.shadows == -5 &&
+        tone.highlights == 0 &&
+        tone.whites == 100);
+  CHECK(ft_is_tone_zero(ft_get_print_tone(&pf, 9)));
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf, MOVED) == 0);
+  CHECK(ft_set_print_tone(&pf, 2, (ft_tone){0, 0, 0, 0}, &e) == 0);
+  CHECK(ft_set_print_tone(&pf, 3, (ft_tone){0, 0, 0, 0}, &e) == 0);
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf,
+               "emulsion = generic-bw\n\n"
+               "[frame 3]\ncmyd = 0 0 0 2\nrotate = 90\n") == 0);
+  CHECK(ft_set_print_tone(&pf, 3, (ft_tone){101, 0, 0, 0}, &e) == -1);
+  CHECK(strcmp(e.message, "tone: blacks 101 is out of range (-100..100)") == 0);
+  fails("emulsion = generic-bw\n[frame 2]\ntone = 1 2 3\n",
+        "line 3: tone: '1 2 3' is not four whole numbers (blacks shadows "
+        "highlights whites, -100..100)");
+  fails("emulsion = generic-bw\n[frame 2]\ntone = 1 0 0 0\ntone = 1 0 0 0\n",
+        "line 4: tone: set twice");
+}
+
 int main(void) {
+  test_tone_is_kept_per_frame_and_only_written_when_moved();
   test_parse_sorts_frames_and_writes_byte_stable_canonical_text();
   test_a_short_buffer_gets_the_full_length_and_cut_text();
   test_a_file_without_frames_is_one_line();

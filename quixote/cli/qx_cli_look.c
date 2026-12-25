@@ -65,6 +65,20 @@ static void write_member_unless_missing(const char* key, const qx_json* value,
   qx_json_write(value, out);
 }
 
+static void write_wanted_four_numbers(const look_want* want, const char* key,
+                                      const int32_t* asked_or_null,
+                                      ft_text_buffer* out) {
+  if(asked_or_null != NULL) {
+    ft_append_format(out, ",\"%s\":[%d,%d,%d,%d]", key, (int)asked_or_null[0],
+                     (int)asked_or_null[1], (int)asked_or_null[2],
+                     (int)asked_or_null[3]);
+    return;
+  }
+  const qx_json* from =
+    want->reset_or_null != NULL ? want->reset_or_null : want->entry;
+  write_member_unless_missing(key, qx_json_get(from, key), out);
+}
+
 static void write_wanted_print(const look_want* want, ft_text_buffer* out) {
   const qx_cli_print_settings* settings = want->settings;
   if(settings->emulsion_or_null != NULL) {
@@ -80,16 +94,10 @@ static void write_wanted_print(const look_want* want, ft_text_buffer* out) {
   } else {
     write_member_unless_missing("paper", qx_json_get(want->scan, "paper"), out);
   }
-  if(settings->has_clicks) {
-    const int32_t* clicks = settings->cmyd_clicks;
-    ft_append_format(out, ",\"cmyd\":[%d,%d,%d,%d]", (int)clicks[0],
-                     (int)clicks[1], (int)clicks[2], (int)clicks[3]);
-  } else if(want->reset_or_null != NULL) {
-    write_member_unless_missing("cmyd",
-                                qx_json_get(want->reset_or_null, "cmyd"), out);
-  } else {
-    write_member_unless_missing("cmyd", qx_json_get(want->entry, "cmyd"), out);
-  }
+  write_wanted_four_numbers(
+    want, "cmyd", settings->has_clicks ? settings->cmyd_clicks : NULL, out);
+  write_wanted_four_numbers(want, "tone",
+                            settings->has_tone ? settings->tone : NULL, out);
   if(settings->has_rotate) {
     ft_append_format(out, ",\"rotate\":%d", (int)settings->clockwise_degrees);
   } else {
@@ -289,6 +297,15 @@ static void print_choices(const char* what, const qx_json* options,
   printf("\n");
 }
 
+static void print_four_numbers(const char* what, const qx_json* list_or_null) {
+  printf("%s:", what);
+  for(const qx_json* number = list_or_null != NULL ? list_or_null->first : NULL;
+      number != NULL; number = number->next) {
+    printf("%s%g", number == list_or_null->first ? " " : ",", number->number);
+  }
+  printf("\n");
+}
+
 static void print_view_words(const qx_cli_place* place, int32_t frame,
                              const qx_json* view, const qx_json* scan,
                              const qx_json* entry) {
@@ -304,13 +321,10 @@ static void print_view_words(const qx_cli_place* place, int32_t frame,
   } else {
     printf("paper choices: %s\n", qx_cli_text_member_or_empty(view, "own"));
   }
-  const qx_json* cmyd = qx_json_get(entry, "cmyd");
-  printf("clicks c,m,y,d:");
-  for(const qx_json* click = cmyd != NULL ? cmyd->first : NULL; click != NULL;
-      click = click->next) {
-    printf("%s%g", click == cmyd->first ? " " : ",", click->number);
-  }
-  printf("\nrotate: %g\n", qx_cli_recipe_number_or_nan(entry, "rotate"));
+  print_four_numbers("clicks c,m,y,d", qx_json_get(entry, "cmyd"));
+  print_four_numbers("tone blacks,shadows,highlights,whites",
+                     qx_json_get(entry, "tone"));
+  printf("rotate: %g\n", qx_cli_recipe_number_or_nan(entry, "rotate"));
   const qx_json* nr_sensor =
     qx_json_get(qx_json_get(entry, "detail"), "nr_sensor");
   printf("dust removal: %s, noise reduction: %s\n",
@@ -341,6 +355,7 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
       {"emulsion", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "emulsion")},
       {"paper", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "paper")},
       {"cmyd", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "cmyd")},
+      {"tone", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "tone")},
       {"rotate", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "rotate")},
       {"view", QX_CLI_FIELD_JSON, NULL, 0, view}};
     size_t count = sizeof fields / sizeof fields[0];
@@ -644,6 +659,7 @@ static bool has_changes(const qx_cli_look_options* options) {
          settings->emulsion_or_null != NULL ||
          settings->paper_or_null != NULL ||
          settings->has_clicks ||
+         settings->has_tone ||
          settings->has_rotate;
 }
 

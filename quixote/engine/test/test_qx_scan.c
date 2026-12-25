@@ -7,70 +7,66 @@
 #include "test/ftest.h"
 
 static const char SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING[] =
-  "{\"schema\":9,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\""
-  "libft\":\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{"
-  "\"choice\":\"auto\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\""
-  ":\"\"},\"ppi\":1730,\"jpeg\":true,\"emulsion\":\"portra400\",\"pap"
-  "er\":\"\",\"proxy\":\"raw/strip.dng\",\"detected\":null,\"job\":nu"
-  "ll,\"focus\":null,\"frames\":[{\"n\":1,\"decision\":\"confirmed\","
-  "\"ppi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,"
-  "\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"det"
-  "ail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\""
-  "file\":\"raw/01.dng\",\"bytes\":10,\"sha256\":\"ababababababababab"
-  "ababababababababababababababababababababababab\",\"task\":7,\"boot"
-  "\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":{\"fi"
-  "le\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\",\"libft\":\"1."
-  "0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0"
-  ",0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\""
-  "nr_chroma\":2}},\"earlier\":[]},{\"n\":2,\"decision\":\"confirmed"
-  "\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":fal"
-  "se,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,\""
-  "detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":"
-  "{\"file\":\"raw/02.dng\",\"bytes\":10,\"sha256\":\"abababababababa"
-  "babababababababababababababababababababababababab\",\"task\":7,\"b"
-  "oot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":nu"
-  "ll,\"earlier\":[]},{\"n\":3,\"decision\":\"confirmed\",\"ppi\":nul"
-  "l,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\""
-  "\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr"
-  "_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"ra"
-  "w/03.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababa"
-  "bababababababababababababababababab\",\"task\":7,\"boot\":1,\"colu"
-  "mns\":null,\"rows\":null},\"failed\":null,\"out\":null,\"earlier\""
-  ":[]},{\"n\":4,\"decision\":\"confirmed\",\"ppi\":null,\"focus_prob"
-  "e\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0"
-  ",0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\""
-  "nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/04.dng\",\"b"
-  "ytes\":10,\"sha256\":\"abababababababababababababababababababababa"
-  "babababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"r"
-  "ows\":null},\"failed\":null,\"out\":{\"file\":\"out/04.jpg\",\"thu"
-  "mb\":\"out/thumbs/04.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\""
-  ":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"du"
-  "st\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier"
-  "\":[]},{\"n\":5,\"decision\":\"confirmed\",\"ppi\":null,\"focus_pr"
-  "obe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":"
-  "[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,"
-  "\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/05.dng\","
-  "\"bytes\":10,\"sha256\":\"abababababababababababababababababababab"
-  "abababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,"
-  "\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/05.jpg\",\""
-  "thumb\":\"out/thumbs/05.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsio"
-  "n\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
-  "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"ear"
-  "lier\":[]},{\"n\":6,\"decision\":\"confirmed\",\"ppi\":null,\"focu"
-  "s_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmy"
-  "d\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor"
-  "\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/06.dn"
-  "g\",\"bytes\":10,\"sha256\":\"abababababababababababababababababab"
-  "abababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":n"
-  "ull,\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/06.jpg"
-  "\",\"thumb\":\"out/thumbs/06.jpg\",\"libft\":\"1.0.0-alpha1\",\"em"
-  "ulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"rotate"
-  "\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},"
-  "\"earlier\":[]},{\"n\":7,\"decision\":\"pending\",\"ppi\":null,\"f"
-  "ocus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\""
-  "cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sens"
-  "or\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":null,\"failed\":nul"
-  "l,\"out\":null,\"earlier\":[]}]}";
+  "{\"schema\":10,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
+  ":\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"au"
+  "to\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"j"
+  "peg\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip"
+  ".dng\",\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[{\"n\":1,"
+  "\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":f"
+  "alse,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"r"
+  "otate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"fo"
+  "cus\":null,\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":10,\"sha256\":\"abab"
+  "abababababababababababababababababababababababababababababab\",\"task\":7,"
+  "\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":{\"file"
+  "\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\",\"libft\":\"1.0.0-alpha1"
+  "\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":["
+  "0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chro"
+  "ma\":2}},\"earlier\":[]},{\"n\":2,\"decision\":\"confirmed\",\"ppi\":null,"
+  "\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd"
+  "\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\""
+  "nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/02.d"
+  "ng\",\"bytes\":10,\"sha256\":\"abababababababababababababababababababababa"
+  "babababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows\":nu"
+  "ll},\"failed\":null,\"out\":null,\"earlier\":[]},{\"n\":3,\"decision\":\"c"
+  "onfirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":fal"
+  "se,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust"
+  "\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw"
+  "\":{\"file\":\"raw/03.dng\",\"bytes\":10,\"sha256\":\"abababababababababab"
+  "abababababababababababababababababababababab\",\"task\":7,\"boot\":1,\"col"
+  "umns\":null,\"rows\":null},\"failed\":null,\"out\":null,\"earlier\":[]},{"
+  "\"n\":4,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fas"
+  "test\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,"
+  "0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\""
+  ":0},\"focus\":null,\"raw\":{\"file\":\"raw/04.dng\",\"bytes\":10,\"sha256"
+  "\":\"abababababababababababababababababababababababababababababababab\",\""
+  "task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out"
+  "\":{\"file\":\"out/04.jpg\",\"thumb\":\"out/thumbs/04.jpg\",\"libft\":\"1."
+  "0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],"
+  "\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1"
+  ",\"nr_chroma\":2}},\"earlier\":[]},{\"n\":5,\"decision\":\"confirmed\",\"p"
+  "pi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\""
+  "\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"det"
+  "ail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":"
+  "\"raw/05.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababababa"
+  "bababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,"
+  "\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/05.jpg\",\"thumb\":"
+  "\"out/thumbs/05.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400"
+  "\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dus"
+  "t\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{"
+  "\"n\":6,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fas"
+  "test\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,"
+  "0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\""
+  ":0},\"focus\":null,\"raw\":{\"file\":\"raw/06.dng\",\"bytes\":10,\"sha256"
+  "\":\"abababababababababababababababababababababababababababababababab\",\""
+  "task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out"
+  "\":{\"file\":\"out/06.jpg\",\"thumb\":\"out/thumbs/06.jpg\",\"libft\":\"1."
+  "0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],"
+  "\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1"
+  ",\"nr_chroma\":2}},\"earlier\":[]},{\"n\":7,\"decision\":\"pending\",\"ppi"
+  "\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\""
+  ",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detai"
+  "l\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":null,\"failed"
+  "\":null,\"out\":null,\"earlier\":[]}]}";
 
 typedef void record_change_function(qx_json* record);
 
@@ -130,6 +126,9 @@ static void rotate_45(qx_json* r) {
 }
 static void cmyd_three(qx_json* r) {
   set_string(frame_of(r, 0), "cmyd", "[0,0,0]");
+}
+static void tone_three(qx_json* r) {
+  set_string(frame_of(r, 0), "tone", "[0,0,0]");
 }
 static void created_space(qx_json* r) {
   set_string(r, "created", "\"2026-11-26 10:00\"");
@@ -197,6 +196,7 @@ static void test_check_says_each_unfit_value_by_its_path(void) {
   CHECK(
     check_says(rotate_45, "frames[0].rotate is not one of 0, 90, 180, 270"));
   CHECK(check_says(cmyd_three, "frames[0].cmyd does not hold 4"));
+  CHECK(check_says(tone_three, "frames[0].tone does not hold 4"));
   CHECK(check_says(created_space, "created is not a time YYYY-MM-DDTHH:MM:SS"));
   CHECK(check_says(code_lower,
                    "holder.code is not XXXX (hex), \"none\" or \"unclear\""));
@@ -269,12 +269,12 @@ static void test_broken_or_read_only_state_says_why(void) {
                    "scan.json has no schema (a whole number from 1)"));
   CHECK(state_says("{\"schema\":0}", "broken",
                    "scan.json has no schema (a whole number from 1)"));
-  CHECK(state_says("{\"schema\":10}", "read-only",
-                   "made by a newer version of this page (scan schema 10, "
-                   "this page knows 9)"));
+  CHECK(state_says("{\"schema\":11}", "read-only",
+                   "made by a newer version of this page (scan schema 11, "
+                   "this page knows 10)"));
   CHECK(state_says("{\"schema\":1e21}", "read-only",
                    "made by a newer version of this page (scan schema "
-                   "1e+21, this page knows 9)"));
+                   "1e+21, this page knows 10)"));
   CHECK(state_says("{\"schema\":5,\"rating\":1}", "broken",
                    "scan.json rating is an unknown key"));
 }
@@ -300,7 +300,16 @@ static void add_v8_detail_keys_always_0(qx_json* detail) {
   set_string(detail, "nr_grain", "0");
   set_string(detail, "sharpen", "0");
 }
+static void as_v9_without_tone(qx_json* r) {
+  set_string(r, "schema", "9");
+  for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next) {
+    qx_json_remove(f, "tone");
+    qx_json* out = qx_json_get(f, "out");
+    if(qx_json_is_object(out)) qx_json_remove(out, "tone");
+  }
+}
 static void as_v8_with_stock_look_and_keys_always_null_or_0(qx_json* r) {
+  as_v9_without_tone(r);
   set_string(r, "schema", "8");
   rename_key(r, "emulsion", "stock");
   rename_key(r, "paper", "look");
@@ -399,7 +408,7 @@ static void as_v8_with_a_leftover_peek(qx_json* r) {
   set_string(frame_of(r, 0), "peek", "1");
 }
 
-static void as_v9_with_a_leftover_stock(qx_json* r) {
+static void as_v10_with_a_leftover_stock(qx_json* r) {
   set_string(r, "stock", "\"portra400\"");
 }
 
@@ -556,8 +565,15 @@ static void test_v8_refuses_the_v7_peek_key(void) {
     check_says(as_v8_with_a_leftover_peek, "frames[0].peek is an unknown key"));
 }
 
-static void test_v9_refuses_the_v8_stock_key(void) {
-  CHECK(check_says(as_v9_with_a_leftover_stock, "stock is an unknown key"));
+static void test_v10_refuses_the_v8_stock_key(void) {
+  CHECK(check_says(as_v10_with_a_leftover_stock, "stock is an unknown key"));
+}
+
+static void check_tone_is_0(const qx_json* tone) {
+  CHECK(tone != NULL && tone->type == QX_JSON_ARRAY && tone->count == 4);
+  for(const qx_json* slider = tone->first; slider != NULL;
+      slider = slider->next)
+    CHECK(slider->type == QX_JSON_NUMBER && slider->number == 0);
 }
 
 static void check_detail_is_sensor_and_chroma_only(const qx_json* detail) {
@@ -589,6 +605,24 @@ static void test_v8_stock_and_look_are_read_as_emulsion_and_paper(void) {
   qx_json_free(value);
 }
 
+static void test_v9_frames_and_jpegs_get_tone_sliders_at_0(void) {
+  qx_json* value = read_changed_expecting_ok(as_v9_without_tone);
+  char* scan = qx_json_to_text(qx_json_get(value, "scan"));
+  char* same_scan_in_v10 = seven_frames_changed_text(NULL);
+  qx_json* got = qx_json_parse(scan, strlen(scan), NULL);
+  CHECK(qx_json_get(got, "schema")->number == 10);
+  for(qx_json* f = qx_json_get(got, "frames")->first; f != NULL; f = f->next) {
+    check_tone_is_0(qx_json_get(f, "tone"));
+    qx_json* out = qx_json_get(f, "out");
+    if(qx_json_is_object(out)) check_tone_is_0(qx_json_get(out, "tone"));
+  }
+  CHECK(strlen(scan) == strlen(same_scan_in_v10));
+  free(scan);
+  free(same_scan_in_v10);
+  qx_json_free(got);
+  qx_json_free(value);
+}
+
 static void test_v3_frame_without_detail_is_brought_up_then_checked(void) {
   CHECK(state_says("{\"schema\":3,\"frames\":[{\"out\":{}}]}", "broken",
                    "scan.json created is missing"));
@@ -608,8 +642,9 @@ int main(void) {
   test_v7_peek_and_sweep_are_read_as_focus_probe_and_crops();
   test_v7_crops_stop_at_an_offset_that_is_not_a_number();
   test_v8_refuses_the_v7_peek_key();
-  test_v9_refuses_the_v8_stock_key();
+  test_v10_refuses_the_v8_stock_key();
   test_v8_stock_and_look_are_read_as_emulsion_and_paper();
+  test_v9_frames_and_jpegs_get_tone_sliders_at_0();
   test_v3_jpeg_takes_its_frames_noise_reduction();
   test_v3_frame_without_detail_is_brought_up_then_checked();
   test_v5_frames_get_planned_for_dmax();

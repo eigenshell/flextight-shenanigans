@@ -80,6 +80,7 @@ typedef struct options {
   const char* scan_or_null;
   const char* frame_or_null;
   const char* clicks_or_null;
+  const char* tone_or_null;
   const char* rotate_or_null;
   const char* name_or_null;
   const char* paper_or_null;
@@ -159,10 +160,12 @@ static void print_usage(FILE* out) {
           "       qx [--library DIR] [--json] [options] rm SCAN\n"
           "       qx [--library DIR] [--json] print SCAN [--frame N] "
           "[--clicks c,m,y,d]\n"
+          "              [--tone blacks,shadows,highlights,whites]\n"
           "              [--rotate 0|90|180|270] [--name T] [--emulsion E] "
           "[--paper P|own]\n"
           "       qx [--library DIR] [--json] look SCAN --frame N "
           "[--emulsion E] [--paper P|own]\n"
+          "              [--tone blacks,shadows,highlights,whites]\n"
           "              [--clicks c,m,y,d] [--rotate 0|90|180|270] "
           "[--nr on|off] [--dust on|off]\n"
           "              [--reset] [--compare DIR]\n"
@@ -240,15 +243,18 @@ static void print_usage(FILE* out) {
           "print    change the print as the scan screen does, then render "
           "the frame\n"
           "         (--frame N) or every scanned frame again; --clicks, "
-          "--rotate and\n"
-          "         --name need --frame\n"
+          "--tone,\n"
+          "         --rotate and --name need --frame; --tone moves the "
+          "tones, -100 to 100\n"
+          "         each\n"
           "look     the frame's choices in the Library's editor; --emulsion, "
           "--paper,\n"
-          "         --clicks, --rotate, --nr (noise reduction), --dust (dust "
-          "removal)\n"
+          "         --clicks, --tone, --rotate, --nr (noise reduction), "
+          "--dust (dust\n"
+          "         removal)\n"
           "         keep new ones (not rendered);\n"
-          "         --reset sets clicks, noise reduction and dust removal "
-          "back, as the\n"
+          "         --reset sets clicks, tone, noise reduction and dust "
+          "removal back, as the\n"
           "         editor's Reset does; --compare DIR writes\n"
           "         its look and the base look as DIR/current.ppm and "
           "DIR/base.ppm\n"
@@ -587,10 +593,11 @@ static bool is_on_or_off(const char* text) {
 
 static const char* print_option_mistake_or_null(const options* chosen) {
   bool has_print_options = chosen->clicks_or_null != NULL ||
+                           chosen->tone_or_null != NULL ||
                            chosen->rotate_or_null != NULL ||
                            chosen->paper_or_null != NULL;
   if(has_print_options && is_print_command(chosen->chosen) == false) {
-    return "--clicks, --rotate and --paper are for print and look";
+    return "--clicks, --tone, --rotate and --paper are for print and look";
   }
   if(chosen->name_or_null != NULL && chosen->chosen != COMMAND_PRINT) {
     return "--name is for print";
@@ -618,10 +625,11 @@ static const char* print_option_mistake_or_null(const options* chosen) {
   }
   bool needs_a_frame = chosen->chosen == COMMAND_LOOK ||
                        chosen->clicks_or_null != NULL ||
+                       chosen->tone_or_null != NULL ||
                        chosen->rotate_or_null != NULL ||
                        chosen->name_or_null != NULL;
   if(needs_a_frame && chosen->frame_or_null == NULL) {
-    return "look, --clicks, --rotate and --name need --frame N";
+    return "look, --clicks, --tone, --rotate and --name need --frame N";
   }
   return NULL;
 }
@@ -745,6 +753,7 @@ static bool read_command_line(int argc, char** argv, options* chosen,
       takes_option_value(argc, argv, &at, "--frame", &chosen->frame_or_null) ||
       takes_option_value(argc, argv, &at, "--clicks",
                          &chosen->clicks_or_null) ||
+      takes_option_value(argc, argv, &at, "--tone", &chosen->tone_or_null) ||
       takes_option_value(argc, argv, &at, "--rotate",
                          &chosen->rotate_or_null) ||
       takes_option_value(argc, argv, &at, "--name", &chosen->name_or_null) ||
@@ -1220,10 +1229,15 @@ static int32_t read_print_settings(const options* chosen,
   settings->paper_or_null = chosen->paper_or_null;
   settings->name_or_null = chosen->name_or_null;
   settings->has_clicks = chosen->clicks_or_null != NULL;
+  settings->has_tone = chosen->tone_or_null != NULL;
   settings->has_rotate = chosen->rotate_or_null != NULL;
   if(settings->has_clicks &&
      qx_cli_print_read_clicks(chosen->clicks_or_null, settings->cmyd_clicks,
                               error) != 0) {
+    return -1;
+  }
+  if(settings->has_tone &&
+     qx_cli_print_read_tone(chosen->tone_or_null, settings->tone, error) != 0) {
     return -1;
   }
   if(settings->has_rotate &&

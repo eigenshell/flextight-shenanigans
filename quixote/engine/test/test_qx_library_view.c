@@ -319,12 +319,13 @@ static void test_merge(void) {
     qx_library_view_merge,
     "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
     "\"emulsion\":\"a\",\"paper\":\"\",\"frames\":[{\"n\":1,"
-    "\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":"
+    "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
+    "\"detail\":"
     "{\"nr_sensor\":0,\"nr_chroma\":3}}]}},\"want\":{\"n\":1,"
-    "\"emulsion\":\"b\",\"paper\":\"p\",\"cmyd\":[1,2,3,4],"
+    "\"emulsion\":\"b\",\"paper\":\"p\",\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],"
     "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":1}}}",
     "{\"why\":\"\",\"scan\":{\"emulsion\":\"b\",\"paper\":\"p\","
-    "\"frames\":[{\"n\":1,\"cmyd\":[1,2,3,4],\"rotate\":90,"
+    "\"frames\":[{\"n\":1,\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],\"rotate\":90,"
     "\"dust\":true,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":3}}]}}"));
   CHECK(view_gives_exactly(qx_library_view_merge,
                            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"

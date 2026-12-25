@@ -107,7 +107,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \
 	ftw_print_load ftw_print_new ftw_print_emulsion ftw_print_paper ftw_print_film ftw_papers ftw_print_get \
-	ftw_print_clicks ftw_print_rotate ftw_print_rotation \
+	ftw_print_clicks ftw_print_set_tone ftw_print_get_tone ftw_print_rotate ftw_print_rotation \
 	ftw_print_set_name ftw_print_text ftw_print_state ftw_alloc \
 	ftw_jpeg_begin ftw_jpeg_lines ftw_jpeg_end ftw_jpeg_abort \
 	ftw_dng_begin ftw_dng_lines ftw_dng_end ftw_dng_abort \

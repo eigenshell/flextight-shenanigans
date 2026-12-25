@@ -16,14 +16,15 @@ typedef struct qx_frame_print {
   ft_print_roll balance_roll;
   ft_print_frame balance_frame;
   ft_cmyd clicks;
+  ft_tone tone;
   int32_t clockwise_degrees;
   ft_look_detail detail;
 } qx_frame_print;
 
 void qx_frame_print_init(qx_frame_print* print, const ft_emulsion* emulsion,
                          const ft_finish_parameters* finish_or_null,
-                         ft_cmyd clicks, int32_t clockwise_degrees,
-                         ft_look_detail detail);
+                         ft_cmyd clicks, ft_tone tone,
+                         int32_t clockwise_degrees, ft_look_detail detail);
 
 void qx_frame_print_set_balance(qx_frame_print* print,
                                 const ft_print_roll* roll,
