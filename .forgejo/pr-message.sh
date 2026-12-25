@@ -28,5 +28,10 @@ printf '%s\n' "$pr_text" | .forgejo/attribution.sh ||
 printf '%s\n' "$pr_text" | .forgejo/message-shape.sh "PR title and description" ||
   fail "the PR title or description is too long: see above, then tools/pr.sh draft"
 
+printf '%s\n' "$message" | .forgejo/server-name.sh text "commit message" ||
+  fail "the commit message gives Forgejo a nickname: see above, amend it, then tools/pr.sh draft"
+printf '%s\n' "$pr_text" | .forgejo/server-name.sh text "PR title and description" ||
+  fail "the PR title or description gives Forgejo a nickname: see above, then tools/pr.sh draft"
+
 if [ "$bad" -ne 0 ]; then exit 1; fi
 echo "pr-message: ok"

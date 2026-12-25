@@ -84,13 +84,15 @@ jobs:
         run: quixote/sancho-only-over-http.sh
       - name: No internal codename or old app name shown to the user
         run: python3 .forgejo/codenames.py
+      - name: The Git server is called Forgejo
+        run: .forgejo/server-name.sh tree
 
   lint:
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -105,7 +107,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -119,7 +121,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -134,7 +136,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -155,7 +157,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -177,7 +179,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -199,7 +201,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -255,7 +257,7 @@ jobs:
         -fsanitize=address,undefined -fno-sanitize-recover=all
         -Wall -Wextra -Wpedantic
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
@@ -278,7 +280,7 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}

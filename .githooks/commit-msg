@@ -4,3 +4,4 @@ top=$(git rev-parse --show-toplevel)
 message=$(git stripspace --strip-comments <"$1")
 printf '%s\n' "$message" | "$top/.forgejo/attribution.sh"
 printf '%s\n' "$message" | "$top/.forgejo/message-shape.sh" "commit message"
+printf '%s\n' "$message" | "$top/.forgejo/server-name.sh" text "commit message"

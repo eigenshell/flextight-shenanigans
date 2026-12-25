@@ -17,7 +17,7 @@ jobs:
     env:
       FT_TEST_GPU: "1"
     steps:
-      - name: Check out from this forge
+      - name: Check out from Forgejo
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}

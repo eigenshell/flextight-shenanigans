@@ -9,7 +9,7 @@ from tests.conftest import ROOT
 
 SCRIPT = ROOT / ".forgejo" / "flash_budget_issue.py"
 SHA = "0123456789abcdef0123456789abcdef01234567"
-RUN_URL = "https://forge.example/o/r/actions/runs/7"
+RUN_URL = "https://forgejo.example/o/r/actions/runs/7"
 
 
 def load():
