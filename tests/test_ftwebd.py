@@ -77,8 +77,10 @@ def tls_context_taking_self_signed_certificate():
 class Server:
 
     def __init__(self, binary, cwd, args=(), devs="micro-scan", env=None,
-                 alive_ms=SHORT_SESSION_ALIVE_MS, ack_each_record_as_pushed=False):
+                 alive_ms=SHORT_SESSION_ALIVE_MS, ack_each_record_as_pushed=False,
+                 now_s=time.monotonic):
         self.cwd = Path(cwd)
+        self.now_s = now_s
         self.log = self.cwd / "cdb.log"
         env = dict(os.environ, FTIO_FAKE_DEVS=devs,
                    FTIO_FAKE_LOG=str(self.log), **(env or {}))
@@ -98,8 +100,8 @@ class Server:
 
     def port_it_bound(self):
         bound = re.compile(r"^ftwebd: https?://.*:(\d+)/$", re.M)
-        t0 = time.time()
-        while time.time() - t0 < 10:
+        t0 = self.now_s()
+        while self.now_s() - t0 < 10:
             m = bound.search(self.output())
             if m:
                 return int(m.group(1))
@@ -645,6 +647,29 @@ def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
         assert [(r["id"], r["result"], r["reason"], r["whole"])
                 for r in ledger_as_viewer(s)] == [
             (tid, "failed", fell_behind, False)]
+    finally:
+        s.close()
+
+
+def test_data_the_simulated_scanner_waits_by_the_page_clock_it_is_given(
+        binary, tmp_path):
+    clock = tmp_path / "page_clock"
+    record = struct.Struct("=QQ")
+    clock.write_bytes(record.pack(0, 0))
+    s = server_keeping_data_until_acked(
+        binary, tmp_path, env={"FTWEBD_SIMULATED_PAGE_CLOCK": str(clock)})
+    try:
+        tid = s.add(scan_task(window=dict(QUICK_WINDOW, w=20000, h=4000)))
+        d = DataSocket(s)
+        d.open(tid)
+        s.wait_for(lambda: s.task(tid)["state"] == "running")
+        time.sleep(PAGE_LAG_FAILS_THE_SCAN_WITHIN_S)
+        assert "the page let the scanner wait" not in s.output()
+        with open(clock, "ab") as f:
+            f.write(record.pack(0, 2100))
+        s.wait_for(lambda: "the page let the scanner wait" in s.output())
+        d.close()
+        assert s.wait(tid)["state"] == "failed"
     finally:
         s.close()
 

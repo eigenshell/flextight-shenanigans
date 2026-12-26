@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync, appendFileSync, openSync, readSync, fstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-const [chrome] = process.argv.slice(2);
+const [chrome, pageClockFile] = process.argv.slice(2);
+const pageClock = openSync(pageClockFile, "r");
+const WALL_MS_THEN_PAGE_MS = new BigUint64Array(2);
+function pageMs() {
+  readSync(pageClock, WALL_MS_THEN_PAGE_MS, 0, WALL_MS_THEN_PAGE_MS.byteLength,
+           fstatSync(pageClock).size - WALL_MS_THEN_PAGE_MS.byteLength);
+  return Number(WALL_MS_THEN_PAGE_MS[1]);
+}
 const run0 = new AsyncLocalStorage();
 const R = () => run0.getStore();
 const releaseGatedStream = () => rmSync(R().gate, { force: true });
@@ -32,13 +39,17 @@ process.on("SIGTERM", () => {
   rmSync(prof, { recursive: true, force: true });
   process.exit(1);
 });
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const lookAgainIn = ms => new Promise(r => setTimeout(r, ms));
+async function sleep(ms) {
+  const end = pageMs() + ms;
+  while (pageMs() < end) await lookAgainIn(20);
+}
 let ws, seq = 0;
 const pending = new Map(), networkRequests = [];
 
 async function connect() {
   const f = join(prof, "DevToolsActivePort");
-  for (let i = 0; i < 200 && !existsSync(f); i++) await sleep(50);
+  for (const end = pageMs() + 10000; pageMs() < end && !existsSync(f);) await lookAgainIn(50);
   const [port, path] = readFileSync(f, "utf8").split("\n");
   ws = new WebSocket("ws://127.0.0.1:" + port + path);
   await new Promise((y, n) => { ws.onopen = y; ws.onerror = n; });
@@ -101,10 +112,10 @@ async function ev(expr, s = R().sid) {
 const afterQueueTableSync = (expr) => "(async()=>{while(qStale())await qSync();return " + expr + "})()";
 async function until(expr, what, ms = 60000, s = R().sid) {
   let thrown = "";
-  for (let t = 0; t < ms; t += 100) {
+  for (const end = pageMs() + ms; pageMs() < end;) {
     const v = await ev(expr, s).catch(e => { thrown = e.message; return false; });
     if (v) return v;
-    await sleep(100);
+    await lookAgainIn(100);
   }
   const st = await ev('(document.getElementById("rst")||document.getElementById("st")).textContent', s);
   const log = await ev('typeof logLines!=="undefined"?logLines.join("\\n"):""', s);
@@ -115,10 +126,10 @@ async function reload(s = R().sid, query = "granted") {
   if ((R().fsa || {})[s]) await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker(query, "granted", "", s, false);
   await ev("window.__stale=1", s);
   await cdp("Page.reload", {}, s);
-  for (let t = 0; t < 30000; t += 50) {
+  for (const end = pageMs() + 30000; pageMs() < end;) {
     if (await ev('!window.__stale && document.readyState !== "loading"', s).catch(() => false))
       return;
-    await sleep(50);
+    await lookAgainIn(50);
   }
   throw new Error("timed out: reload");
 }
@@ -276,7 +287,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "slowfolder", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "tasksunread", "takeoversaving"];
+const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "stuckfolder", "blocksitself", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "tasksunread", "takeoversaving"];
 const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
   'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
   'howHref:h.href,stored:ls("skipDevelopment")}})()');
@@ -316,7 +327,7 @@ async function landAndPick(out) {
   if (!MODES_WITHOUT_PROBE.includes(R().mode)) await ev('ls("focusProbeBeforeScan","1");toggleSet(document.getElementById("probe"),true)');
   if (R().mode !== "nogpu" && !isTheSoftwareGpuLeftAsItIs(R().mode)) await until('!document.getElementById("skipdev").disabled', "skip development enabled");
   if (R().mode === "nogpu") out.landingSkip = await landingSkip();
-  await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "slowfolder") + ')s.click()})()');
+  await ev('(()=>{const s=document.getElementById("skipdev");if(toggleOn(s)!==' + (R().mode === "stuckfolder") + ')s.click()})()');
 }
 const previewEnd = () => until('!pvOpen() && scanHasPageJob && frames.length === 6 && drawnFrameMarks.length === 6', "preview end", 90000);
 
@@ -913,9 +924,8 @@ async function speed(out) {
   await settle();
   await pick(1);
   await until(IDLE, "idle");
-  await ev(OPS0);
-  await ev('Promise.all([ft("stripPrint",800),ft("stripPrint",800),ft("previewPrint",3,200)])');
-  out.jump = await ev("__seq.filter(x=>x[0]==='<')");
+  out.jump = await ev('(async()=>{const answered=[],ask=(op,...a)=>ft(op,...a).then(()=>answered.push(op));' +
+    'await Promise.all([ask("stripPrint",800),ask("stripPrint",800),ask("previewPrint",3,200)]);return answered})()');
 }
 const liveK = () =>
   ev('(()=>{const c=document.getElementById("live"),r=c.getBoundingClientRect();' +
@@ -1442,8 +1452,10 @@ async function livestop(out) {
 }
 
 const SPOOLS = 'window.__spool=[];SD.onspool=td=>{__spool.push([td.spool.b,td.spool.full]);wrShow()}';
-async function slowfolder(out) {
-  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "await new Promise(y=>setTimeout(y,300))");
+const FRAME_6_IS_WRITTEN_ONCE_ITS_SCAN_FAILED = 'window.__frame6Failed=new Promise(y=>window.__letFrame6BeWritten=y)';
+async function stuckfolder(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted",
+    "await new Promise(y=>setTimeout(y,300));if(/_06\\.dng$/.test(n))await window.__frame6Failed");
   await ev(SPOOLS);
   await previewEnd();
   await onlyFrame1();
@@ -1451,8 +1463,11 @@ async function slowfolder(out) {
   await ev(WR_IDLE);
   out.spool1 = await ev("__spool.splice(0)");
   await ev("SD.spoolCapBytesOrNull=64<<10");
+  await ev(FRAME_6_IS_WRITTEN_ONCE_ITS_SCAN_FAILED + ";0");
   await pick(6);
   await key("Enter");
+  await until('[...stripTasksById.values()].some(j=>j.kind==="scan"&&j.srv==="failed")', "frame 6 failed", 120000);
+  await ev("__letFrame6BeWritten()");
   await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").length === 2 && [...stripTasksById.values()].every(j=>j.closed)', "frame 6 window ended", 120000);
   await ev(WR_IDLE);
   out.spool6 = await ev("__spool.splice(0)");
@@ -1463,6 +1478,15 @@ async function slowfolder(out) {
   await scanNow();
   out.sizes = await ev(LIB_LS() + ".then(r=>Object.fromEntries(Object.entries(r).map(([n,f])=>[n,f.size])))");
   out.files = Object.keys(out.sizes);
+}
+const BLOCKS_ITS_MAIN_THREAD_FOR_MS = 8000;
+async function blocksitself(out) {
+  await previewEnd();
+  await ev("SD.spoolCapBytesOrNull=64<<10;SD.onspool=()=>{SD.onspool=wrShow;const from=performance.now();" +
+    "while(performance.now()-from<" + BLOCKS_ITS_MAIN_THREAD_FOR_MS + ");window.__blockedForMs=performance.now()-from}");
+  await onlyFrame1();
+  await until('window.__blockedForMs&&[...stripTasksById.values()].some(j=>j.kind==="scan")&&[...stripTasksById.values()].every(j=>j.closed)', "frame 1 window ended", 120000);
+  out.tasks = await ev(tasksNow);
 }
 async function short(out) {
   await previewEnd();
@@ -3306,16 +3330,20 @@ const FAULTY_PIXELS_SHOWN = `(()=>{const text=id=>document.getElementById(id).te
 const clickInFaultyPixels = label => ev(`document.querySelector('#fp-set [aria-label="${label}"]').click()`);
 const addFaultyPixel = (pixel, colours) => ev(`(()=>{document.getElementById("fp-pixel").value=${JSON.stringify(pixel)};
   for(const letter of "rgb")toggleSet(document.getElementById("fp-"+letter),${JSON.stringify(colours)}.includes(letter));document.getElementById("fp-add").click()})()`);
-const faultyPixelsSaid = said => until(`document.getElementById("fp-say").textContent===${JSON.stringify(said)}`, said, 20000);
+async function faultyPixelsSaid(said) {
+  await until(`document.getElementById("fp-say").textContent===${JSON.stringify(said)}`, said, 20000);
+  await ev("fpChangesInTurn.then(()=>0)");
+}
 const FAULTY_TXT_NOW = 'fetch("/api/faulty.txt",{headers:H()}).then(r=>r.status===404?null:r.text())';
 const scanOneWindow = (name, h, bin) => ev(`(async()=>{const {id}=await post("/api/tasks",{strip:"dark",kind:"scan",name:"${name}",
   window:{x:5000,y:5000,w:2000,h:${h},ppi:${3460 / bin},bin:${bin}},focus:{offset:0},frames:[1],then:"home",holder:"24x217"});
   const {boot}=await api("/api/tasks");SD.open({strip:"dark",name:"${name}",id,boot,live:1,keep:false});return id})()`);
 const NO_SCAN_RUNS = 'lastQ.tasks.length>0 && !fpIsScanRunning() && fpMeasuredCount===0 && !fpIsFolding';
+const NO_SCAN_RUNS_AND_THE_LIST_IS_READ = NO_SCAN_RUNS + ' && !document.getElementById("fp-add").disabled';
 const KEPT_DARK_LEVELS_BYTES = 'fetch("/api/darklevels",{headers:H()}).then(async r=>r.ok?(await r.arrayBuffer()).byteLength:0)';
 async function faultypixels(out) {
   await ev('location.hash="#settings"');
-  await until('!document.getElementById("settings").hidden && ctl() && fpState && ' + NO_SCAN_RUNS, "setup screen after the preview");
+  await until('!document.getElementById("settings").hidden && ctl() && fpState && ' + NO_SCAN_RUNS_AND_THE_LIST_IS_READ, "setup screen after the preview");
   out.empty = await ev(FAULTY_PIXELS_SHOWN);
   await addFaultyPixel("2709", "g");
   await faultyPixelsSaid("Pixel 2709 added.");
@@ -3339,7 +3367,7 @@ async function faultypixels(out) {
   out.running = await ev(FAULTY_PIXELS_SHOWN);
   await until("fpMeasuredCount===1", "measured in the scan", 60000);
   out.levelsStoredInTheScan = await ev(KEPT_DARK_LEVELS_BYTES);
-  await until(NO_SCAN_RUNS, "the first scan's end", 120000);
+  await until(NO_SCAN_RUNS_AND_THE_LIST_IS_READ, "the first scan's end", 120000);
   out.once = await ev(FAULTY_PIXELS_SHOWN);
   out.levelsAfterTheScan = await ev(KEPT_DARK_LEVELS_BYTES);
   await scanOneWindow("w02", 1000, 1);
@@ -3377,7 +3405,7 @@ async function nogpu(out) {
   out.resetKey = await ev('keyFor("reset")');
   await key(out.cKey);
   await key(out.resetKey);
-  await new Promise((y) => setTimeout(y, 500));
+  await sleep(500);
   out.kAfterKey = JSON.stringify(await ev("kOf(sel)"));
   out.jpegOnForcedScan = await ev("(openScan.jpeg = true, jpegOn())");
 }
@@ -3665,10 +3693,11 @@ async function reloadmidscan(out) {
   await previewEnd();
   await ev("countdownMs=300");
   await confirmFrame(2);
-  await until("/frame 2: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 2 partly written", 120000);
+  await until("jobOf(2)", "frame 2 asked for", 20000);
   await confirmFrame(3);
   await until('jobOf(3)&&jobOf(3).state==="queued"', "frame 3 queued", 20000);
-  await quiet();
+  await ev("scanSave()");
+  await until("/frame 2: saving [1-9]\\d* %/.test(" + QSW + ")", "frame 2 partly written", 120000);
   await reload();
   releaseGatedStream();
   await until("[2,3].every(n=>framesWithDngInLibrary.includes(n))&&" + NOTHING_OPEN, "both frames written after the reload", 120000);
@@ -3970,7 +3999,7 @@ async function scanscreen(out) {
   await quiet();
   out.postedWhileBOpens = await ev("tasksPosted.length");
 }
-const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, faultypixels, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, sliders, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, slowfolder, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, faultypixels, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, sliders, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, stuckfolder, blocksitself, short, recover, broken, cutnext, goneunseen, gonebackoff };
 async function run(out) {
   if (!["landing", "library", "libviewer", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
     await scan(out);
@@ -4009,6 +4038,6 @@ try {
 } finally {
   try { ws && ws.close(); } catch (e) {}
   proc.kill();
-  await sleep(200);
+  await lookAgainIn(200);
   rmSync(prof, { recursive: true, force: true });
 }

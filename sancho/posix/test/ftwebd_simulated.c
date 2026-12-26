@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "flash_file.h"
 #include "ft_microcode.h"
@@ -70,6 +74,41 @@ static bool read_the_addresses_a_test_gives(sc_machine_addresses* addresses) {
   return true;
 }
 
+typedef struct page_clock_record {
+  uint64_t wall_ms;
+  uint64_t page_ms;
+} page_clock_record;
+
+static int g_page_clock_descriptor;
+
+static uint32_t read_the_page_clock(void* unused_context) {
+  (void)unused_context;
+  struct stat file;
+  page_clock_record newest;
+  if(fstat(g_page_clock_descriptor, &file) != 0 ||
+     pread(g_page_clock_descriptor, &newest, sizeof newest,
+           file.st_size - (off_t)sizeof newest) != (ssize_t)sizeof newest) {
+    fprintf(stderr, "ftwebd_simulated: cannot read the page clock\n");
+    abort();
+  }
+  uint32_t ms_wrapping_at_2_to_the_32 = (uint32_t)newest.page_ms;
+  return ms_wrapping_at_2_to_the_32;
+}
+
+static void run_the_app_on_the_page_clock_when_given(sc_app_config* config) {
+  const char* path = getenv("FTWEBD_SIMULATED_PAGE_CLOCK");
+  if(path == NULL) return;
+  g_page_clock_descriptor = open(path, O_RDONLY | O_CLOEXEC);
+  if(g_page_clock_descriptor < 0) {
+    fprintf(stderr, "ftwebd_simulated: cannot open %s\n", path);
+    exit(1);
+  }
+  static sc_platform on_the_page_clock;
+  on_the_page_clock = *config->platform;
+  on_the_page_clock.now_ms = read_the_page_clock;
+  config->platform = &on_the_page_clock;
+}
+
 static void fill_outputs_test_knobs_from_the_environment(
   sc_outputs_test_knobs* knobs) {
   const char* auto_ack = getenv("FTWEBD_SIMULATED_AUTO_ACK");
@@ -98,6 +137,7 @@ static void know_the_tested_images_and_the_synthetic_one(
 
 static void add_the_fakes_parts(sc_app_config* config) {
   know_the_tested_images_and_the_synthetic_one(config);
+  run_the_app_on_the_page_clock_when_given(config);
   fill_outputs_test_knobs_from_the_environment(&config->outputs_test_knobs);
 }
 
