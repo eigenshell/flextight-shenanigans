@@ -17,6 +17,7 @@
 #include "qx_cli_faulty.h"
 #include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
+#include "qx_cli_log.h"
 #include "qx_cli_look.h"
 #include "qx_cli_microcode.h"
 #include "qx_cli_print.h"
@@ -59,6 +60,7 @@ typedef enum command {
   COMMAND_DUST,
   COMMAND_FOCUSMAP,
   COMMAND_FAULTY,
+  COMMAND_LOG,
   COMMAND_MICROCODE,
   COMMAND_SETUP,
   COMMAND_HELP
@@ -91,6 +93,7 @@ typedef struct options {
   const char* focusmap_file_or_null;
   const char* faulty_action_or_null;
   const char* faulty_file_or_null;
+  const char* log_file_or_null;
   const char* window_or_null;
   const char* bin_or_null;
   const char* microcode_action_or_null;
@@ -155,6 +158,7 @@ static void print_usage(FILE* out) {
           "       qx [options] [--take-over] faulty get | put FILE\n"
           "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL "
           "[--faulty FILE]\n"
+          "       qx log FILE\n"
           "       qx [--library DIR] [--json] ls\n"
           "       qx [--library DIR] [--json] render SCAN [--frame N]\n"
           "       qx [--library DIR] [--json] [options] rm SCAN\n"
@@ -229,6 +233,11 @@ static void print_usage(FILE* out) {
           "         FILE clears them; pixels are numbered as in the scanner's "
           "own\n"
           "         Faul Pixs table\n"
+          "log FILE  a scan log (scan.log in a scan folder) as JSON lines, "
+          "one a line;\n"
+          "         a log cut off or malformed at its end is printed up to "
+          "its last\n"
+          "         whole line, then a line says how it ended\n"
           "develop  write a kept window spool's frames into its scan "
           "again;\n"
           "         --faulty FILE repairs FILE's CCD pixels in them too\n"
@@ -310,6 +319,7 @@ static command command_named(const char* name) {
   if(strcmp(name, "dust") == 0) return COMMAND_DUST;
   if(strcmp(name, "focusmap") == 0) return COMMAND_FOCUSMAP;
   if(strcmp(name, "faulty") == 0) return COMMAND_FAULTY;
+  if(strcmp(name, "log") == 0) return COMMAND_LOG;
   if(strcmp(name, "microcode") == 0) return COMMAND_MICROCODE;
   if(strcmp(name, "setup") == 0) return COMMAND_SETUP;
   if(strcmp(name, "help") == 0) return COMMAND_HELP;
@@ -379,6 +389,10 @@ static bool takes_positional(const char* argument, options* chosen) {
   if(chosen->chosen == COMMAND_FAULTY &&
      chosen->faulty_action_or_null == NULL) {
     chosen->faulty_action_or_null = argument;
+    return true;
+  }
+  if(chosen->chosen == COMMAND_LOG && chosen->log_file_or_null == NULL) {
+    chosen->log_file_or_null = argument;
     return true;
   }
   if(chosen->chosen == COMMAND_FAULTY && chosen->faulty_file_or_null == NULL) {
@@ -671,9 +685,39 @@ static bool is_task_id(const char* text) {
   return strtoul(text, NULL, 10) > 0;
 }
 
+static const char* log_mistake_or_null(const options* chosen) {
+  if(chosen->log_file_or_null == NULL) return "log needs a FILE";
+  const char* const given[] = {
+    chosen->fingerprint_or_null, chosen->library_folder_or_null,
+    chosen->holder_or_null,      chosen->emulsion_or_null,
+    chosen->ppi_or_null,         chosen->frames_or_null,
+    chosen->job_file_or_null,    chosen->frame_or_null,
+    chosen->clicks_or_null,      chosen->rotate_or_null,
+    chosen->name_or_null,        chosen->paper_or_null,
+    chosen->compare_or_null,     chosen->noise_reduction_or_null,
+    chosen->dust_or_null,        chosen->faulty_file_or_null,
+    chosen->window_or_null,      chosen->bin_or_null,
+    chosen->ssid_or_null,        chosen->password_file_or_null};
+  bool is_flag_given = chosen->is_plain_http_allowed ||
+                       chosen->is_take_over ||
+                       chosen->is_queued_only ||
+                       chosen->is_preview_only ||
+                       chosen->is_spool_kept ||
+                       chosen->is_jpeg_skipped ||
+                       chosen->is_fastest ||
+                       chosen->is_most_dmax ||
+                       chosen->is_probe_on ||
+                       chosen->is_reset;
+  for(size_t at = 0; at < sizeof given / sizeof *given; at++) {
+    if(given[at] != NULL) is_flag_given = true;
+  }
+  return is_flag_given ? "log takes a FILE and no other option" : NULL;
+}
+
 static const char* command_line_mistake_or_null(const options* chosen) {
   if(chosen->chosen == COMMAND_NONE) return "no command";
   if(chosen->chosen == COMMAND_HELP) return NULL;
+  if(chosen->chosen == COMMAND_LOG) return log_mistake_or_null(chosen);
   if(chosen->is_take_over &&
      chosen->chosen != COMMAND_STOP &&
      chosen->chosen != COMMAND_SCAN &&
@@ -1445,6 +1489,7 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
     case COMMAND_DEVELOP:
     case COMMAND_FOCUSMAP:
     case COMMAND_FAULTY:
+    case COMMAND_LOG:
     case COMMAND_MICROCODE:
     case COMMAND_SETUP:
     case COMMAND_HELP:
@@ -1515,6 +1560,7 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
     case COMMAND_PRINT:
     case COMMAND_LOOK:
     case COMMAND_DUST:
+    case COMMAND_LOG:
     case COMMAND_NONE:
     case COMMAND_HELP:
       break;
@@ -1535,6 +1581,8 @@ int main(int argc, char** argv) {
   if(may_run_the_untested_features_it_asks_for(&chosen) == false) {
     return QX_CLI_EXIT_BAD_COMMAND_LINE;
   }
+  if(chosen.chosen == COMMAND_LOG)
+    return qx_cli_log_print(chosen.log_file_or_null);
   if(chosen.chosen == COMMAND_LIBRARY) return init_library(&chosen);
   if(chosen.chosen == COMMAND_DEVELOP) return develop(&chosen);
   if(is_library_viewer_command(chosen.chosen)) {

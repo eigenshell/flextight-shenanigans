@@ -310,4 +310,7 @@ int ftw_library_rules(ftw* w, const char* call, size_t call_n, const char* text,
 int ftw_print_rules(ftw* w, const char* call, size_t call_n, const char* text,
                     size_t n);
 
+int ftw_log_read(ftw* w, const unsigned char* bytes, size_t n);
+int ftw_log_index(ftw* w, const unsigned char* bytes, size_t n);
+
 #endif

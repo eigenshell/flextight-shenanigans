@@ -140,6 +140,10 @@ static void test_file_names_read_as_old_or_new(void) {
               "{\"first_frame\":101}"));
   CHECK(
     next_and_first_frame_are("\"preview2.dng\",\"raw/preview4.dng\"", 5, 1));
+  CHECK(next_and_first_frame_are(
+    "\"raw/preview1.dng\",\"raw/preview1_002.dng\",\"raw/preview_003.dng\","
+    "\"raw/preview9_002.dng\"",
+    2, 1));
 }
 
 static void test_huge_numbers_are_ignored(void) {

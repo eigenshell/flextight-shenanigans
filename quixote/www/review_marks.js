@@ -101,7 +101,7 @@ function drawFrameLabels() {
       t.style.left = x0 + (f.x + f.w / 2) * scale + "px";
       t.textContent = m.n;
       t.title = m.state;
-      t.onclick = () => pick(m.n);
+      t.onclick = () => pickAsAsked(frame(m.n));
       return t;
     }),
   );

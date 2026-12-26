@@ -53,10 +53,25 @@ async function estSay(n) {
   $("fest").textContent = estText(seconds);
   $("fest").classList.toggle("na", seconds == null);
 }
-async function frameSet(n, ppi, probe) {
-  while (qStale()) await qSync();
+async function mayChangeTheScanOf(n, action) {
+  await orNotDone(action, QUEUE_NOT_READ, async () => {
+    while (qStale()) await qSync();
+  });
+  if (!action.isOfTheOpenScan()) action.notDone();
   const f = frame(n);
-  if (!f || started(f)) return;
+  return !!f && !started(f);
+}
+async function frameSet(n, ppi, probe, topic = "frame.probe") {
+  const isResolution = topic === "frame.resolution",
+    valueNow = () => ({ from: isResolution ? ppiOf(n) : !!probeOf(n) }),
+    setting = actionTaken(topic, { frame: n, ...valueNow(), to: isResolution ? ppi : !!probe });
+  if (!(await mayChangeTheScanOf(n, setting))) {
+    setting.notDone(valueNow());
+    return;
+  }
+  const line = setting.done(valueNow());
+  if (dmaxOff(ppi) && !fastestOf(n) && line)
+    scanLog(setting.scanId, "frame.fastest", { frame: n, from: false, to: true, by: setting.by }, [line]);
   framePpiOverride[n] = ppi;
   frameProbeOverride[n] = probe ? 1 : 0;
   if (dmaxOff(ppi)) frameFastestOverride[n] = 1;
@@ -66,9 +81,12 @@ async function frameSet(n, ppi, probe) {
   return true;
 }
 async function fastestSet(n, on) {
-  while (qStale()) await qSync();
-  const f = frame(n);
-  if (!f || started(f)) return;
+  const setting = actionTaken("frame.fastest", { frame: n, from: fastestOf(n), to: on });
+  if (!(await mayChangeTheScanOf(n, setting))) {
+    setting.notDone({ from: fastestOf(n) });
+    return;
+  }
+  setting.done({ from: fastestOf(n) });
   if (on) frameFastestOverride[n] = 1;
   else delete frameFastestOverride[n];
   scanSave();
@@ -86,7 +104,7 @@ function panelEmpty() {
   dustSay(0);
   estSay(0);
 }
-async function pick(n) {
+async function pick(n, onPicking = () => {}) {
   preDrop();
   const f = frame(n),
     scan = openScan;
@@ -98,6 +116,8 @@ async function pick(n) {
     }
   }
   if (!f || openScan !== scan || !frame(n)) return;
+  if (n !== sel) dragsOver();
+  onPicking();
   sel = n;
   pickNextSealedFrame = 0;
   bigPrint = null;
@@ -128,6 +148,16 @@ function keys(n) {
     $(id).querySelector("kbd").textContent = keyFor(a);
 }
 function stepInStripOrder(d) {
-  const i = frames.findIndex((f) => f.n === sel) + d;
-  if (i >= 0 && i < frames.length) pick(frames[i].n);
+  pickAsAsked(frames[frames.findIndex((f) => f.n === sel) + d]);
+}
+async function pickAsAsked(fOrUndefined) {
+  const pickedNow = () => ({ from: sel || undefined }),
+    { from } = pickedNow(),
+    to = fOrUndefined ? fOrUndefined.n : from,
+    picking = actionTaken("frame.picked", { from, to });
+  try {
+    if (fOrUndefined) await pick(to, () => picking.done(pickedNow()));
+  } finally {
+    picking.notDone();
+  }
 }

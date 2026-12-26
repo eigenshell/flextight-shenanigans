@@ -3,17 +3,23 @@
 
 const tasksEndedByOurTakeOver = new Set();
 $("tko").onclick = async () => {
-  if (
-    !confirm(
-      "Take over the scanner? The other device's job ends (its finished scans stay).",
-    )
-  )
+  const taking = actionTaken("control.taken"),
+    isAgreed = confirm("Take over the scanner? The other device's job ends (its finished scans stay)."),
+    answer = isAgreed ? "take over" : "cancel";
+  if (!isAgreed) {
+    taking.notDone({ answer });
     return;
+  }
   const open = [...stripTasksById.values()].filter(
     (j) => !j.closed && !ended(j.srv || j.state),
   );
   const r = await claim(1);
-  if (r !== true) return st(plainAfterLog("session", "take over refused: " + r, "could not take over: " + r), 1);
+  if (r !== true) {
+    const refused = plainAfterLog("session", "take over refused: " + r, "could not take over: " + r);
+    taking.notDone({ answer, refused });
+    return st(refused, 1);
+  }
+  taking.done({ answer });
   for (const j of open) tasksEndedByOurTakeOver.add(j.id);
   booted = null;
   watchQ();
@@ -36,8 +42,11 @@ function releaseSpoolHandlesForTheTabThatTookOver() {
     }
 }
 function onSession(x) {
+  serverBootHeard(x.boot);
   if (!ctl() || x.epoch === epoch) return;
+  reviewLog("control.lost", { from: epoch, to: x.epoch });
   sessionToken = "";
+  scannerLinesLetGoAll();
   addButtonShow();
   ss("tok", "");
   releaseSpoolHandlesForTheTabThatTookOver();

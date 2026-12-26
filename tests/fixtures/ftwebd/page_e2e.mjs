@@ -143,19 +143,31 @@ const pressRealKey = async (name) => {
 };
 const sliderAt = (box, name, share) => ev(`(()=>{const i=document.querySelector('#${box} input[aria-label="${name}"]');
   i.scrollIntoView({block:"nearest"});const r=i.getBoundingClientRect();return [r.left+r.width*${share},r.top+r.height/2]})()`);
-async function dragSlider(box, name, fromShare, toShare) {
-  const [x0, y] = await sliderAt(box, name, fromShare), [x1] = await sliderAt(box, name, toShare);
+async function dragSlider(box, name, fromShare, ...toShares) {
+  const [x0, y] = await sliderAt(box, name, fromShare);
+  let from = x0;
   await mouse("mousePressed", x0, y);
-  for (let i = 1; i <= 8; i++) await mouse("mouseMoved", x0 + (x1 - x0) * i / 8, y);
-  await mouse("mouseReleased", x1, y);
+  for (const toShare of toShares) {
+    const [to] = await sliderAt(box, name, toShare);
+    for (let i = 1; i <= 8; i++) await mouse("mouseMoved", from + (to - from) * i / 8, y);
+    from = to;
+  }
+  await mouse("mouseReleased", from, y);
 }
-async function doubleClickSlider(box, name) {
-  const [x, y] = await sliderAt(box, name, 0.5);
+const HOLD_A_SLIDER = `window.__slider=(box,name)=>{
+  const i=document.querySelector("#"+box+' input[aria-label="'+name+'"]'),send=(type)=>i.dispatchEvent(new PointerEvent(type,{bubbles:true}));
+  return{down:()=>send("pointerdown"),cancel:()=>send("pointercancel"),up(){send("pointerup");i.dispatchEvent(new Event("change",{bubbles:true}))},
+    to(...values){for(const v of values){i.value=v;i.dispatchEvent(new Event("input",{bubbles:true}))}}}};0`;
+async function doubleClickSlider(box, name, share = 0.5) {
+  const [x, y] = await sliderAt(box, name, share);
   for (const count of [1, 2]) {
     await mouse("mousePressed", x, y, count);
     await mouse("mouseReleased", x, y, count);
   }
 }
+const COLOUR_SLIDERS = ["Cyan", "Magenta", "Yellow", "Density"], TONE_SLIDERS = ["Blacks", "Shadows", "Highlights", "Whites"];
+const slideOneStep = (box, name) => ev(`(()=>{const i=document.querySelector('#${box} input[aria-label="${name}"]');
+  i.value=+i.value+1;i.dispatchEvent(new Event("input",{bubbles:true}))})()`);
 const slidersIn = (box) => ev(`Object.fromEntries([...document.querySelectorAll("#${box} .sl")]
   .filter((r)=>r.offsetParent).map((r)=>[r.querySelector("i").textContent,
     [r.querySelector("b").textContent,+r.querySelector("input").value]]))`);
@@ -209,6 +221,7 @@ async function openLandingAndOutputRows() {
   await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.getElementById("oq-say") && document.getElementById("oq-say").textContent', "landing and output rows");
 }
+const IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME = "/(^|\\/)scan(_\\d+)?\\.log$/.test";
 const FSA = (query = "granted", request = "granted", fail = "") =>
   `(()=>{window.__perm=${JSON.stringify([query, request])};
   window.__fail=async(n)=>{${fail}};
@@ -219,7 +232,7 @@ const FSA = (query = "granted", request = "granted", fail = "") =>
   if (window.__fsa) return;
   window.__fsa=1;window.__pick="lib";window.__picked=0;window.__queried=0;
   window.__requested=0;window.__writes=0;window.__aborts=0;
-  window.__calls={};window.__closed={};window.__open={};window.__peak={};
+  window.__calls={};window.__closed={};window.__open={};window.__peak={};window.__begun={};
   const H=FileSystemHandle.prototype;
   H.queryPermission=async function(){window.__queried++;return window.__perm[0]};
   H.requestPermission=async function(){
@@ -232,10 +245,11 @@ const FSA = (query = "granted", request = "granted", fail = "") =>
     const p=await (await navigator.storage.getDirectory()).resolve(this),
       n=p?p.slice(1).join("/"):"?",w=await cw.call(this,o),
       wr=w.write.bind(w),cl=w.close.bind(w),ab=w.abort.bind(w);
+    window.__begun[n]=window.__begun[n]||Date.now();
     window.__open[n]=(window.__open[n]||0)+1;
     window.__peak[n]=Math.max(window.__peak[n]||0,window.__open[n]);
-    w.write=async b=>{await window.__fail(n);window.__writes++;
-      window.__calls[n]=(window.__calls[n]||0)+1;return wr(b)};
+    w.write=async b=>{await window.__fail(n);if(${IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME}(n))return wr(b);
+      window.__writes++;window.__calls[n]=(window.__calls[n]||0)+1;return wr(b)};
     w.close=async()=>{await cl();window.__open[n]--;
       window.__closed[n]=typeof stripTasksById==="object"&&[...stripTasksById.values()].some(j=>j.kind==="scan"&&j.td&&j.td.state==="open")};
     w.abort=async r=>{window.__aborts++;window.__open[n]--;return ab(r)};
@@ -253,6 +267,7 @@ const LISTINGS_STARTED_OVER_WHEN_A_FILE_IS_BEING_SAVED = 20;
 const LIB_LS = (name = "lib") => `(async()=>{let r={};
   const walk=async(d,at)=>{for await(const [n,h] of d.entries()){
     if(h.kind==="directory"){await walk(h,at+n+"/");continue}
+    if(${IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME}(n))continue;
     const f=await h.getFile();r[at+n]={size:f.size,text:/\\.(txt|json)$/.test(n)?await f.text():""}}};
   let d;try{d=await (await navigator.storage.getDirectory()).getDirectoryHandle(${JSON.stringify(name)})}catch(e){return r}
   for(let left=${LISTINGS_STARTED_OVER_WHEN_A_FILE_IS_BEING_SAVED};;left--)
@@ -260,7 +275,8 @@ const LIB_LS = (name = "lib") => `(async()=>{let r={};
     catch(e){if(!left||!/^(NotFound|NotReadable)Error$/.test(e.name))throw e;await new Promise(y=>setTimeout(y,50))}
   return Object.fromEntries(Object.entries(r).sort((a,b)=>a[0]<b[0]?-1:1))})()`;
 const LIB_NAMES = LIB_LS() + ".then(r=>Object.keys(r))";
-const WR_IDLE = "Promise.all([...writerFinishedByKey.values()])";
+const WR_IDLE = "Promise.all([...writerFinishedByKey.values()]).then(async()=>{" +
+  "while(focusCropsWaiting.length||focusCropUnderWay)await new Promise(y=>setTimeout(y,20))})";
 const fileB64 = (n, name = "lib") => ev(`(async()=>{try{
   let d=await (await navigator.storage.getDirectory()).getDirectoryHandle(${JSON.stringify(name)});
   const p=${JSON.stringify(n)}.split("/");for(const x of p.slice(0,-1))d=await d.getDirectoryHandle(x);
@@ -646,6 +662,15 @@ async function viewer(out) {
   out.viewerUrls = networkRequests.filter(e => e.sessionId === b && e.method === "Network.requestWillBeSent")
     .map(e => e.params.request.method + " " + new URL(e.params.request.url).pathname);
   await until("outReady()", "B's library open", 10000, b);
+  await scanLogTab([], b);
+  await inTab(b, async () => {
+    setTimeout(() => { throw new Error("while watching"); });
+    st("said while watching");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await scanLogFlushAll();
+  });
+  await ev("scanLogFlushAll()");
+  out.logWhileWatching = await inTab(b, (f) => __log.lines(f), out.folder);
   await ev("window.confirm=()=>true", b);
   await ev('document.getElementById("tko").click()', b);
   await until('ctl() && typeof cur === "string" && cur === ' + JSON.stringify(out.strip), "B controls", 30000, b);
@@ -671,6 +696,9 @@ async function viewer(out) {
   out.bFiles = await ev(LIB_NAMES, b);
   out.bLedger = await ev("ledgerOf(cur)", b);
   out.bBoot = await ev("lastQ.boot", b);
+  await ev("scanLogFlushAll()", b);
+  out.logAfterTakingOver = await inTab(b, (f) => __log.lines(f), out.folder);
+  out.logOfTheOneTakenOver = await linesOfTheScanLog(out.folder);
 }
 
 const barNow = `(()=>{const c=document.getElementById("live"),x=c.getContext("2d"),
@@ -1239,16 +1267,878 @@ async function mapCheck(out, near = 0) {
   out.seen = await ev("stSeen");
   out.plot = await ev("!!plotted");
 }
+const START_THE_SCAN_LOG = (isNewScan) => "scanLogStart(cur," + isNewScan + ")";
+const NO_CROP_WAITS = "!focusCropsWaiting.length&&!focusCropUnderWay";
+const focusFilesOf = async (folder) =>
+  Object.fromEntries(Object.entries(await ev(SHA_OF_FOLDER_FILES(folder))).filter(([name]) => name.startsWith("focus/")));
+const NOTE_WHEN_A_WHOLE_WINDOW_DNG_BEGINS = `(()=>{window.__wholeDngsBegun=[];const p=W.postMessage.bind(W);
+W.postMessage=(m,t)=>{if(m.op==="dngBegin"&&m.a[0]===0)__wholeDngsBegun.push(Date.now());p(m,t||[])}})()`;
 async function mapok(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(NOTE_WHEN_A_WHOLE_WINDOW_DNG_BEGINS);
   await mapCheck(out);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  out.wholeDngsBegun = await ev("__wholeDngsBegun");
+  out.begun = await ev("Object.entries(__begun).filter(([name])=>/\\/focus\\//.test(name))");
+  out.log = await linesOfTheScanLog(out.folder);
+  out.focusFiles = await focusFilesOf(out.folder);
+  out.focusDngs = {};
+  for (const name of Object.keys(out.focusFiles)) out.focusDngs[name] = await fileB64("scans/" + out.folder + "/" + name);
   await reload();
   await until('typeof frames === "object" && frames.length >= 1 && !pvOpen() && fm.ok', "reloaded", 60000);
   out.again = await ev('(async()=>{await ft("focusmapUse",focusMapHolderType);await planFor([1]);' +
     'return (await ft("tasks",cur)).map(t=>[t.source,t.n,t.reference>0,t.frame])})()');
+  await ev(START_THE_SCAN_LOG(false));
+  await until("stripWhoseReviewHandlesItsQueue===cur", "the queue followed", 30000);
+  await ev("countdownMs=300;rescan.add(1);maybeStart()");
+  await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA + "&&!rescan.size&&[...stripTasksById.values()].every(j=>j.closed)", "frame 1 scanned again", 120000);
+  await until(NO_CROP_WAITS, "the second scan's crops written", 30000);
+  out.logAgain = await linesOfTheScanLog(out.folder);
+  out.focusFilesAgain = await focusFilesOf(out.folder);
+}
+async function cropsunsaved(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev('window.__fail=async n=>{if(/\\/focus\\//.test(n))throw new DOMException("no access","NotAllowedError")}');
+  await mapCheck(out);
+  await until(NO_CROP_WAITS, "no crop waiting", 30000);
+  out.status = { said: await rst(), isError: await ev('document.getElementById("rst").classList.contains("err")') };
+  out.log = await linesOfTheScanLog(out.folder);
+  out.focusFiles = await focusFilesOf(out.folder);
+  out.tooMany = await inPage(async (folder) => {
+    const MB = 1024 * 1024, cal = new Uint8Array(40 * MB);
+    for (const part of [1, 2, 3, 4, 5]) {
+      const line = scanLog(cur, "focus.crop", { frames: [1], offset: part }),
+        scored = focusCropScored(cur, { id: 9999, name: "crowd", frames: [1] }, part, part);
+      focusCropKeep(scored, { raw: new Uint8Array(20 * MB), cal: () => cal, kv: { px: "64" }, head: "" }, line);
+    }
+    const waiting = focusCropsWaiting.length + 1;
+    while (focusCropsWaiting.length || focusCropUnderWay) await new Promise((y) => setTimeout(y, 20));
+    await scanLogFlush(cur);
+    return { waiting, lines: (await __log.lines(folder)).filter((l) => /^focus.crop/.test(l.topic)), left: focusCropsScored() };
+  }, out.folder);
+  await ev('window.__fail=async n=>{if(/\\/raw\\/preview1/.test(n))throw new DOMException("disk full","QuotaExceededError")}');
+  await ev("previewWrite(cur,false)");
+  out.logOfAPreviewNotSaved = await linesOfTheScanLog(out.folder);
+}
+const planted = (folder) => inPage(async (folder) => {
+  await __kit.put("lib/scans/" + folder + "/focus/01_001_-5.dng", 4);
+  await __kit.put("lib/scans/" + folder + "/focus/01_002_5.dng", 5);
+}, folder);
+const FRAME_1_SCANNED = 'framesWithDngInLibrary.includes(1)&&[...stripTasksById.values()].every(j=>j.closed)';
+async function probereload(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await ev(KIT);
+  await planted(out.folder);
+  await ev(HOLD_THE_PROBE_AFTER_TWO_CROPS);
+  await onlyFrame1();
+  await until("window.__heldAfterTwo", "the second sweep waits", 120000);
+  out.scoredBefore = await ev("focusCropsScored().map(c=>c.offset)");
+  await ev('focusCropScored(cur,{id:9999,name:"gone",frames:[2]},1,7)');
+  out.logBefore = await linesOfTheScanLog(out.folder);
+  out.focusFilesBefore = await focusFilesOf(out.folder);
+  await reload();
+  await until('typeof frames==="object"&&frames.length>=1&&!pvOpen()&&fm.ok', "reloaded", 60000);
+  await ev(START_THE_SCAN_LOG(false));
+  await until(FRAME_1_SCANNED, "frame 1 scanned", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  out.leftScored = await ev("focusCropsScored()");
+  out.scanEnd = await scanNow();
+  out.log = await linesOfTheScanLog(out.folder);
+  out.focusFiles = await focusFilesOf(out.folder);
+}
+const HOLD_THE_PROBE_AFTER_TWO_CROPS = "{const real=probeStepOnTheCropsArrived;" +
+  "probeStepOnTheCropsArrived=j=>j.sharp.length===2?new Promise(()=>{window.__heldAfterTwo=1}):real(j)}";
+async function scoredTwoCropsOfFrame1() {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await ev(HOLD_THE_PROBE_AFTER_TWO_CROPS);
+  await onlyFrame1();
+  await until("window.__heldAfterTwo", "two crops scored", 120000);
+}
+const REVIEW_FOLLOWS_ITS_QUEUE = 'typeof stripWhoseReviewHandlesItsQueue==="string"&&!!cur&&stripWhoseReviewHandlesItsQueue===cur';
+async function cropsOverAfterTheReload(out) {
+  await ev(START_THE_SCAN_LOG(false));
+  await until("!focusCropsScored().length", "every crop settled", 60000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  await quiet();
+  out.log = await linesOfTheScanLog(out.folder);
+  out.focusFiles = await focusFilesOf(out.folder);
+}
+async function probestoppedunseen(out) {
+  await scoredTwoCropsOfFrame1();
+  await ev("focusCropScored(cur," + share1 + ",9,99)");
+  await linesOfTheScanLog(out.folder);
+  await ev("eventStream.close();0");
+  await ev('api("/api/tasks/"+' + share1 + '.id,{method:"DELETE"}).then(()=>0)');
+  await reload();
+  await until(REVIEW_FOLLOWS_ITS_QUEUE, "reloaded", 60000);
+  out.task = await ev(share1 + "&&[" + share1 + ".srv," + share1 + ".closed]");
+  await cropsOverAfterTheReload(out);
+}
+async function windowendedunseen(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await ev('noFocusAnswerIsDue=()=>new Promise(()=>{});window.__fail=n=>/\\/raw\\/1_01/.test(n)?new Promise(()=>{}):0');
+  await onlyFrame1();
+  releaseGatedStream();
+  await until('lastQ.tasks.length>1&&lastQ.tasks.every(t=>ended(t.state))&&SD.wholes(cur).then(w=>w.some(x=>x[0].startsWith("w01")))',
+              "frame 1 in the browser, not saved", 120000);
+  await linesOfTheScanLog(out.folder);
+  out.scored = await ev("focusCropsScored().length");
+  await reload();
+  await until(REVIEW_FOLLOWS_ITS_QUEUE, "reloaded", 60000);
+  out.task = await ev(share1 + "&&[" + share1 + ".srv," + share1 + ".closed]");
+  await until("framesWithDngInLibrary.includes(1)", "frame 1 saved after the reload", 60000);
+  await cropsOverAfterTheReload(out);
+}
+const NO_EVENTS_UNTIL_LET_THROUGH = `(()=>{const Real=window.EventSource;let late=[];
+  window.__letEvents=()=>{const run=late;late=null;for(const f of run)f()};
+  window.EventSource=function(url){if(!late)return new Real(url);const heard=[];let real=null;
+    const me={readyState:0,close(){me.readyState=2;if(real)real.close()},addEventListener(...a){heard.push(a);if(real)real.addEventListener(...a)}};
+    late.push(()=>{if(me.readyState===2)return;real=new Real(url);for(const a of heard)real.addEventListener(...a);real.onopen=()=>me.onopen&&me.onopen()});
+    return me};
+  window.EventSource.CLOSED=2})()`;
+async function probelistunread(out) {
+  await scoredTwoCropsOfFrame1();
+  if (R().mode === "probelistunreadnopreview") await ev('SD.remove(cur,"strip")');
+  await linesOfTheScanLog(out.folder);
+  await quiet();
+  const added = [];
+  for (const source of [REFUSE_THE_TASK_LIST, NO_EVENTS_UNTIL_LET_THROUGH])
+    added.push((await cdp("Page.addScriptToEvaluateOnNewDocument", { source }, R().sid)).identifier);
+  await reload();
+  for (const identifier of added) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier }, R().sid);
+  await until("window.__listsRefused>0&&" + REVIEW_FOLLOWS_ITS_QUEUE, "open without a task list", 60000);
+  await ev(START_THE_SCAN_LOG(false));
+  await sleep(1500);
+  out.logUnread = await linesOfTheScanLog(out.folder);
+  out.scoredUnread = await ev("focusCropsScored().length");
+  await ev("__isListRefused=0;__letEvents()");
+  await cropsOverAfterTheReload(out);
+}
+const LEFTOVER = { name: "w02_h12345678", task: 77, boot: 77, windowLines: 15000 };
+const plantALeftoverWindow = (leftover) => inPage(async ({ name, task, boot, windowLines }) => {
+  const p = [...stripTasksById.values()].find((j) => j.kind === "scan").td.parts[1],
+    text = (t) => new TextEncoder().encode(t),
+    head = p.head.replace(/^\s*(bits|encoding|lines)\s*=.*\n/gm, ""),
+    parts = [];
+  let index = 0;
+  const record = (type, body) => {
+    const h = new DataView(new ArrayBuffer(REC_HEADER_BYTES));
+    h.setUint8(0, type);
+    h.setUint32(1, index++, true);
+    h.setUint32(5, body.length, true);
+    parts.push(h.buffer, body);
+  };
+  record(REC.HEAD, text(head + "lines=" + p.lineCount + "\n"));
+  record(REC.CAL, p.cal());
+  if (p.faul) record(REC.FAUL, p.faul);
+  for (let at = 0; at < p.raw.length; at += p.lineBytes) record(REC.IMAGE, p.raw.slice(at, at + p.lineBytes));
+  record(REC.END, text("crop=1"));
+  record(REC.HEAD, text(head.replace(/^\s*crop\s*=.*$/m, "crop=0") + "lines=" + 2 * windowLines + "\n"));
+  const line = new Uint8Array(p.lineBytes).fill(7);
+  for (let n = 0; n < windowLines; n++) record(REC.IMAGE, line);
+  const strips = await (await navigator.storage.getDirectory()).getDirectoryHandle("strips"),
+    dir = await strips.getDirectoryHandle(encodeURIComponent(cur)),
+    w = await (await dir.getFileHandle(name + "@" + boot + "." + task + ".rec", { create: true })).createWritable();
+  await w.write(new Blob([...parts, new Uint8Array(5)]));
+  await w.close();
+  ss("focusCropsScored", JSON.stringify([...focusCropsScored(),
+    { scanId: cur, boot, task, name, frames: [2], part: 1, offset: 33 }]));
+}, leftover);
+const leftoverNow = () => inPage(async (name) => {
+  const found = (await SD.list(cur)).find(([n]) => n === name);
+  if (!found) return null;
+  const bytes = await (await found[3].getFile()).arrayBuffer();
+  return [bytes.byteLength, [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].join()];
+}, LEFTOVER.name);
+const NOTE_EACH_FOCUS_ANSWER = `(()=>{const f0=window.fetch;window.fetch=async(u,o)=>{const r=await f0(u,o);
+  if(o&&o.method==="PUT"&&/\\/focus$/.test(String(u)))logSay("test","focus answered");return r}})()`;
+async function leftoverwindow(out) {
+  await scoredTwoCropsOfFrame1();
+  await plantALeftoverWindow(LEFTOVER);
+  out.before = await leftoverNow();
+  await linesOfTheScanLog(out.folder);
+  const { identifier } = await cdp("Page.addScriptToEvaluateOnNewDocument", { source: NOTE_EACH_FOCUS_ANSWER }, R().sid);
+  await reload();
+  await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier }, R().sid);
+  await until('typeof logLines==="object"&&logLines.some(l=>/focus answered/.test(l))', "the waiting probe answered", 60000);
+  await cropsOverAfterTheReload(out);
+  const NAMED = "l=>l.includes(" + JSON.stringify(LEFTOVER.name + "]") + ")&&/ (end|fail)/.test(l)";
+  await until("logLines.some(" + NAMED + ")", "the leftover file read", 30000);
+  out.order = await ev("[logLines.findIndex(l=>/focus answered/.test(l)),logLines.findIndex(" + NAMED + ")]");
+  out.readSaid = await ev("logLines.find(" + NAMED + ")");
+  out.after = await leftoverNow();
+  out.tooMuch = await inPage(async ({ name, task, boot }) => {
+    const read = await SD.readStoredCrops({ strip: cur, name, id: task, boot }, 1000);
+    return [read.why, Object.values(read.parts).filter((part) => part.whole && part.raw).length];
+  }, LEFTOVER).catch((e) => e.message);
+  out.discarded = {};
+  for (const when of ["waiting", "reading", "finishing"])
+    out.discarded[when] = await inPage(async ({ name, task, boot }, folder, when) => {
+      const crop = { scanId: cur, boot, task, name, frames: [2], part: 1, offset: 33 },
+        read = SD.readStoredCrops, wait = noFocusAnswerIsDue, keep = focusCropKeep, notKept = focusCropNotKept,
+        place = libPlace, waiting = focusCropsWaiting,
+        calls = [];
+      let goOn;
+      const held = new Promise((y) => (goOn = y));
+      ss("focusCropsScored", JSON.stringify([crop]));
+      focusCropKeep = (scored) => {
+        calls.push("kept");
+        focusCropsWaiting.push({ ...scored, dir: lib.dir, folder: Promise.resolve(folder), isGone: false });
+      };
+      focusCropNotKept = () => calls.push("not kept");
+      noFocusAnswerIsDue = () => (when === "waiting" ? held : Promise.resolve());
+      SD.readStoredCrops = async (...of) => {
+        calls.push("read");
+        if (when !== "waiting") await held;
+        return read(...of);
+      };
+      try {
+        const over = focusCropsFromTheBrowserKeep([crop]);
+        if (when === "finishing")
+          libPlace = async (...of) => {
+            goOn();
+            await over;
+            return place(...of);
+          };
+        await focusCropsDiscard(folder);
+        goOn();
+        await over;
+        calls.push(focusCropsWaiting.length + " waiting");
+      } finally {
+        libPlace = place;
+        focusCropsWaiting = waiting;
+        SD.readStoredCrops = read;
+        noFocusAnswerIsDue = wait;
+        focusCropKeep = keep;
+        focusCropNotKept = notKept;
+      }
+      return calls;
+    }, LEFTOVER, out.folder, when).catch((e) => e.message);
+  out.beforeAnError = await inPage(async ({ name, task, boot }) => {
+    const [, , , handle] = (await SD.list(cur)).find(([n]) => n === name),
+      records = [];
+    let isWindow = false,
+      index = 0;
+    const record = (type, body) => {
+        const h = new DataView(new ArrayBuffer(REC_HEADER_BYTES));
+        h.setUint8(0, type);
+        h.setUint32(1, index++, true);
+        h.setUint32(5, body.length, true);
+        records.push(h.buffer, body);
+      },
+      parse = recParser((type, i, body) => {
+        isWindow = isWindow || (type === REC.HEAD && /^\s*crop\s*=\s*0/m.test(new TextDecoder().decode(body)));
+        if (!isWindow) record(type, body.slice());
+      }),
+      file = await handle.getFile();
+    parse(new Uint8Array(await file.slice(0, 8 << 20).arrayBuffer()));
+    if (!isWindow) return "no window in the first bytes";
+    record(REC.ERROR, new TextEncoder().encode("the lamp went out"));
+    const dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle("strips")).getDirectoryHandle(encodeURIComponent(cur)),
+      w = await (await dir.getFileHandle("w03_h12345678@" + boot + "." + task + ".rec", { create: true })).createWritable();
+    await w.write(new Blob(records));
+    await w.close();
+    const said = [];
+    for (const parts of [[1], [1, 2]]) {
+      const read = await SD.readStoredCrops({ strip: cur, name: "w03_h12345678", id: task, boot, parts }, 128 << 20);
+      said.push([read.ok, read.why, logLines.findLast((l) => l.includes("w03_h12345678]")).replace(/^.*\]:? /, "")]);
+    }
+    return said;
+  }, LEFTOVER).catch((e) => e.message);
+}
+const DELETED = "2026-12-24_001",
+  STRIPS_DELETED = [DELETED + ".preview1", DELETED + ".preview2", DELETED],
+  STRIPS_OF_OTHERS = ["2026-12-24_0010.preview1", "2026-12-24_0010", DELETED + ".preview7", DELETED + ".preview2x"];
+const stripsPlanted = () => inPage(async (ids) => {
+  const there = [];
+  for (const id of ids) if ((await SD.list(id)).some(([name]) => name.startsWith("w01"))) there.push(id);
+  return there;
+}, [...STRIPS_DELETED, ...STRIPS_OF_OTHERS]);
+const VIEWER_SAID = 'document.getElementById("vw-say").textContent';
+async function deleteInTheViewer(folder, button) {
+  await ev(DELETE_CLICK(folder));
+  await until('document.getElementById("vw-dlg").open', "the question");
+  await ev('document.getElementById("' + button + '").click()');
+}
+async function numberusedagain(out) {
+  await previewEnd();
+  await ev(KIT);
+  await ev("window.__savingEnds=new Promise(y=>window.__endSaving=y);window.__fail=async n=>{if(/\\/raw\\/1_01/.test(n))await __savingEnds}");
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await onlyFrame1();
+  releaseGatedStream();
+  await until('lastQ.tasks.length>1&&lastQ.tasks.every(t=>ended(t.state))&&SD.wholes(cur).then(w=>w.some(x=>x[0].startsWith("w01")))',
+              "frame 1 in the browser, not saved", 120000);
+  await inPage(async (folder) => {
+    const files = [];
+    for (const [name, id, boot, handle] of await SD.list(cur))
+      files.push([name + "@" + boot + "." + id + ".rec", new Uint8Array(await (await handle.getFile()).arrayBuffer())]);
+    window.__left = { files, record: await libText(await (await libFolder(folder)).getFileHandle("preview1.json")) };
+    window.__plant = async (strip, isWanted) => {
+      for (const [name, bytes] of __left.files) if (isWanted(name)) await __kit.put("strips/" + encodeURIComponent(strip) + "/" + name, bytes);
+    };
+    __endSaving();
+  }, out.folder);
+  await until("framesWithDngInLibrary.includes(1)", "frame 1 saved", 60000);
+  await quiet();
+  await inPage(async (deleted, strips) => {
+    for (const folder of [deleted, deleted + ".preview7"]) await __kit.put("lib/scans/" + folder + "/preview1.json", __left.record);
+    await __kit.put("lib/scans/" + deleted + "/raw/1_09.dng", 4);
+    await __kit.put("lib/scans/" + deleted + ".preview7/raw/1_09.dng", 4);
+    for (const strip of strips) await __plant(strip, () => true);
+  }, DELETED, [...STRIPS_DELETED, ...STRIPS_OF_OTHERS]);
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(3), "the library", 30000);
+  await deleteInTheViewer(DELETED, "vw-dn");
+  await sleep(300);
+  out.refusedByTheUser = await stripsPlanted();
+  await ev('window.__removeFolder=libRemoveFolder;libRemoveFolder=async()=>{throw new Error("the disk says no")}');
+  await deleteInTheViewer(DELETED, "vw-dy");
+  await until("/the disk says no/.test(" + VIEWER_SAID + ")", "the delete failed");
+  out.deleteFailed = await stripsPlanted();
+  await ev("libRemoveFolder=__removeFolder");
+  await deleteInTheViewer(DELETED, "vw-dy");
+  await until(VW_DRAWN(2) + "&&/deleted " + DELETED + "$/.test(" + VIEWER_SAID + ")", "deleted", 30000);
+  out.deleted = await stripsPlanted();
+  out.newFolder = await ev('libNewFolder("2026-12-24").then(place=>place.folder)');
+  await inPage(async (folder) => {
+    await __kit.put("lib/scans/" + folder + "/preview1.json", __left.record);
+    await __plant(folder + ".preview1", (name) => name.startsWith("strip@"));
+    const sweep = spoolSweep;
+    spoolSweep = async (...of) => (window.__have = [...(await sweep(...of))]);
+  }, DELETED);
+  await ev("location.hash=" + JSON.stringify("s=" + DELETED));
+  await until("!!window.__have", "the new scan's files swept", 60000);
+  await sleep(3000);
+  out.have = await ev("__have");
+  out.saved = (await ev(LIB_NAMES)).filter((name) => name.startsWith("scans/" + DELETED + "/raw/"));
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(3), "the library again", 30000);
+  await ev("{const D=FileSystemDirectoryHandle.prototype,remove=D.removeEntry;D.removeEntry=async function(...of){" +
+    'if(this.name==="strips")throw new DOMException("no removal","NotAllowedError");return remove.apply(this,of)}}');
+  await deleteInTheViewer(DELETED + ".preview7", "vw-dy");
+  await until(VW_DRAWN(2) + "&&/deleted " + DELETED + ".preview7$/.test(" + VIEWER_SAID + ")", "deleted all the same", 30000);
+  out.removalSaid = await ev('logLines.filter(l=>/no removal/.test(l))');
+}
+const QUESTION = 'document.getElementById("vw-dlg").open&&document.getElementById("vw-dq").textContent';
+async function deleteasks(out) {
+  await openScanLogLibrary([]);
+  const saved = V10_SCAN([V10_FRAME(1, { raw: Object.assign(V10_RAW(1, 4), { file: "raw/1_01.dng" }) })]);
+  await inPage(async (unscanned, saved) => {
+    const put = __kit.put, w1 = "w01_h00000001", w2 = "w02_h00000002";
+    for (const folder of ["none", "new", "unread", "unlisted"]) await put("lib/scans/" + folder + "/preview1.json", unscanned);
+    for (const folder of ["saved", "again"]) {
+      await put("lib/scans/" + folder + "/preview1.json", saved);
+      await put("lib/scans/" + folder + "/raw/1_01.dng", 4);
+    }
+    await put("lib/scans/grows/preview1.json", unscanned);
+    await put("lib/scans/told/preview1.json", unscanned);
+    await put("lib/scans/told/scan.log", new Blob([SCAN_LOG_FILE_START]));
+    for (const name of ["01_001_9", "01_002_-7"]) await put("lib/scans/told/focus/" + name + ".dng", 4);
+    for (const file of ["grows.preview1/" + w1 + "@1.7", "none.preview1/strip@1.6", "new.preview1/" + w2 + "@1.8", "new.preview1/" + w1 + "@1.7",
+                        "saved.preview1/" + w1 + "@1.7", "again.preview1/" + w1 + "@2.7", "unread.preview1/" + w1 + "@1.7"])
+      await put("strips/" + file + ".rec", 4);
+    window.__everything = async () => {
+      window.__isReadable = true;
+      const files = [await __kit.texts("lib/scans"), await __kit.texts("strips")];
+      window.__isReadable = false;
+      return JSON.stringify(files);
+    };
+    const D = FileSystemDirectoryHandle.prototype, open = D.getDirectoryHandle;
+    D.getDirectoryHandle = function (name, options) {
+      if (!window.__isReadable && this.name === "strips" && name === "unread.preview1") return Promise.reject(new DOMException("no read", "NotReadableError"));
+      return open.call(this, name, options);
+    };
+  }, JSON.stringify(V10_SCAN([V10_FRAME(1), V10_FRAME(2)])), JSON.stringify(saved));
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(8), "the library", 30000);
+  out.asked = {};
+  out.unchangedByNo = {};
+  for (const folder of ["none", "new", "saved", "again", "told", "unread", "unlisted"]) {
+    if (folder === "unlisted") await ev('window.__strips=SD.strips;SD.strips=async()=>{throw new DOMException("no list","NotReadableError")}');
+    const before = await ev("__everything()");
+    await ev(DELETE_CLICK(folder));
+    await until(QUESTION + "||/deleted " + folder + "$/.test(" + VIEWER_SAID + ")", folder + " asked or deleted", 20000);
+    out.asked[folder] = await ev(QUESTION);
+    if (!out.asked[folder]) continue;
+    await ev('document.getElementById("vw-dn").click()');
+    await sleep(300);
+    out.unchangedByNo[folder] = before === (await ev("__everything()"));
+  }
+  if (!out.asked.new) return;
+  await ev("SD.strips=__strips;window.__isReadable=true");
+  await deleteInTheViewer("new", "vw-dy");
+  await until("/deleted new$/.test(" + VIEWER_SAID + ")", "deleted after yes", 20000);
+  out.left = await ev('__kit.texts("strips").then(files=>Object.keys(files).filter(name=>name.startsWith("new")))');
+  const STRIPS_THAT_GREW = 'SD.strips().then(strips=>strips.filter(strip=>strip.startsWith("grows")).sort())';
+  await ev(DELETE_CLICK("grows"));
+  await until(QUESTION, "the first question");
+  out.grows = [await ev(QUESTION)];
+  await ev('__kit.put("strips/grows.preview1/w02_h00000002@1.8.rec",4)');
+  await ev('document.getElementById("vw-dy").click()');
+  await until(QUESTION + "||/deleted grows$/.test(" + VIEWER_SAID + ")", "asked again or deleted", 20000);
+  out.grows.push(await ev(QUESTION));
+  if (!out.grows[1]) return;
+  out.stillThere = (await ev(LIB_NAMES)).includes("scans/grows/preview1.json");
+  await ev('__kit.put("strips/grows.preview2/w01_h00000001@1.9.rec",4)');
+  await ev('document.getElementById("vw-dy").click()');
+  await until("/deleted grows$/.test(" + VIEWER_SAID + ")", "deleted", 20000);
+  out.grew = await ev(STRIPS_THAT_GREW);
+  await toldIsNotDeleted(out);
+}
+async function toldIsNotDeleted(out) {
+  const refusedToDelete = async () => {
+    await until("/^delete told: /.test(" + VIEWER_SAID + ")", "refused", 20000);
+    return ev(VIEWER_SAID);
+  };
+  await ev('untilDone(new Promise(y=>window.__developed=y),DEVELOPING,"told.preview1");0');
+  await ev(DELETE_CLICK("told"));
+  await until(QUESTION + "||/^delete told: /.test(" + VIEWER_SAID + ")", "refused or asked", 20000);
+  out.whileDeveloping = await ev(VIEWER_SAID);
+  if (await ev(QUESTION)) return;
+  await ev('__developed();document.getElementById("vw-say").textContent=""');
+  await ev(DELETE_CLICK("told"));
+  await until(QUESTION, "the question about two crops");
+  await ev('__kit.put("lib/scans/told/focus/01_009_5.dng",4)');
+  await ev('document.getElementById("vw-dy").click()');
+  await until(QUESTION + "||/deleted told$/.test(" + VIEWER_SAID + ")", "asked again or deleted", 20000);
+  out.askedAboutMoreCrops = await ev(QUESTION);
+  if (!out.askedAboutMoreCrops) return;
+  await ev('document.getElementById("vw-dn").click()');
+  await ev('__kit.rm("lib/scans/told/focus/01_009_5.dng")');
+  await inPage(async () => {
+    const D = FileSystemDirectoryHandle.prototype, { removeEntry, getDirectoryHandle } = D,
+      px = 64, whites = new Uint16Array(200 * px * 3).fill(300, 0, 100 * px * 3).fill(50000, 100 * px * 3),
+      cal = new Uint8Array(whites.buffer), raw = new Uint8Array(new Uint16Array(74 * px * 3).fill(9000).buffer),
+      part = { raw, cal: () => cal, faul: null, kv: { px: String(px) }, head: "crop=1\npx=64\nx=0\nbin=1\nppi=6300\nlines=99\n" },
+      isTold = (dir) => dir.name === "told", id = "told.preview1";
+    let goOn;
+    const held = new Promise((y) => (goOn = y));
+    D.getDirectoryHandle = async function (name, options) {
+      if (name === "focus" && isTold(this)) await held;
+      return getDirectoryHandle.call(this, name, options);
+    };
+    D.removeEntry = async function () {
+      throw new DOMException("no writing", "NoModificationAllowedError");
+    };
+    window.__letGo = () => {
+      D.removeEntry = removeEntry;
+      goOn();
+    };
+    await scanLogStart(id, false);
+    for (const offset of [11, 12])
+      focusCropKeep(focusCropScored(id, { id: 9100 + offset, name: "w", frames: [1] }, 1, offset), part, scanLog(id, "focus.crop", { frames: [1], offset }));
+  });
+  await deleteInTheViewer("told", "vw-dy");
+  out.removalFailed = await refusedToDelete();
+  await ev("__letGo()");
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  out.toldAfterwards = await inPage(async () => {
+    await scanLogFlush("told.preview1");
+    return { names: Object.keys(await __kit.everyText("lib/scans/told")).sort(), scored: focusCropsScored(),
+             lines: (await ft("logRead", await scanLogBytes(await (await (await __kit.dirAt("lib/scans/told")).getFileHandle("scan.log")).getFile()))).trim().split("\n")
+               .map((l) => JSON.parse(l)).filter((l) => /^(focus|start|scan\.not)/.test(l.topic)).map((l) => [l.topic, l.offset ?? l.file ?? l.why]) };
+  });
+  out.saidWhileTheLogWasUnread = await inPage(async () => {
+    const id = "told.preview1", held = {},
+      linesOf = async () => {
+        await scanLogFlush(id);
+        const file = await (await (await __kit.dirAt("lib/scans/told")).getFileHandle("scan.log")).getFile();
+        return (await ft("logRead", await scanLogBytes(file))).trim().split("\n").map((l) => JSON.parse(l));
+      };
+    for (const [name, say] of Object.entries({
+      "frames.undecided": () => framesUndecidedSay(id, null, [1], "a rule of the test"),
+      "scan.not_deleted": () => scanNotDeletedSay(id, new Error("a reason of the test"), lib.dir)})) {
+      const before = (await linesOf()).length;
+      await scanLogDiscardAnd(async () => {
+        throw new Error("not removed");
+      }, "told").catch(() => {});
+      let letGo;
+      await new Promise((locked) => navigator.locks.request("scan-log:told", () => new Promise((y) => {
+        letGo = y;
+        locked();
+      })));
+      const saidAt = Date.now();
+      say();
+      await new Promise((y) => setTimeout(y, 1500));
+      letGo();
+      await new Promise((y) => setTimeout(y, 1000));
+      const lines = (await linesOf()).slice(before);
+      held[name] = { topics: lines.map((l) => l.topic), lateMs: lines.filter((l) => l.topic === name).map((l) => new Date(l.t).getTime() - saidAt) };
+    }
+    return held;
+  });
+  await ev('libRemoveFolder=async()=>{throw new DOMException("it is gone","NotFoundError")};document.getElementById("vw-say").textContent=""');
+  await deleteInTheViewer("told", "vw-dy");
+  await refusedToDelete();
+  await sleep(500);
+  await ev('scanLogFlush("told.preview1")');
+  out.notDeletedLinesOnceGone = await inPage(async () =>
+    (await ft("logRead", await scanLogBytes(await (await (await __kit.dirAt("lib/scans/told")).getFileHandle("scan.log")).getFile())))
+      .split("\n").filter((l) => l.includes('"scan.not_deleted"')).length);
+  await toldByALaterPage(out);
+}
+async function toldByALaterPage(out) {
+  const LINES_OF_TOLD = `(async()=>{await scanLogFlush("told.preview1");
+    const file=await(await(await __kit.dirAt("lib/scans/told")).getFileHandle("scan.log")).getFile();
+    return(await ft("logRead",await scanLogBytes(file))).trim().split("\\n").map((l)=>JSON.parse(l))})()`;
+  out.byALaterPage = {};
+  for (const [topic, act] of [
+    ["frames.undecided", () => ev('undecideOnDiskOrOnceOpened("told.preview1")')],
+    ["scan.not_deleted", async () => {
+      await ev('libRemoveFolder=async()=>{throw new DOMException("no writing","NoModificationAllowedError")}');
+      await deleteInTheViewer("told", "vw-dy");
+      await until("/^delete told: /.test(" + VIEWER_SAID + ")", "refused", 20000);
+    }]]) {
+    await reload();
+    await until("typeof scanLog==='function'&&lib.state==='library'", "the library after a reload", 30000);
+    await ev(KIT);
+    await until('!!document.querySelector("#lib .vw-scan[data-id=told]")', "the viewer after a reload", 30000);
+    const before = await ev(LINES_OF_TOLD);
+    await act();
+    await sleep(1000);
+    out.byALaterPage[topic] = { before, added: (await ev(LINES_OF_TOLD)).slice(before.length) };
+  }
+  const before = await ev(LINES_OF_TOLD);
+  await ev('scanLogDrop(scanLogPlaces.get("told.preview1").log);framesUndecidedSay("told.preview1",null,[1],"a rule of the test")');
+  await sleep(1000);
+  out.afterTheLogWasGivenUp = (await ev(LINES_OF_TOLD)).slice(before.length);
+}
+async function deletewhilestarting(out) {
+  await previewEnd();
+  await ev(KIT);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await inPage((folder) => __kit.put("lib/scans/" + folder + "/raw/1_09.dng", 4), out.folder);
+  await pick(1);
+  await key("Enter");
+  await until(decIs(1, "confirmed"), "frame 1 confirmed");
+  await until("!!cancelCountdown", "the countdown");
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(1), "the library", 30000);
+  await deleteInTheViewer(out.folder, "vw-dn");
+  await sleep(500);
+  out.countdownAfterNo = await ev("!!cancelCountdown");
+  await ev(DELETE_CLICK(out.folder));
+  await until(QUESTION, "the question");
+  out.countdownWhileAsking = await ev("!!cancelCountdown");
+  const isScanStarted = R().mode === "deletewhilestarted";
+  if (isScanStarted) {
+    await ev("endCountdown();enqueue(todoFrames()).then(()=>0)");
+    await until('lastQ.tasks.some(t=>t.kind==="scan"&&!ended(t.state))', "the window started");
+  }
+  await ev('document.getElementById("vw-dy").click()');
+  await until("/deleted " + out.folder + "$|^delete /.test(" + VIEWER_SAID + ")", "answered", 30000);
+  await sleep(500);
+  out.said = await ev(VIEWER_SAID);
+  out.countdownAfterYes = await ev("!!cancelCountdown");
+  out.mayStillQueue = await ev("mayQueueFrames()");
+  out.files = (await ev(LIB_NAMES)).filter((name) => name.startsWith("scans/"));
+  out.scans = await ev('api("/api/tasks").then(q=>q.tasks.filter(t=>t.kind==="scan"&&!ended(t.state)).length)');
+  if (isScanStarted) releaseGatedStream();
+}
+async function deletewhilesaving(out) {
+  await previewEnd();
+  await ev(KIT);
+  await ev("window.__savingEnds=new Promise(y=>window.__endSaving=y);window.__fail=async n=>{if(/\\/raw\\/1_01/.test(n))await __savingEnds}");
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await onlyFrame1();
+  releaseGatedStream();
+  await until('lastQ.tasks.length>1&&lastQ.tasks.every(t=>ended(t.state))&&SD.wholes(cur).then(w=>w.some(x=>x[0].startsWith("w01")))',
+              "frame 1 in the browser, not saved", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  const isRemovalFailing = R().mode === "deletewhilesavingfails";
+  if (isRemovalFailing) await ev(START_THE_SCAN_LOG(true) + ';libRemoveFolder=async()=>{throw new DOMException("the disk says no","NoModificationAllowedError")}');
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(1), "the library", 30000);
+  await ev(DELETE_CLICK(out.folder));
+  await until(QUESTION, "the question");
+  out.asked = await ev(QUESTION);
+  await sleep(300);
+  out.writersWhileAsking = await ev("[...writersByWindowTask.values()].filter(q=>!q.dead).length");
+  const isYes = R().mode !== "deletewhilesavingno";
+  await ev('document.getElementById("' + (isYes ? "vw-dy" : "vw-dn") + '").click()');
+  await sleep(500);
+  await ev("__endSaving()");
+  if (isYes) await until("/deleted " + out.folder + "$|^delete /.test(" + VIEWER_SAID + ")", "deleted", 30000);
+  await until("!writersByWindowTask.size", "no writer", 60000);
+  await sleep(1500);
+  out.said = await ev(VIEWER_SAID);
+  out.files = (await ev(LIB_NAMES)).filter((name) => name.startsWith("scans/"));
+  out.folders = await ev('__kit.dirs("lib/scans")');
+  out.windowsLeft = await ev('SD.strips().then(async strips=>(await Promise.all(strips.map(s=>SD.list(s)))).flat().map(([name])=>name))');
+  if (isRemovalFailing) out.log = await linesOfTheScanLog(out.folder);
+  if (isYes) return;
+  out.saved = await inPage(async (folder) => {
+    const dir = await libFolder(folder),
+      { raw } = JSON.parse(await libText(await dir.getFileHandle("preview1.json"))).frames.find((f) => f.n === 1),
+      bytes = await (await (await libFileAt(dir, "raw/1_01.dng")).getFile()).arrayBuffer(),
+      hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return { recorded: raw && [raw.bytes, raw.sha256], onDisk: [bytes.byteLength, hash] };
+  }, out.folder);
+}
+async function sweptwhileswitching(out) {
+  await previewEnd();
+  await ev(KIT);
+  await ev("cur").then((id) => (out.scanId = id));
+  await inPage(async (record) => {
+    await __kit.put("lib/scans/B/preview1.json", record);
+    await __kit.put("lib/scans/B/raw/1_01.dng", 4);
+  }, JSON.stringify(V10_SCAN([V10_FRAME(1, { raw: Object.assign(V10_RAW(1, 4), { file: "raw/1_01.dng" }) })])));
+  await ev('window.__savingEnds=new Promise(y=>window.__endSaving=y);window.__fail=async n=>{if(/\\/raw\\/1_01/.test(n))await __savingEnds}');
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await onlyFrame1();
+  releaseGatedStream();
+  const FILE_THERE = "SD.wholes(" + JSON.stringify(out.scanId) + ').then(w=>w.some(x=>x[0].startsWith("w01")))';
+  await until("lastQ.tasks.length>1&&lastQ.tasks.every(t=>ended(t.state))&&" + FILE_THERE, "frame 1 in the browser, not saved", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  await quiet();
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await ev("window.__removed=[];{const list=SD.list,remove=SD.remove;let calls=0;" +
+    "SD.remove=(s,n)=>{__removed.push([s,n]);remove(s,n)};" +
+    (R().mode === "switchedwhiledeciding"
+      ? "const ask=ft.t;ft.t=async(...of)=>{const r=await ask(...of);if(of[2]==='spoolSweep'&&!calls++){window.__sweeping=1;await new Promise(y=>window.__goOn=y)}return r}}"
+      : "SD.list=async s=>{const r=await list(s);if(s===" + JSON.stringify(out.scanId) + "&&++calls===2){window.__sweeping=1;await new Promise(y=>window.__goOn=y)}return r}}"));
+  await ev("location.hash=" + JSON.stringify("s=" + out.folder));
+  await until("window.__sweeping", "the first scan's files listed", 60000);
+  await ev("window.__fail=()=>0;__endSaving()");
+  await ev('location.hash="s=B"');
+  await until('/^B/.test(openScanId)&&framesWithDngInLibrary.includes(1)&&stripWhoseReviewHandlesItsQueue===cur', "the second scan open", 60000);
+  await ev("__goOn()");
+  await sleep(1000);
+  out.removed = await ev("__removed.filter(([s])=>s===" + JSON.stringify(out.scanId) + ")");
+  out.isThere = await ev(FILE_THERE);
+  if (!out.isThere) return;
+  await ev("location.hash=" + JSON.stringify("s=" + out.folder));
+  await until("openScanId===" + JSON.stringify(out.scanId) + "&&framesWithDngInLibrary.includes(1)", "frame 1 saved at last", 60000);
+  out.isSaved = (await ev(LIB_NAMES)).includes("scans/" + out.folder + "/raw/1_01.dng");
+}
+const fileerror = async (out) => {
+  await ev("{const real=answer;let calls=0;answer=j=>{if(j.kind==='scan'&&j.td&&!calls++){j.td.parts={};j.td.msg({ev:'err',m:'the disk went away'})}return real(j)}}");
+  await probefails(out);
+};
+async function stepfails(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await ev(KIT);
+  await inPage((record) => __kit.put("lib/scans/B/preview1.json", record), JSON.stringify(V10_SCAN([V10_FRAME(1)])));
+  out.scanId = await ev("cur");
+  await ev('window.__asked=0;probeStepOnTheCropsArrived=async()=>{__asked++;throw new Error("no step to take")}');
+  await onlyFrame1();
+  await until("__asked>0", "the step failed", 120000);
+  await until(share1 + '.srv==="waiting"', "the probe waits", 60000);
+  for (let event = 0; event < 4; event++) await ev("onQueue(lastQ)");
+  out.asked = await ev("__asked");
+  out.isStillWaiting = await ev(share1 + '.srv==="waiting"&&!' + share1 + ".nopeak&&!" + share1 + ".closed");
+  await ev("probeStepOnTheCropsArrived=()=>new Promise((_,no)=>{window.__failTheStep=()=>no(new Error('failed after the switch'))});onQueue(lastQ).then(()=>0)");
+  await inPage(() => {
+    const held = [],
+      goOnAfterTheSwitch = () => new Promise((goOn) => held.push(goOn)),
+      j = [...stripTasksById.values()].find((task) => task.kind === "scan"),
+      scanId = cur,
+      heldStep = probeStepOnTheCropsArrived,
+      measured = { ...j, answering: 0, sharp: [] };
+    probeStepOnTheCropsArrived = (task) => (task === measured ? Promise.resolve({ measure: [[1, 5]] }) : heldStep(task));
+    const realOp = ft.t;
+    ft.t = async (op, ...rest) => {
+      if (op === "probeCheck") return new Promise(() => {});
+      if (op === "focusmapFound") {
+        await goOnAfterTheSwitch();
+        throw new Error("the peak could not be added");
+      }
+      if (op !== "probeReplay") return realOp(op, ...rest);
+      await goOnAfterTheSwitch();
+      throw new Error("the crops could not be read");
+    };
+    const measuring = answer(measured);
+    let hear;
+    edgeFollow(j, { onEachInTurnWithReplay: (run) => (hear = run) }, goOnAfterTheSwitch().then(() => ({ edge: {} })));
+    const checking = hear({ ev: "lines", p: { cal: () => null } });
+    afterFollow({ ...j, found: {} }, { onEachInTurnWithReplay: (run) => (hear = run) }, Promise.resolve({ probe_band: [0] }));
+    hear({ ev: "lines", p: { kv: {} }, b: new Uint8Array(2), n: 1 }).then(() => hear({ ev: "end" }));
+    const realApi = api;
+    api = async (path, options) => {
+      if (path !== "/api/focusmap" || !options) return realApi(path, options);
+      await goOnAfterTheSwitch();
+      throw new Error("the scanner kept its own");
+    };
+    const mapping = putLineTheEnginesMapAlreadyHas(scanId, "a line", []);
+    window.__endTheRestAfterTheSwitch = async () => {
+      while (held.length < 4) await new Promise((later) => setTimeout(later, 20));
+      for (const goOn of held) goOn();
+      await Promise.all([measuring, checking, mapping]);
+      await edgeSay(j, { blocks: [{ verdict: "out" }] }, scanId);
+      await calibCheck(scanId, j.body.window, true, null);
+    };
+  });
+  await until("!!window.__failTheStep", "a step under way");
+  await ev('location.hash="s=B"');
+  await until("cur!==" + JSON.stringify(out.scanId) + "&&/^B/.test(cur)", "another scan open", 30000);
+  await ev("__failTheStep()");
+  await ev("__endTheRestAfterTheSwitch()");
+  await sleep(300);
+  out.misfiled = await ev('[...scanLogsNotStarted.values()].flatMap(l=>l.waiting).filter(e=>/^focus/.test(e.topic)).map(e=>e.topic)');
+  await ev(SCAN_LOG_KIT);
+  await ev("scanLogFlushAll()");
+  out.log = await inPage((f) => __log.lines(f), out.folder);
+  out.logOfTheOther = await inPage(() => __log.lines("B"));
+}
+async function probefails(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  if (R().mode === "failsafterthechoice")
+    await ev('calibCheck=async()=>{throw new Error("no calibration to read")}');
+  await onlyFrame1();
+  await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA + "&&" + share1 + ".nopeak&&[...stripTasksById.values()].every(j=>j.closed)", "the probe failed", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  await quiet();
+  out.log = await linesOfTheScanLog(out.folder);
+  out.focusFiles = await focusFilesOf(out.folder);
+}
+const COUNT_THE_LINES_ON = (topic) => `{
+  const real = scanLog;
+  window.__linesOnIt = 0;
+  scanLog = (id, topic, ...rest) => {
+    const line = real(id, topic, ...rest);
+    if (topic === ${JSON.stringify(topic)}) __linesOnIt++;
+    return line;
+  };
+}`;
+async function crophalfheld(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await ev(COUNT_THE_LINES_ON("focus.crop"));
+  await onlyFrame1();
+  await until("__linesOnIt===1", "the first crop scored", 120000);
+  await sleep(3100);
+  releaseGatedStream();
+  await until("__linesOnIt>1", "the second crop scored", 120000);
+  await until(share1 + ".closed", "the window over", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  await quiet();
+  out.log = await linesOfTheScanLog(out.folder);
+}
+async function cropleft(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await ev(KIT);
+  await inPage((record) => __kit.put("lib/scans/B/preview1.json", record), JSON.stringify(V10_SCAN([V10_FRAME(1)])));
+  const scanId = await ev("cur");
+  await ev(COUNT_THE_LINES_ON("focus.crop_received"));
+  await onlyFrame1();
+  await until("__linesOnIt===1", "the first crop received", 120000);
+  out.leftAt = await ev("Date.now()");
+  await ev('location.hash="s=B"');
+  await until("/^B/.test(cur)", "another scan open", 30000);
+  await ev("location.hash=" + JSON.stringify("s=" + scanId));
+  await until("cur===" + JSON.stringify(scanId), "the scan open again", 30000);
+  await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA + "&&" + share1 + ".td", "its stream followed again", 30000);
+  out.returnedAt = await ev("Date.now()");
+  releaseGatedStream();
+  await until(share1 + ".closed", "the window over", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  await quiet();
+  out.log = await linesOfTheScanLog(out.folder);
+}
+const failsatthestream = async (out) => {
+  await ev("{const real=answer;let calls=0;answer=j=>{if(j.kind==='scan'&&j.td&&!calls++)SD.drop(j.td,'the stream was cut');return real(j)}}");
+  await probefails(out);
+};
+async function cropheld(out) {
+  await ev(START_THE_SCAN_LOG(true));
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await previewEnd();
+  await onlyFrame1();
+  await until(SHARE_TASK_AS_BOOLEAN_NOT_ITS_DATA + "&&" + share1 + ".closed", "the window over", 120000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  await quiet();
+  out.state = await ev(share1 + ".srv");
+  out.log = await linesOfTheScanLog(out.folder);
+}
+async function deletedscan(out) {
+  await openScanLogLibrary([]);
+  const record = V10_SCAN([V10_FRAME(1, { raw: Object.assign(V10_RAW(1, 4), { file: "raw/1_01.dng" }) })]);
+  await inPage(async (record) => {
+    for (const folder of ["A", "B"]) {
+      await __kit.put("lib/scans/" + folder + "/preview1.json", JSON.stringify(record, null, 2));
+      await __kit.put("lib/scans/" + folder + "/raw/1_01.dng", 4);
+      await scanLogStart(folder + ".preview1", true);
+    }
+    for (const name of ["05-06_002_9", "05_007_9", "06_008_9"]) await __kit.put("lib/scans/B/focus/" + name + ".dng", 4);
+  }, record);
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(2), "the library", 30000);
+  await ev(DELETE_CLICK("A"));
+  await until('document.getElementById("vw-dlg").open', "the question");
+  await inPage(() => {
+    window.__events = [];
+    window.__let = {};
+    const F = FileSystemFileHandle.prototype, D = FileSystemDirectoryHandle.prototype,
+      { createWritable } = F, { removeEntry } = D,
+      kindOf = (name) => (/^A\/focus\//.test(name) ? "crop" : name === "A/scan.log" ? "log" : null);
+    window.__kindsHeld = { crop: new Promise((y) => (__let.crop = y)), log: new Promise((y) => (__let.log = y)) };
+    F.createWritable = async function (options) {
+      const path = (await (await __kit.dirAt("lib/scans")).resolve(this) || []).join("/"), kind = kindOf(path),
+        writable = await createWritable.call(this, options), close = writable.close.bind(writable);
+      if (!kind) return writable;
+      __events.push(kind + " begun");
+      writable.close = async () => {
+        await __kindsHeld[kind];
+        try {
+          await close();
+        } finally {
+          __events.push(kind + " over");
+        }
+      };
+      return writable;
+    };
+    D.removeEntry = async function (name, options) {
+      __events.push("removal");
+      return removeEntry.call(this, name, options);
+    };
+    const px = 64, lines = 74, whites = new Uint16Array(200 * px * 3).fill(300, 0, 100 * px * 3).fill(50000, 100 * px * 3),
+      cal = new Uint8Array(whites.buffer), raw = new Uint8Array(new Uint16Array(lines * px * 3).fill(9000).buffer),
+      part = { raw, cal: () => cal, faul: null, kv: { px: String(px) }, head: "crop=1\npx=64\nx=0\nbin=1\nppi=6300\nlines=99\n" };
+    [["A", [1]], ["A", [1]], ["B", [5, 6]], ["B", [5, 6]]].forEach(([folder, frames], at) => {
+      const scanId = folder + ".preview1", line = scanLog(scanId, "focus.crop", { frames, offset: -7 });
+      focusCropKeep(focusCropScored(scanId, { id: 9000 + at, name: "w", frames }, 1, -7), part, line);
+    });
+    scanLogFlush("A.preview1");
+  });
+  await until('["crop begun","log begun"].every(e=>__events.includes(e))', "both writes under way", 20000);
+  await ev('scanLog("A.preview1","focus.crop",{frames:[1],offset:8});document.getElementById("vw-dy").click()');
+  await until("/ focus crop/.test(" + QUESTION + ")", "asked again about the crop that came", 20000);
+  await ev('document.getElementById("vw-dy").click()');
+  await sleep(500);
+  await ev('__events.push("crop let go");__let.crop()');
+  await sleep(500);
+  await ev('__events.push("log let go");__let.log()');
+  await until(VW_DRAWN(1), "deleted", 30000);
+  await until(NO_CROP_WAITS, "no crop waiting", 30000);
+  out.files = await inPage(async () => {
+    await scanLogFlushAll();
+    return Object.keys(await __kit.everyText("lib/scans")).sort();
+  });
+  out.events = await ev("__events");
+  out.scored = await ev("focusCropsScored()");
+  out.logOfB = await inPage(() => __log.lines("B"));
+  out.pairSaid = await fileB64("scans/B/focus/05-06_003_-7.dng");
+  out.folders = (await ev("__kit.dirs(\"lib/scans\")")).filter((name) => name.split("/").length === 2);
 }
 const mapsearch = (out) => mapCheck(out);
 const mapnear = (out) => mapCheck(out, 50);
 async function probeoff(out) {
+  await ev(START_THE_SCAN_LOG(true));
   await ev(COUNTDOWN_NEVER_ENDS);
   await previewEnd();
   await onlyFrame1();
@@ -1258,8 +2148,10 @@ async function probeoff(out) {
               "window ended", 120000);
   out.map = await ev('get("/api/focusmap")');
   out.scanEnd = await scanNow();
+  out.log = await linesOfTheScanLog(out.folder);
 }
 async function edge(out) {
+  await ev(START_THE_SCAN_LOG(true));
   await ev(COUNTDOWN_NEVER_ENDS);
   await previewEnd();
   await onlyFrame1();
@@ -1270,6 +2162,9 @@ async function edge(out) {
   await until('[...stripTasksById.values()].filter(j=>j.kind==="scan").every(j=>j.closed)', "window ended", 60000);
   out.map = await ev('get("/api/focusmap")');
   out.state1 = await ev(afterQueueTableSync("stateOf(frame(1))"));
+  await until(NO_CROP_WAITS, "the crops written", 30000);
+  out.log = await linesOfTheScanLog(out.folder);
+  out.focusFiles = await focusFilesOf(out.folder);
 }
 
 const LOOK = `(()=>{const q=s=>document.querySelector(s),bg=e=>e&&getComputedStyle(e).backgroundColor,
@@ -1445,6 +2340,7 @@ async function livestop(out) {
   releaseGatedStream();
   await until('/nothing kept/.test(document.getElementById("qsw").textContent)', "live aborted", 60000);
   await until('[...stripTasksById.values()].every(j=>j.closed)', "stopped", 60000);
+  await until(NO_CROP_WAITS, "the crops written", 30000);
   out.scan = await scanNow();
   out.stopped = { said: await ev('document.getElementById("qsw").textContent'),
                   files: await ev(LIB_LS()), aborts: await ev("window.__aborts"),
@@ -1478,6 +2374,7 @@ async function stuckfolder(out) {
   await scanNow();
   out.sizes = await ev(LIB_LS() + ".then(r=>Object.fromEntries(Object.entries(r).map(([n,f])=>[n,f.size])))");
   out.files = Object.keys(out.sizes);
+  out.log = await linesOfTheScanLog(out.folder);
 }
 const BLOCKS_ITS_MAIN_THREAD_FOR_MS = 8000;
 async function blocksitself(out) {
@@ -1510,6 +2407,7 @@ async function orient(out) {
   out.shown = JSON.parse(await ev(shownTurns));
   out.status = await ev('document.getElementById("rst").textContent');
   out.scan = await scanNow();
+  out.log = await linesOfTheScanLog(out.folder);
 }
 async function broken(out) {
   await previewEnd();
@@ -1591,6 +2489,7 @@ async function recover(out) {
   await key("Enter");
   await until(writing(6), "frame 6 writing", 120000);
   out.before = { tasks: await ev(tasksNow), job: await ev("openScan.job") };
+  await ev("scanLogFlushAll()");
   await reload(R().sid, "prompt");
   await ev(KEEP_EACH_WRITER_STATUS);
   await ev(KEEP_EACH_STATUS);
@@ -1626,6 +2525,7 @@ async function recover(out) {
   await scanNow();
   await ev('SD.remove(cur,"strip")');
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith("strip@")))', "preview spool removed", 10000);
+  await ev("scanLogFlushAll()");
   await reload();
   await until('typeof streamedPreview === "object" && !!streamedPreview.keep', "preview for the screen", 30000);
   await until('framesWithDngInLibrary.includes(3) && [...stripTasksById.values()].some(j=>j.kind==="scan") && [...stripTasksById.values()].every(j=>j.closed)', "frame 3 written", 180000);
@@ -1640,6 +2540,7 @@ async function recover(out) {
                 q45: await ev("[4,5].map(n=>!!jobOf(n))"),
                 jpg1: await fileB64("scans/" + out.folder + "/out/1_01.jpg"),
                 jpg3: await fileB64("scans/" + out.folder + "/out/1_03.jpg") };
+  out.log = await linesOfTheScanLog(out.folder);
 }
 
 const inPage = (fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")");
@@ -1667,11 +2568,12 @@ const KIT = `(()=>{const root=()=>navigator.storage.getDirectory();
     w=await (await d.getFileHandle(p.slice(i+1),{create:true})).createWritable();
     await w.write(typeof v==="number"?new Uint8Array(v):v);await w.close()};
   const rm=async p=>{const i=p.lastIndexOf("/");await (await dirAt(p.slice(0,i))).removeEntry(p.slice(i+1),{recursive:true})};
-  const texts=async(p,at="",r={})=>{for await(const [n,h] of (await dirAt(p)).entries())
-    if(h.kind==="directory")await texts(p+"/"+n,at+n+"/",r);else r[at+n]=await (await h.getFile()).text();return r};
+  const everyText=async(p,at="",r={})=>{for await(const [n,h] of (await dirAt(p)).entries())
+    if(h.kind==="directory")await everyText(p+"/"+n,at+n+"/",r);else r[at+n]=await (await h.getFile()).text();return r};
+  const texts=async p=>Object.fromEntries(Object.entries(await everyText(p)).filter(([n])=>!${IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME}(n)));
   const dirs=async(p,at="",r=[])=>{for await(const [n,h] of (await dirAt(p)).entries())
     if(h.kind==="directory"){r.push(at+n+"/");await dirs(p+"/"+n,at+n+"/",r)}return r.sort()};
-  window.__kit={root,dirAt,put,rm,texts,dirs}})()`;
+  window.__kit={root,dirAt,put,rm,texts,everyText,dirs}})()`;
 async function library(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
@@ -2025,6 +2927,10 @@ async function editorBaseAndReset(out) {
   await ev('document.getElementById("ed-render").click()');
   await until(`vw.renderingFrameKey===""&&document.getElementById("ed-render").textContent==="Develop"`, "the editor's render", 120000);
   out.rendered = { frame: await ev(FRAME_2_OF_001), said: await ev('document.getElementById("ed-say").textContent') };
+  await scanLogTab([]);
+  await ev("scanLogFlushAll()");
+  out.log = await inPage(() => __log.lines("2026-11-26_001"));
+  out.otherNames = await inPage(() => __log.names("2026-11-26_002"));
   await ev("edClose()");
   await until(VW_DRAWN(3), "the viewer after the editor", 30000);
 }
@@ -2274,7 +3180,7 @@ async function unreadablerecord(out) {
   out.askedWithNoReadableRecord = await ev(question);
 }
 const SHA_OF_FOLDER_FILES = (folder) => `(async()=>{const r={},walk=async(d,at)=>{for await(const [n,h] of d.entries())
-  if(h.kind==="directory")await walk(h,at+n+"/");else r[at+n]=[...new Uint8Array(await crypto.subtle.digest("SHA-256",
+  if(h.kind==="directory")await walk(h,at+n+"/");else if(!${IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME}(n))r[at+n]=[...new Uint8Array(await crypto.subtle.digest("SHA-256",
   await (await h.getFile()).arrayBuffer()))].join();};await walk(await libFolder(${JSON.stringify(folder)}),"");return r})()`;
 async function secondpreview(out) {
   await previewEnd();
@@ -2583,6 +3489,7 @@ async function stopthenadd(out) {
   const after = await ev(SHA_OF_FOLDER_FILES(f));
   out.raw1ShaAfter = after["raw/1_01.dng"];
   out.files = Object.keys(after);
+  out.log = await linesOfTheScanLog(f);
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: KEEP_THE_TASKS_POSTED }, R().sid);
   const postedWhenOpened = async (id) => {
     await reload();
@@ -2703,6 +3610,7 @@ async function leftunread(out) {
   await until("lastQ.tasks.length&&lastQ.tasks.every(t=>ended(t.state))&&stripTasksById.size&&" + NOTHING_OPEN, "its preview ended", 90000);
   await quiet();
   await ev(KIT);
+  out.logs = { W: await linesOfTheScanLog("W") };
   await put("U", JSON.stringify(record));
   await ev('ls("undecideOnceOpened",JSON.stringify([...JSON.parse(ls("undecideOnceOpened")||"[]"),"T.preview1"]))');
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: KEEP_THE_TASKS_POSTED }, R().sid);
@@ -2727,6 +3635,7 @@ async function leftunread(out) {
   out.decisions = {};
   for (const folder of ["T", "U", "X"]) out.decisions[folder] = await ev(DECISIONS_IN(folder));
   out.remembered = await ev('ls("undecideOnceOpened")');
+  for (const folder of ["T", "U", "X"]) out.logs[folder] = await linesOfTheScanLog(folder);
 }
 async function openPlantedLibrary() {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
@@ -3145,7 +4054,7 @@ async function lateframes(out) {
   await until(ADD_ENABLED, "the first preview has ended", 20000);
   await quiet();
   await ev(`(()=>{const first=streamedPreview;first.framesBefore=new Set();first.oriented.clear();
-    orientNewPreviewFrames=n=>new Promise(y=>window.__frameFound=()=>y([{n:n[0],rotate:90}]));
+    orientNewPreviewFramesOrNull=n=>new Promise(y=>window.__frameFound=()=>y([{n:n[0],rotate:90}]));
     window.__lateFrameTakenIn=sealed({grid:0,frames:[{...frames[0]}]},first);return 0})()`);
   await until("!!window.__frameFound", "a frame of the first preview is held", 30000);
   await ev("streamedPreview={begun:0,pend:[],at:0,grid:0,dead:0,live:1,keep:'',id:cur};frames=[];turns={};sel=0");
@@ -3393,7 +4302,7 @@ async function nogpu(out) {
   await onlyFrame1();
   await until('framesWithDngInLibrary.includes(1) && [...stripTasksById.values()].every(j=>j.closed)', "frame 1 written", 240000);
   await ev(WR_IDLE);
-  await scanNow();
+  out.scanEnd = await scanNow();
   out.files = await ev(LIB_NAMES);
   out.slim = await ev('document.getElementById("rv").classList.contains("slim")');
   out.shown = await ev('Object.fromEntries("pfilm keys fdust fnr fppi ffast fdmax fprobe ok sp live".split(" ").map(i=>[i,document.getElementById(i).offsetParent!==null]))');
@@ -3559,9 +4468,27 @@ async function holderrefused(out) {
   out.log = await ev('logLines.join("\\n")');
   out.tasksPosted = await ev("tasksPosted");
 }
+const SHA_OF_PREVIEW_FILES = (folder) => `(async()=>{const r={},raw=await (await libFolder(${JSON.stringify(folder)})).getDirectoryHandle("raw");
+  for await(const [n,h] of raw.entries())if(n.startsWith("preview"))r[n]=[...new Uint8Array(await crypto.subtle.digest("SHA-256",
+  await (await h.getFile()).arrayBuffer()))].map(x=>x.toString(16).padStart(2,"0")).join("");return r})()`;
 async function againMode(out) {
   releaseGatedStream();
+  await previewEnd();
+  out.previewFilesBefore = await ev(SHA_OF_PREVIEW_FILES(out.folder));
+  await until("openScan && openScan.proxy", "the first preview's file named");
+  out.proxyBefore = await ev("openScan.proxy");
   await again(out);
+  await until('openScan && openScan.proxy && openScan.proxy !== ' + JSON.stringify(out.proxyBefore), "the second preview's file named", 30000);
+  out.previewFilesAfter = await ev(SHA_OF_PREVIEW_FILES(out.folder));
+  out.proxyAfter = await ev("openScan.proxy");
+  await ev('location.hash=""');
+  await until('!document.getElementById("landing").hidden', "landing");
+  await ev('location.hash="s="+encodeURIComponent(' + JSON.stringify(out.strip) + ')');
+  await until('cur && openScanId === cur && frames.length > 0 && pvImg', "reopened", 30000);
+  await until("openScan && openScan.proxy", "the scan reopened", 30000);
+  out.proxyReopened = await ev("openScan.proxy");
+  await ev(START_THE_SCAN_LOG(false));
+  out.scanLog = await linesOfTheScanLog(out.folder);
   out.scanFile = await scanNow();
   out.tasksPosted = await ev("tasksPosted");
 }
@@ -3754,6 +4681,7 @@ async function leftforanother(out) {
   await until("openScanId===" + JSON.stringify(id) + "&&stripWhoseReviewHandlesItsQueue===cur", "F open again", 30000);
   await quiet();
   out.posted = await ev("tasksPosted.map(t=>[t.kind,t.strip])");
+  out.log = await linesOfTheScanLog(f);
 }
 async function newerunread(out) {
   await openPlantedLibrary();
@@ -3999,9 +4927,2841 @@ async function scanscreen(out) {
   await quiet();
   out.postedWhileBOpens = await ev("tasksPosted.length");
 }
-const MODES = { wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, faultypixels, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, sliders, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, stuckfolder, blocksitself, short, recover, broken, cutnext, goneunseen, gonebackoff };
+const SCAN_LOG_KIT = `(()=>{
+  const fileOf = async (folder, name = "scan.log") => (await (await __kit.dirAt("lib/scans/" + folder)).getFileHandle(name)).getFile();
+  const bytesOf = async (folder, name) => new Uint8Array(await (await fileOf(folder, name)).arrayBuffer());
+  const lines = async (folder, name) => (await ft("logRead", await bytesOf(folder, name))).split("\\n").filter(Boolean).map((l) => JSON.parse(l));
+  const names = async (folder) => {
+    const found = [];
+    for await (const name of (await __kit.dirAt("lib/scans/" + folder)).keys()) found.push(name);
+    return found.sort();
+  };
+  const fail = { createWritable: () => false, write: () => false, close: () => "", closing: () => {}, closed: () => {}, getFile: () => false };
+  const isLog = (handle) => handle.name.startsWith("scan") && handle.name.endsWith(".log");
+  const P = FileSystemFileHandle.prototype, createWritable = P.createWritable, getFile = P.getFile;
+  P.createWritable = async function (options) {
+    if (!isLog(this)) return createWritable.call(this, options);
+    if (fail.createWritable()) throw new DOMException("no writer", "InvalidStateError");
+    const writable = await createWritable.call(this, options), write = writable.write, close = writable.close;
+    writable.write = async (what) => {
+      if (fail.write()) throw new DOMException("disk full", "QuotaExceededError");
+      return write.call(writable, what);
+    };
+    writable.close = async () => {
+      const how = await fail.close();
+      if (how === "unwritten") {
+        await writable.abort();
+        throw new DOMException("not swapped", "AbortError");
+      }
+      const closing = close.call(writable);
+      fail.closing();
+      await closing;
+      await fail.closed();
+      if (how === "written") throw new DOMException("swapped all the same", "AbortError");
+    };
+    return writable;
+  };
+  P.getFile = async function () {
+    if (isLog(this) && fail.getFile()) throw new DOMException("unreadable", "NotReadableError");
+    return getFile.call(this);
+  };
+  const failNothing = () => Object.assign(fail, { createWritable: () => false, write: () => false, close: () => "", closing: () => {}, closed: () => {}, getFile: () => false });
+  window.__log = { bytesOf, lines, names, fail, failNothing };
+})()`;
+async function scanLogTab(folders, s = R().sid) {
+  await ev(KIT, s);
+  await ev(SCAN_LOG_KIT, s);
+  await ev(`Promise.all(${JSON.stringify(folders)}.map((folder)=>__kit.dirAt("lib/scans/"+folder))).then(()=>0)`, s);
+}
+const inTab = (s, fn, ...args) => ev("(" + fn.toString() + ")(..." + JSON.stringify(args) + ")", s);
+async function reopenedScanLogTab(folders, s = R().sid) {
+  await reload(s);
+  await until("lib.state==='library'", "library open", 20000, s);
+  await scanLogTab(folders, s);
+}
+const PLANT_A_SCAN_LOG_LIBRARY = async () => {
+  await __kit.put("lib/library.json", '{"format": "flextight-library", "schema": 1}\n');
+  await __kit.dirAt("lib/scans");
+  await libPick();
+};
+async function openScanLogLibrary(folders) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  await inPage(PLANT_A_SCAN_LOG_LIBRARY);
+  await scanLogTab(folders);
+}
+async function secondScanLogTab() {
+  const b = await newTabWithOwnSession();
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", b, false);
+  await cdp("Page.navigate", { url: R().url }, b);
+  await until("typeof scanLog==='function'&&lib.state==='library'", "the second tab's library", 30000, b);
+  await scanLogTab([], b);
+  return b;
+}
+async function scanlogwriter(out) {
+  await openScanLogLibrary(["reopen", "tabs", "fails", "token", "previews", "gone", "discarded", "cut", "mapped", "big"]);
+  out.golden = await inPage(() => {
+    const first = scanLogBlock(1, 1798103137100), second = scanLogBlock(2, 1798103140000),
+      crop = { t: 1798103137100, topic: "focus.crop", fields: { frame: 2, offset: -259, sharpness: 0.162416 }, causes: [] },
+      chosen = { t: 1798103137420, topic: "focus.chosen", fields: { frame: 2, offset: -49 }, causes: [crop] },
+      decided = { t: 1798103139990, topic: "frame.decided", fields: { frame: 2, to: "confirmed", ok: true }, causes: [chosen] },
+      parts = [SCAN_LOG_FILE_START, first.begin(), first.line(crop), first.line(chosen), second.begin(), second.line(decided)];
+    return parts.map((part) => [...part].map((b) => b.toString(16).padStart(2, "0")).join("")).join("");
+  });
+  out.causesNotEarlier = await inPage(async () => {
+    const block = scanLogBlock(3, 1000),
+      line = (topic, ...ids) => block.line({ t: 1000, topic, fields: {}, causes: ids.map(([block, line]) => ({ id: { block, line } })) }),
+      parts = [SCAN_LOG_FILE_START, block.begin(), line("first"), line("itself", [3, 2], [3, 1]), line("later", [3, 9], [2, 9]), line("after")];
+    return (await ft("logRead", scanLogBytesJoined(parts))).trim().split("\n").map((l) => JSON.parse(l)).map((l) => [l.topic, l.cause ?? null]);
+  });
+
+  await inPage(async () => {
+    await scanLogStart("reopen", true);
+    scanLog("reopen", "a.first", { frame: 3, n: 1 });
+    scanLog("reopen", "a.second", { n: 2 });
+    await scanLogFlush("reopen");
+  });
+  await reopenedScanLogTab([]);
+  out.reopened = await inPage(async () => {
+    const early = scanLog("reopen", "a.second", { n: 3 });
+    await scanLogStart("reopen", false);
+    const isEarlyTheLatest = scanLogLatest("reopen", "a.second") === early;
+    const byTopic = scanLogLatest("reopen", "a.first"), byFrame = scanLogLatest("reopen", "a.first", 3);
+    scanLog("reopen", "a.third", {}, [byTopic]);
+    scanLog("reopen", "a.fourth", {}, [byFrame, null, undefined]);
+    await scanLogFlush("reopen");
+    return { isEarlyTheLatest, lines: await __log.lines("reopen"), none: [scanLogLatest("reopen", "a.first", 4), scanLogLatest("reopen", "b")] };
+  });
+
+  const b = await secondScanLogTab(),
+    writeFifty = async (tab) => {
+      await scanLogStart("tabs", false);
+      for (let n = 0; n < 50; n++) {
+        const line = scanLog("tabs", "tab.line", { tab, n }, [window.__last]);
+        window.__last = line;
+        if (n % 5 === tab) await scanLogFlush("tabs");
+      }
+      await scanLogFlush("tabs");
+    };
+  await Promise.all([inPage(writeFifty, 0), inTab(b, writeFifty, 1)]);
+  out.tabs = await inPage(() => __log.lines("tabs"));
+
+  out.fails = await inPage(async () => {
+    const texts = [document.body.innerText];
+    let failuresLeft = 3;
+    window.__fail = async (name) => {
+      if (name.endsWith("/scan.log") && failuresLeft-- > 0) throw new Error("no room");
+    };
+    await scanLogStart("fails", true);
+    for (let n = 0; n < 4; n++) {
+      scanLog("fails", "f.line", { n });
+      scanLog("fails", "f.next", { n }, [scanLogLatest("fails", "f.line")]);
+      await scanLogFlush("fails");
+      texts.push(document.body.innerText);
+    }
+    window.__fail = async () => {};
+    return { lines: await __log.lines("fails"), sameText: texts.every((text) => text === texts[0]) };
+  });
+
+  out.token = await inPage(async () => {
+    const before = sessionToken;
+    sessionToken = "s3cr3tt0ken";
+    await scanLogStart("token", true);
+    const inside = { deep: ["x " + sessionToken] };
+    scanLog("token", "t.line", { path: "/api/x?token=" + sessionToken + "&a=1", said: "is " + sessionToken, inside,
+      other: 'token=another" token=third end', [sessionToken]: 1 });
+    sessionToken = before;
+    inside.deep.push("changed later");
+    await scanLogFlush("token");
+    return { text: new TextDecoder().decode(await __log.bytesOf("token")), lines: await __log.lines("token") };
+  });
+
+  out.previews = await inPage(async () => {
+    const one = "previews.preview1", two = "previews.preview2";
+    await __kit.put("lib/scans/previews/preview1.json", "{}");
+    scanLog(one, "p.early", {});
+    const starts = [scanLogStart(one, true), scanLogStart(two, false)];
+    const whileStarting = scanLog(two, "p.starting", {});
+    await Promise.all(starts);
+    const cause = scanLog(one, "p.one", { frame: 1 });
+    await scanLogFlush(one);
+    scanLog(two, "p.two", {}, [cause, whileStarting]);
+    scanLog(two, "p.frames", { frames: [2, 3] });
+    await scanLogFlush(one);
+    return { lines: await __log.lines("previews"), names: await __log.names("previews"),
+             latest: scanLogLatest(one, "p.frames", 3) === scanLogLatest(two, "p.frames") };
+  });
+
+  out.gone = await inPage(async () => {
+    const folders = async () => {
+      const found = [];
+      for await (const name of (await __kit.dirAt("lib/scans")).keys()) found.push(name);
+      return found;
+    };
+    await scanLogStart("gone", true);
+    scanLog("gone", "g.line", {});
+    await __kit.rm("lib/scans/gone");
+    await scanLogFlush("gone");
+    const left = await folders();
+    await scanLogStart("discarded", true);
+    scanLog("discarded", "g.line", {});
+    const writing = scanLogFlush("discarded");
+    scanLog("discarded", "g.late", {});
+    await scanLogDiscard("discarded");
+    await __kit.rm("lib/scans/discarded");
+    scanLog("discarded", "g.after", {});
+    await scanLogFlushAll();
+    await writing;
+    return { left, leftAfterDiscard: await folders(), latest: scanLogLatest("gone", "g.line") };
+  });
+
+  out.mapped = await inPage(async () => {
+    await scanLogStart("mapped", true);
+    for (const focus_map of ["map A", "map A", "unknown", "map A", "map B", "map B"]) {
+      scanLog("mapped", "start.scan", { focus_map });
+      await scanLogFlush("mapped");
+    }
+    return (await __log.lines("mapped")).map(({ id, focus_map, cause }) => ({ id, map: focus_map, cause: cause ?? null }));
+  });
+  out.big = await inPage(async () => {
+    const block = scanLogBlock(1, 1000), control = "\u0001".repeat(64),
+      fields = Object.fromEntries(Array.from({ length: 4000 }, (_, n) => ["f" + n, control])),
+      parts = [SCAN_LOG_FILE_START, block.begin()];
+    for (let n = 0; n < 24; n++) parts.push(block.line({ t: 1000, topic: "b.line", fields, causes: [] }));
+    const bytes = scanLogBytesJoined(parts);
+    await __kit.put("lib/scans/big/scan.log", new Blob([bytes]));
+    const why = await ft("logRead", bytes).then(() => "", (e) => e.message);
+    await scanLogStart("big", false);
+    scanLog("big", "b.more", {});
+    await scanLogFlush("big");
+    const { lines, end } = await ft("logIndex", await __log.bytesOf("big"));
+    return { why, names: await __log.names("big"), lines, end };
+  });
+  out.manyScans = await inPage(() => {
+    for (let n = 0; n < 150; n++) scanLog("scan of long ago " + n, "m.line", {});
+    const kept = [...scanLogsNotStarted.keys()];
+    return { count: kept.length, last: kept.at(-1) };
+  });
+
+  await inPage(async () => {
+    await scanLogStart("cut", true);
+    scanLog("cut", "c.first", {});
+    scanLog("cut", "c.last", { said: "cut ".repeat(500) });
+    await scanLogFlush("cut");
+    const bytes = await __log.bytesOf("cut");
+    await __kit.put("lib/scans/cut/scan.log", new Blob([bytes.subarray(0, bytes.length - 3)]));
+  });
+  await reopenedScanLogTab([]);
+  out.cutOff = await inPage(async () => {
+    await scanLogStart("cut", false);
+    scanLog("cut", "c.x", {});
+    await scanLogFlush("cut");
+    return { lines: await __log.lines("cut"), end: (await ft("logIndex", await __log.bytesOf("cut"))).end };
+  });
+}
+async function scanlogframes(out) {
+  await openScanLogLibrary(["boxes"]);
+  out.boxes = await inPage(() => {
+    frames = [{ n: 2, x: 1.5, y: 2, w: 30, h: 40 }, { n: 5, x: 50, y: 2, w: 30, h: 41 }];
+    return { all: frameBoxes(), some: frameBoxes([5, 9]), none: frameBoxes([]) };
+  });
+  out.changed = await inPage(() => ({
+    differing: changedBoxes({ 1: [0, 0, 10, 10], 2: [20, 0, 10, 10], 3: [40, 0, 10, 10] },
+                            { 1: [0, 0, 10, 10], 2: [20, 0, 10, 11], 4: [60, 0, 10, 10] }),
+    same: changedBoxes({ 1: [0, 0, 10, 10] }, { 1: [0, 0, 10, 10] }) }));
+  out.latest = await inPage(async () => {
+    openScanId = "boxes";
+    const seen = [], see = (entry) => seen.push(latestBoxLine(1) === entry);
+    see(null);
+    await scanLogStart("boxes", true);
+    const line = (topic, frame) => scanLog("boxes", topic, { frame });
+    see(line("frame.detected", 1));
+    const move = (frame, from, to) => {
+      const moving = actionTaken("frame.moved", { frame }),
+        moved = moving.done({ from: [from], to: [to] });
+      boxesAreSetBy(moved, "boxes", [frame]);
+      return moved;
+    };
+    see(move(1, 1, 2));
+    actionTaken("frame.moved", { frame: 1 }).notDone({ refused: "no" });
+    const changed = line("frame.changed", 1);
+    line("frame.decided", 1);
+    line("frame.moved", 2);
+    see(changed);
+    await scanLogFlush("boxes");
+    see(changed);
+    see(move(1, 2, 3));
+    for (let n = 0; n < 9; n++) line("frame.colour", 1);
+    line("frame.moved", 3);
+    line("frame.detected", 3);
+    line("frame.detected", 4);
+    await scanLogFlush("boxes");
+    line("frame.changed", 4);
+    await scanLogFlush("boxes");
+    return { seen, unknown: latestBoxLine(9), elsewhere: latestBoxLine(1, "another scan") };
+  });
+  await reopenedScanLogTab([]);
+  out.reopened = await inPage(async () => {
+    await scanLogStart("boxes", false);
+    const readBack = [1, 2, 3, 4].map((n) => (latestBoxLine(n, "boxes") || { topic: null }).topic),
+      detected = scanLog("boxes", "frame.detected", { frame: 1 }),
+      isNewerThanTheFile = latestBoxLine(1, "boxes") === detected;
+    await scanLogFlush("boxes");
+    const isNewerOnceWritten = latestBoxLine(1, "boxes") === detected;
+    scanLog("boxes", "after", {}, [2, 3, 4].map((n) => latestBoxLine(n, "boxes")));
+    await scanLogFlush("boxes");
+    return { readBack, isNewerThanTheFile, isNewerOnceWritten, lines: await __log.lines("boxes") };
+  });
+}
+async function scanlogtrouble(out) {
+  await openScanLogLibrary(["closing", "values", "refused", "malformed", "late", "twins", "denied", "timed", "nolocks",
+                            "replaced", "many", "short", "deleting", "deleting2", "storm", "numbered"]);
+  out.closing = await inPage(async () => {
+    await scanLogStart("closing", true);
+    const log = [];
+    for (const how of ["written", "unwritten", "written and unreadable", "unwritten and unreadable", ""]) {
+      let isUnreadable = false;
+      __log.fail.close = () => {
+        isUnreadable = how.endsWith("unreadable");
+        return how.split(" ")[0];
+      };
+      __log.fail.getFile = () => isUnreadable;
+      scanLog("closing", "c.line", { how }, [log.at(-1)]);
+      log.push(scanLogLatest("closing", "c.line"));
+      await scanLogFlush("closing");
+      __log.failNothing();
+    }
+    return __log.lines("closing");
+  });
+
+  out.values = await inPage(async () => {
+    await scanLogStart("values", true);
+    const cycle = { name: "ring" }, deep = [];
+    cycle.itself = cycle;
+    let at = deep;
+    for (let n = 0; n < 20000; n++) at = at[0] = [];
+    const nine = { a: { b: { c: { d: { e: { f: { g: { h: { i: 1 } } } } } } } } },
+      revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const given = { nan: NaN, infinite: -Infinity, big: 2 ** 60, edge: -(2 ** 53), minus: -0, small: 127, next: 128, below: -1,
+      half: 0.5, call: () => 1, symbol: Symbol("s"), bigint: 12n, cycle, deep, nine, revoked: revoked.proxy, bare: Object.create(null),
+      left: undefined, holes: [undefined, , 1], error: new TypeError("why"), bytes: new Uint8Array([1, 200]), lone: "\ud800",
+      long: "€".repeat(40000), longKey: { ["k".repeat(65)]: "v" }, words: "w".repeat(64), text: "w".repeat(65),
+      get thrown() { throw new Error("no"); } };
+    scanLog("values", "v.line", given);
+    scanLog("values", "v".repeat(70), { ["€".repeat(30)]: 1 });
+    scanLog("values", null, null, null);
+    scanLog("values", "v.causes", 7, 7);
+    scanLog("values", "v.causes", "text", [7, {}, "1.1", { id: { block: 1, line: 1 } }]);
+    scanLog(undefined, undefined);
+    for (let n = 0; n < 5000; n++) scanLog("values", "v.word", { word: "word " + n });
+    await scanLogFlush("values");
+    const lines = await __log.lines("values");
+    return { first: lines[0], longBytes: new TextEncoder().encode(lines[0].long).length, rest: lines.slice(1, 5),
+             words: lines.slice(5).every((line, n) => line.word === "word " + n), count: lines.length };
+  });
+
+  out.refused = await inPage(async () => {
+    await __kit.put("lib/scans/refused/scan.log", "not a log at all");
+    const start = [...SCAN_LOG_FILE_START];
+    await __kit.put("lib/scans/refused/scan_2.log", new Blob([new Uint8Array([...start, 16, 0])]));
+    await scanLogStart("refused", false);
+    const first = scanLog("refused", "r.line", { n: 1 });
+    await scanLogFlush("refused");
+    scanLog("refused", "r.line", { n: 2 }, [first]);
+    await scanLogFlush("refused");
+    return { names: await __log.names("refused"), lines: await __log.lines("refused", "scan_3.log"),
+             firstText: new TextDecoder().decode(await __log.bytesOf("refused")), secondBytes: (await __log.bytesOf("refused", "scan_2.log")).length };
+  });
+
+  out.numbered = await inPage(async () => {
+    const other = "lib/scans/numbered/",
+      write = async (n) => {
+        await scanLogStart("numbered", false);
+        scanLog("numbered", "n.line", { n });
+        await scanLogFlush("numbered");
+        for (const log of [...scanLogs]) if (log.folder === "numbered") scanLogDrop(log);
+      },
+      nsOf = async (name) => (await __log.lines("numbered", name)).filter((l) => l.topic === "n.line").map((l) => l.n);
+    await __kit.put(other + "scan.log", "not a log at all");
+    await write(1);
+    await __kit.put(other + "scan.log", new Blob([SCAN_LOG_FILE_START]));
+    await write(2);
+    await __kit.rm(other + "scan.log");
+    await write(3);
+    await __kit.put(other + "scan_10.log", "not a log at all");
+    await write(4);
+    return { names: await __log.names("numbered"), second: await nsOf("scan_2.log"), eleventh: await nsOf("scan_11.log") };
+  });
+
+  out.late = await inPage(async () => {
+    const lines = [];
+    for (let n = 0; n < 1200; n++) lines.push(scanLog("late", "l.line", { n }, [lines.at(-1)]));
+    await scanLogFlush("late");
+    const before = await __log.names("late");
+    await scanLogStart("late", false);
+    await scanLogFlush("late");
+    return { before, lines: await __log.lines("late") };
+  });
+
+  out.twins = await inPage(async () => {
+    const lib1 = lib.dir, lib2 = await __kit.dirAt("lib2");
+    await __kit.dirAt("lib2/scans/twins");
+    await scanLogStart("twins", true);
+    const first = scanLog("twins", "w.first", {});
+    lib.dir = lib2;
+    scanLog("twins", "w.still first", {});
+    const started = scanLogStart("twins", true);
+    scanLog("twins", "w.second", {}, [first]);
+    lib.dir = lib1;
+    await started;
+    await scanLogFlushAll();
+    const second = await ft("logRead", new Uint8Array(await (await (await (await __kit.dirAt("lib2/scans/twins")).getFileHandle("scan.log")).getFile()).arrayBuffer()));
+    return { first: await __log.lines("twins"), second: second.trim().split("\n").map((l) => JSON.parse(l)) };
+  });
+
+  out.denied = await inPage(async () => {
+    await scanLogStart("denied", true);
+    window.__perm[0] = "prompt";
+    const requested = window.__requested;
+    scanLog("denied", "d.line", {});
+    await scanLogFlush("denied");
+    const names = await __log.names("denied");
+    window.__perm[0] = "granted";
+    await scanLogFlush("denied");
+    return { names, asked: window.__requested - requested, lines: await __log.lines("denied") };
+  });
+
+  out.nolocks = await inPage(async () => {
+    Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
+    await scanLogStart("nolocks", true);
+    scanLog("nolocks", "n.line", {});
+    await scanLogFlush("nolocks");
+    delete navigator.locks;
+    return { lines: await __log.lines("nolocks"), isBack: !!navigator.locks };
+  });
+
+  out.replaced = await inPage(async () => {
+    await scanLogStart("replaced", true);
+    scanLog("replaced", "o.before", {});
+    await scanLogFlush("replaced");
+    await __kit.rm("lib/scans/replaced");
+    await __kit.dirAt("lib/scans/replaced");
+    scanLog("replaced", "o.after", {}, [scanLogLatest("replaced", "o.before")]);
+    await scanLogFlush("replaced");
+    return { lines: await __log.lines("replaced"), latest: scanLogLatest("replaced", "o.before") };
+  });
+
+  out.many = await inPage(async () => {
+    await scanLogStart("many", true);
+    __log.fail.createWritable = () => true;
+    let tenth = null;
+    for (let n = 0; n < 50010; n++) {
+      const line = scanLog("many", "m.line", { n });
+      if (n === 10) tenth = line;
+    }
+    await scanLogFlush("many");
+    scanLog("many", "m.line", { n: 50010 }, [tenth]);
+    __log.failNothing();
+    await scanLogFlush("many");
+    const lines = await __log.lines("many");
+    return { count: lines.length, first: lines[0], last: lines.slice(-3) };
+  });
+
+  out.deleting = await inPage(async () => {
+    await scanLogStart("deleting.preview1", true);
+    await scanLogStart("deleting2", true);
+    await scanLogFlushAll();
+    let letWrite, isWriting;
+    const writing = new Promise((resolve) => (isWriting = resolve)), gate = new Promise((resolve) => (letWrite = resolve));
+    window.__fail = async (name) => {
+      if (!name.endsWith("deleting/scan.log")) return;
+      isWriting();
+      await gate;
+      throw new Error("no room");
+    };
+    scanLog("deleting.preview1", "e.line", {});
+    scanLog("deleting2", "e.kept", {});
+    const flushed = scanLogFlush("deleting.preview1");
+    await writing;
+    const over = [], discarded = scanLogDiscard("deleting").then(() => over.push("discarded"));
+    await scanLogFlush("deleting2");
+    over.push("written");
+    letWrite();
+    await Promise.all([flushed, discarded]);
+    window.__fail = async () => {};
+    scanLog("deleting.preview1", "e.after", {});
+    await scanLogFlushAll();
+    const sizes = [];
+    for (const name of await __log.names("deleting")) sizes.push((await __log.bytesOf("deleting", name)).length);
+    return { over, sizes, kept: (await __log.lines("deleting2")).length };
+  });
+
+  const timed = await ev("Date.now()");
+  await inPage(async () => {
+    await scanLogStart("timed", true);
+    scanLog("timed", "t.line", {});
+  });
+  await until('__log.lines("timed").then((l)=>l.length===1,()=>false)', "the timed write", 20000);
+  out.timedMs = (await ev("Date.now()")) - timed;
+  await inPage(() => {
+    scanLog("timed", "t.hidden", {});
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.visibilityState;
+  });
+  await until('__log.lines("timed").then((l)=>l.length===2)', "the write when hidden", 7000);
+  await inPage(() => {
+    scanLog("timed", "t.leaving", {});
+    dispatchEvent(new Event("pagehide"));
+  });
+  await until('__log.lines("timed").then((l)=>l.length===3)', "the write when leaving", 7000);
+
+  out.actors = await inPage(() => {
+    const seen = [actedBy(), asActor("key", () => asActor("page", actedBy) + actedBy())];
+    try { asActor("pointer", () => { throw new Error("x"); }); } catch { seen.push("thrown"); }
+    return [...seen, actedBy(), reviewLog("x.line", {})];
+  });
+
+  const b = await secondScanLogTab(),
+    storm = async (tab) => {
+      let seed = 7 + tab;
+      const chance = (part) => (seed = (seed * 48271) % 2147483647) / 2147483647 < part;
+      let isUnreadable = false;
+      __log.fail.createWritable = () => chance(0.15);
+      __log.fail.write = () => chance(0.15);
+      __log.fail.close = () => {
+        isUnreadable = chance(0.3);
+        return chance(0.2) ? "written" : chance(0.2) ? "unwritten" : "";
+      };
+      __log.fail.getFile = () => {
+        const was = isUnreadable;
+        isUnreadable = false;
+        return was || chance(0.05);
+      };
+      const ids = ["storm.preview1", "storm.preview2"];
+      await Promise.all(ids.map((id) => scanLogStart(id, false)));
+      let last = null;
+      const flushes = [];
+      for (let n = 0; n < 150; n++) {
+        last = scanLog(ids[n % 2], "s.line", { tab, n }, [last]);
+        if (chance(0.3)) flushes.push(scanLogFlush(ids[n % 2]));
+        if (chance(0.3)) await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      await Promise.all(flushes);
+      __log.failNothing();
+      await scanLogFlushAll();
+      await scanLogFlushAll();
+    };
+  await inPage(() => __kit.put("lib/scans/storm/preview1.json", "{}"));
+  await Promise.all([inPage(storm, 0), inTab(b, storm, 1)]);
+  out.storm = await inPage(async () => ({ lines: await __log.lines("storm"), names: await __log.names("storm"),
+    end: (await ft("logIndex", await __log.bytesOf("storm"))).end }));
+}
+
+async function scanlogdiscard(out) {
+  await openScanLogLibrary(["held", "stuck", "closing", "again", "dead", "restart", "between", "paused", "sizes", "notoken", "stays"]);
+  await inPage(() => {
+    window.__gate = () => {
+      const gate = {};
+      gate.open = new Promise((resolve) => (gate.letGo = resolve));
+      return gate;
+    };
+    window.__timed = async (work) => {
+      const from = performance.now();
+      await work;
+      return performance.now() - from;
+    };
+  });
+  out.held = await inPage(async () => {
+    const gate = __gate(), isHeld = __gate();
+    navigator.locks.request("scan-log:held", () => (isHeld.letGo(), gate.open));
+    await isHeld.open;
+    await scanLogStart("held", true);
+    scanLog("held", "h.line", {});
+    const flushed = scanLogFlush("held");
+    await new Promise((resolve) => clockAfter(100, resolve));
+    const ms = await __timed(scanLogDiscard("held"));
+    gate.letGo();
+    await flushed;
+    await navigator.locks.request("scan-log:held", () => {});
+    return { ms, names: await __log.names("held") };
+  });
+
+  out.stuck = {};
+  for (const where of ["write", "closed"])
+    out.stuck[where] = await inPage(async (where) => {
+      const gate = __gate(), isStuck = __gate(), stay = () => (isStuck.letGo(), gate.open);
+      if (where === "write") window.__fail = async (name) => { if (name.endsWith("stuck/scan.log")) await stay(); };
+      else __log.fail.closed = stay;
+      await scanLogStart("stuck", true);
+      scanLog("stuck", "k.old", {});
+      const flushed = scanLogFlush("stuck");
+      await isStuck.open;
+      const ms = await __timed(scanLogDiscard("stuck"));
+      let whyNotRemoved = "";
+      await __kit.rm("lib/scans/stuck").catch((e) => (whyNotRemoved = e.name));
+      const before = [];
+      for await (const name of (await __kit.dirAt("lib/scans")).keys()) before.push(name);
+      gate.letGo();
+      await flushed;
+      window.__fail = async () => {};
+      __log.failNothing();
+      const after = [];
+      for await (const name of (await __kit.dirAt("lib/scans")).keys()) after.push(name);
+      const names = await __log.names("stuck");
+      return { ms, whyNotRemoved, isBack: after.includes("stuck") && !before.includes("stuck"), names };
+    }, where);
+  out.tooLate = {};
+  for (const [folder, meanwhile] of [["late", "nothing"], ["newer", "a newer start"], ["foreign", "another file"], ["empty", "nothing"]])
+    out.tooLate[folder] = await inPage(async (folder, meanwhile) => {
+      const gate = __gate(), isStuck = __gate(), path = "lib/scans/" + folder;
+      await __kit.dirAt(path);
+      if (folder === "empty") await __kit.put(path + "/scan.log", "");
+      __log.fail.closed = () => (isStuck.letGo(), gate.open);
+      await scanLogStart(folder, true);
+      scanLog(folder, "k.late", {});
+      const flushed = scanLogFlush(folder);
+      await isStuck.open;
+      await scanLogDiscard(folder);
+      __log.failNothing();
+      const before = await __log.names(folder);
+      let newer = null;
+      if (meanwhile === "a newer start") {
+        await scanLogStart(folder, true);
+        scanLog(folder, "k.newer", {});
+        newer = scanLogFlush(folder);
+      }
+      if (meanwhile === "another file") await __kit.put(path + "/scan.log", "not ours");
+      gate.letGo();
+      await Promise.all([flushed, newer]);
+      const names = await __log.names(folder);
+      return { before, names, topics: meanwhile === "a newer start" ? (await __log.lines(folder)).map((l) => l.topic) : null };
+    }, folder, meanwhile);
+
+  out.closing = await inPage(async () => {
+    let discarded = null;
+    __log.fail.closing = () => (discarded = discarded || scanLogDiscard("closing"));
+    await scanLogStart("closing", true);
+    scanLog("closing", "c.line", {});
+    const flushed = scanLogFlush("closing");
+    await flushed;
+    await discarded;
+    __log.failNothing();
+    const size = (await __log.bytesOf("closing")).length;
+    scanLog("closing", "c.after", {});
+    await scanLogFlushAll();
+    return { topics: (await __log.lines("closing")).map((l) => l.topic), isSame: size === (await __log.bytesOf("closing")).length };
+  });
+
+  out.again = await inPage(async () => {
+    await __kit.put("lib/scans/again/preview1.json", "{}");
+    scanLog("again.preview2", "a.waited", {});
+    await scanLogStart("again.preview1", true);
+    scanLog("again.preview1", "a.old", {});
+    const second = scanLogStart("again.preview3", false);
+    scanLog("again.preview3", "a.old too", {});
+    const discarded = scanLogDiscard("again");
+    scanLogFolderIsGone("again");
+    const starts = ["again.preview1", "again.preview2", "again.preview3"].map((id) => scanLogStart(id, true));
+    for (const n of [1, 2, 3]) scanLog("again.preview" + n, "a.new", { n });
+    await Promise.all([second, discarded, ...starts]);
+    await scanLogFlushAll();
+    return (await __log.lines("again")).map((l) => [l.topic, l.n, l.preview]);
+  });
+
+  out.sameName = await inPage(async () => {
+    const one = "again2.preview1", two = "again2.preview2", other = "again20.preview1",
+      saysOnceASecond = (scanId, n) => scanLogOnceASecond(scanId, "a.repeated", "the same", { n }),
+      keptOf = (scanId) => [scanNotStartedLastWhy.has(scanId), scanLogSettings.has(scanId), scansWhosePreviewWePosted.has(scanId),
+        linesThatSetABox.has(boxKey(scanId, 1)), focusProbes.has(scanId + "/7"), [...scanLogRepeats.keys()].some((key) => key.includes(scanId)),
+        scanLogTaskOf(1, "task of " + scanId).scanId === scanId];
+    await __kit.put("lib/scans/again2/preview1.json", "{}");
+    await scanLogStart(one, true);
+    for (const id of [one, two, other]) {
+      scanNotStartedSay(id, "an old reason");
+      scanLogSettings.set(id, { dir: lib.dir, written: Promise.resolve("") });
+      scansWhosePreviewWePosted.add(id);
+      boxesAreSetBy(scanLog(id, "a.box", {}), id, [1]);
+      focusProbeOf(id, 7);
+      saysOnceASecond(id, "old");
+      saysOnceASecond(id, "old");
+      scanLogTaskOf(1, "task of " + id).scanId = id;
+    }
+    await scanLogDiscardAnd(async () => {}, "again2");
+    const kept = { one: keptOf(one), two: keptOf(two), other: keptOf(other) };
+    await __kit.rm("lib/scans/again2");
+    for (const id of ["again2", one, two]) scanLog(id, "develop.failed", { why: "of the deleted scan" });
+    scanLogCountDropped(one, 3);
+    const known = [one, two].map((id) => scanLogLatest(id, "develop.failed"));
+    await __kit.put("lib/scans/again2/preview1.json", "{}");
+    const started = scanLogStart(one, true);
+    scanLog(one, "a.new", { n: 1 });
+    saysOnceASecond(one, "new");
+    scanLog(two, "a.added", { n: 2 });
+    await started;
+    await scanLogStart(two, false);
+    await new Promise((resolve) => clockAfter(1300, resolve));
+    await scanLogFlushAll();
+    const otherLines = scanLogsNotStarted.get(other).waiting.length;
+    return { kept, known, otherLines, lines: (await __log.lines("again2")).map((l) => [l.topic, l.n, l.preview]) };
+  });
+
+  out.stays = await inPage(async () => {
+    const one = "stays.preview1", two = "stays.preview2";
+    await __kit.put("lib/scans/stays/preview1.json", "{}");
+    await scanLogStart(one, true);
+    await scanLogStart(two, false);
+    const cause = scanLog(one, "s.written", { n: 1 });
+    await scanLogFlush(one);
+    scanLog(one, "s.waiting", { n: 2 }, [cause]);
+    scanLog(two, "s.waiting", { n: 3 });
+    const why = await scanLogDiscardAnd(async () => {
+      scanLog(one, "s.meanwhile", { n: 4 });
+      throw new DOMException("no writing", "NotAllowedError");
+    }, "stays").then(() => "", (e) => e.name);
+    scanLog(two, "s.later", { n: 5 });
+    await scanLogFlush(one);
+    await scanLogFlush(two);
+    return { why, names: await __log.names("stays"), lines: (await __log.lines("stays")).map((l) => [l.topic, l.n, l.preview]) };
+  });
+
+  out.dead = await inPage(async () => {
+    const gate = __gate(), isAsked = __gate(), P = FileSystemHandle.prototype, { isSameEntry } = P;
+    await scanLogStart("dead", true);
+    scanLog("dead", "d.old", {});
+    await __kit.rm("lib/scans/dead");
+    P.isSameEntry = async function (other) {
+      const answer = await isSameEntry.call(this, other);
+      isAsked.letGo();
+      await gate.open;
+      return answer;
+    };
+    const old = lib.dir;
+    lib.dir = await __kit.dirAt("lib");
+    const started = scanLogStart("dead", true);
+    await isAsked.open;
+    await Promise.all([...scanLogs].filter((log) => log.folder === "dead").map(scanLogWrite));
+    await __kit.dirAt("lib/scans/dead");
+    P.isSameEntry = isSameEntry;
+    gate.letGo();
+    await started;
+    lib.dir = old;
+    scanLog("dead", "d.new", {});
+    await scanLogFlush("dead");
+    return (await __log.names("dead")).length ? (await __log.lines("dead")).map((l) => l.topic) : [];
+  });
+
+  out.restart = await inPage(async () => {
+    await __kit.put("lib/scans/restart/preview1.json", "{}");
+    const [one, two] = ["restart.preview1", "restart.preview2"];
+    await scanLogStart(one, true);
+    await scanLogStart(two, false);
+    const first = scanLog(one, "r.first", {});
+    await scanLogFlush(one);
+    lib.dir = await __kit.dirAt("lib");
+    const P = FileSystemHandle.prototype, { isSameEntry } = P;
+    P.isSameEntry = async function (other) {
+      await new Promise((resolve) => clockAfter(500, resolve));
+      return isSameEntry.call(this, other);
+    };
+    const started = scanLogStart(one, false), known = scanLogLatest(one, "r.first");
+    const cause = scanLog(one, "r.one", { n: 1 }, [known]);
+    scanLog(two, "r.two", { n: 2 }, [cause]);
+    await scanLogFlush(two);
+    await started;
+    P.isSameEntry = isSameEntry;
+    await scanLogFlush(one);
+    return { isKnown: known === first, lines: await __log.lines("restart") };
+  });
+
+  out.between = await inPage(async () => {
+    await __kit.put("lib/scans/between/preview1.json", "{}");
+    const [one, two] = ["between.preview1", "between.preview2"], opened = __gate(), isOpening = __gate(), placed = __gate(),
+      place = libPlace, P = FileSystemFileHandle.prototype, { createWritable } = P;
+    await scanLogStart(one, true);
+    scanLog(one, "b.one", {});
+    P.createWritable = async function (options) {
+      isOpening.letGo();
+      await opened.open;
+      return createWritable.call(this, options);
+    };
+    const flushed = scanLogFlush(one);
+    await isOpening.open;
+    libPlace = async (...asked) => (await placed.open, place(...asked));
+    const started = scanLogStart(two, false), cause = scanLog(two, "b.two", {});
+    scanLog(one, "b.three", {}, [cause]);
+    const flushedLater = scanLogFlush(one);
+    opened.letGo();
+    await flushed;
+    placed.letGo();
+    libPlace = place;
+    const first = (await __log.lines("between")).map((l) => l.topic);
+    await flushedLater;
+    P.createWritable = createWritable;
+    const lines = await __log.lines("between");
+    await started;
+    return { first, lines };
+  });
+
+  out.paused = await inPage(async () => {
+    const waits = [], after = clockAfter, block = scanLogBlock;
+    let blocks = 0;
+    await scanLogStart("paused", true);
+    clockAfter = (ms, run) => (ms >= 8000 && waits.push(ms), after(ms, run));
+    scanLogBlock = (...a) => (blocks++, block(...a));
+    __log.fail.createWritable = () => true;
+    scanLog("paused", "p.line", {});
+    for (let n = 0; n < 6; n++) await scanLogFlush("paused");
+    __log.failNothing();
+    const whileFailing = blocks;
+    await scanLogFlush("paused");
+    scanLog("paused", "p.line", {});
+    clockAfter = after;
+    scanLogBlock = block;
+    await scanLogFlush("paused");
+    return { waits, whileFailing, topics: (await __log.lines("paused")).map((l) => l.topic) };
+  });
+
+  out.sizes = await inPage(async () => {
+    await scanLogStart("sizes", true);
+    let shared = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    for (let n = 0; n < 30; n++) shared = Array(10).fill(shared);
+    const numbers = Array.from({ length: 1500 }, (_, n) => n);
+    scanLog("sizes", "z.list", { numbers });
+    scanLog("sizes", "z.typed", { long: new Float32Array(1001), short: new Uint8Array(1000) });
+    scanLog("sizes", "z.object", { o: Object.fromEntries(numbers.map((n) => ["k" + n, n])) });
+    scanLog("sizes", "z.nested", { a: numbers.slice(0, 990), b: { c: [1, 2, 3], d: numbers.slice(0, 20), e: 1 }, frame: 4 });
+    scanLog("sizes", "z.shared", { shared });
+    scanLog("sizes", "z.fields", Object.fromEntries(numbers.map((n) => ["f" + n, n])));
+    await scanLogFlush("sizes");
+    return __log.lines("sizes");
+  });
+
+  out.notoken = await inPage(async () => {
+    const before = sessionToken;
+    sessionToken = "";
+    await scanLogStart("notoken", true);
+    scanLog("notoken", "n.line", { said: "abc", path: "?token=&a" });
+    sessionToken = before;
+    await scanLogFlush("notoken");
+    return __log.lines("notoken");
+  });
+}
+
+const SCAN_LOG_GOLDEN_HEX = "76646c6f6700010a020701ccf6b1baaa34010a666f6375732e63726f7001056672616d6501066f6666736574010973686172706e65737303050003010203100f00008203850404f46e2c280ccac43f010c666f6375732e63686f73656e030404020102110780050102820361020702a08db2baaa34010d6672616d652e6465636964656401056672616d650102746f01026f6b030500030102030109636f6e6669726d656410081301030282050402";
+const LG_ROWS = `[...document.querySelectorAll("#lg-rows tr")].map(r=>({id:r.dataset.id,time:r.cells[0].textContent,topic:r.cells[1].textContent,what:r.cells[2].textContent}))`;
+const LG_IDS = (list) => `[...document.querySelectorAll("#${list} li")].map(l=>l.dataset.id)`;
+const LG_SET = (id, value) => `(()=>{const s=document.getElementById("${id}");s.value=${JSON.stringify(value)};s.dispatchEvent(new Event("change"))})()`;
+const LG_OPTIONS = (id) => `[...document.getElementById("${id}").options].map(o=>o.value)`;
+const LG_SHOWN = 'document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open&&document.querySelectorAll("#lg-rows tr").length>0';
+const LG_BUTTON = (id, cls) => `document.querySelector('#lib .vw-scan[data-id="${id}"] .${cls}')`;
+async function logOpened(id) {
+  await ev(LG_BUTTON(id, "vw-log-open") + ".click()");
+  await until(LG_SHOWN, "the log of " + id, 30000);
+}
+async function logClosed() {
+  await ev('document.getElementById("lg-close").click()');
+  return ev("!document.getElementById('lg-dlg').open");
+}
+async function scanlog(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  await libPut(R().lib, "lib");
+  await ev('window.__pick="lib";libPick().then(()=>lib.state)');
+  await ev('location.hash="#lib"');
+  await until('document.querySelectorAll("#lib .vw-scan").length===6', "six scans", 60000);
+  out.buttons = await ev(`(()=>{const r={};for(const s of document.querySelectorAll("#lib .vw-scan"))
+    r[s.dataset.id]=[...s.querySelectorAll(".vw-log-open,.vw-log-export")].map(b=>({text:b.textContent,disabled:b.disabled,title:b.getAttribute("title")}));
+    const f=document.getElementById("vw-log-file");
+    r.fileButton=f.textContent;r.besideAgain=f.nextElementSibling===document.getElementById("vw-again")||f.previousElementSibling===document.getElementById("vw-again");
+    r.notes=[...document.querySelectorAll("#lib .vw-scan p")].map(p=>p.textContent).join(" ");
+    return r})()`);
+  out.buttons.logFiles = await ev("libScans().then(l=>Object.fromEntries(l.scans.map(s=>[s.id,s.logFile])))");
+  await logOpened("2026-12-25_001");
+  const g = out.golden = { title: await ev('document.getElementById("lg-title").textContent'), rows: await ev(LG_ROWS) };
+  g.localTime = await ev(`(()=>{const d=new Date(1798103137100),p=(n,w=2)=>String(n).padStart(w,"0");
+    return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds())+"."+p(d.getMilliseconds(),3)})()`);
+  g.frames = await ev(LG_OPTIONS("lg-frame"));
+  g.topics = await ev(LG_OPTIONS("lg-topic"));
+  await ev(LG_SET("lg-frame", "2"));
+  g.frame2 = (await ev(LG_ROWS)).length;
+  await ev(LG_SET("lg-topic", "focus.chosen"));
+  g.chosen = (await ev(LG_ROWS)).length;
+  await ev(LG_SET("lg-frame", ""));
+  await ev(LG_SET("lg-topic", ""));
+  await ev('document.querySelector(\'#lg-rows tr[data-id="2.1"]\').click()');
+  g.led = await ev(LG_IDS("lg-led"));
+  g.followed = await ev(LG_IDS("lg-next"));
+  await ev('document.querySelector(\'#lg-rows tr[data-id="1.1"]\').click()');
+  g.firstLed = await ev(LG_IDS("lg-led"));
+  g.firstFollowed = await ev(LG_IDS("lg-next"));
+  await ev(LG_SET("lg-topic", "frame.decided"));
+  await ev('document.querySelector(\'#lg-rows tr[data-id="2.1"]\').click()');
+  await ev('document.querySelector("#lg-led li[data-id=\'1.1\']").click()');
+  g.pickedAway = { text: await ev('document.getElementById("lg-pick").textContent'), rows: (await ev(LG_ROWS)).length, hidden: await ev('document.getElementById("lg-pick").hidden') };
+  g.listTab = await ev('[...document.querySelectorAll("#lg-led li,#lg-next li")].every(l=>l.tabIndex===0)');
+  await ev('document.querySelector("#lg-next li[data-id=\'1.2\']").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))');
+  g.byKey = await ev('document.getElementById("lg-pick").textContent');
+  await ev('document.querySelector("#lg-led li").dispatchEvent(new KeyboardEvent("keydown",{key:" ",bubbles:true}))');
+  g.bySpace = await ev('document.getElementById("lg-pick").textContent');
+  await ev(LG_SET("lg-topic", ""));
+  g.closed = await logClosed();
+  g.released = await until("lgView.entries.length===0&&document.querySelectorAll('#lg-rows tr').length===0", "the log let go", 10000);
+  await ev(`(()=>{window.__saved=null;HTMLAnchorElement.prototype.click=function(){const a=this;
+    fetch(a.href).then(r=>r.text()).then(text=>{window.__saved={name:a.download,text}})}})()`);
+  await ev(LG_BUTTON("2026-12-25_001", "vw-log-export") + ".click()");
+  const e = out.exported = await until("window.__saved", "export saved", 20000);
+  await ev("window.__saved=null");
+  await ev(LG_BUTTON("2026-12-25_003", "vw-log-export") + ".click()");
+  const later = await until("window.__saved", "later export saved", 20000);
+  e.laterName = later.name;
+  e.laterText = later.text;
+  const t0 = Date.now();
+  await logOpened("2026-12-25_003");
+  const x = out.stranger = { ran: await ev("window.__ran===undefined?null:window.__ran"), title: await ev('document.getElementById("lg-title").textContent'),
+    images: await ev('document.querySelectorAll("#lg-dlg img").length'), rows: await ev(LG_ROWS), topics: await ev(LG_OPTIONS("lg-topic")) };
+  await ev('document.querySelector(\'#lg-rows tr[data-id="1.1"]\').click()');
+  x.led = await ev(LG_IDS("lg-led"));
+  x.followed = await ev(LG_IDS("lg-next"));
+  await ev('document.querySelector(\'#lg-rows tr[data-id="1.3"]\').click()');
+  x.ledOfThird = await ev(LG_IDS("lg-led"));
+  x.ranAfter = await ev("window.__ran===undefined?null:window.__ran");
+  x.imagesAfter = await ev('document.querySelectorAll("#lg-dlg img,#lib img").length');
+  x.listsText = await ev('document.getElementById("lg-pick").textContent+"|"+document.getElementById("lg-led").textContent+"|"+document.getElementById("lg-next").textContent');
+  await ev(LG_SET("lg-frame", "1"));
+  x.frame1 = (await ev(LG_ROWS)).length;
+  await ev(LG_SET("lg-frame", "2"));
+  x.frame2 = (await ev(LG_ROWS)).length;
+  x.msSpent = Date.now() - t0;
+  await logClosed();
+  const t1 = Date.now();
+  await logOpened("2026-12-25_004");
+  const l = out.long = { first: (await ev(LG_ROWS)).length };
+  await ev('document.getElementById("lg-more").click()');
+  l.more = (await ev(LG_ROWS)).length;
+  l.count = await ev('document.getElementById("lg-count").textContent');
+  await ev('document.getElementById("lg-wrap").scrollTop=2000');
+  l.scrolled = await ev('document.getElementById("lg-wrap").scrollTop>0');
+  await ev(LG_SET("lg-topic", "scan.tick"));
+  l.scrollAfter = await ev('document.getElementById("lg-wrap").scrollTop');
+  await ev("logViewPick('1.49999')");
+  l.ledCount = await ev('+document.getElementById("lg-led").dataset.total');
+  l.ledShown = await ev('document.querySelectorAll("#lg-led li").length');
+  l.ledLast = await ev(LG_IDS("lg-led") + ".pop()");
+  l.msSpent = Date.now() - t1;
+  await logClosed();
+  const r = out.refused = {};
+  await ev(LG_BUTTON("2026-12-25_005", "vw-log-open") + ".click()");
+  await until('document.getElementById("vw-say").textContent.includes("not a scan log")', "the refusal", 30000);
+  r.say = await ev('document.getElementById("vw-say").textContent');
+  r.err = await ev('document.getElementById("vw-say").classList.contains("err")');
+  r.dialogOpen = await ev('!!document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open');
+  await ev(`(()=>{const i=document.getElementById("vw-log-input");
+    Object.defineProperty(i,"files",{value:[new File(["not a log at all"],"sent.log")],configurable:true});
+    i.dispatchEvent(new Event("change"))})()`);
+  await until('document.getElementById("vw-say").textContent.startsWith("sent.log")', "the refusal of the file", 30000);
+  r.picked = await ev('document.getElementById("vw-say").textContent');
+  await ev(`(()=>{const i=document.getElementById("vw-log-input");
+    Object.defineProperty(i,"files",{value:[new File([new Uint8Array(${JSON.stringify([...Buffer.from(SCAN_LOG_GOLDEN_HEX, "hex")])})],"sent.log")],configurable:true});
+    i.dispatchEvent(new Event("change"))})()`);
+  await until(LG_SHOWN, "the log of a file", 30000);
+  r.fileTitle = await ev('document.getElementById("lg-title").textContent');
+  r.fileRows = (await ev(LG_ROWS)).length;
+  await ev('document.querySelector(\'#lg-rows tr[data-id="1.2"]\').click()');
+  await look1("scan-log-light", 1280, 800);
+  await logClosed();
+  const HTML_NAME = "<img src=x onerror=window.__ran=1>.log";
+  const choose = (name, bytes) => ev(`(()=>{const i=document.getElementById("vw-log-input");
+    Object.defineProperty(i,"files",{value:[new File([new Uint8Array(${JSON.stringify(bytes)})],${JSON.stringify(name)})],configurable:true});
+    i.dispatchEvent(new Event("change"))})()`);
+  await choose(HTML_NAME, [...Buffer.from("not a log at all")]);
+  await until('document.getElementById("vw-say").textContent.startsWith("<img")', "html name refused", 30000);
+  r.htmlRefused = { say: await ev('document.getElementById("vw-say").textContent'), ran: await ev("window.__ran===undefined?null:window.__ran"), images: await ev('document.querySelectorAll("#lib img").length') };
+  await choose(HTML_NAME, [...Buffer.from(SCAN_LOG_GOLDEN_HEX, "hex")]);
+  await until(LG_SHOWN, "html name accepted", 30000);
+  r.htmlAccepted = { title: await ev('document.getElementById("lg-title").textContent'), ran: await ev("window.__ran===undefined?null:window.__ran"), images: await ev('document.querySelectorAll("#lg-dlg img,#lib img").length') };
+  await logClosed();
+  const golden = [...Buffer.from(SCAN_LOG_GOLDEN_HEX, "hex")],
+    ends = out.ends = {};
+  for (const [name, bytes] of [["whole", golden], ["cut", golden.slice(0, -3)], ["damaged", [...golden, 16, 0]]]) {
+    await choose(name + ".log", bytes);
+    await until(LG_SHOWN, "the log " + name, 30000);
+    const seen = ends[name] = { count: await ev('document.getElementById("lg-count").textContent'), rows: (await ev(LG_ROWS)).length };
+    await logClosed();
+    await ev("window.__saved=null");
+    await inPage((bytes) => logExport("any", new Uint8Array(bytes)), bytes);
+    seen.exported = (await until("window.__saved", "the export of " + name, 20000)).text;
+  }
+  await ev(LG_BUTTON("2026-12-25_006", "vw-log-open") + ".click()");
+  await until(LG_SHOWN, "the long cell", 30000);
+  const c = out.capped = { cell: await ev('document.querySelector("#lg-rows tr").cells[2].textContent.length'), end: await ev('document.querySelector("#lg-rows tr").cells[2].textContent.slice(-1)') };
+  await ev('document.querySelector("#lg-rows tr").click()');
+  c.full = await ev('document.getElementById("lg-pick").textContent.length');
+  c.box = await ev('document.getElementById("lg-pick").getBoundingClientRect().height');
+  c.window = await ev("innerHeight");
+  c.boxTab = await ev('document.getElementById("lg-pick").tabIndex');
+  c.listsShown = await ev(`(()=>{const d=document.getElementById("lg-dlg").getBoundingClientRect();
+    return [...document.querySelectorAll(".lg-pair b")].every(b=>{const r=b.getBoundingClientRect();return r.height>0&&r.top>=d.top&&r.bottom<=d.bottom&&r.bottom<=innerHeight})})()`);
+  await logClosed();
+  await ev(LG_BUTTON("2026-12-25_004", "vw-log-open") + ".click();" + LG_BUTTON("2026-12-25_001", "vw-log-open") + ".click()");
+  await sleep(2500);
+  const q = out.newest = { title: await ev('document.getElementById("lg-title").textContent'), rows: (await ev(LG_ROWS)).length };
+  await logClosed();
+  await ev(LG_BUTTON("2026-12-25_004", "vw-log-open") + ".click()");
+  await ev('location.hash=""');
+  await sleep(2500);
+  q.leftOpen = await ev('!!document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open');
+  await ev('document.querySelectorAll("#lib .vw-scan").forEach((s)=>{s.dataset.old=1})');
+  await ev('location.hash="#lib"');
+  await until('document.querySelectorAll("#lib .vw-scan:not([data-old])").length===6', "the library read again", 60000);
+  await ev('__kit.rm("lib/scans/2026-12-25_001/scan.log")');
+  await ev(LG_BUTTON("2026-12-25_001", "vw-log-open") + ".click()");
+  await until('document.getElementById("vw-say").classList.contains("err")', "the removed log", 30000);
+  const m = out.removed = { say: await ev('document.getElementById("vw-say").textContent'), open: await ev('!!document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open') };
+  await ev(LG_BUTTON("2026-12-25_003", "vw-log-open") + ".click()");
+  await until(LG_SHOWN, "a log after the error", 30000);
+  m.errAfter = await ev('document.getElementById("vw-say").classList.contains("err")');
+  m.sayAfter = await ev('document.getElementById("vw-say").textContent');
+  await logClosed();
+  m.redrawn = await inPage(async () => {
+    const real = libScans, say = document.getElementById("vw-say"),
+      openLog = document.querySelector('#lib .vw-scan[data-id="2026-12-25_001"] .vw-log-open'),
+      saidNow = () => [say.textContent, say.classList.contains("err")];
+    let goOn;
+    const held = new Promise((resolve) => (goOn = resolve));
+    libScans = async (...of) => {
+      await held;
+      return real(...of);
+    };
+    try {
+      const redraw = vwShow();
+      openLog.click();
+      while (!say.classList.contains("err")) await new Promise((later) => setTimeout(later, 20));
+      goOn();
+      await redraw;
+      const afterIt = saidNow();
+      await vwShow();
+      return { afterIt, afterTheNext: saidNow() };
+    } finally {
+      libScans = real;
+    }
+  });
+  const f = out.flushed = {};
+  for (const mode of ["works", "fails"]) {
+    await inPage(async (mode) => {
+      const { id } = (await libScans()).scans.find((s) => s.id === "2026-12-25_003").previews[0];
+      await scanLogStart(id, false);
+      if (mode === "fails") FileSystemFileHandle.prototype.createWritable = async () => { throw new DOMException("no writing", "NotAllowedError"); };
+      scanLog(id, "x.waiting", { mode });
+    }, mode);
+    await logOpened("2026-12-25_003");
+    f[mode] = (await ev(LG_ROWS)).filter((row) => row.topic === "x.waiting").length;
+    await logClosed();
+  }
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
+}
+
+const SCAN_FOLDERS_NOW = "lib.dir.getDirectoryHandle('scans').then(libList).then(m=>[...m.keys()].sort(),()=>[])";
+async function scanlogstart(out) {
+  await landAndPick(out);
+  await scanLogTab([]);
+  const said = 'document.getElementById("st").textContent',
+    pressScanAndBeRefused = async () => {
+      await ev('st("")');
+      await click("scan");
+      await until("!startingScan&&" + said, "the scan refused", 30000);
+      await ev("scanLogFlushAll()");
+      return { said: await ev(said), folders: await ev(SCAN_FOLDERS_NOW) };
+    };
+  const b = await newTabWithOwnSession();
+  await cdp("Page.navigate", { url: R().url }, b);
+  await until("typeof claim==='function'&&typeof scanLog==='function'", "another device", 30000, b);
+  await ev("claim(1)", b);
+  await until("!ctl()", "the other device controls", 20000);
+  out.watching = await pressScanAndBeRefused();
+  await ev("claim(1).then(()=>watchQ())");
+  await cdp("Page.navigate", { url: "about:blank" }, b);
+  await until(SCAN_CLICK_IS_OVER, "scan offered again", 20000);
+  await ev(REFUSE_POSTS);
+  out.refused = await pressScanAndBeRefused();
+  await ev('__posts="pass"');
+  await until(SCAN_CLICK_IS_OVER, "scan offered after the refusal", 20000);
+  out.film = await ev('document.getElementById("em").value');
+  await click("scan");
+  await until('typeof liveBar==="object"&&liveBar.line>0&&frames.length>=1&&openScanId===cur', "live rows", 60000);
+  out.isPreviewRunning = await ev("!!pvOpen()");
+  const folder = (out.folder = await ev("location.hash.slice(3)"));
+  await ev("scanLogSettings.get(cur).written");
+  await ev("scanLogFlush(cur)");
+  out.started = await inPage((f) => __log.lines(f), folder);
+  out.version = await ev('ft("version")');
+  out.map = await ev('get("/api/focusmap")');
+  releaseGatedStream();
+  await previewEnd();
+  await quiet();
+  await ev("scanLogFlush(cur)");
+  out.previewed = { lines: await inPage((f) => __log.lines(f), folder), frames: await ev("frames") };
+
+  out.shownBefore = await rst();
+  await inPage(() => {
+    const real = window.fetch;
+    window.fetch = (path, options) => String(path).startsWith("/api/ledger")
+      ? Promise.resolve(new Response('{"error":"no ledger"}', { status: 500, statusText: "Broken" }))
+      : String(path).startsWith("/api/gone") ? Promise.reject(new TypeError("Failed to fetch")) : real(path, options);
+    setTimeout(() => { throw new Error("boom"); });
+    setTimeout(() => { Promise.reject(new Error("lost")); });
+  });
+  await ev("ledgerOf(cur)");
+  await ev('api("/api/gone?token=secret",{method:"PUT"}).catch(()=>0)');
+  await ev('W.onerror({message:"worker broke",filename:"ftweb.js",lineno:3,colno:4})');
+  await sleep(300);
+  out.shownAfter = await rst();
+  await ev("scanLogFlush(cur)");
+  out.errors = await inPage((f) => __log.lines(f), folder);
+
+  await inPage(async () => {
+    const until = performance.now() + 2500;
+    while (performance.now() < until) {
+      for (let n = 0; n < 50; n++) setTimeout(() => { throw new Error("again and again"); });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const post = W.postMessage;
+    W.postMessage = function (message, transfer) {
+      if (message.op === "version") setTimeout(() => post.call(W, message, transfer), 700);
+      else post.call(W, message, transfer);
+    };
+    await Promise.all([ft("version"), ft("version")]);
+    W.postMessage = post;
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    st("said on the page");
+    st("");
+    st("frame 1 · 45 %");
+    fmSay("focus said");
+    wrSay(1, "frame 1: saving 3 %");
+    wrSay(1, "writer said");
+    logSay("test", "one\ntwo");
+    st(textForUser(engineRefusal("someOp", "raw reason"), "plain sentence"), 1);
+    engineRefusal("logIndex", "the log's own question");
+    lastWordByFrame.clear();
+    st("");
+  });
+  await ev("scanLogFlush(cur)");
+  out.repeated = await inPage((f) => __log.lines(f), folder);
+
+  const settings = () => inPage(async (f) => {
+    await scanLogSettingChanged(cur);
+    await scanLogFlush(cur);
+    return (await __log.lines(f)).filter((l) => l.topic === "start.scan");
+  }, folder);
+  out.settingsSame = await settings();
+  out.otherFilm = await ev('[...document.getElementById("pfilm").options].map(o=>o.value).find(v=>v!==openScan.emulsion)');
+  await ev('setFilm("printEmulsion",' + JSON.stringify(out.otherFilm) + ")");
+  await quiet();
+  out.settingsChanged = await settings();
+
+  await until(ADD_ENABLED, "add scan offered", 30000);
+  await ev('__posts="refuse";st("")');
+  await click("add");
+  await until('!startingScan&&document.getElementById("rst").textContent', "add scan refused", 30000);
+  await quiet();
+  await ev("scanLogFlushAll()");
+  out.addRefused = { lines: await inPage((f) => __log.lines(f), folder), names: await inPage((f) => __log.names(f), folder) };
+  const removalFails = () => ev('window.__remove=libRemoveNewRecord;libRemoveNewRecord=async()=>{throw new DOMException("the disk says no","NoModificationAllowedError")};0'),
+    removalWorks = () => ev("libRemoveNewRecord=__remove;0");
+  await removalFails();
+  await until(ADD_ENABLED, "add scan offered again", 30000);
+  await ev('st("")');
+  await click("add");
+  await until('!startingScan&&document.getElementById("rst").textContent', "add scan refused, its record left", 30000);
+  await removalWorks();
+  await quiet();
+  await ev("scanLogFlushAll()");
+  out.addLeft = await inPage((f) => __log.lines(f), folder);
+  await ev("lib.dir.getDirectoryHandle('scans').then(d=>d.getDirectoryHandle(" + JSON.stringify(folder) + ")).then(d=>d.removeEntry('preview2.json'))");
+
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED, "reloaded", 90000);
+  await scanLogTab([]);
+  await quiet();
+  await ev("scanLogFlushAll()");
+  out.reopened = await inPage((f) => __log.lines(f), folder);
+
+  await pick(2);
+  await dragSelectedRightEdgeLeft(40);
+  await quiet();
+  const dragged = await ev("frame(2)"),
+    endedPreview = await ev('[...stripTasksById.values()].find((j) => j.kind === "preview").id');
+  await click("again");
+  await until('[...stripTasksById.values()].some((j) => j.kind === "preview" && j.id !== ' + endedPreview + ")", "previewed again", 30000);
+  await previewEnd();
+  await quiet();
+  await ev("scanLogFlushAll()");
+  out.previewedAgain = { dragged, kept: await ev("frame(2)"), lines: await inPage((f) => __log.lines(f), folder) };
+  await inPage(() => {
+    const real = window.fetch,
+      given = (window.__given = []),
+      write = scanLog;
+    window.__answers = {};
+    window.fetch = (path, options) => {
+      const answer = __answers[((options && options.method) || "GET") + " " + path];
+      return answer ? answer() : real(path, options);
+    };
+    window.__broken = (error) => async () => new Response(JSON.stringify({ error }), { status: 500, statusText: "Broken" });
+    scanLog = (scanId, topic, fields, causes) => {
+      given.push({ scanId, topic, ...fields });
+      return write(scanId, topic, fields, causes);
+    };
+    window.__givenWhile = async (run) => {
+      const before = __given.length;
+      await run();
+      return __given.slice(before);
+    };
+  });
+  out.overlapping = await inPage(() => __givenWhile(async () => {
+    const real = ft.t,
+      answers = [{ err: "bad row A" }, { err: "disk B" }, { left: 1, bytes: [1] }],
+      writable = { write: async () => { throw new DOMException("no room left", "QuotaExceededError"); }, abort: async () => {} },
+      dir = { getFileHandle: async () => ({ createWritable: async () => writable }), removeEntry: async () => {} },
+      sinks = [null, null, await fileSink(dir, "x.dng")];
+    ft.t = (op, ...rest) => (op === "feed" ? Promise.resolve({ dng: [answers.shift()], jpeg: [] }) : real(op, ...rest));
+    await Promise.all(sinks.map((sink, k) =>
+      wrFeed({ s: "elsewhere", id: 0, halt: 1, n: 1, td: { state: "done" },
+               fs: [{ n: k + 1, dng: { h: 90 + k, sink }, jpg: null, heightRows: 0 }] }, new Uint8Array(1))));
+    ft.t = real;
+    lastWordByFrame.clear();
+    [1, 2, 3].forEach((n) => framesToRetry.delete(n));
+  }));
+  out.stalePairing = await inPage(() => __givenWhile(async () => {
+    textForUser(engineRefusal("someOp", "stale"), "it could not run");
+    st("it could not run on this frame", 1);
+    await new Promise((resolve) => setTimeout(resolve));
+    st("it could not run", 1);
+    st(textForUser(engineRefusal("someOp", "said once"), "a plain sentence"), 1);
+    st("");
+  }));
+  out.fetchedDirectly = await inPage(() => __givenWhile(async () => {
+    __answers["GET /api/focusmap"] = __broken("no map");
+    __answers["DELETE /api/tasks/77"] = __broken("held");
+    await get("/api/focusmap");
+    lastDecisionAsked[1] = "pending";
+    await unconfirm({ n: 1 }, { id: 77, closed: 0, frames: [1] }, "pending", actionTaken("frame.decided", { frame: 1, to: "pending" }));
+    __answers["GET /api/focusmap"] = () => Promise.reject(new TypeError("Failed to fetch"));
+    await get("/api/focusmap").catch(() => 0);
+    st("");
+  }));
+
+  out.hanging = await inPage(async () => {
+    __answers = { "GET /api/focusmap": () => new Promise(() => {}), "GET /api/status": __broken("no status") };
+    const within = (work) => Promise.race([work.then(() => true), new Promise((resolve) => setTimeout(resolve, 9000, false))]),
+      started = scanLogStartBlock(cur, openScan),
+      atOnce = { ...scanLogLatest(cur, "start.scan").fields },
+      isStarted = await within(started),
+      later = { ...scanLogLatest(cur, "start.scan").fields },
+      page = { ...scanLogLatest(cur, "start.page").fields },
+      paper = openScan.paper;
+    openScan.paper = "another paper";
+    const isChangeSaid = await within(scanLogSettingChanged(cur)),
+      changed = { ...scanLogLatest(cur, "start.scan").fields };
+    openScan.paper = paper;
+    return { atOnce, isStarted, later, page, isChangeSaid, changed };
+  });
+  await ev("scanLogFlush(cur)");
+  out.beforeLate = (await inPage((f) => __log.lines(f), folder)).length;
+  await inPage(async () => {
+    let answer;
+    __answers = { "GET /api/focusmap": () => new Promise((resolve) => (answer = resolve)) };
+    const started = scanLogStartBlock(cur, openScan);
+    await scanLogFlush(cur);
+    answer(new Response("a late map"));
+    await started;
+    await scanLogFlush(cur);
+    __answers = {};
+  });
+  out.late = (await inPage((f) => __log.lines(f), folder)).slice(out.beforeLate);
+
+  await quiet();
+  const older = (out.older = await ev("cur"));
+  out.review = await inPage(() => __givenWhile(() => st("in the review")));
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN + "&&" + SCAN_CLICK_IS_OVER, "the home screen", 30000);
+  await quiet();
+  out.home = await inPage(() => __givenWhile(() => {
+    st("at home");
+    engineRefusal("someOp", "at home too");
+    reviewLog("x.action", {});
+  }));
+  out.homeAtWork = await inPage(() => __givenWhile(async () => {
+    let end;
+    const work = untilDone(new Promise((resolve) => (end = resolve)), SAVING);
+    engineRefusal("someOp", "saving at home");
+    ed = { id: "edited" };
+    engineRefusal("someOp", "saving beside the editor");
+    st("frames 1, 2 \u00b7 calibrating");
+    edSay("the editor's own words");
+    await api("/api/none").catch(() => 0);
+    await ft("lookRows", 0, new Uint8Array(1)).catch(() => 0);
+    await engineCallIsAbout("developed", ft("window", "no such question", "{}")).catch(() => 0);
+    await ft("window", "no such question", "{}").catch(() => 0);
+    end();
+    await work;
+    await 0;
+    engineRefusal("someOp", "only the editor");
+    ed = { get id() { throw new Error("not there"); } };
+    st("no id could be found");
+    ed = null;
+    idBeingStarted = "starting";
+    startingScan = true;
+    st("on its way");
+    startingScan = false;
+    st("its review never opened");
+    const home = location.href;
+    history.replaceState(null, "", "#s=starting");
+    st("its review opens");
+    history.replaceState(null, "", home);
+    idBeingStarted = "";
+    st("");
+  }));
+  await ev(REFUSE_POSTS);
+  await inPage(() => {
+    const select = document.getElementById("holder");
+    select.value = "24x217";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    __given.length = 0;
+  });
+  out.refusedBesideOlder = { ...(await pressScanAndBeRefused()), given: await ev("__given") };
+  await removalFails();
+  const { folders } = await pressScanAndBeRefused(),
+    leftFolder = folders.find((name) => name !== folder);
+  await removalWorks();
+  out.newLeft = await inPage((f) => __log.lines(f), leftFolder);
+  await ev("lib.dir.getDirectoryHandle('scans').then(d=>d.removeEntry(" + JSON.stringify(leftFolder) + ",{recursive:true}))");
+  await ev('__posts="pass"');
+
+  out.next = "2025-01-02_001.preview1";
+  await ev("scanNew(525,'24x217','',true).then((scan)=>scanWrite(" + JSON.stringify(out.next) + ",scan,true,lib.dir))");
+  await ev("location.hash=" + JSON.stringify("#s=" + folder));
+  await until(LOADED_WITH_A_FRAME_PICKED, "the older scan open again", 90000);
+  await quiet();
+  await inPage(async (next) => {
+    let stepAsked;
+    const engine = ft.t,
+      write = scanWrite,
+      isStepAsked = new Promise((resolve) => (stepAsked = resolve)),
+      isNextShown = async () => {
+        while (cur !== next) await new Promise((resolve) => setTimeout(resolve, 5));
+      };
+    ft.t = async (op, ...rest) => {
+      if (op !== "scanChange" || cur === next) return engine(op, ...rest);
+      stepAsked();
+      await isNextShown();
+      throw engineRefusal(op, "the step was refused");
+    };
+    scanWrite = async () => {
+      await isNextShown();
+      ft.t = engine;
+      scanWrite = write;
+      window.__openWhileSaving = openScanId;
+      await api("/api/none").catch(() => 0);
+      throw new Error("the write was refused");
+    };
+    __given.length = 0;
+    scanSave();
+    await isStepAsked;
+    location.hash = "#s=2025-01-02_001";
+  }, out.next);
+  await until("openScanId===" + JSON.stringify(out.next), "the next scan open", 30000);
+  await quiet();
+  out.leaving = { open: await ev("__openWhileSaving"), given: await ev("__given") };
+  out.scannerLines = await inPage(() => __givenWhile(async () => {
+    const opened = cur;
+    cur = "being.added";
+    st("while Add scan opens it");
+    cur = opened;
+    onLine("of no task", 0);
+  }));
+  out.held = await inPage(async (older, folder) => {
+    const heldTask = lastQ.tasks[0],
+      { boot } = lastQ,
+      pause = () => new Promise((resolve) => setTimeout(resolve, 60)),
+      list = (tasks) => qApply({ ...lastQ, tasks: Object.entries(tasks).map(([id, strip]) => ({ ...heldTask, id: Number(id), strip, state: "done" })) },
+        [["seen", [...boxActiveTaskIds]]]),
+      send = (kind, data) => eventStream.dispatchEvent(new MessageEvent(kind, { data: JSON.stringify(data) })),
+      logged = (scanId) => {
+        const lines = scanLogsNotStarted.get(scanId);
+        return lines ? { dropped: lines.dropped, lines: lines.waiting.filter(({ topic }) => topic === "scanner.line").map(({ t, fields }) => ({ t, ...fields })) } : null;
+      },
+      seen = {};
+    list({ 4321: "running.preview1" });
+    onLine("of its own task", 4321);
+    seen.arrivedAfter = Date.now();
+    onLine("held first", 4322);
+    onLine("held second", 4322);
+    onLine("held 5 %", 4322);
+    seen.arrivedBefore = Date.now();
+    await pause();
+    seen.beforeAnyQueue = logged("late.preview1");
+    list({ 4321: "running.preview1" });
+    seen.afterAQueueWithoutIt = logged("late.preview1");
+    list({ 4321: "running.preview1", 4322: "late.preview1" });
+    onLine("after it is listed", 4322);
+    list({ 4321: "running.preview1", 4322: "late.preview1" });
+    seen.listed = logged("late.preview1");
+
+    onLine("another task's settings", 4326);
+    for (let n = 0; n < 1005; n++) onLine("line " + n, 4324);
+    list({ 4321: "running.preview1", 4324: "flooded.preview1", 4326: "first.preview1" });
+    seen.flooded = logged("flooded.preview1");
+    seen.beforeTheFlood = logged("first.preview1");
+
+    const reopen = () => eventStream.dispatchEvent(new Event("open")),
+      reopenedLines = async () => {
+        await pause();
+        await pause();
+        await scanLogFlush(older);
+        return (await __log.lines(folder)).filter((line) => line.topic === "scanner.line" && line.task === 4327).map((line) => line.text);
+      };
+    list({ 4321: "running.preview1", 4327: older });
+    reopen();
+    send("line", { id: 4327, text: "after one drop" });
+    seen.afterOneDrop = await reopenedLines();
+    reopen();
+    send("line", { id: 4327, text: "between two drops" });
+    reopen();
+    send("line", { id: 4327, text: "after two drops" });
+    seen.afterTwoDrops = await reopenedLines();
+    __answers = { "GET /api/tasks": __broken("no list") };
+    reopen();
+    send("line", { id: 4327, text: "while the list is refused" });
+    seen.whileRefused = await reopenedLines();
+    __answers = {};
+    send("queue", lastQ);
+    seen.afterTheNextQueue = await reopenedLines();
+
+    onLine("of the earlier boot", 4323);
+    reopen();
+    send("line", { id: 4321, text: "of a boot never said" });
+    eventStream.dispatchEvent(new Event("open"));
+    send("line", { id: 4321, text: "of the later boot" });
+    send("line", { id: 4323, text: "of the later boot" });
+    const later = (tasks, rev) => ({ ...lastQ, boot: boot + 1, rev, tasks });
+    send("queue", later([], 1));
+    send("queue", later([4321, 4323].map((id) => ({ ...heldTask, id, strip: "later" + id + ".preview1", state: "done" })), 2));
+    while (lastQ.boot !== boot + 1 || !lastQ.tasks.length) await pause();
+    seen.running = logged("running.preview1");
+    seen.later = ["later4321.preview1", "later4323.preview1"].map(logged);
+
+    eventStream.close();
+    watchQ = () => {};
+    onLine("held as control goes", 4325);
+    const listOfTheLaterBoot = () => {
+      lastQ = { ...lastQ, boot: boot + 1 };
+      list({ 4325: "taken.preview1" });
+    };
+    onSession({ epoch: epoch + 1 });
+    onLine("only watched", 4325);
+    listOfTheLaterBoot();
+    seen.whileWatching = logged("taken.preview1");
+    await claim(1);
+    listOfTheLaterBoot();
+    seen.takenBack = logged("taken.preview1");
+    return seen;
+  }, older, folder);
+}
+
+const LOG_OF = async (id = cur) => {
+  await scanLogFlushAll();
+  return __log.lines((await libPlace(id)).folder);
+};
+const scanLogNow = () => inPage(LOG_OF);
+async function linesOfTheScanLog(folder) {
+  await ev("typeof __kit==='object'||(" + KIT + ",0)");
+  await ev("typeof __log==='object'||(" + SCAN_LOG_KIT + ",0)");
+  return inPage(LOG_OF, folder + ".preview1");
+}
+const theLogAndWhatItMustExplain = () => inPage(async () => {
+  await api("/api/not-there/" + sessionToken).catch(() => 0);
+  await scanFlush();
+  await scanLogFlushAll();
+  const { folder } = await libPlace(cur),
+    dir = await libFolder(folder),
+    log = await logViewBytesOf(dir, "scan.log"),
+    click = HTMLAnchorElement.prototype.click;
+  let saved;
+  HTMLAnchorElement.prototype.click = function () {
+    saved = fetch(this.href).then((r) => r.text());
+  };
+  try {
+    await logExport(folder, log);
+  } finally {
+    HTMLAnchorElement.prototype.click = click;
+  }
+  return { exported: await saved, file: new TextDecoder("latin1").decode(log), queue: await api("/api/tasks"),
+           record: JSON.parse(await (await (await libFileAt(dir, "preview1.json")).getFile()).text()) };
+});
+async function scanlogscan(out) {
+  await scanLogTab([]);
+  await previewEnd();
+  const dragOf = async (n) => {
+    await pick(n);
+    const jobBefore = (await scanNow()).job;
+    await dragSelectedRightEdgeLeft(40);
+    await until(scanHas("s.job!==" + JSON.stringify(jobBefore)), "crop kept");
+    await quiet();
+  };
+  await dragOf(4);
+  await ctrlKey("z");
+  await until("undo.re.length===1", "the crop undone");
+  await dragOf(5);
+  await dragOf(5);
+  await dragOf(2);
+  out.planned = { lines: await scanLogNow(),
+                  estimates: await ev('Promise.all(frames.map(async(f)=>[f.n,(await ft("frameEstimate",openScan.job,f.n)).seconds])).then(Object.fromEntries)') };
+  await ev("countdownMs=300");
+  for (const n of [1, 2]) {
+    await pick(n);
+    await key("Enter");
+  }
+  await until('[1,2].every((n)=>framesWithDngInLibrary.includes(n))&&[...stripTasksById.values()].every((j)=>j.closed)', "frames 1 and 2 scanned", 180000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.scanned = { lines: await scanLogNow(), pageLog: await ev("logLines.slice()"), scan: await scanNow() };
+  await ev("rescan.add(1);maybeStart()");
+  await until("!rescan.has(1)&&[...stripTasksById.values()].every((j)=>j.closed)", "frame 1 scanned again", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.rescanned = await scanLogNow();
+  const kept = await ev("frameBoxes()"),
+    previews = await ev('[...stripTasksById.values()].filter((j)=>j.kind==="preview").length');
+  await click("again");
+  await until('[...stripTasksById.values()].filter((j)=>j.kind==="preview").length>' + previews, "previewed again", 30000);
+  await previewEnd();
+  await quiet();
+  out.again = { kept, lines: await scanLogNow() };
+  out.whole = await theLogAndWhatItMustExplain();
+
+  out.notStarted = await inPage(async () => {
+    const whys = () => [...scanNotStartedLastWhy.entries()].filter(([id]) => id === cur).map(([, why]) => why);
+    await maybeStart();
+    const first = whys(), before = scanLogLatest(cur, "scan.not_started");
+    await maybeStart();
+    return { first, isSaidOnce: scanLogLatest(cur, "scan.not_started") === before };
+  });
+  await inPage(async () => {
+    const countdownBefore = countdownMs, fitsBefore = sayUnlessItFitsTheFolder,
+      press = async (n, decision) => {
+        await pick(n);
+        await decide(decision);
+        await queueChangesInTurn;
+      };
+    countdownMs = 1e9;
+    for (const n of [3, 4, 5, 6]) await press(n, "confirmed");
+    sayUnlessItFitsTheFolder = () => false;
+    await press(3, "confirmed");
+    sayUnlessItFitsTheFolder = fitsBefore;
+    await press(5, "confirmed");
+    dec[6] = "pending";
+    const plan = await planFor([1, 2, 3, 4, 5, 6]),
+      { peak } = scanLogLatest(cur, "focus.chosen", 1).fields,
+      task = { name: "test", frames: [3, 4], body: {}, state: "queued" },
+      startedAt = (offset) => ({ offset_from: { frame: 1, offset } }),
+      queued = (id, record) => scanQueuedSay(cur, { ...task, ...record, id }, { ...plan, focusLines: focusLinesTheTaskStartsFrom(cur, record) });
+    await press(4, "skipped");
+    queued(9001, startedAt(Math.round(peak)));
+    queued(9002, {});
+    queued(9003, startedAt(Math.round(peak) + 15));
+    for (const n of [3, 4, 5]) await press(n, "pending");
+    endCountdown();
+    countdownMs = countdownBefore;
+    const list = (...ids) => qApply({ ...lastQ, tasks: [...lastQ.tasks.filter((t) => t.id < 9000),
+      ...ids.map((id) => ({ id, kind: "scan", name: "test", strip: cur, frames: [3, 4], state: "done" }))] }, [["seen", [...boxActiveTaskIds]]]);
+    list(9001);
+    for (let k = 0; k <= 4000; k++) onLine("progress lines " + k + "/4000", 9001);
+    for (let k = 0; k < 50; k++) onLine("the same words", 9001);
+    onLine("progress focus 3 frame 2 at +500", 9001);
+    onLine("no task's words", 0);
+    onLine("words before their task", 9999);
+    for (let k = 0; k <= 10; k++) onLine("progress lines " + k + "/20", 9999);
+    window.__saidBefore = Date.now();
+    onLine("last words", 9001);
+    await new Promise((resolve) => clockAfter(1300, resolve));
+    await scanLogFlushAll();
+    window.__listLater = () => list(9001, 9999);
+  });
+  out.fed = await scanLogNow();
+  await ev("__listLater()");
+  out.listedLater = { saidBefore: await ev("__saidBefore"), lines: await scanLogNow() };
+  out.otherScan = await inPage(async () => {
+    const task = (id, state, reason) => ({ id, kind: "scan", name: "other", strip: "other", frames: [7], state, reason }),
+      heard = async (...tasks) => onQueue({ ...lastQ, rev: lastQ.rev, tasks: [...lastQ.tasks.filter((t) => t.id < 9000), ...tasks] });
+    await heard(task(9100, "running"));
+    onLine("progress lines 5/10", 9100);
+    onLine("words of the other scan", 9100);
+    await heard(task(9100, "running"));
+    await heard(task(9100, "failed", "the lamp is cold"));
+    return scanLogsNotStarted.get("other").waiting.map((e) => ({ topic: e.topic, ...e.fields, hasCause: e.causes.length > 0 }));
+  });
+  out.goneAtOnce = await inPage(async () => {
+    const real = window.fetch,
+      answers = { "/api/tasks/9005": [200, { ok: true, was: "dropped" }], "/api/tasks/9006": [200, { ok: true, was: "stopping" }],
+                  "/api/tasks/9007": [404, { error: "no such task" }], "/api/tasks/9010": [200, { ok: true, was: "dropped" }],
+                  "/api/tasks/9011": [200, { ok: true, was: "dropped" }], "/api/tasks/9013": [404, { error: "no such task" }] },
+      apply = (...states) => qApply({ ...lastQ, tasks: [...lastQ.tasks.filter((t) => t.id < 9000),
+        ...states.map(([id, state]) => ({ id, kind: "scan", name: "removed" + id, strip: cur, frames: [1], state }))] }, [["seen", [...boxActiveTaskIds]]]),
+      queued = (id) => {
+        const task = { id, kind: "scan", name: "removed" + id, frames: [1], body: {}, state: "queued" };
+        scanQueuedSay(cur, task, { plannedLine: null, decisionLines: [], focusLines: [] });
+        return task;
+      },
+      decisionAgain = () => actionTaken("frame.decided", { ...decisionNow(1), to: dec[1] }),
+      isDelete = (options) => options && options.method === "DELETE",
+      answered = (status, body) => new Response(JSON.stringify(body), { status });
+    window.fetch = async (path, options) => {
+      if (isDelete(options) && answers[path]) return answered(...answers[path]);
+      if (isDelete(options) && path === "/api/tasks?state=queued") return answered(200, { dropped: 1 });
+      if (path === "/api/tasks") return answered(500, { error: "the list fails" });
+      return real(path, options);
+    };
+    try {
+      for (const id of [9005, 9006, 9007]) {
+        lastDecisionAsked[1] = dec[1];
+        await unconfirm({ n: 1 }, queued(id), dec[1], decisionAgain());
+      }
+      const stateNow = (id) => taskStateLine(lastQ.boot, id).fields.to ?? "queued",
+        atOnce = { unlisted: stateNow(9007) };
+      const ended = queued(9010), ranUnheard = queued(9011), stillListed = queued(9013);
+      apply([9005, "queued"], [9006, "running"], [9010, "done"], [9011, "running"], [9013, "queued"]);
+      for (const task of [ended, ranUnheard, stillListed]) await unconfirm({ n: 1 }, task, dec[1], decisionAgain());
+      for (const id of [9008, 9009]) stripTasksById.set(id, queued(id));
+      await clearQ();
+      await new Promise((resolve) => clockAfter(200, resolve));
+      atOnce.stillListed = stateNow(9013);
+      apply([9006, "running"], [9008, "running"]);
+      return atOnce;
+    } finally {
+      window.fetch = real;
+    }
+  });
+  out.removed = await scanLogNow();
+
+  out.stopWithoutATask = await inPage(async () => {
+    const running = task, before = scanLogLatest(cur, "scan.stop"), said = document.getElementById("rst").textContent;
+    task = null;
+    await document.getElementById("stop").onclick();
+    task = running;
+    return { isLogged: scanLogLatest(cur, "scan.stop") !== before, isSaid: document.getElementById("rst").textContent !== said };
+  });
+
+  out.loggingThrows = await inPage(async () => {
+    const write = scanLog, before = lastQ, plan = { plannedLine: null, decisionLines: [], focusLines: [] },
+      posted = { id: 9501, name: "thrown", frames: [1], body: { focus: { sweep: [0] } } },
+      heard = (state) => ({ ...before, rev: before.rev + 1, tasks: [...before.tasks, { id: 9500, kind: "scan", name: "thrown", strip: cur, frames: [1], state }] }),
+      thrown = [];
+    scanLog = () => {
+      throw new Error("logging fails");
+    };
+    try {
+      await onQueue(heard("running"));
+      const isHeard = lastQ.tasks.some((t) => t.id === 9500);
+      for (const [name, say] of Object.entries({
+        heard: () => queueHeard({ boot: lastQ.boot, tasks: [null] }),
+        seen: () => qApply(heard("done"), [["seen", [...boxActiveTaskIds]]]),
+        gone: () => (scanLogTaskOf(lastQ.boot, 9500).state = "running", taskGoneSay(lastQ.boot, { id: 9500, kind: "scan" }, "dropped")),
+        queued: () => focusStartSay(cur, posted, scanQueuedSay(cur, posted, plan)),
+        planned: () => scanPlannedSay(cur, [1], linesOfTheDecisionsInUse(cur, [1]), { windows: 1, text: "" }),
+      }))
+        try {
+          say();
+        } catch (e) {
+          thrown.push(name + ": " + e.message);
+        }
+      return { isHeard, thrown };
+    } finally {
+      scanLog = write;
+      lastQ = before;
+      stripTasksById.delete(9500);
+    }
+  });
+
+  out.starts = await inPage(async () => {
+    const realSync = qSync, realTable = queueTable, reviewed = cur, realCountdownMs = countdownMs, moments = {},
+      pause = (ms) => new Promise((resolve) => clockAfter(ms, resolve)),
+      whysIn = (scanId) => {
+        const lines = scanLogLinesOf(scanId);
+        return lines.waiting.filter(({ topic }) => topic === "scan.not_started").map(({ fields }) => fields.why);
+      },
+      say = async (name, run) => {
+        await pause(1200);
+        await scanLogFlushAll();
+        await run();
+        moments[name] = { here: whysIn(reviewed), messages: scanLogLinesOf(reviewed).waiting.filter((e) => e.topic === "message").map((e) => e.fields.text) };
+      };
+    let refuse;
+    const heldSync = () => new Promise((resolve, reject) => (refuse = () => reject(new Error("the table fails")))),
+      ready = () => {
+        qSync = realSync;
+        queueTable = { ...realTable, todo: [1], key: qFacts() };
+      },
+      stale = () => {
+        qSync = heldSync;
+        queueTable.key = "stale";
+      };
+    countdownMs = 50;
+    try {
+      await say("leftWhileAsking", async () => {
+        stale();
+        const starting = maybeStart();
+        cur = "moved.on";
+        refuse();
+        await starting;
+        moments.elsewhere = whysIn("moved.on");
+        cur = reviewed;
+      });
+      await say("cancelled", async () => {
+        ready();
+        await maybeStart();
+        stale();
+        await pause(200);
+        endCountdown();
+        refuse();
+        await pause(50);
+      });
+      await say("failed", async () => {
+        ready();
+        await maybeStart();
+        stale();
+        await pause(200);
+        refuse();
+        await pause(50);
+      });
+      const failNow = async () => {
+        stale();
+        const starting = maybeStart();
+        refuse();
+        await starting;
+      };
+      await say("failedAgain", failNow);
+      await say("failedTwiceAtOnce", async () => {
+        await failNow();
+        await failNow();
+        await pause(1200);
+      });
+      moments.timesAtOnce = scanLogLatest(reviewed, "scan.not_started").fields.times;
+      const nothingToDo = async (isAfterConfirm) => {
+        ready();
+        queueTable.todo = [];
+        await maybeStart({ isAfterConfirm });
+      };
+      await say("silentTwice", async () => {
+        await nothingToDo(false);
+        await nothingToDo(false);
+      });
+      await say("silentAfterConfirm", () => nothingToDo(true));
+      await say("noFramesYet", async () => {
+        const known = frames;
+        frames = [];
+        stripTasksById.set(9990, { id: 9990, kind: "preview", closed: 0, frames: [], state: "running" });
+        ready();
+        await maybeStart();
+        stripTasksById.delete(9990);
+        frames = known;
+      });
+    } finally {
+      cur = reviewed;
+      qSync = realSync;
+      queueTable = { ...realTable, key: "stale" };
+      countdownMs = realCountdownMs;
+      await qSync();
+    }
+    return moments;
+  });
+
+  out.drops = await inPage(async () => {
+    const real = ft.t, removals = [],
+      saidOf = () => (scanLogsNotStarted.has("drops") ? scanLogsNotStarted.get("drops").waiting : []).filter((e) => e.topic === "file.dropped"),
+      dirWhere = (isRemovalRefused) => ({
+        getFileHandle: async () => ({ createWritable: async () => ({ write: async () => {}, close: async () => {}, abort: async () => {} }) }),
+        removeEntry: async (name) => {
+          await new Promise((resolve) => clockAfter(20, resolve));
+          removals.push([name, saidOf().length]);
+          if (isRemovalRefused) throw new DOMException("in use", "NoModificationAllowedError");
+        },
+      }),
+      thumbs = { getFileHandle: async () => { throw new DOMException("full", "QuotaExceededError"); }, removeEntry: async () => {} },
+      writerOf = (n, isRemovalRefused) => {
+        const out = dirWhere(isRemovalRefused);
+        return { q: { s: "drops", id: 0, boot: 0, halt: 1, n: 1, td: { state: "done" }, dir: { out, thumbs } }, out,
+                 f: { n, base: "x_" + n, dng: null, jpg: null, heightRows: 0 } };
+      };
+    ft.t = (op, ...rest) => (op === "jpegEnd" ? Promise.resolve({ jpg: [1], thumb: [1] }) : real(op, ...rest));
+    try {
+      for (const isRemovalRefused of [false, true]) {
+        const dng = writerOf(isRemovalRefused ? 2 : 1, isRemovalRefused);
+        dng.f.dng = { h: 0, sink: await fileSink(dng.out, "dng" + isRemovalRefused) };
+        dng.q.fs = [dng.f];
+        await wrDrop(dng.q, dng.f, "a test");
+        const jpeg = writerOf(isRemovalRefused ? 4 : 3, isRemovalRefused);
+        jpeg.f.jpg = { h: 0, sink: await fileSink(jpeg.out, "jpeg" + isRemovalRefused) };
+        await wrJpegDrop(jpeg.q, jpeg.f, "a test");
+        const thumb = writerOf(isRemovalRefused ? 6 : 5, isRemovalRefused);
+        thumb.f.jpg = { h: 1, sink: await fileSink(thumb.out, "thumb" + isRemovalRefused) };
+        await wrJpegClose(thumb.q, thumb.f);
+      }
+    } finally {
+      ft.t = real;
+      lastWordByFrame.clear();
+      for (const n of [1, 2]) framesToRetry.delete(n);
+    }
+    return { removals: removals.map(([, saidBefore]) => saidBefore), said: saidOf().map(({ fields }) => [fields.frame, fields.removed]) };
+  });
+
+  out.firstLook = await inPage(() => {
+    const listed = (id, kind, strip) => ({ id, kind, name: "test", strip, frames: [], state: "running" }),
+      tasks = [listed(9201, "preview", "look.posted"), listed(9202, "preview", "look.found")],
+      followed = bootWhoseTasksWeFollow;
+    scansWhosePreviewWePosted.add("look.posted");
+    bootWhoseTasksWeFollow = null;
+    queueHeard({ boot: lastQ.boot, tasks });
+    taskStatesSay({ boot: lastQ.boot, tasks });
+    bootWhoseTasksWeFollow = followed;
+    return tasks.map(({ id }) => taskStateLine(lastQ.boot, id).fields.found ?? false);
+  });
+  out.withoutControl = await inPage(() => {
+    const token = sessionToken, openEditor = ed;
+    sessionToken = "";
+    ed = { id: "edited.preview1" };
+    try {
+      onLine("control taken over: the job ends", 0);
+      onLine("words of a task", 9006);
+    } finally {
+      sessionToken = token;
+      ed = openEditor;
+    }
+    return scanLogsNotStarted.get("edited.preview1")?.waiting.map((e) => [e.topic, e.fields.text]);
+  });
+  await inPage(async () => {
+    const running = (id, strip) => ({ id, kind: "scan", name: "open", strip, frames: [7], state: "running" }),
+      [folder] = cur.split(".preview");
+    await onQueue({ ...lastQ, tasks: [running(9101, "other"), running(9102, folder + ".preview2")] });
+    await new Promise((resolve) => clockAfter(300, resolve));
+  });
+  out.restarted = await inPage(async () => {
+    const { boot } = lastQ;
+    scanQueuedSay(cur, { id: 9014, name: "cleared", frames: [1], body: {} }, { plannedLine: null, decisionLines: [], focusLines: [] });
+    queuedTasksCleared(boot);
+    await onQueue({ ...lastQ, boot: boot + 1, tasks: [] });
+    const lines = scanLogsNotStarted.get("other").waiting.slice(-2),
+      [folder] = cur.split(".preview"),
+      restartedHere = scanLogLatest(cur, "server.restarted");
+    return { from: boot, to: boot + 1,
+             sibling: scanLogsNotStarted.get(folder + ".preview2").waiting.map((e) =>
+               ({ topic: e.topic, to: e.fields.to, isCausedByTheRestart: e.causes.includes(restartedHere) })),
+             other: lines.map((e) => ({ topic: e.topic, to: e.fields.to, task: e.fields.task, isCausedByTheRestart: e.causes.includes(lines[0]) })) };
+  });
+  out.afterRestart = await scanLogNow();
+  out.fullStrip = await inPage(async () => {
+    const real = ft.t, numbers = Array.from({ length: 64 }, (_, i) => i + 1),
+      box = (n) => ({ n, x: n + 0.123, y: 2.5, w: 30.25, h: 40.75 });
+    frames = numbers.map((n) => ({ ...box(n), x: n }));
+    jobBeforePreviewAgain = "a job";
+    ft.t = async (op, ...a) => op === "framesRedetect" ? { n: numbers, shift: [0.1, 0.2], text: "x".repeat(20000) }
+      : op === "jobJson" ? { frames: numbers.map(box) } : real(op, ...a);
+    const followed = { id: cur }, streamedBefore = streamedPreview;
+    streamedPreview = followed;
+    const latest = () => scanLogLatest(cur, "frames.matched"),
+      again = async () => {
+        streamedPreview = followed;
+        jobBeforePreviewAgain = "a job";
+        await redetectNow(followed);
+        return latest();
+      };
+    try {
+      framesDetectedSay({ frames, grid: true }, followed);
+      const { fields, causes } = await again(),
+        whole = { fields: JSON.parse(JSON.stringify(fields)), causes: causes.length };
+      followed.boxLines = new Map();
+      startingScan = true;
+      $("again").onclick();
+      startingScan = false;
+      const refusedPress = scanLogLatest(cur, "preview.again");
+      whole.isThePressRefused = refusedPress.fields.changed === false;
+      const after = await again();
+      whole.namesAPressThatDidNothing = after.causes.includes(refusedPress);
+      const answer = ft.t;
+      ft.t = (op, ...rest) => {
+        if (op === "jobJson") streamedPreview = { id: "another" };
+        return answer(op, ...rest);
+      };
+      whole.isLoggedAfterMovingOn = (await again()) !== after;
+      return whole;
+    } finally {
+      streamedPreview = streamedBefore;
+      ft.t = real;
+    }
+  });
+  out.nothingOpen = await inPage(async () => {
+    const opened = openScan, said = [], real = st;
+    openScan = null;
+    st = (text) => said.push(text);
+    try {
+      return { isChanged: await undecideAsItOpens("none", lib.dir), said };
+    } finally {
+      st = real;
+      openScan = opened;
+    }
+  });
+}
+
+const EDITOR_LOG_ID = "2026-11-26_001";
+const EDITOR_LOG_ACTIONS = ["left", "right", "prev", "next", "esc", "reset", "c+", "c-", "m+", "m-", "y+", "y-", "d+", "d-"];
+async function editorLogLines(id) {
+  await ev(`scanLogFlush(${JSON.stringify(id)})`);
+  return inPage((folder) => __log.lines(folder).catch(() => []), id);
+}
+async function editorReady(n) {
+  await until(`ed&&ed.ready&&ed.n===${n}&&!vw.renderingFrameKey`, "the editor ready on frame " + n, 120000);
+}
+async function editorLogGrowsAfter(id, before, what) {
+  for (let waited = 0; waited < 20000; waited += 250) {
+    const lines = await editorLogLines(id);
+    if (lines.length > before) {
+      await sleep(1000);
+      return editorLogLines(id);
+    }
+    await sleep(250);
+  }
+  throw new Error("no new line in the log after " + what);
+}
+const EDITOR_SETTINGS = `ed&&ed.frame?{film:ed.scan.emulsion,paper:ed.scan.paper,cmyd:ed.frame.cmyd.slice(),
+  tone:ed.frame.tone.slice(),rotate:ed.frame.rotate,dust:!!ed.frame.dust,noise:ed.frame.detail.nr_sensor>0}:null`;
+async function editorLogUse(out, id, name, act) {
+  const before = (await editorLogLines(id)).length,
+    was = await ev(EDITOR_SETTINGS);
+  await act();
+  const lines = await editorLogGrowsAfter(id, before, name);
+  out.push({ name, before, was, is: await ev(EDITOR_SETTINGS), topics: lines.slice(before).map((l) => l.topic),
+             lines: lines.slice(before) });
+}
+async function editorlog(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  await libPut(R().lib, "lib");
+  await ev('window.__pick="lib";libPick().then(()=>lib.state)');
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(3), "the viewer", 60000);
+  await scanLogTab([]);
+  const other = "2026-11-26_002";
+  await ev(`openScanId=${JSON.stringify(EDITOR_LOG_ID)}`);
+  await ev(`(async()=>{const id=${JSON.stringify(EDITOR_LOG_ID)};await scanLogStart(id,false);
+    scanLog(id,"frame.detected",{frame:2,box:[1,2,3,4]});await scanLogFlush(id)})()`);
+  const reviewLinesBefore = await editorLogLines(EDITOR_LOG_ID);
+  await ev(`edOpen(${JSON.stringify(other)}, 1)`);
+  await editorReady(1);
+  await slideOneStep("ed-keys", "Cyan");
+  out.otherLines = await editorLogGrowsAfter(other, 0, "an edit of the other scan");
+  out.reviewLinesBefore = reviewLinesBefore;
+  out.reviewLinesAfter = await editorLogLines(EDITOR_LOG_ID);
+  await ev("edClose()");
+  await ev('openScanId=""');
+  await until(VW_DRAWN(3), "the viewer after the other scan", 30000);
+
+  await ev(`edOpen(${JSON.stringify(EDITOR_LOG_ID)}, 2)`);
+  await editorReady(2);
+  out.controls = await ev(`[...document.querySelectorAll("#ed button,#ed select,#ed input,#ed a[id]")]
+    .map((e)=>e.id||e.getAttribute("aria-label"))`);
+  const used = (out.used = []),
+    use = (name, act) => editorLogUse(used, EDITOR_LOG_ID, name, act),
+    click = (name) => ev(`(document.getElementById(${JSON.stringify(name)})||document.querySelector('[aria-label=${JSON.stringify(name)}]')).click()`),
+    choose = (id) => ev(`(()=>{const s=document.getElementById(${JSON.stringify(id)});
+      const o=[...s.options].find((x)=>x.value!==s.value);s.value=o.value;s.dispatchEvent(new Event("change"))})()`),
+    filmAndPaper = ["ed-film", "ed-paper"];
+  for (const id of filmAndPaper) await use(id, () => choose(id));
+  await editorReady(2);
+  const sliders = [...COLOUR_SLIDERS, ...TONE_SLIDERS];
+  for (const name of ["ed-tl", "ed-tr", "ed-cmp", ...sliders, "ed-reset", "ed-nr"]) {
+    await use(name, () => (sliders.includes(name) ? slideOneStep("ed-keys", name) : click(name)));
+    await editorReady(2);
+  }
+  await use("ed-render", () => click("ed-render"));
+  await until('vw.renderingFrameKey===""', "the render over", 120000);
+  await editorReady(2);
+  const rendered = used[used.length - 1],
+    afterRender = (await editorLogLines(EDITOR_LOG_ID)).slice(rendered.before);
+  Object.assign(rendered, { lines: afterRender, topics: afterRender.map((l) => l.topic) });
+  await use("ed-dust", () => click("ed-dust"));
+  await until("ed&&ed.ready&&ed.dustState!==\"busy\"", "dust settled", 60000);
+  await use("ed-prev", () => click("ed-prev"));
+  await editorReady(1);
+  await use("ed-next", () => click("ed-next"));
+  await editorReady(2);
+  await use("ed-close", () => click("ed-close"));
+  await ev(`edOpen(${JSON.stringify(EDITOR_LOG_ID)}, 2)`);
+  await editorReady(2);
+
+  out.keyNames = await ev(`Object.entries(KM.keys.qwerty).filter(([k,a])=>${JSON.stringify(EDITOR_LOG_ACTIONS)}.includes(a)).map(([k,a])=>[k,a])`);
+  const byKey = (out.byKey = []);
+  const order = (a) => EDITOR_LOG_ACTIONS.indexOf(a) + (a === "esc" ? 100 : 0);
+  for (const [key, action] of [...out.keyNames].sort((x, y) => order(x[1]) - order(y[1]))) {
+    await editorLogUse(byKey, EDITOR_LOG_ID, action + " " + key, async () => {
+      await ev(`document.body.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(key)},bubbles:true}))`);
+    });
+    if (action === "esc") break;
+    await editorReady(await ev("ed.n"));
+  }
+}
+
+const HOLD_THE_ENGINE = `(()=>{const ask=ft.t;window.__held={};window.__unhandled=[];
+  addEventListener("unhandledrejection",(e)=>__unhandled.push(String(e.reason&&e.reason.message||e.reason)));
+  window.__hold=(op)=>{const h=__held[op]={asked:0};h.over=new Promise((y)=>h.release=()=>{delete __held[op];y()})};
+  window.__refuse="";
+  ft.t=(op,...a)=>{if(op===__refuse){__refuse="";return Promise.reject(new Error("refused by the test"))}const h=__held[op];if(!h)return ask(op,...a);h.asked++;return h.over.then(()=>ask(op,...a))}})()`;
+async function editoroverlaps(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  await libPut(R().lib, "lib");
+  await ev('window.__pick="lib";libPick().then(()=>lib.state)');
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(3), "the viewer", 60000);
+  await scanLogTab([]);
+  await ev(HOLD_THE_ENGINE);
+  const id = JSON.stringify(EDITOR_LOG_ID),
+    key = Object.fromEntries((await ev("Object.entries(KM.keys.qwerty)")).map(([k, action]) => [action, k])),
+    press = (action) => `document.body.dispatchEvent(new KeyboardEvent("keydown",{key:${JSON.stringify(key[action])},bubbles:true}));`,
+    click = (control) => `document.getElementById("${control}").click();`,
+    choose = (select, value) => `(()=>{const s=document.getElementById("${select}");s.value=${JSON.stringify(value)};s.dispatchEvent(new Event("change"))})();`,
+    hold = (op) => ev(`__hold("${op}")`),
+    held = (op) => until(`__held.${op}.asked>0`, op + " asked", 20000),
+    release = (op) => ev(`__held.${op}.release()`),
+    saved = (n) => ev(`edFlush().then(()=>edWriteInFlight).then(()=>scanReadAfterItsWrites(${id})).then((r)=>r.scan.frames.find((f)=>f.n===${n}))`),
+    open = async (n) => {
+      await ev(`edOpen(${id}, ${n})`);
+      await editorReady(n);
+    },
+    actions = async () => (await editorLogLines(EDITOR_LOG_ID)).filter((l) => l.by || l.topic.startsWith("develop."));
+  const during = async (name, wanted, act) => {
+    const before = (await actions()).length,
+      linesBefore = (await editorLogLines(EDITOR_LOG_ID)).length;
+    await act();
+    for (let waited = 0; waited < 8000 && (await actions()).length < before + wanted; waited += 250) await sleep(250);
+    await sleep(500);
+    out[name] = { lines: (await actions()).slice(before), all: (await editorLogLines(EDITOR_LOG_ID)).slice(linesBefore), settings: await ev(EDITOR_SETTINGS), unhandled: await ev("__unhandled.splice(0)") };
+  };
+  await open(2);
+  await ev(click("ed-reset"));
+  await until("ed.frame.cmyd.every((c)=>c===0)&&ed.ready", "a reset frame");
+  await ev(press("c+") + press("c+") + press("c+"));
+  await until("ed.frame.cmyd[0]===3", "three clicks");
+  await sleep(1000);
+  await during("resetThenColour", 2, async () => {
+    await hold("lookSet");
+    await ev(click("ed-reset"));
+    await held("lookSet");
+    await ev(press("c+"));
+    await release("lookSet");
+  });
+  await during("plusThenMinus", 2, () => ev(press("c+") + press("c-")));
+  await ev(press("c-"));
+  await sleep(500);
+  const films = await ev('[...document.getElementById("ed-film").options].map((o)=>o.value).filter((v)=>v!==ed.scan.emulsion).slice(0,2)');
+  out.films = [await ev("ed.scan.emulsion"), ...films];
+  await during("filmTwice", 2, async () => {
+    await hold("lookSet");
+    await ev(choose("ed-film", films[0]) + choose("ed-film", films[1]));
+    await release("lookSet");
+  });
+  await during("noiseTwice", 2, async () => {
+    out.noiseWas = await ev("ed.frame.detail.nr_sensor>0");
+    await hold("printRules");
+    await ev(click("ed-nr") + click("ed-nr"));
+    await release("printRules");
+  });
+  const toTheMostClicks = async () => {
+    await ev("ed.frame.cmyd=[98,0,0,0]");
+    await ev(press("c+"));
+    await until("ed.kept?ed.kept['frame.colour'][0]===99:ed.frame.cmyd[0]===99", "the most clicks", 20000);
+    await sleep(500);
+  };
+  await toTheMostClicks();
+  await during("refused", 1, () => ev(press("c+")));
+  await during("refusedThenColour", 2, async () => {
+    await hold("lookSet");
+    await ev(press("c+") + press("c-"));
+    await release("lookSet");
+  });
+  await ev(click("ed-reset"));
+  await until("ed.frame.cmyd.every((c)=>c===0)", "reset after the limit");
+  await sleep(500);
+  const blackAndWhite = await ev('ems.find((film)=>film.mode==="bw").id'),
+    record = () => ev(`edFlush().then(()=>edWriteInFlight).then(()=>scanReadAfterItsWrites(${id})).then(({scan})=>{
+      const f=scan.frames.find((x)=>x.n===2);return {film:scan.emulsion,cmyd:f.cmyd,noise:f.detail.nr_sensor>0}})`),
+    secondRefused = (name, wanted, asked, between) => during(name, wanted, async () => {
+      await hold("lookSet");
+      await ev("window.__first=__held.lookSet");
+      await ev(press("c+"));
+      await until("__first.asked>0", "the first edit asked", 20000);
+      await hold("lookSet");
+      await ev("window.__second=__held.lookSet");
+      await ev(asked);
+      await until("__second.asked>0", "the second edit asked", 20000);
+      await ev("__first.release()");
+      await until("ed.changesUnderWay.length<2", "the first edit made", 20000);
+      await sleep(300);
+      out[name + "Between"] = await record();
+      await between();
+      await ev("__second.release()");
+    });
+  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await secondRefused("secondRefused", 2, press("c+"), async () => {});
+  out.secondRefused.record = await record();
+  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await secondRefused("secondRefusedAndNotSaved", 2, press("c+"), () =>
+    ev('window.__write=scanWrite;scanWrite=()=>Promise.reject(new Error("the disk is full"))'));
+  out.secondRefusedAndNotSaved.said = await ev('document.getElementById("ed-say").textContent');
+  await ev("scanWrite=window.__write");
+  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await secondRefused("closedBeforeTheRefusal", 3, press("c+"), async () => {
+    await ev(click("ed-close"));
+    await until("ed===null", "closed", 20000);
+  });
+  out.closedBeforeTheRefusal.record = await record();
+  await open(2);
+  await ev("ed.frame.cmyd=[98,0,0,0]");
+  const chooseAFilmTheEngineRefuses = `document.getElementById("ed-film").add(new Option(${JSON.stringify(blackAndWhite)}));` +
+    choose("ed-film", blackAndWhite);
+  await secondRefused("filmRefusedOnAnotherFrame", 4, chooseAFilmTheEngineRefuses, async () => {
+    await ev(press("prev"));
+    await until("ed&&ed.n===1", "the other frame", 20000);
+  });
+  out.filmRefusedOnAnotherFrame.record = await record();
+  out.blackAndWhite = blackAndWhite;
+  await open(2);
+  await ev(click("ed-reset"));
+  await sleep(500);
+  await ev(click("ed-nr"));
+  await sleep(500);
+  out.noiseBeforeTheRefusedReset = (await record()).noise;
+  await during("resetRefused", 2, () => ev(`__refuse="lookSet";${click("ed-reset")}`));
+  out.resetRefused.record = await record();
+  await ev(click("ed-reset"));
+  await until("ed.frame.cmyd.every((c)=>c===0)", "reset after the refusals");
+  await sleep(500);
+  await during("closedDuringAnEdit", 2, async () => {
+    await hold("lookSet");
+    await ev(press("c+") + click("ed-close"));
+    await release("lookSet");
+  });
+  out.closedDuringAnEdit.saved = (await saved(2)).cmyd;
+  await open(2);
+  await during("closedDuringTwoEdits", 3, async () => {
+    await hold("lookSet");
+    await ev(press("c+") + press("c+") + click("ed-close"));
+    await release("lookSet");
+  });
+  out.closedDuringTwoEdits.saved = (await saved(2)).cmyd;
+  await open(2);
+  await during("anotherFrameDuringAnEdit", 3, async () => {
+    await hold("lookSet");
+    await ev(press("c+") + press("prev"));
+    await editorReady(1);
+    await release("lookSet");
+  });
+  out.anotherFrameDuringAnEdit.saved = (await saved(2)).cmyd;
+  await open(2);
+  await during("savedWithAnotherEditThenClosed", 3, async () => {
+    await hold("lookSet");
+    await ev(press("c+") + click("ed-dust") + click("ed-close"));
+    await release("lookSet");
+  });
+  out.savedWithAnotherEditThenClosed.saved = (await saved(2)).cmyd;
+  await open(2);
+  await during("closedDuringAReset", 4, async () => {
+    await hold("printRules");
+    await ev(click("ed-nr") + click("ed-reset") + click("ed-close"));
+    await release("printRules");
+  });
+  await during("whileOpening", 9, async () => {
+    await hold("libraryFrame");
+    await ev(`void edOpen(${id}, 1)`);
+    await held("libraryFrame");
+    await ev(press("c+") + press("next") + press("right"));
+    await hold("lookBegin");
+    await release("libraryFrame");
+    await held("lookBegin");
+    await ev(press("c+") + press("right") + press("reset") + "void edDust(true);void edNr(true)");
+    await release("lookBegin");
+    await editorReady(1);
+  });
+  await during("overtaken", 4, async () => {
+    await hold("lookEnd");
+    await ev(press("next"));
+    await held("lookEnd");
+    await ev(press("next"));
+    await until("__held.lookEnd.asked>1", "the second opening", 20000);
+    await release("lookEnd");
+    await editorReady(2);
+  });
+  await during("closedWhileOpening", 3, async () => {
+    await hold("lookEnd");
+    await ev(press("prev"));
+    await held("lookEnd");
+    await ev(press("esc"));
+    await until("__held.lookEnd.asked>1", "the closing", 20000);
+    await release("lookEnd");
+    await until('document.getElementById("ed").hidden', "the editor closed", 20000);
+  });
+  await during("afterAFailedOpening", 2, async () => {
+    await ev(`edOpen(${id}, 5)`);
+    await ev(press("m+"));
+  });
+  await ev(click("ed-close"));
+  await until('ed===null&&document.getElementById("ed").hidden', "closed after the failed opening", 20000);
+  await sleep(500);
+  await during("editPressedTwice", 2, async () => {
+    await ev(`void edOpen(${id},1);void edOpen(${id},2)`);
+    await editorReady(2);
+  });
+  await during("notSaved", 3, async () => {
+    await ev(`window.__write=scanWrite;scanWrite=()=>Promise.reject(new Error("the disk is full"));${click("ed-dust")}${click("ed-render")}`);
+    await until('document.getElementById("ed-say").textContent.startsWith("not kept")', "the failed save", 20000);
+    await ev("scanWrite=window.__write");
+  });
+  await ev(HOLD_A_SLIDER);
+  await ev(click("ed-reset"));
+  await until("[...ed.frame.cmyd,...ed.frame.tone].every((c)=>c===0)", "a frame at 0");
+  await sleep(1000);
+  const slide = (name, values) => `window.__s=__slider("ed-keys","${name}");__s.down();__s.to(${values});`;
+  await during("dragged", 1, () => dragSlider("ed-keys", "Shadows", 0.5, 0.75));
+  await during("draggedAColour", 1, () => dragSlider("ed-keys", "Cyan", 0.5, 0.75));
+  await during("draggedBack", 1, () => dragSlider("ed-keys", "Whites", 0.5, 0.8, 0.5));
+  await during("doubleClicked", 1, async () => {
+    await ev(slide("Shadows", "100") + "__s.up()");
+    await sleep(500);
+    await doubleClickSlider("ed-keys", "Shadows", 0.99);
+  });
+  await during("pressedOnASlider", 2, async () => {
+    await ev(`document.querySelector('#ed-keys input[aria-label="Blacks"]').focus()`);
+    for (const wanted of [1, 2]) {
+      await pressRealKey("ArrowRight");
+      await until("ed.frame.tone[0]===" + wanted, "a step", 20000);
+    }
+    await ev("document.activeElement.blur()");
+  });
+  await during("dragRefused", 1, () => ev(`__refuse="lookSet";${slide("Blacks", "30")}__s.up()`));
+  await during("lastStepOfADragRefused", 1, async () => {
+    await ev(slide("Blacks", "30,40"));
+    await sleep(500);
+    await ev('__refuse="lookSet";__s.to(50);__s.up()');
+  });
+  await during("resetBoth", 2, () => ev(click("ed-reset")));
+  await during("resetTheToneAlone", 2, async () => {
+    await ev(slide("Blacks", "10") + "__s.up()");
+    await sleep(500);
+    await ev(click("ed-reset"));
+  });
+  await during("greyedDuringADrag", 1, async () => {
+    await ev(slide("Blacks", "3,5"));
+    await sleep(500);
+    await ev('vw.renderingFrameKey="another/1";edCtrls().then(()=>{vw.renderingFrameKey="";return edCtrls()})');
+  });
+  await during("filmDuringADrag", 2, async () => {
+    await ev(slide("Blacks", "6,9"));
+    await sleep(500);
+    await ev(choose("ed-film", await ev('[...document.getElementById("ed-film").options].map((o)=>o.value).find((v)=>v!==ed.scan.emulsion)')));
+  });
+  await ev(click("ed-reset"));
+  await until("ed.frame.tone.every((c)=>c===0)", "a tone at 0");
+  await sleep(1000);
+  await during("anotherFrameDuringADrag", 3, async () => {
+    await ev(slide("Blacks", "10,20"));
+    await sleep(500);
+    await ev(press("prev"));
+    await editorReady(1);
+  });
+  await open(2);
+  await during("closedDuringADrag", 2, async () => {
+    await ev(slide("Blacks", "24,25"));
+    await sleep(500);
+    await ev(press("esc"));
+    await until('ed===null&&document.getElementById("ed").hidden', "closed during a drag", 20000);
+  });
+  out.closedDuringADrag.saved = (await saved(2)).tone;
+  await open(2);
+  await during("closedBeforeADragWasMade", 2, async () => {
+    await hold("lookSet");
+    await ev(slide("Blacks", "26,27") + press("esc"));
+    await release("lookSet");
+  });
+  await open(2);
+  await during("developedDuringADrag", 4, async () => {
+    await ev(slide("Whites", "5,6"));
+    await sleep(500);
+    await ev(click("ed-render"));
+    await until('vw.renderingFrameKey===""', "developed", 120000);
+  });
+  await editorReady(2);
+  await during("developedByTheReviewAndTheEditor", 7, async () => {
+    await ev(`void vwRender(${id},1);void vwRender(${id},2);void edRender()`);
+    await until('vw.renderingFrameKey===""', "both developed", 120000);
+  });
+  await editorReady(2);
+  await during("back", 1, async () => {
+    await ev("history.back()");
+    await until('location.hash!=="#lib"&&document.getElementById("ed").hidden', "the page before the library", 20000);
+  });
+}
+
+const REVIEW_CONTROLS_ON_THE_PAGE = () => {
+  const name = (el) => el.id || el.getAttribute("aria-label");
+  return [...document.querySelectorAll("#rv :is(button,select,input,a[id]),#tko,#add")].map(name);
+};
+async function scanlogcontrols(out) {
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await scanLogTab([]);
+  await quiet();
+  const folder = await ev("location.hash.slice(3)"),
+    used = (out.used = {}),
+    linesOfEachUse = (out.linesOfEachUse = {}),
+    linesNow = () => inPage(async (f) => {
+      await scanLogFlush(cur);
+      return __log.lines(f);
+    }, folder),
+    use = async (name, run, waitMs = 15000) => {
+      const before = (await linesNow()).length;
+      await run();
+      let actions = [];
+      for (const start = Date.now(); !actions.length && Date.now() - start < waitMs; await sleep(100))
+        actions = (await linesNow()).slice(before).filter((line) => line.by);
+      await ev("lastEditStep");
+      await ev("decisionQueue");
+      await ev("queueChangesInTurn");
+      const lines = (await linesNow()).slice(before).filter((line) => line.by);
+      used[name] = [...(used[name] || []), ...lines];
+      linesOfEachUse[name] = [...(linesOfEachUse[name] || []), lines];
+    },
+    press = (id) => use(id, () => click(id)),
+    change = (id, value) => use(id, () => ev(`(()=>{const e=document.getElementById("${id}");e.value=${value};e.dispatchEvent(new Event("change"))})()`)),
+    another = (id) => `[...document.getElementById("${id}").options].map(o=>o.value).find(v=>v!==e.value)`;
+
+  await ev("keymapShow()");
+  out.controls = await ev("(" + REVIEW_CONTROLS_ON_THE_PAGE.toString() + ")()");
+  await ev('document.getElementById("km").hidden=true');
+  out.keys = await ev("KM.keys.qwerty");
+  out.ctrlKeys = await ev("KM.ctrl.qwerty");
+
+  await pick(1);
+  const boxesByFrame = "Object.fromEntries(frames.map(f=>[f.n,frameBox(f)]))";
+  out.boxesFirst = await ev(boxesByFrame);
+  await use("drag right edge", () => dragSelectedRightEdgeLeft(40));
+  await press("un");
+  await ev("turn(90)");
+  await quiet();
+  await use("drag right edge of a turned frame", () => dragSelectedRightEdgeLeft(20));
+  await press("un");
+  out.boxesUndone = await ev(boxesByFrame);
+  await press("rd");
+  await press("un");
+  await ev("turn(-90)");
+  await quiet();
+  await use("crop outside the holder", () => ev("(()=>{const f=frame(sel);return crop(f,{x:f.x,y:-60,w:f.w,h:f.h},\"whole\")})()"));
+  await press("un");
+  await use("crop refused", () => ev("(()=>{const f=frame(sel);return crop(f,{x:f.x,y:f.y,w:-5,h:f.h},\"whole\")})()"));
+
+  for (const name of [...COLOUR_SLIDERS, ...TONE_SLIDERS]) await use(name, () => slideOneStep("keys", name));
+  await use("w", () => key("w"));
+  for (const id of ["tl", "tr", "zm", "ffast", "fdmax", "fprobe", "fdust", "fnr"]) await press(id);
+  await ev("toggleZoom()");
+  await change("name", '"dog"');
+  await use("name typed by key", () => ev(`(()=>{const e=document.getElementById("name");e.focus();e.select();document.execCommand("insertText",false,"cat");
+    e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))})()`));
+  await quiet();
+  await change("pfilm", another("pfilm"));
+  await quiet();
+  await change("ppaper", another("ppaper") + '||""');
+  await change("fppi", another("fppi"));
+  await press("kh");
+  await change("kp", '"dvorak"');
+  await ev('ls("keys","qwerty")');
+  await press("kx");
+  await press("next");
+  await press("prev");
+  await use("frame label", () => ev('document.querySelectorAll("#flab .fl")[2].click()'));
+  await use("tap on the strip", async () => {
+    const [l, t, k] = await liveK(), f = await ev("frame(2)");
+    for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, l + (f.x + f.w / 2) * k, t + (f.y + f.h / 2) * k);
+  });
+  await press("sp");
+  await press("mg");
+  await pick(6);
+  await ev("stepInStripOrder(1)");
+  await use("next on the last", () => click("next"));
+  await use("merge the last", () => key("v"));
+  const last = await ev("frame(6)"), beside = Math.round(last.x + last.w + 12);
+  await use("drag on the strip", () => dragLive(beside, Math.round(last.y + last.h + 8), beside + 150, Math.round(last.y + last.h + 78)));
+  await quiet();
+  await press("un");
+  await quiet();
+
+  for (const [k, action] of Object.entries(out.keys)) {
+    await pick(2);
+    if (action === "esc") await ev("keymapShow()");
+    if (action === "reset") await ev("click(0,1)").then(() => quiet(100));
+    if (action === "undo") await ev("decide('confirmed').then(()=>pick(2))");
+    await use("key " + k, async () => {
+      await key(k);
+      if (action === "name")
+        await ev('(()=>{const e=document.activeElement;e.value="bird";e.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))})()');
+    });
+  }
+  await ev("zoomed&&toggleZoom()");
+  for (const k of Object.keys(out.ctrlKeys)) await use("ctrl " + k, () => ctrlKey(k));
+  await quiet();
+
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    await pick(n);
+    await ev('decide("skipped")');
+  }
+  await pick(1);
+  await press("ok");
+  await until("!!cancelCountdown", "the countdown");
+  await press("tc");
+  await pick(1);
+  await press("skip");
+  await ev("frameSet(1,525,0)");
+  await quiet();
+
+  await holdQueueHead(out);
+  await ev("countdownMs=300");
+  await pick(1);
+  await ev('decide("confirmed")');
+  await until('jobOf(1)&&jobOf(1).state==="queued"', "1 queued", 20000);
+  await pick(1);
+  await use("split a queued frame", () => key("c"));
+  await until(SHOWN("clr"), "clear queue shown", 20000);
+  await press("clr");
+  await until("!jobOf(1)", "queue cleared", 20000);
+  await releaseQueueHead(out);
+  await pick(1);
+  await ev('decide("confirmed")');
+  await until('task&&task.kind==="scan"&&task.state==="running"&&' + STOP_ENABLED, "frame 1 scanning", 60000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(2);
+  await ev('decide("confirmed")');
+  await until("!!cancelCountdown", "frame 2 about to start");
+  await press("stop");
+  await ev("pick(2).then(()=>decide('skipped'))");
+  await until("[...stripTasksById.values()].every(j=>j.closed)", "stopped", 60000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev("endCountdown()");
+
+  await ev("framesWithDngInLibrary.push(3)");
+  await until(afterQueueTableSync("started(frame(3))"), "frame 3 scanned");
+  for (const [name, answer] of [["dx", "click"], ["dk", "click"], ["key k", "k"], ["dr", "click"], ["key r", "r"]]) {
+    await ev("rescan.clear()");
+    await pick(3);
+    const id = name.startsWith("key") ? "answer by " + name : name;
+    await use(id, async () => {
+      await dragSelectedRightEdgeLeft(10);
+      await until('document.getElementById("dlg").open', "the question");
+      if (answer === "click") await click(name);
+      else await ev(`document.getElementById("dlg").dispatchEvent(new KeyboardEvent("keydown",{key:"${answer}"}))`);
+    });
+    await quiet();
+  }
+  await ev("framesWithDngInLibrary.pop();rescan.clear();endCountdown()");
+
+  await inPage(() => {
+    stripTasksById.set(999, { id: 999, kind: "scan", name: "x", frames: [4], closed: 1, td: { retry: { at: Date.now(), ms: 1e6 } } });
+    SD.cancel = (td) => (td.retry = null);
+    dsShow();
+  });
+  await press("dsc");
+  await ev("stripTasksById.delete(999);dsShow()");
+  await ev('__perm[0]="prompt";__perm[1]="denied";libReady().then(()=>0);0');
+  await until(SHOWN("alw"), "allow shown");
+  await ev('document.getElementById("alw").click()');
+  await until('/refused access/.test(document.getElementById("rst").textContent)', "folder refused");
+  await ev('__perm[1]="granted"');
+  await press("alw");
+
+  await ev("dustSet(1,false)");
+  await until("!pvDusting.size&&!frames.some(f=>dustOf(f.n))", "the dust network at rest before the next previews");
+  const previewId = await ev('Math.max(...[...stripTasksById.values()].filter(j=>j.kind==="preview").map(j=>j.id))');
+  await press("again");
+  await until('[...stripTasksById.values()].some(j=>j.kind==="preview"&&j.id>' + previewId + ")", "previewed again", 30000);
+  await previewEnd();
+  await quiet();
+  await ev("endCountdown()");
+  await use("add while a scan starts", () => ev("startingScan=true;addScanFromReview();startingScan=false"));
+  await until(ADD_ENABLED, "add scan offered", 30000);
+  await press("add");
+  await until("!startingScan&&openScanId.endsWith('.preview2')&&frames.length>0&&!pvOpen()&&scanHasPageJob", "the second preview", 90000);
+  await quiet();
+  await ev("window.confirm=()=>false");
+  await use("take over refused", () => click("tko"));
+  await ev("window.confirm=()=>true");
+  await press("tko");
+  out.lines = await linesNow();
+}
+
+const REFUSE_AND_HOLD_WHAT_THE_TEST_NAMES = () => {
+  const askEngine = ft.t, askServer = window.fetch;
+  window.__refusedOps = {};
+  window.__answers = {};
+  window.__heldOps = new Set();
+  window.__held = null;
+  window.__holdOps = (...ops) => {
+    __heldOps = new Set(ops);
+    window.__held = {};
+    __held.over = new Promise((resolve) => (__held.release = resolve));
+  };
+  window.__releaseOps = () => {
+    __heldOps = new Set();
+    __held.release();
+  };
+  ft.t = async (op, transfer, ...input) => {
+    if (__refusedOps[op] > 0) {
+      __refusedOps[op]--;
+      throw Object.assign(new Error("refused by the test"), { fromEngine: true, op });
+    }
+    const wasHeld = __heldOps.has(op) && __held,
+      answer = await askEngine(op, transfer, ...input);
+    if (wasHeld) await wasHeld.over;
+    return op in __answers ? __answers[op] : answer;
+  };
+  window.__refusedRequest = window.__heldRequest = "";
+  window.fetch = async (url, options = {}) => {
+    const isOne = (start) => start && ((options.method || "GET") + " " + url).startsWith(start);
+    if (isOne(__refusedRequest)) return new Response('{"error":"refused by the test"}', { status: 400 });
+    const isHeld = isOne(__heldRequest),
+      answer = await askServer(url, options);
+    if (isHeld) {
+      __heldRequest = "";
+      window.__isRequestHeld = true;
+      await __held.over;
+    }
+    return answer;
+  };
+};
+async function scanlogactions(out) {
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await scanLogTab([]);
+  await inPage(REFUSE_AND_HOLD_WHAT_THE_TEST_NAMES);
+  await quiet();
+  const folder = await ev("location.hash.slice(3)"),
+    did = (out.did = {}),
+    linesOf = (f) => inPage(async (name) => {
+      await scanLogFlushAll();
+      return __log.lines(name);
+    }, f),
+    actionsOf = async (f) => (await linesOf(f)).filter((line) => line.by),
+    use = async (name, run, quietMs = 300) => {
+      const before = (await actionsOf(folder)).length;
+      await (typeof run === "string" ? ev("(async()=>{" + run + "})()") : run());
+      for (const queue of ["lastEditStep", "decisionQueue", "queueChangesInTurn"]) await ev(queue + ".catch(()=>0)");
+      await quiet(quietMs);
+      did[name] = (await actionsOf(folder)).slice(before);
+    },
+    cropOf = (n, change) => `(()=>{const f=frame(${n});return crop(f,{x:f.x,y:f.y,w:f.w,h:f.h,${change}},"whole")})()`,
+    makeTheQueueStale = (n) => `framesToRetry.has(${n})?framesToRetry.delete(${n}):framesToRetry.add(${n})`;
+
+  await pick(1);
+  out.others = await ev(`(()=>{const v=(id)=>[...document.getElementById(id).options].map(o=>o.value).filter(v=>v!==document.getElementById(id).value);
+    return {film:v("pfilm"),filmFirst:film.emulsion}})()`);
+  const [filmB, filmC] = out.others.film;
+  await use("two films at once", `await Promise.all([setFilm("printEmulsion","${filmB}"),setFilm("printEmulsion","${filmC}")])`);
+  await use("a film that drops clicks", `__answers.printEmulsion=2;await setFilm("printEmulsion","${filmB}");delete __answers.printEmulsion`);
+  out.papers = await ev(`[...document.getElementById("ppaper").options].map(o=>o.value).filter(Boolean)`);
+  out.paperFirst = await ev("film.paper");
+  await use("two papers at once", `await Promise.all([setFilm("printPaper","${out.papers[0]}"),setFilm("printPaper","${out.papers[1]}")])`);
+  await use("two names at once", 'const e=document.getElementById("name");e.value="one";setName();e.value="two";setName()');
+  await use("a name during a film choice", `const e=document.getElementById("name");setFilm("printEmulsion","${filmC}");e.value="three";setName()`);
+
+  await use("a drag", cropOf(1, "w:f.w-30"));
+  await use("an undo and a move at once", "undoEdit(-1);" + cropOf(1, "w:f.w-50"));
+  await use("confirm after a move", 'decide("confirmed")');
+  await pick(1);
+  await use("a refused move", cropOf(1, "w:-5"));
+  await pick(1);
+  await use("confirm after a refused move", 'framesToRetry.add(1);decide("confirmed")');
+  await pick(1);
+  await use("undo the move", "undoEdit(-1)");
+  await use("skip after an undo", 'decide("skipped")');
+  await pick(1);
+  await use("redo the move", "undoEdit(1)");
+  await use("confirm after a redo", 'decide("confirmed")');
+
+  await pick(2);
+  await use("a drag out of the holder", "await " + cropOf(2, "y:-60"));
+  out.engineBox2 = await ev('ft("jobJson",meta).then(r=>frameBox(r.frames.find(f=>f.n===2)))');
+  out.pageBox2 = await ev("[frame(2).x,frame(2).y,frame(2).w,frame(2).h]");
+  await use("confirm the kept box", 'decide("confirmed")');
+  await pick(5);
+  await use("split another frame", "splitFrame()");
+  await use("confirm a split frame", 'decide("confirmed")');
+  await pick(5);
+  await use("merge it again", "mergeNext()");
+  await use("skip a merged frame", 'decide("skipped")');
+  await pick(3);
+  await use("a move to the same box", cropOf(3, ""));
+  await use("a move whose box cannot be read", "const read=boxTheEngineKept;boxTheEngineKept=async()=>{throw new Error('not read')};try{await " +
+    cropOf(3, "w:f.w-20") + "}finally{boxTheEngineKept=read}");
+  await pick(5);
+  await use("a split after a box that could not be read", "splitFrame()");
+  await pick(3);
+  await use("skip the frame whose box could not be read", 'decide("skipped")');
+  await pick(5);
+  await ev("mergeNext()");
+  await quiet();
+  await pick(4);
+  await use("a split whose frames cannot be read", "__refusedOps.jobJson=1;await splitFrame().catch(()=>0)");
+  await ev("framesReadAfterAnEdit().then(()=>pick(4))");
+  await use("merge that one", "mergeNext()");
+
+  await pick(1);
+  await use("a refused colour", "__refusedOps.clicks=1;click(0,1)");
+  await use("a refused colour and another at once", "__refusedOps.clicks=1;click(0,1);click(0,1)");
+  await use("a refused turn", "__refusedOps.rotate=1;turn(90)");
+  const resyncIsReading = "await new Promise((y)=>setTimeout(y,300))";
+  await use("a colour while the refused one is read back",
+    `__refusedOps.clicks=1;__holdOps("printGet");click(0,1);${resyncIsReading};click(0,1);__releaseOps()`);
+  await use("a refused colour not read back", "__refusedOps.clicks=1;__refusedOps.printGet=1;click(0,1)");
+  await use("a colour after that", "click(0,1)");
+  await use("colour while the print is read", `__holdOps("printState");const read=printSync();click(1,1);turn(90);
+    __refusedOps.printRules=1;document.getElementById("name").value="four";await setName();__releaseOps();await read`);
+  await use("reset before its settings load", "window.__reset=PRINT_RESET;PRINT_RESET=null;try{reset()}catch(e){window.__resetThrew=e.message}PRINT_RESET=__reset;printEditGenerations.isPrintRead=1");
+  out.resetThrew = await ev("window.__resetThrew||''");
+  await use("a colour key without JPEGs", "window.__can=canDevelop;canDevelop=false;asActor('key',()=>act('c+'));asActor('key',()=>act('reset'));canDevelop=__can");
+  await use("no higher resolution", "framePpiOverride[1]=99999;resStep(1);delete framePpiOverride[1]");
+  await use("a name with no frame", 'sel=0;document.getElementById("name").value="lost";setName();sel=1');
+  await use("a resolution that forces fast", 'await frameSet(6,1220,0,"frame.resolution")');
+  await pick(1);
+  await use("a pick that fails", `framePpiOverride[3]=1220;${makeTheQueueStale(6)};__refusedOps.queue=1;await pickAsAsked(frame(3)).catch(()=>0)`);
+  await ev("delete framePpiOverride[3]");
+  await use("a decision whose queue read fails", `${makeTheQueueStale(5)};__refusedOps.queue=1;decide("skipped")`);
+  await ev("inv.flipped=0;inv.refused=0;drawStrip()");
+  await until("invShown()", "the strip printed", 30000);
+  await use("strip as scanned", "invToggle()");
+  await use("strip printed, refused", "inv.img=null;inv.key='';__refusedOps.stripPrint=1;invToggle()");
+  await use("strip after the refusal", "invToggle()");
+  await use("strip printed", "invToggle()");
+
+  await ev("Object.assign(dec,{1:'skipped',2:'skipped',3:'skipped',4:'skipped',5:'skipped',6:'skipped'});scanSave();endCountdown()");
+  await holdQueueHead(out);
+  await ev("countdownMs=300");
+  const queueFrame1 = async () => {
+    await quiet();
+    await pick(1);
+    await ev('decide("confirmed")');
+    await until('jobOf(1)&&jobOf(1).state==="queued"', "1 queued", 20000);
+    await quiet();
+    await pick(1);
+  };
+  await queueFrame1();
+  await use("skip then undo a queued frame", 'decide("skipped");pick(1);decide("pending")');
+  await queueFrame1();
+  await use("skip then undo before the queue is free", `let free;queueChangesInTurn=queueChangesInTurn.then(()=>new Promise((y)=>(free=y)));
+    decide("skipped");pick(1);await decide("pending");free()`);
+  await queueFrame1();
+  await use("a refused take back", async () => {
+    await ev('__refusedRequest="DELETE /api/tasks/";decide("skipped")');
+    await ev("decisionQueue.then(()=>queueChangesInTurn)");
+    await ev('__refusedRequest=""');
+  });
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await pick(1);
+  await use("a refused clear queue", async () => {
+    await ev('__refusedRequest="DELETE /api/tasks?";clearQ()');
+    await ev('queueChangesInTurn.then(()=>{__refusedRequest=""})');
+  });
+  await use("clear queue twice", "clearQ();clearQ()");
+  await until("!jobOf(1)", "queue cleared", 20000);
+  await releaseQueueHead(out);
+  await ev("endCountdown();countdownMs=300");
+  await pick(1);
+  const linesBeforeTheStops = (await actionsOf(folder)).length;
+  await inPage(async () => {
+    const stop = document.getElementById("stop"), status = document.getElementById("rst"),
+      seen = async (isSo, what) => {
+        for (const end = Date.now() + 60000; !isSo();) {
+          if (Date.now() > end) throw new Error("timed out: " + what + " (status: " + status.textContent + ")");
+          await new Promise((y) => setTimeout(y, 5));
+        }
+      },
+      isScanning = () => task && task.kind === "scan" && task.state === "running" && !stop.disabled;
+    decide("confirmed");
+    await seen(isScanning, "frame 1 scanning");
+    __refusedRequest = "DELETE /api/tasks/";
+    stop.click();
+    await seen(() => /refused by the test/.test(status.textContent), "stop refused");
+    __refusedRequest = "";
+    await seen(() => !stop.disabled, "stop enabled again");
+    stop.click();
+  });
+  await until("[...stripTasksById.values()].every(j=>j.closed)", "stopped", 60000);
+  await ev(COUNTDOWN_NEVER_ENDS + ";endCountdown()");
+  await quiet();
+  did["a refused stop, then a stop"] = (await actionsOf(folder)).slice(linesBeforeTheStops).filter((line) => line.topic === "scan.stop");
+  await use("a stop of a task that had ended", `const was=task,stop=document.getElementById("stop");
+    task=[...stripTasksById.values()].find((j)=>j.kind==="scan"&&j.closed);stop.disabled=false;stop.click();
+    await new Promise((y)=>setTimeout(y,500));task=was;stop.disabled=true`);
+  await ev("__answers.frameAdd={n:[3]};__refusedOps.jobJson=1");
+  await use("a drawn frame that cannot be read", async () => {
+    const last = await ev("frames[frames.length-1]"), beside = Math.round(last.x + last.w + 12);
+    await dragLive(beside, Math.round(last.y + last.h + 8), beside + 150, Math.round(last.y + last.h + 78));
+  });
+  await ev("delete __answers.frameAdd;ft('framesSet',openScan.job).then(framesReadAfterAnEdit)");
+  await use("a refused preview again", async () => {
+    await ev('__refusedRequest="POST /api/tasks";document.getElementById("again").click()');
+    await until('/refused by the test/.test(document.getElementById("rst").textContent)', "preview again refused");
+    await ev('__refusedRequest="";jobBeforePreviewAgain=""');
+  });
+
+  await quiet();
+  await ev('location.hash=""');
+  await until('!document.getElementById("scan").disabled&&!location.hash.slice(1)', "landing again", 30000);
+  await ev('document.getElementById("scan").click()');
+  await until('location.hash.startsWith("#s=")&&decodeURIComponent(location.hash.slice(3))!==' + JSON.stringify(decodeURIComponent(folder)), "the second scan", 60000);
+  out.secondFolder = await ev("decodeURIComponent(location.hash.slice(3))");
+  await until("openScanId===cur&&cur.startsWith(" + JSON.stringify(out.secondFolder) + ")&&!!openScan.detected&&frames.length>0&&!pvOpen()&&scanHasPageJob",
+              "the second preview", 90000);
+  await quiet();
+  const openScanFolder = async (name, frameCount) => {
+    await ev('location.hash="s="+encodeURIComponent(' + JSON.stringify(name) + ")");
+    await until("stripWhoseReviewHandlesItsQueue===cur&&openScanId.startsWith(" + JSON.stringify(name) + ")&&frames.length>" + frameCount, "opened " + name, 60000);
+  };
+  await openScanFolder(decodeURIComponent(folder), 0);
+  await holdQueueHead(out);
+  await ev("countdownMs=300");
+  await queueFrame1();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  out.takenBackTask = await ev("jobOf(1).id");
+  await use("a take back left while it is sent", async () => {
+    await inPage(() => {
+      __holdOps();
+      window.__isRequestHeld = false;
+      __heldRequest = "DELETE /api/tasks/";
+      decide("skipped");
+    });
+    await until("window.__isRequestHeld", "the task taken back");
+    await openScanFolder(out.secondFolder, 0);
+    await ev("__releaseOps()");
+  });
+  await releaseQueueHead(out);
+  await openScanFolder(decodeURIComponent(folder), 0);
+  await pick(1);
+  await quiet();
+  await use("a decision waiting while its scan is reopened", async () => {
+    await inPage(() => {
+      __holdOps();
+      decisionQueue = decisionQueue.then(() => __held.over);
+      decide(dec[1] === "skipped" ? "pending" : "skipped");
+    });
+    await openScanFolder(out.secondFolder, 0);
+    await openScanFolder(decodeURIComponent(folder), 0);
+    await pick(1);
+    await ev("__releaseOps()");
+  });
+  await pick(1);
+  await quiet();
+  const firstBefore = (await actionsOf(folder)).length,
+    secondBefore = (await actionsOf(out.secondFolder)).length;
+  out.stateAtTheLeave = await ev("({name:nm[1]||'',film:film.emulsion,dec:dec[1]||'pending',cmyd:kOf(1)})");
+  await inPage((filmId) => {
+    __holdOps("frameBox", "printEmulsion", "setName", "clicks");
+    const f = frame(1);
+    decisionQueue = decisionQueue.then(() => __held.over);
+    decide("skipped");
+    crop(f, { x: f.x, y: f.y, w: f.w - 15, h: f.h }, "right");
+    click(2, 1);
+    setFilm("printEmulsion", filmId);
+    document.getElementById("name").value = "left";
+    setName();
+  }, filmB);
+  await sleep(500);
+  await openScanFolder(out.secondFolder, 0);
+  await ev("__releaseOps()");
+  await quiet();
+  out.leftBehind = (await actionsOf(folder)).slice(firstBefore);
+  out.inTheSecond = (await actionsOf(out.secondFolder)).slice(secondBefore);
+  out.lines = await linesOf(folder);
+}
+
+async function scanlogsliders(out) {
+  await previewEnd();
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await scanLogTab([]);
+  await inPage(REFUSE_AND_HOLD_WHAT_THE_TEST_NAMES);
+  await ev(HOLD_A_SLIDER);
+  await quiet();
+  const folder = await ev("decodeURIComponent(location.hash.slice(3))"),
+    did = (out.did = {}),
+    actions = () => inPage(async (name) => {
+      await scanLogFlushAll();
+      return (await __log.lines(name)).filter((line) => line.by);
+    }, folder),
+    use = async (name, run) => {
+      const before = (await actions()).length;
+      await (typeof run === "string" ? ev("(async()=>{" + run + "})()") : run());
+      await quiet(300);
+      did[name] = { lines: (await actions()).slice(before), values: await ev("[1,2].map((n)=>({colour:kOf(n),tone:toneOf(n)}))") };
+    },
+    settled = 'await new Promise((y)=>setTimeout(y,300));',
+    focusThenPress = async (name, times) => {
+      await ev(`document.querySelector('#keys input[aria-label="${name}"]').focus()`);
+      for (let i = 0; i < times; i++) await pressRealKey("ArrowRight");
+      await ev("document.activeElement.blur()");
+    };
+  await pick(1);
+  await use("reset of a frame at 0", "reset()");
+  await use("a colour drag", () => dragSlider("keys", "Cyan", 0.5, 0.75));
+  await use("a tone drag", () => dragSlider("keys", "Shadows", 0.5, 1));
+  await use("a double-click", () => doubleClickSlider("keys", "Shadows", 0.99));
+  await use("a drag back to where it began", () => dragSlider("keys", "Highlights", 0.5, 0.8, 0.5));
+  await use("two key presses on a slider", () => focusThenPress("Whites", 2));
+  await use("a cancelled drag", 'const s=__slider("keys","Blacks");s.down();s.to(5,9);s.cancel()');
+  await use("a colour key during a drag", `const s=__slider("keys","Magenta");s.down();s.to(3,5);
+    asActor("key",()=>act("m+"));s.to(8,9);s.up()`);
+  await use("another frame during a drag", `const s=__slider("keys","Blacks");s.down();s.to(20,30);await pick(2);s.to(4,7);s.up()`);
+  await pick(1);
+  await use("a refused drag", '__refusedOps.tone=1;const s=__slider("keys","Blacks");s.down();s.to(44);s.up()');
+  await use("a drag whose last step is refused", `const s=__slider("keys","Blacks");s.down();s.to(50,60);${settled}
+    __refusedOps.tone=1;s.to(70);s.up()`);
+  await use("a drag with a refused step on the way", `const s=__slider("keys","Blacks");s.down();s.to(61);${settled}
+    __refusedOps.tone=1;s.to(62);${settled}s.to(63);s.up()`);
+  await use("a drag while the print is read", `__holdOps("printState");const read=printSync(),s=__slider("keys","Cyan");
+    s.down();s.to(1,2,12);s.up();const t=__slider("keys","Whites");t.down();t.to(1,-3);t.up();__releaseOps();await read`);
+  await use("a reset of both", "reset()");
+  await ev("printSet(TONE,[1,2,3,4])");
+  await quiet(300);
+  await use("a reset of the tone alone", "reset()");
+  const dragOnWhileThePrintIsRead = `__holdOps("printState");const read=printSync();s.to(3,4);`;
+  await use("a drag begun while the print is read", `const s=__slider("keys","Blacks");s.down();${dragOnWhileThePrintIsRead}
+    __releaseOps();await read;s.to(5,6);s.up()`);
+  await use("a drag ended while the print is read", `const s=__slider("keys","Blacks");s.down();s.to(7,8);${settled}
+    ${dragOnWhileThePrintIsRead}s.up();__releaseOps();await read`);
+  await use("the tab hidden during a drag", `const s=__slider("keys","Blacks");s.down();s.to(9,10);${settled}
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+    document.dispatchEvent(new Event("visibilitychange"));delete document.visibilityState`);
+  const other = (id) => ev(`[...document.getElementById("${id}").options].map((o)=>o.value).find((v)=>v&&v!==document.getElementById("${id}").value)`);
+  for (const [name, op, id] of [["a paper chosen during a drag", "printPaper", await other("ppaper")],
+                                ["a film chosen during a drag", "printEmulsion", await other("pfilm")]])
+    await use(name, `const s=__slider("keys","Blacks");s.down();s.to(toneOf(1)[0]+1,toneOf(1)[0]+5);${settled}await setFilm("${op}","${id}")`);
+  await use("a page hidden during a drag", 'const s=__slider("keys","Density");s.down();s.to(2,6);dispatchEvent(new PageTransitionEvent("pagehide"))');
+  await use("the scan left during a drag", async () => {
+    await ev('window.__s=__slider("keys","Yellow");__s.down();__s.to(2,4);location.hash="#lib"');
+    await until('getComputedStyle(document.getElementById("rv")).display==="none"', "the review left", 20000);
+  });
+}
+
+const MODES = { scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
-  if (!["landing", "library", "libviewer", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused"].includes(R().mode))
+  if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -116,6 +117,76 @@ static bool is_plain_file_name(const qx_json* value) {
   return true;
 }
 
+static size_t stem_length_of(const char* name, size_t length) {
+  size_t stem = length;
+  for(size_t at = length; at > 0; at--) {
+    if(name[at - 1] == '.') {
+      stem = at - 1;
+      break;
+    }
+  }
+  return stem;
+}
+
+static bool is_the_name(const char* text, size_t length, const char* name,
+                        size_t name_length) {
+  return length == name_length && memcmp(text, name, length) == 0;
+}
+
+static int64_t number_after_stem(const char* text, size_t length,
+                                 const char* given, size_t stem,
+                                 size_t given_length) {
+  size_t ending = given_length - stem;
+  size_t digits = length > stem + 1 + ending ? length - stem - 1 - ending : 0;
+  if(digits < 3 ||
+     digits > 9 ||
+     memcmp(text, given, stem) != 0 ||
+     text[stem] != '_' ||
+     memcmp(text + length - ending, given + stem, ending) != 0)
+    return 0;
+  int64_t number = 0;
+  for(size_t at = 0; at < digits; at++) {
+    char digit = text[stem + 1 + at];
+    if(digit < '0' || digit > '9') return 0;
+    number = number * 10 + (digit - '0');
+  }
+  return number;
+}
+
+static int64_t highest_kept_number(const qx_json* names, const qx_json* given,
+                                   size_t stem, bool* is_present) {
+  int64_t highest = 1;
+  FOR_EACH_MEMBER(name, names) {
+    if(is_string(name) == false) continue;
+    if(is_the_name(name->string, name->string_length, given->string,
+                   given->string_length))
+      *is_present = true;
+    int64_t number =
+      number_after_stem(name->string, name->string_length, given->string, stem,
+                        given->string_length);
+    if(number > highest) highest = number;
+  }
+  return highest;
+}
+
+static void write_next_preview_file(const qx_json* in, const qx_json* given,
+                                    char* name, size_t capacity) {
+  const qx_json* names = qx_json_get(in, "names");
+  size_t stem = stem_length_of(given->string, given->string_length);
+  bool is_present = false;
+  int64_t highest = 1;
+  if(names != NULL && names->type == QX_JSON_ARRAY)
+    highest = highest_kept_number(names, given, stem, &is_present);
+  if(is_present == false) {
+    memcpy(name, given->string, given->string_length);
+    name[given->string_length] = '\0';
+    return;
+  }
+  memcpy(name, given->string, stem);
+  snprintf(name + stem, capacity - stem, "_%03lld%s", (long long)highest + 1,
+           given->string + stem);
+}
+
 static int32_t call_proxy(const qx_json* in, ft_text_buffer* out,
                           ft_err* error) {
   const qx_json* scan = qx_json_get(in, "scan");
@@ -123,7 +194,17 @@ static int32_t call_proxy(const qx_json* in, ft_text_buffer* out,
   bool is_given = given != NULL;
   if(is_given && is_plain_file_name(given) == false)
     return ft_fail(error, "proxy: preview_file is not a plain file name");
-  char proxy[sizeof RAW_FOLDER_SLASH + MOST_PREVIEW_FILE_BYTES];
+  char file[MOST_PREVIEW_FILE_BYTES + 16];
+  char proxy[sizeof RAW_FOLDER_SLASH + sizeof file];
+  const char* file_name = QX_SCAN_RULES_PREVIEW_FILE;
+  if(is_given) {
+    write_next_preview_file(in, given, file, sizeof file);
+    file_name = file;
+  }
+  size_t folder = sizeof RAW_FOLDER_SLASH - 1;
+  memcpy(proxy, RAW_FOLDER_SLASH, folder);
+  size_t file_length = strlen(file_name);
+  memcpy(proxy + folder, file_name, file_length);
   ft_append_text(out, "{\"words\":{\"holder\":");
   write_holder(scan, out);
   ft_append_text(out, ",\"scan\":");
@@ -131,20 +212,9 @@ static int32_t call_proxy(const qx_json* in, ft_text_buffer* out,
   ft_append_text(out, ",\"emulsion\":");
   qx_json_write_string(stock_of(scan), out);
   ft_append_text(out, ",\"preview\":\"strip\"},\"file\":");
-  if(is_given) {
-    qx_json_write_string_bytes(given->string, given->string_length, out);
-  } else {
-    qx_json_write_string(QX_SCAN_RULES_PREVIEW_FILE, out);
-  }
+  qx_json_write_string_bytes(file_name, file_length, out);
   ft_append_text(out, ",\"proxy\":");
-  if(is_given) {
-    size_t folder = sizeof RAW_FOLDER_SLASH - 1;
-    memcpy(proxy, RAW_FOLDER_SLASH, folder);
-    memcpy(proxy + folder, given->string, given->string_length);
-    qx_json_write_string_bytes(proxy, folder + given->string_length, out);
-  } else {
-    qx_json_write_string(RAW_FOLDER_SLASH QX_SCAN_RULES_PREVIEW_FILE, out);
-  }
+  qx_json_write_string_bytes(proxy, folder + file_length, out);
   ft_append_text(out, "}");
   return 0;
 }

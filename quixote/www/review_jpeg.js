@@ -5,11 +5,15 @@ function outMadeAsAsked(out, n) {
   return !!out && !!out.dust === dustOf(n) && sameDetail(out.detail, nrOf(n));
 }
 function dustSet(n, on) {
-  const e = openScan && openScan.frames.find((x) => x.n === n);
-  if (!frame(n) || !openScan || !ctl()) {
+  const e = openScan && openScan.frames.find((x) => x.n === n),
+    isAllowed = !!frame(n) && !!openScan && ctl();
+  const setting = actionTaken("frame.dust", { frame: n, from: dustOf(n), to: on });
+  if (!isAllowed) {
+    setting.notDone();
     frameCtrls(n);
     return;
   }
+  setting.done();
   if (on) dusts[n] = true;
   else delete dusts[n];
   pvDustErr.delete(n);
@@ -20,11 +24,15 @@ function dustSet(n, on) {
   if (jpegMadeTheOtherWay) outRender(openScanId, n);
 }
 function nrSet(n, on) {
-  const e = openScan && openScan.frames.find((x) => x.n === n);
-  if (!frame(n) || !openScan || !ctl()) {
+  const e = openScan && openScan.frames.find((x) => x.n === n),
+    isAllowed = !!frame(n) && !!openScan && ctl();
+  const setting = actionTaken("frame.noise_reduction", { frame: n, from: nrOn(n), to: on });
+  if (!isAllowed) {
+    setting.notDone();
     frameCtrls(n);
     return;
   }
+  setting.done();
   nrs[n] = Object.assign({}, on ? NR_ON : NR_OFF);
   pvNrErr.delete(n);
   scanSave();
@@ -34,12 +42,12 @@ function nrSet(n, on) {
   if (jpegMadeTheOtherWay) outRender(openScanId, n);
 }
 function outRender(id, n) {
-  const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad);
-  logSay("render", "frame " + n + ": queued, dust " + (dustOf(n) ? "on" : "off") + ", nr " + (nrOn(n) ? "on" : "off"));
+  const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad, id);
+  logSay("render", "frame " + n + ": queued, dust " + (dustOf(n) ? "on" : "off") + ", nr " + (nrOn(n) ? "on" : "off"), id);
   say("its JPEG will be redone");
   const stillMadeTheOtherWay = () => {
     const e = openScanId === id && openScan && openScan.frames.find((x) => x.n === n);
     return !e || !outMadeAsAsked(e.out, n);
   };
-  untilDone(scanSave().then(async () => (await isOpenFromThisLibrary(id)) && vwRender(id, n, say, stillMadeTheOtherWay)), DEVELOPING);
+  untilDone(scanSave().then(async () => (await isOpenFromThisLibrary(id)) && vwRender(id, n, say, stillMadeTheOtherWay)), DEVELOPING, id);
 }

@@ -52,7 +52,7 @@ $(FTW_TEST): %: %.c ftweb.o $(QX_OBJ) $(LIBFT)/libft.a
 	    $(LIBFT)/libft.a -lm
 
 QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record test/fuzz_qx_queue \
-	test/fuzz_qx_library_view test/fuzz_qx_plan
+	test/fuzz_qx_library_view test/fuzz_qx_plan test/fuzz_qx_log
 FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
 $(QX_FUZZ): test/%: test/%.c $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I$(LIBFT)/test -I. -o $@ $< \
@@ -147,7 +147,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_queue ftw_writer ftw_scan_rules \
 	ftw_window ftw_thumb_long_side_px ftw_print_open ftw_dmax_fresh \
 	ftw_focusmap_found ftw_edge_join_strip \
-	ftw_library_rules ftw_print_rules
+	ftw_library_rules ftw_print_rules \
+	ftw_log_read ftw_log_index
 
 wasm: ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm
 

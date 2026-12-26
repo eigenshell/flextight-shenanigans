@@ -59,6 +59,7 @@ async function sealed(r, followed) {
   if (!r || left() || followed.keep) return;
   if (r.grid) followed.grid = 1;
   if (!r.frames.length) return;
+  framesDetectedSay(r, followed);
   if (!jobBeforePreviewAgain) await turnNewPreviewFramesRightSideUp(r.frames.map((f) => f.n), followed);
   if (left()) return;
   for (const f of r.frames) frames.push(f);
@@ -71,12 +72,28 @@ async function sealed(r, followed) {
     await pick(p.n);
   }
 }
+const boxLinesOf = (followed) => (followed.boxLines = followed.boxLines || new Map());
+function framesDetectedSay({ frames: detected, grid }, followed) {
+  const { id, td } = followed,
+    cause = td && taskRunningLine(td.options.boot, td.options.id);
+  for (const f of detected)
+    boxLinesOf(followed).set(f.n, scanLog(id, "frame.detected", { frame: f.n, box: frameBox(f), type: f.type, grid }, [cause]));
+}
+function rotationsChosenSay(numbers, chosenOrNull, followed) {
+  for (const n of numbers) {
+    const chosen = chosenOrNull && chosenOrNull.find((f) => f.n === n);
+    scanLog(followed.id, "frame.rotation_chosen", chosen ? { frame: n, to: chosen.rotate } : { frame: n, ran: false },
+      [boxLinesOf(followed).get(n)]);
+  }
+}
 async function turnNewPreviewFramesRightSideUp(numbers, followed) {
   if (!followed.framesBefore) return;
   const fresh = numbers.filter((n) => !followed.framesBefore.has(n) && !followed.oriented.has(n));
   for (const n of fresh) followed.oriented.add(n);
-  const turned = await orientNewPreviewFrames(fresh);
+  const chosenOrNull = await orientNewPreviewFramesOrNull(fresh);
   if (streamedPreview !== followed) return;
+  rotationsChosenSay(fresh, chosenOrNull, followed);
+  const turned = (chosenOrNull || []).filter((f) => f.rotate);
   for (const t of turned) turns[t.n] = t.rotate;
   if (turned.length) scanSave();
 }
@@ -112,7 +129,7 @@ async function previewDone(ok, j) {
   let areAllFramesFound = false;
   if (ok) {
     const last = await ft("streamEnd").catch(
-      (e) => (st("preview: " + textForUser(e, "its last frames could not be found: press Preview again"), 1), null),
+      (e) => (st("preview: " + textForUser(e, "its last frames could not be found: press Preview again"), e), null),
     );
     areAllFramesFound = !!last && isWhole;
     await sealed(last, followed);
@@ -144,7 +161,7 @@ async function previewDone(ok, j) {
     return false;
   }
   if (ok && jobBeforePreviewAgain) {
-    await redetectNow();
+    await redetectNow(followed);
     if (left()) return false;
     await turnNewPreviewFramesRightSideUp(frames.map((f) => f.n), followed);
     if (left()) return false;
@@ -159,7 +176,7 @@ async function previewDone(ok, j) {
     if (left()) return false;
     openScan.detected = detected;
   }
-  await previewWrite(s);
+  await previewWrite(s, true);
   if (left()) return false;
   await putJob();
   if (left()) return false;
@@ -173,13 +190,28 @@ async function previewDone(ok, j) {
   }
   return !frames.length && (areAllFramesFound || !!isLostForGood);
 }
-async function redetectNow() {
+function framesMatchedSay(result, before, followed) {
+  const { id } = followed,
+    boxLines = boxLinesOf(followed),
+    after = frameBoxes(),
+    changed = changedBoxes(before, after),
+    again = scanLogLatest(id, "preview.again"),
+    matched = scanLog(id, "frames.matched", { result, before, after },
+      [...boxLines.values(), lineSurelyChangedSomething(again) ? again : null]);
+  for (const n of Object.keys({ ...changed.before, ...changed.after }))
+    boxLines.set(+n, scanLog(id, "frame.changed",
+      { frame: +n, from: changed.before[n] ?? null, to: changed.after[n] ?? null }, [matched]));
+}
+async function redetectNow(followed) {
   const old = jobBeforePreviewAgain;
   jobBeforePreviewAgain = "";
   try {
-    const r = await ft("framesRedetect", old, meta);
-    frames = (await ft("jobJson", meta)).frames;
+    const r = await ft("framesRedetect", old, meta),
+      matched = (await ft("jobJson", meta)).frames,
+      before = frameBoxes();
+    frames = matched;
     sortFrames();
+    if (streamedPreview === followed) framesMatchedSay(r, before, followed);
     undoClear();
     st(await ft("redetectSaid", r));
   } catch (e) {

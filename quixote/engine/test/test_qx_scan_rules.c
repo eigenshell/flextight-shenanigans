@@ -109,6 +109,40 @@ static void test_proxy_refuses_a_preview_file_that_is_not_a_plain_name(void) {
   }
 }
 
+static int next_preview_file_is(const char* preview_file, const char* names,
+                                const char* want) {
+  char input[512];
+  char wanted[64];
+  snprintf(input, sizeof input,
+           "{\"scan\":{\"holder\":{\"type\":\"35mm\"}},"
+           "\"id\":\"roll 1\",\"preview_file\":\"%s\"%s}",
+           preview_file, names);
+  snprintf(wanted, sizeof wanted, "\"file\":\"%s\",\"proxy\":\"raw/%s\"", want,
+           want);
+  ft_err error;
+  char* got = qx_scan_rules("proxy", input, strlen(input), &error);
+  int same = got != NULL && strstr(got, wanted) != NULL;
+  if(!same) fprintf(stderr, "proxy gave %s\n", got ? got : error.message);
+  free(got);
+  return same;
+}
+
+static void test_the_next_preview_gets_the_next_free_name(void) {
+  CHECK(next_preview_file_is("preview.dng", ",\"names\":[]", "preview.dng"));
+  CHECK(next_preview_file_is("preview.dng", ",\"names\":[\"preview.dng\"]",
+                             "preview_002.dng"));
+  CHECK(next_preview_file_is("preview.dng",
+                             ",\"names\":[\"preview.dng\",\"preview_007.dng\"]",
+                             "preview_008.dng"));
+  CHECK(next_preview_file_is("preview.dng", "", "preview.dng"));
+  CHECK(next_preview_file_is(
+    "preview1.dng",
+    ",\"names\":[\"preview1.dng\",\"preview2.dng\",\"preview2_004.dng\"]",
+    "preview1_002.dng"));
+  CHECK(next_preview_file_is("preview.dng", ",\"names\":[\"strip.dng\"]",
+                             "preview.dng"));
+}
+
 static void test_header_keeps_a_whole_part_header_else_the_standard(void) {
   CHECK(
     call_gives_exactly("header",
@@ -187,6 +221,7 @@ int main(void) {
   test_proxy_is_raw_preview_dng_with_the_scans_words();
   test_proxy_names_the_preview_file_it_is_given();
   test_proxy_refuses_a_preview_file_that_is_not_a_plain_name();
+  test_the_next_preview_gets_the_next_free_name();
   test_header_keeps_a_whole_part_header_else_the_standard();
   test_the_standard_stock_is_the_first_negative();
   test_sync_fills_each_frames_defaults();

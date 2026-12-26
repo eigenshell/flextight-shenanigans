@@ -223,13 +223,20 @@ function onMove(e) {
   drag.moved = 1;
   drawBig();
 }
+const SIDES_CLOCKWISE = ["top", "right", "bottom", "left"];
+function draggedEdge({ L, R, T, B, move }, turnedDeg) {
+  if (move) return "whole";
+  const isDragged = [T, R, B, L],
+    onTheStrip = SIDES_CLOCKWISE.filter((_, at) => isDragged[(at + turnedDeg / 90) % 4]);
+  return ["top", "bottom", "left", "right"].filter((side) => onTheStrip.includes(side)).join(" ");
+}
 async function onUp() {
   if (!drag) return;
   const d = drag,
     f = frame(sel);
   drag = null;
   if (!d.moved || !f) return drawBig();
-  await crop(f, d.box);
+  await crop(f, d.box, draggedEdge(d, turnOf(f.n)));
 }
 let render = { want: 0, busy: 0, done: Promise.resolve() };
 const stale = (tok) => tok !== undefined && tok !== render.want;
@@ -249,9 +256,12 @@ function redraw() {
     }
   })());
 }
+const zoomSaid = () => (zoomed ? "1:1" : "fit");
 async function toggleZoom() {
   preDrop();
+  const from = zoomSaid();
   zoomed = !zoomed;
+  actionTaken("view.zoom").done({ from, to: zoomSaid() });
   $("bw").className = zoomed ? "z" : "";
   $("zm").textContent = zoomed ? "fit" : "1:1";
   bigPrint = null;

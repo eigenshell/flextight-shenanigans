@@ -43,7 +43,7 @@ async function pvDust(n) {
     await job;
   } catch (e) {
     pvDustErr.set(n, textForUser(e, "it could not run: the JPEG still gets it"));
-    st("frame " + n + ": dust removal on the preview: " + pvDustErr.get(n), 1);
+    st("frame " + n + ": dust removal on the preview: " + pvDustErr.get(n), e);
   } finally {
     pvDusting.delete(n);
     dustSay(n);

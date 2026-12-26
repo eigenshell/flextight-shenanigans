@@ -49,7 +49,7 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 </main>
 <main id="lib" hidden></main>
 <main id="rv"></main><details id="vlog" hidden><summary>Log</summary><pre></pre></details></div>
-<script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="print_sliders.js" defer></script><script src="log.js" defer></script><script src="develop.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
+<script src="clock.js" defer></script><script src="toggle.js" defer></script><script src="print_sliders.js" defer></script><script src="log.js" defer></script><script src="scan_log_format.js" defer></script><script src="scan_log_fields.js" defer></script><script src="scan_log.js" defer></script><script src="scan_log_frames.js" defer></script><script src="scan_log_tasks.js" defer></script><script src="api.js" defer></script><script src="scan_log_errors.js" defer></script><script src="develop.js" defer></script><script src="retry.js" defer></script><script src="stream.js" defer></script>
 <script src="landing.js" defer></script><script src="new_scan.js" defer></script><script src="review_screen.js" defer></script><script src="review_state.js" defer></script><script src="review_scan.js" defer></script>
 <script src="review_print.js" defer></script><script src="review_preview.js" defer></script><script src="review_holder.js" defer></script><script src="review_resolution.js" defer></script><script src="review_proxy.js" defer></script>
 <script src="review_dmax.js" defer></script><script src="review_reopen.js" defer></script><script src="review_recover.js" defer></script><script src="review_job.js" defer></script>
@@ -59,26 +59,23 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 <script src="review_queue.js" defer></script><script src="review_start.js" defer></script><script src="review_task.js" defer></script><script src="review_datastream.js" defer></script>
 <script src="review_session.js" defer></script><script src="review_wake.js" defer></script><script src="review_focusmap.js" defer></script><script src="review_focus.js" defer></script>
 <script src="review_focusplot.js" defer></script><script src="review_library.js" defer></script><script src="review_writer.js" defer></script><script src="review_keys.js" defer></script>
-<script src="review.js" defer></script><script src="faulty_pixels.js" defer></script>
-<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="motor_positions.js" defer></script><script src="dust.js" defer></script><script src="orient.js" defer></script><script src="viewer.js" defer></script><script src="editor.js" defer></script>
+<script src="scan_log_start.js" defer></script><script src="focus_crops.js" defer></script><script src="review.js" defer></script><script src="faulty_pixels.js" defer></script>
+<script src="library.js" defer></script><script src="output.js" defer></script><script src="microcode.js" defer></script><script src="motor_positions.js" defer></script><script src="dust.js" defer></script><script src="orient.js" defer></script><script src="scan_log_view.js" defer></script><script src="viewer.js" defer></script><script src="editor.js" defer></script>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),PPI=[1220,1730,2450,3000,3460,4000,4800,6300];
 const PR=new Promise(r=>document.addEventListener("DOMContentLoaded",r));
 const W=new Worker("ftweb.js"),calls=new Map();let cid=0,printInputGeneration=0;
 const idleWaits=[],ftIdle=async()=>{while(calls.size)await new Promise(y=>idleWaits.push(y))};
-W.onmessage=e=>{const d=e.data,c=calls.get(d.id);calls.delete(d.id);d.err!=null?c[1](engineRefusal(c[2],d.err,d.detail)):c[0](d.r);
+W.onmessage=e=>{const d=e.data,c=calls.get(d.id);calls.delete(d.id);d.err!=null?c[1](engineRefusal(c[2],d.err,d.detail,c[3])):c[0](d.r);
  if(!calls.size)for(const y of idleWaits.splice(0))y()};
 const PRINT_INPUT_OPS=/^(print(Load|New|Emulsion|Paper)|streamBegin|streamWindows|frame(Box|Add|Split|Merge)|frames(Set|Redetect))$/;
 const ft=(op,...a)=>ft.t(op,[],...a);
 ft.t=(op,t,...a)=>{const b=PRINT_INPUT_OPS.test(op);if(b)printInputGeneration++;const p=new Promise((y,n)=>{calls.set(++cid,[y,n,op]);W.postMessage({id:cid,op,a},t)});return b?p.finally(()=>printInputGeneration++):p};
-function st(m,err){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err)}
+function st(m,err,scanId){const s=location.hash.startsWith("#s=")&&$("rst")||$("st");s.textContent=m;s.classList.toggle("err",!!err);scanLogMessage("page",m,scanId,err)}
 let sessionToken=ss("tok")||"",epoch=0;
 function ss(k,v){try{return v===undefined?sessionStorage.getItem(k):sessionStorage.setItem(k,v)}catch(e){return null}}
 const H=h=>Object.assign({},h,sessionToken?{"X-Scanner-Token":sessionToken}:{}),ctl=()=>!!sessionToken;
-async function api(p,o){o=Object.assign({},o);o.headers=H(o.headers);const r=await fetch(p,o),t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}
- if(!r.ok)throw new Error(j&&j.error?j.error:r.status+" "+r.statusText);return j}
-const post=(p,o)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(o)});
 async function redo(strip,name){const{tasks}=await api("/api/tasks");for(const id of(await ft("queue","redo",JSON.stringify({tasks,strip,name}))).delete)await api("/api/tasks/"+id,{method:"DELETE"})}
 async function claim(force){const r=await fetch("/api/session"+(force?"?force=1":""),{method:"POST",headers:H()}),j=await r.json().catch(()=>({}));
  if(r.ok){sessionToken=j.token;epoch=j.epoch}else sessionToken="";ss("tok",sessionToken);if(typeof outSession==="function")outSession();$("vw").hidden=ctl();return r.ok||j.error}
@@ -90,7 +87,7 @@ const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holders
  const lensErr=e=>st(plainAfterLog("focus.txt",e,"the scanner's lens settings could not be read"),1);if(r.ok)await ft("lens",await r.text()).catch(lensErr);else if(r.status!==404)lensErr(r.status);
  const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st(plainAfterLog("dmax.txt",e,"the scanner's Dmax settings could not be read"),1))})();
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
- if(h!=="lib"&&typeof edClose==="function")edClose();document.body.classList.toggle("rvon",!!s);$("add").hidden=!s;$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
+ if(h!=="lib"&&typeof edClose==="function")asActor("page",edClose);document.body.classList.toggle("rvon",!!s);$("add").hidden=!s;$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=h!=="lib";$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(h==="lib"?"library":"scan");
  const lastStrip=s||ls("last"),railLinks=document.querySelectorAll("nav a");railLinks[1].hidden=!lastStrip;if(lastStrip)railLinks[1].href="#s="+encodeURIComponent(lastStrip);railLinks.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:h==="lib"?2:h?3:0)&&"page"));
  if(s){const[o]=await Promise.all([libOpenLatest(s),boot().catch(e=>st(plainAfterLog("engine",e,"the page could not start: reload it"),1))]);if(location.hash.slice(1)!==h)return;cur=o.id;hashOfTheReview=location.hash;crumbShow(o.id);ls("last",o.folder);await review(o.id);if(holdersRefused)st(holdersRefused,1)}else if(h==="lib"){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}
 addEventListener("hashchange",route);

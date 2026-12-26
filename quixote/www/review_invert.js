@@ -1,21 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-let inv = { flipped: 0, refused: 0, img: null, key: "", busy: 0, shown: 0, at: 0, trailing: null };
+let inv = { flipped: 0, refused: 0, img: null, key: "", busy: 0, shown: 0, at: 0, trailing: null, toggling: null };
 const INV_PRINT_LONG_SIDE_PX = 1600,
   INV_REPRINT_EVERY_MS = 2000;
 function invReset() {
-  inv = { flipped: 0, refused: 0, img: null, key: "", busy: 0, shown: 0, at: 0, trailing: null };
+  if (inv.toggling) inv.toggling.notDone();
+  inv = { flipped: 0, refused: 0, img: null, key: "", busy: 0, shown: 0, at: 0, trailing: null, toggling: null };
 }
 const negativesPrintedSlidesAsScanned = () => (slideOf() ? 0 : 1),
   invOn = () => (inv.refused ? 0 : negativesPrintedSlidesAsScanned() ^ inv.flipped),
   invAvailable = () => !!(pvOk && (pvImg || (liveBar.scannedRows && liveBar.line))),
   invShown = () => !!(invOn() && inv.shown);
+const stripShownAs = (isPrinted) => (isPrinted ? "printed" : "as scanned");
 function invToggle() {
+  if (inv.toggling) inv.toggling.notDone();
+  const isPrintedNow = invShown();
   inv.flipped ^= 1;
   inv.refused = 0;
+  const isPrintAsked = !!invOn(),
+    isPrintComing = isPrintAsked && invAvailable();
+  inv.toggling = actionTaken("view.invert", { from: stripShownAs(isPrintedNow), to: stripShownAs(isPrintAsked) });
+  if (!isPrintComing) invToggleEnds(isPrintedNow);
   inv.at = 0;
   drawStrip();
+}
+function invToggleEnds(isDone, refused) {
+  if (!inv.toggling) return;
+  if (isDone) inv.toggling.done();
+  else inv.toggling.notDone({ refused });
+  inv.toggling = null;
 }
 async function invRender() {
   const s = cur,
@@ -40,8 +54,10 @@ async function invRender() {
     inv.key = k;
   } catch (e) {
     if (!previewStreaming) {
-      st(plainAfterLog("invert", e, textForUser(e, "the strip could not be drawn")), 1);
+      const refused = plainAfterLog("invert", e, textForUser(e, "the strip could not be drawn"));
+      st(refused, 1);
       inv.refused = 1;
+      if (s === cur) invToggleEnds(false, refused);
     }
   } finally {
     inv.busy = 0;

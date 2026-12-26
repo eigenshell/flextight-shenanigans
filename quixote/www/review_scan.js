@@ -32,27 +32,31 @@ function scanStep(run) {
   return p;
 }
 function scanChange(changeOrItsPromise) {
+  const scanId = openScanId;
   return scanStep(async (sc) => {
     const r = await ft("scanChange", sc.frames, await changeOrItsPromise);
     sc.frames = r.frames;
     if (r.film) {
-      const facts = await scanRule("facts", { scan: { ...sc, emulsion: r.emulsion } });
+      const facts = await scanRule("facts", { scan: { ...sc, emulsion: r.emulsion } }),
+        isOtherFilmOrPaper = r.emulsion !== sc.emulsion || (r.paper || "") !== (sc.paper || "");
       sc.emulsion = r.emulsion;
       sc.paper = r.paper;
       factsByScan.set(sc, facts);
+      if (isOtherFilmOrPaper && sc === openScan) scanLogSettingChanged(openScanId);
     }
     return r;
   }).catch((e) => {
-    st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1);
+    st(textForUser(e, SCAN_CHANGE_NOT_KEPT), e, scanId);
     return null;
   });
 }
 function scanDecode() {
+  const scanId = openScanId;
   return scanStep(async (sc) => {
     const r = await ft("scanDecode", sc.frames);
     return openScan === sc ? r : null;
   }).catch((e) => {
-    st(textForUser(e, "the scan's frames could not be read: reload the page"), 1);
+    st(textForUser(e, "the scan's frames could not be read: reload the page"), e, scanId);
     return null;
   });
 }
@@ -105,7 +109,7 @@ function scanFlush() {
     scanWrite(d.id, d.scan, false, libraryByScan.get(d.scan)).then(
       () => d.y(true),
       (e) => {
-        st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1);
+        st(textForUser(e, SCAN_CHANGE_NOT_KEPT), e, d.id);
         d.y(false);
       },
     );
@@ -117,8 +121,11 @@ function holdWritersFromNowOnUntilTheScanIsRead() {
   scanOpened = new Promise((y) => (opened = y));
   return opened;
 }
+let scanIdBeingClosed = "";
 async function closeTheLastScanAfterItsPendingSave() {
+  scanIdBeingClosed = openScanId;
   await scanFlush();
+  scanIdBeingClosed = "";
   openScan = null;
   openScanId = "";
   reviewSlimSync();
@@ -158,6 +165,7 @@ async function scanOpen(s, isTaskListRead) {
   const isOtherFilm = isTaskListRead && mayOtherFilmBeInTheHolder(s, lastQ.tasks);
   openScan = r.scan;
   openScanId = s;
+  scanLogStartOnOpening(s, r.scan, dir);
   reviewSlimSync();
   undecidedForOtherFilm = "";
   waitForTheTaskList = isTaskListRead ? null : { isRecoverHeld: false };

@@ -29,6 +29,8 @@ async function recoverQueue(s, queueTouchWhenBack = qTouch) {
       (r) => {
         if (s !== cur || queueTouchWhenBack !== qTouch) return [];
         for (const i of r.said) awaySaid.add(keys[i]);
+        if (r.left.length || r.text)
+          scanLog(s, "queue.recovered", { frames: r.left.length ? r.left : undefined, said: r.text });
         if (r.text) st(r.text);
         return r.left;
       },

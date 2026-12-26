@@ -360,11 +360,12 @@ static int64_t deviation_from_current_base(const qx_focus* focus,
   return result->focus_offset_steps - base;
 }
 
-static int64_t strip_deviation(const qx_focus* focus, double band_mm,
-                               int32_t* lean_out) {
+static int64_t strip_deviation(const qx_focus* focus,
+                               qx_focus_window_verdict* verdict) {
   const qx_focus_strip_frame* frames = focus->strip_frames;
+  double band_mm = verdict->band_mm;
   int32_t nearest = -1, second = -1;
-  *lean_out = 1;
+  verdict->lean = 1;
   for(int32_t i = 0; i < focus->strip_frame_count; i++) {
     double distance = fabs(frames[i].band_middle_along_mm - band_mm);
     if(nearest < 0 ||
@@ -377,6 +378,7 @@ static int64_t strip_deviation(const qx_focus* focus, double band_mm,
     }
   }
   if(nearest < 0) return 0;
+  verdict->offset_from_or_null = &frames[nearest];
   int64_t deviation = deviation_from_current_base(focus, &frames[nearest]);
   if(second >= 0 && frames[second].band_middle_along_mm !=
                       frames[nearest].band_middle_along_mm) {
@@ -385,7 +387,8 @@ static int64_t strip_deviation(const qx_focus* focus, double band_mm,
                    (frames[nearest].band_middle_along_mm -
                     frames[second].band_middle_along_mm);
     double ahead = slope * (band_mm - frames[nearest].band_middle_along_mm);
-    *lean_out = ahead < 0 ? -1 : 1;
+    verdict->lean = ahead < 0 ? -1 : 1;
+    verdict->lean_from_or_null = &frames[second];
   }
   return deviation;
 }
@@ -414,8 +417,7 @@ qx_focus_window_verdict qx_focus_judge_window(
     &focus->map, focus->holder, question->bucket, &verdict.base_steps);
   verdict.offset_steps =
     verdict.base_steps +
-    (verdict.has_band ? strip_deviation(focus, verdict.band_mm, &verdict.lean)
-                      : 0);
+    (verdict.has_band ? strip_deviation(focus, &verdict) : 0);
   if(!verdict.has_band) return verdict;
   verdict.dof95_steps = ft_estimate_depth_of_field95_steps(
     lens, question->scale, question->request->bin_or_0_fastest);

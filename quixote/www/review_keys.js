@@ -10,13 +10,18 @@ const preset = () => (KM && KM.keys[ls("keys")] ? ls("keys") : "qwerty");
 const keyFor = (a) => (KM && KM.hint[preset()][a]) || "";
 function act(a) {
   const m = a.match(/^([cmyd])([+-])$/);
-  if (reviewSlim() && (m || a === "reset")) return;
-  if (m) return click("cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1);
+  const step = m && ["cmyd".indexOf(m[1]), m[2] === "+" ? 1 : -1];
+  if (reviewSlim() && (m || a === "reset")) {
+    if (m) colourNotTaken(clicksWithOneMore(...step), colourStepSaid(...step));
+    else colourNotTaken(clicksAfterReset());
+    return;
+  }
+  if (m) return click(...step);
   ({
     prev: () => stepInStripOrder(-1),
     next: () => stepInStripOrder(1),
-    first: () => frames[0] && pick(frames[0].n),
-    last: () => frames.length && pick(frames[frames.length - 1].n),
+    first: () => pickAsAsked(frames[0]),
+    last: () => pickAsAsked(frames[frames.length - 1]),
     confirm: () => decide("confirmed"),
     skip: () => decide("skipped"),
     undo: () => decide("pending"),
@@ -29,7 +34,7 @@ function act(a) {
     "merge-next": mergeNext,
     "res+": () => resStep(1),
     "res-": () => resStep(-1),
-    "probe-focus": () => sel && frameSet(sel, ppiOf(sel), probeOf(sel) ? 0 : 1),
+    "probe-focus": () => frameSet(sel, ppiOf(sel), probeOf(sel) ? 0 : 1),
     invert: invToggle,
     "undo-edit": () => undoEdit(-1),
     "redo-edit": () => undoEdit(1),
@@ -41,12 +46,15 @@ function act(a) {
   })[a]();
 }
 function keymap() {
-  const k = $("km");
-  if (!k.hidden) {
-    k.hidden = true;
-    return;
-  }
-  const p = preset(),
+  const k = $("km"),
+    isShown = !k.hidden;
+  actionTaken("keys.shown").done({ from: isShown, to: !isShown });
+  if (isShown) k.hidden = true;
+  else keymapShow();
+}
+function keymapShow() {
+  const k = $("km"),
+    p = preset(),
     rows = (KM ? KM.rows[p] : []).map(
       ([keys, what]) =>
         "<tr><td>" +
@@ -66,9 +74,10 @@ function keymap() {
     rows.join("") +
     "</table>";
   $("kp").onchange = () => {
+    const from = preset();
     ls("keys", $("kp").value);
-    k.hidden = true;
-    keymap();
+    actionTaken("keys.layout").done({ from, to: preset() });
+    keymapShow();
     if (frame(sel)) keys(sel);
   };
   $("kx").onclick = keymap;
@@ -88,13 +97,15 @@ function onKey(e) {
       a = inField ? "" : t[key];
     if (!a) return;
     e.preventDefault();
-    return act(a);
+    return asActor("key", () => act(a));
   }
   if (e.metaKey || e.altKey) return;
   if (e.target === $("name")) {
     if (e.key === "Enter" || e.key === "Escape") {
-      setName();
-      e.target.blur();
+      asActor("key", () => {
+        setName();
+        e.target.blur();
+      });
       e.preventDefault();
     }
     return;
@@ -104,5 +115,5 @@ function onKey(e) {
     a = KM && KM.keys[preset()][k];
   if (!a) return;
   e.preventDefault();
-  act(a);
+  asActor("key", () => act(a));
 }

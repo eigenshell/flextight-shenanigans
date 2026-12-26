@@ -26,6 +26,7 @@ async function printSync() {
     turns[p.n] = p.rot;
   }
   G.isPrintRead = 1;
+  valuesTheEngineHas.clear();
 }
 const scanStockId = () => scanFacts().emulsion;
 function printOpen(sc) {
@@ -67,14 +68,22 @@ async function filmCtrls() {
   $("ppaper").disabled = !fit.length;
   if (frame(sel)) keys(sel);
 }
+const readRightBefore = (op, valueOf) => ft(op).then(valueOf).catch(() => NOT_READ);
 async function setFilm(op, id) {
+  const isPaper = op === "printPaper",
+    choice = actionTaken(isPaper ? "paper.chosen" : "film.chosen", { to: id });
   preDrop();
+  dragsOver();
+  const chosenRightBefore = readRightBefore("printFilm", (chosen) => (isPaper ? chosen.paper : chosen.emulsion));
   try {
     const dropped = await ft(op, id);
+    choice.done({ from: await chosenRightBefore, frames_losing_clicks: isPaper ? 0 : dropped });
     if (op === "printEmulsion" && dropped > 0)
       st(dropped + " frame(s) lost clicks this film cannot take", 1);
   } catch (e) {
-    st(textForUser(e, op === "printPaper" ? "this paper could not be chosen" : "this film could not be chosen"), 1);
+    const refused = textForUser(e, isPaper ? "this paper could not be chosen" : "this film could not be chosen");
+    choice.notDone({ from: await chosenRightBefore, refused });
+    st(refused, 1);
   }
   await printSync();
   await filmCtrls();
@@ -94,29 +103,61 @@ async function readPrint(n) {
     r = await ft("rotation", n);
   } catch (e) {
     st(textForUser(e, PRINT_NOT_READ), 1);
-    return;
+    return false;
   }
   const isPrintLeftBehind = printEditGenerations !== generationsAsked;
-  if (isPrintLeftBehind) return;
+  if (isPrintLeftBehind) return true;
   const clicksUnchangedSinceAsked = generationsAsked.k[n] === clicksGenerationAsked,
     toneUnchangedSinceAsked = generationsAsked.tone[n] === toneGenerationAsked,
     turnUnchangedSinceAsked = generationsAsked.t[n] === turnGenerationAsked;
   if (clicksUnchangedSinceAsked) kk[n] = k;
   if (toneUnchangedSinceAsked) tones[n] = tone;
   if (turnUnchangedSinceAsked) turns[n] = r;
+  return true;
 }
 function countEditOnlyOnceThePrintIsRead(n, f) {
   if (!n || !printEditGenerations.isPrintRead) return 0;
   printEditGenerations[f][n] = (printEditGenerations[f][n] || 0) + 1;
   return 1;
 }
-async function resync(n, e) {
-  await readPrint(n);
+async function resync(n, refused) {
+  const isReadBack = await readPrint(n);
   if (n === sel) {
     keys(n);
     redraw();
   }
-  st(textForUser(e, "frame " + n + ": this change could not be made: nothing changed"), 1);
+  st(refused, 1);
+  return isReadBack;
+}
+const valuesTheEngineHas = new Map();
+function valueNow(op, n, valueOnThePage) {
+  if (!printEditGenerations.isPrintRead) return NOT_READ;
+  const known = valuesTheEngineHas.get(op + n);
+  return known ? known.value : valueOnThePage;
+}
+const COLOUR = { topic: "frame.colour", op: "clicks", generation: "k", valueOf: kOf, keep: (n, cmyd) => (kk[n] = cmyd) },
+  TONE = { topic: "frame.tone", op: "tone", generation: "tone", valueOf: toneOf, keep: (n, tone) => (tones[n] = tone) };
+const printNow = ({ op, valueOf }, n) => valueNow(op, n, valueOf(n)),
+  turnNow = (n) => valueNow("rotate", n, turnOf(n)),
+  nameNow = (n) => valueNow("setName", n, nm[n] || "");
+async function sendEdit(edit, op, n, from, to) {
+  const key = op + n,
+    engine = valuesTheEngineHas.get(key) || { value: from, underWay: 0 };
+  let isThePageRight = true;
+  valuesTheEngineHas.set(key, engine);
+  engine.underWay++;
+  try {
+    await ft(op, n, to);
+    edit.done({ from: engine.value, to });
+    engine.value = to;
+  } catch (e) {
+    const refused = textForUser(e, "frame " + n + ": this change could not be made: nothing changed");
+    edit.notDone({ from: engine.value, to, refused });
+    isThePageRight = await resync(n, refused);
+  } finally {
+    const isLast = --engine.underWay === 0;
+    if (isLast && isThePageRight && valuesTheEngineHas.get(key) === engine) valuesTheEngineHas.delete(key);
+  }
 }
 function printMoved(n) {
   if (n === sel) keys(n);
@@ -124,56 +165,77 @@ function printMoved(n) {
   scanSave();
   drawMarks();
 }
-function setClicks(n, clicks) {
-  if (!frame(n) || !countEditOnlyOnceThePrintIsRead(n, "k")) return;
-  kk[n] = clicks;
-  ft("clicks", n, clicks).catch((e) => resync(n, e));
-  printMoved(n);
-}
-function setTone(n, tone) {
-  if (!frame(n) || !countEditOnlyOnceThePrintIsRead(n, "tone")) return;
-  tones[n] = tone;
-  ft("tone", n, tone).catch((e) => resync(n, e));
-  printMoved(n);
-}
-function click(i, d) {
-  preDrop();
-  setClicks(sel, kOf(sel).with(i, kOf(sel)[i] + d));
-}
-function moveSlider(list, i, value) {
-  preDrop();
-  if (list === "tone") setTone(sel, toneOf(sel).with(i, value));
-  else setClicks(sel, kOf(sel).with(i, value));
-  keys(sel);
-}
+const clicksWithOneMore = (i, d) => kOf(sel).with(i, kOf(sel)[i] + d);
+const clicksAfterReset = () => (PRINT_RESET ? PRINT_RESET.cmyd.slice() : null);
+const colourStepSaid = (i, d) => ["cyan", "magenta", "yellow", "density"][i] + (d > 0 ? " +" : " ") + d;
+const askedFrom = (from, to, step) => (from === NOT_READ && step ? { from, to: NOT_READ, step } : { from, to });
+const click = (i, d) => printSet(COLOUR, clicksWithOneMore(i, d), colourStepSaid(i, d));
 function reset() {
+  const isToneChanged = !!PRINT_RESET && !isSameValue(toneOf(sel), PRINT_RESET.tone),
+    isColourChanged = !isSameValue(kOf(sel), clicksAfterReset());
+  if (isColourChanged || !isToneChanged) printSet(COLOUR, clicksAfterReset());
+  if (isToneChanged) printSet(TONE, PRINT_RESET.tone.slice());
+}
+const colourNotTaken = (kOrNull, stepSaid) =>
+  actionTaken("frame.colour", { frame: sel, ...askedFrom(printNow(COLOUR, sel), kOrNull || "reset", stepSaid) }).notDone();
+const mayEditThePrint = (n, f) => !!frame(n) && !!countEditOnlyOnceThePrintIsRead(n, f);
+function printSet(setting, valueOrNull, stepSaid, dragOrNull = null) {
   preDrop();
-  setClicks(sel, PRINT_RESET.cmyd.slice());
-  setTone(sel, PRINT_RESET.tone.slice());
+  const n = sel,
+    { topic, op, generation, keep } = setting,
+    edit = actionOrStepOfADrag(dragOrNull, JSON.stringify([openScanId || cur, n]), () => actionTaken(topic, { frame: n })),
+    from = printNow(setting, n);
+  if (!valueOrNull || !mayEditThePrint(n, generation)) {
+    edit.notDone(askedFrom(from, valueOrNull || "reset", stepSaid));
+    return;
+  }
+  keep(n, valueOrNull);
+  sendEdit(edit, op, n, from, valueOrNull);
+  printMoved(n);
+}
+function moveSlider(list, i, value, dragOrNull) {
+  const setting = list === "tone" ? TONE : COLOUR;
+  printSet(setting, setting.valueOf(sel).with(i, value), sliderSaid(list, i, value), dragOrNull);
+  keys(sel);
 }
 function turn(d) {
   preDrop();
-  const n = sel;
-  if (!frame(n)) return;
-  if (!countEditOnlyOnceThePrintIsRead(n, "t")) return;
-  turns[n] = (turnOf(n) + d + 360) % 360;
-  ft("rotate", n, turns[n]).catch((e) => resync(n, e));
+  const n = sel,
+    from = turnNow(n),
+    to = (turnOf(n) + d + 360) % 360,
+    turning = actionTaken("frame.turned", { frame: n, ...askedFrom(from, to, d) });
+  if (!mayEditThePrint(n, "t")) {
+    turning.notDone();
+    return;
+  }
+  turns[n] = to;
+  sendEdit(turning, "rotate", n, from, to);
   redraw();
   scanSave();
   drawMarks();
 }
 async function setName() {
   const n = sel,
-    typed = $("name").value;
-  if (!frame(n)) return;
+    typed = $("name").value,
+    naming = actionTaken("frame.named", { frame: n, from: nameNow(n), to: typed });
+  if (!frame(n)) {
+    naming.notDone();
+    return;
+  }
+  let nameRightBefore = nameNow(n);
   try {
     const named = await printRule("name", { strip: (await libPlace(cur)).folder, n, typed });
+    if (!naming.isOfTheOpenScan()) naming.notDone();
+    nameRightBefore = readRightBefore("printState", (state) => (state.find((p) => p.n === n) || { name: "" }).name);
     await ft("setName", n, named.name);
+    naming.done({ from: await nameRightBefore, kept: named.name === typed ? undefined : named.name });
     nm[n] = named.name;
     jobs();
     scanSave();
     st("");
   } catch (e) {
-    st(textForUser(e, "frame " + n + ": the name could not be set"), 1);
+    const refused = textForUser(e, "frame " + n + ": the name could not be set");
+    naming.notDone({ from: await nameRightBefore, refused });
+    st(refused, 1);
   }
 }

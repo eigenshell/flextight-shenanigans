@@ -32,14 +32,18 @@ async function putJob() {
     jobWaitsForPreviewEnd = 1;
     return;
   }
-  const spec = planSpec(
-    frames.map((f) => f.n),
-    1,
-    dec,
-  );
+  const s = cur,
+    spec = planSpec(
+      frames.map((f) => f.n),
+      1,
+      dec,
+    ),
+    planned = spec.planned.filter((n) => dec[n] !== "skipped" && pxOf(n)),
+    decisionLines = linesOfTheDecisionsInUse(s, planned);
   try {
     const r = await ft("planFrames", spec);
     if (!r) return;
+    scanPlannedSay(s, planned, decisionLines, r);
     await planFromJobTextAsReloadWould(r.text);
     if (!openScan) return;
     openScan.job = r.text;
@@ -53,7 +57,10 @@ async function putJob() {
   }
 }
 async function planFor(plannedFrameNumbers) {
-  const r = await ft("planFrames", planSpec(plannedFrameNumbers, 0));
+  const s = cur,
+    decisionLines = linesOfTheDecisionsInUse(s, plannedFrameNumbers),
+    r = await ft("planFrames", planSpec(plannedFrameNumbers, 0)),
+    plannedLine = scanPlannedSay(s, plannedFrameNumbers, decisionLines, r);
   await planFromJobTextAsReloadWould(r.text);
-  return await ft("planDofs", meta);
+  return { dofs: await ft("planDofs", meta), plannedLine, decisionLines };
 }

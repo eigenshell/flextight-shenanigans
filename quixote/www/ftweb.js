@@ -534,7 +534,7 @@ const ops = {
     const why = !refused ? "" : refused.isSoftware
       ? "WebGPU runs on the CPU here (" + gpuOpened.gpu.adapterName + "), not on a graphics card"
       : refused.error;
-    return { canDevelop: !refused, why };
+    return { canDevelop: !refused, why, adapter: gpuOpened.gpu ? gpuOpened.gpu.adapterName : "" };
   },
   orientGpu: async () => {
     await reopenTheGpuIfLost();
@@ -633,6 +633,8 @@ const ops = {
     withPut([call, input], (...a) => (ok(X.ftw_library_rules(w, ...a)), JSON.parse(text()))),
   printRules: (call, input) =>
     withPut([call, input], (...a) => (ok(X.ftw_print_rules(w, ...a)), JSON.parse(text()))),
+  logRead: bytes => withPut([bytes], (...a) => (ok(X.ftw_log_read(w, ...a)), text())),
+  logIndex: bytes => withPut([bytes], (...a) => (ok(X.ftw_log_index(w, ...a)), JSON.parse(text()))),
   thumbPx: () => X.ftw_thumb_long_side_px(),
   printOpen: scan => withPut([JSON.stringify(scan)], (...p) => (ok(X.ftw_print_open(w, ...p)), JSON.parse(text()))),
   dmaxFresh: (calBytes, partHead, previewPx, takenDate) =>
@@ -653,7 +655,7 @@ const ANSWER_BYTES_TRANSFERRED_BY_OP = {
 };
 const transferListOf = (op, r) => (ANSWER_BYTES_TRANSFERRED_BY_OP[op] ? ANSWER_BYTES_TRANSFERRED_BY_OP[op](r).map(b => b.buffer) : []);
 const HEAVY_OPS = new Set(["stripPrint", "streamFeed", "feed", "renderMeasure", "renderRows",
-                       "sha256Update", "lookRows", "dustRows"]);
+                       "sha256Update", "lookRows", "dustRows", "logRead", "logIndex"]);
 const QUICK_OPS = new Set(["gpuState", "queue", "writer", "scanRules", "window", "libraryRules", "printRules", "thumbPx", "probeStep", "clicks", "tone", "rotate", "setName", "printGet", "printGetTone", "rotation",
                       "printText", "printState", "previewPrint", "previewPx",
                       "previewFrame", "previewDust", "previewDusted", "lookSet", "lookPrint", "lookPrintBase",

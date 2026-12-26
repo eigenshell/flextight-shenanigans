@@ -139,6 +139,19 @@ static void test_look_sorts_unknown_by_utf16_units_surrogate_pair_first(void) {
     "\"\xef\xbd\x81\"]}"));
 }
 
+static void test_the_log_and_kept_pictures_are_known_files(void) {
+  char input[4096];
+  snprintf(input, sizeof input,
+           "{\"scan\":%s,\"files\":[[\"scan.json\",null],"
+           "[\"scan.log\",5],[\"scan_2.log\",5],[\"focus/12.dng\",9],"
+           "[\"raw/preview.dng\",1],[\"raw/preview2.dng\",1],"
+           "[\"raw/preview_002.dng\",1],[\"raw/preview2_013.dng\",1],"
+           "[\"notes.txt\",null]]}",
+           SCAN);
+  CHECK(view_output_contains(qx_library_view_look, input,
+                             "\"unknown\":[\"notes.txt\"]}"));
+}
+
 static void tiles_input(char* input, size_t capacity, const char* proxy,
                         bool read_only) {
   snprintf(input, capacity,
@@ -437,6 +450,7 @@ int main(void) {
   test_words_refuse_input_that_is_not_json();
   test_look_sorts_unknown_by_utf16_units_surrogate_pair_first();
   test_look_skips_listed_entries_whose_path_is_not_text();
+  test_the_log_and_kept_pictures_are_known_files();
   test_tiles_note_names_when_film_paper_and_missing_preview();
   test_tiles_without_the_strips_preview_still_offer_edit();
   test_tiles_offer_edit_on_a_whole_raw();

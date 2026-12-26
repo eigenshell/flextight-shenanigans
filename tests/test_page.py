@@ -23,7 +23,9 @@ import pytest
 from tests.conftest import ROOT, WASI_SDK, jpeg_size
 from tests.page_clock import PageClock
 from tests.test_ftweb import (FTWEB, LISTED_PPIS, NODE,
-                               PHOTOMETRIC_LINEAR_RAW, SCAN_SERVER_HOLDERS, TIFF_BITS_PER_SAMPLE,
+                               PHOTOMETRIC_LINEAR_RAW, SCAN_LOG_GOLDEN,
+                               SCAN_LOG_GOLDEN_JSON_LINES,
+                               SCAN_SERVER_HOLDERS, TIFF_BITS_PER_SAMPLE,
                                TIFF_IMAGE_DESCRIPTION, TIFF_ORIENTATION,
                                TIFF_PHOTOMETRIC, TIFF_X_RESOLUTION, SHARE_WINDOW_PPI, dng_pixels,
                                dng_tags, dof95, exif_orientation, made_scan,
@@ -118,6 +120,8 @@ class Proxy:
         self.trace = []
         self.tasks = {}
         self.crops = []
+        self.crop_heights = []
+        self.focus_answered_at = []
         self.ls = socket.create_server(("127.0.0.1", 0))
         self.port = self.ls.getsockname()[1]
         threading.Thread(target=self.loop, daemon=True).start()
@@ -203,6 +207,8 @@ class Proxy:
                 if amp is not None:
                     whole += d
                     continue
+                if FOCUS_ANSWER_PUT.match(head):
+                    self.focus_answered_at.append(time.time())
                 while head.startswith("GET /api/tasks/events") and \
                         self.events_held and self.events_held():
                     time.sleep(0.02)
@@ -421,6 +427,7 @@ class Shaper:
         self.amp, self.at, self.sent, self.mb = None, 0, 0, 0
         self.image_line_held_until_the_next_record = None
         self.crop, self.crop0_lines_so_far, self.gate_line = 0, 0, None
+        self.lines_until_the_last = -1
 
     def out(self, rec):
         self.emit(rec)
@@ -443,7 +450,9 @@ class Shaper:
             if crop:
                 if r.get("seen") is not None:
                     r["seen"].append(crop)
+                    r["heights"].append(aligned_height(body))
                 time.sleep((r.get("late") or {}).get(crop, 0))
+                self.lines_until_the_last = int(n.group(1)) - 1
                 if r.get("amp"):
                     self.amp = r["amp"][crop]
         elif t == REC_END and r.get("end_gate"):
@@ -456,6 +465,10 @@ class Shaper:
             if self.crop0_lines_so_far == self.gate_line:
                 self.hold(r["gate"], GATE_MAX_S)
         elif t == REC_IMAGE and self.amp is not None:
+            if self.lines_until_the_last == 0 and self.crop == 2 and \
+                    r.get("second_crop_gate"):
+                self.hold(r["second_crop_gate"], GATE_MAX_S)
+            self.lines_until_the_last -= 1
             body = striped_focus_crop(len(body), self.amp, self.at)
             self.at += len(body) // 2
         rec = struct.pack(REC_PREFIX, t, i, len(body)) + body
@@ -468,6 +481,15 @@ class Shaper:
             self.out(self.image_line_held_until_the_next_record)
             self.image_line_held_until_the_next_record = None
         self.out(rec)
+
+
+CCD_ROW_SPACING_LINES_AT_BIN_1 = 12
+
+
+def aligned_height(head):
+    lines, bin_ = (int(re.search(rb"(?m)^%s=(\d+)" % key, head).group(1))
+                   for key in (b"lines", b"bin"))
+    return lines - 2 * (CCD_ROW_SPACING_LINES_AT_BIN_1 // bin_)
 
 
 def ends_task_data(end_body):
@@ -574,8 +596,10 @@ def page_rule(rule, hold, crops, gate, is_orientation_served=False):
             return (a or []) + [("hold", hold)]
         if WS_OPEN_TASK_FROM.match(head):
             r0 = {"amp": FOCUS_CROP_AMPLITUDE_BY_NUMBER if crops else None,
-                  "seen": px.crops}
-            if gate:
+                  "seen": px.crops, "heights": px.crop_heights}
+            if gate and gate[1] == "second crop":
+                r0["second_crop_gate"] = gate[0]
+            elif gate:
                 gate_file, gated_stream, gate_at, at_the_end = gate
                 if (is_preview if gated_stream == "preview"
                         else is_window)(px, head):
@@ -837,6 +861,8 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     out["dataOpenedAt"] = px.data_opened_at
     out["dataClosedWith"] = px.data_closed_with
     out["crops"] = px.crops
+    out["cropHeights"] = px.crop_heights
+    out["focusAnsweredAt"] = px.focus_answered_at
     out["trace"] = px.trace
     out["previewSetWindows"] = resolution_and_lines(set_windows)
     out["serverOutput"] = srv.output()
@@ -858,9 +884,16 @@ needs_chrome = pytest.mark.skipif(CHROME is None, reason="needs Chromium")
 LIBRARY_JSON = "library.json"
 
 
-def library_files_after_scan(s, bases, jpeg=True):
+def focus_crop_files(scan):
+    return ["focus/%02d_%03d_%d.dng" % (f["n"], number, offset)
+            for f in scan["frames"] if f["focus"]
+            for number, (offset, _) in enumerate(f["focus"]["crops"], 1)]
+
+
+def library_files_after_scan(s, bases, jpeg=True, crops=()):
     at = "scans/%s/" % s
     files = [LIBRARY_JSON, at + "preview1.json", at + "raw/preview1.dng"]
+    files += [at + crop for crop in crops]
     for b in bases:
         files.append(at + "raw/%s.dng" % b)
         if jpeg:
@@ -1159,6 +1192,30 @@ def test_page_preview_again_keeps_the_pick(againpicked, againauto):
     assert barcode_passes(auto) == 2, auto["previewSetWindows"]
     assert auto["scanFile"]["holder"] == AUTODETECTED_24X217
     assert auto["nf"] == picked["nf"] == 6
+
+
+@needs_chrome
+def test_page_preview_again_keeps_the_earlier_preview(againpicked):
+    out = againpicked[0]
+    assert out["proxyBefore"] == "raw/preview1.dng"
+    assert list(out["previewFilesBefore"]) == ["preview1.dng"]
+    assert sorted(out["previewFilesAfter"]) == ["preview1.dng",
+                                                "preview1_002.dng"]
+    assert (out["previewFilesAfter"]["preview1.dng"]
+            == out["previewFilesBefore"]["preview1.dng"])
+    assert out["proxyAfter"] == "raw/preview1_002.dng"
+    assert out["proxyReopened"] == "raw/preview1_002.dng"
+
+
+@needs_chrome
+def test_page_preview_again_names_both_pictures_in_the_log(againpicked):
+    out = againpicked[0]
+    saved = lines_on(out["scanLog"], "preview.saved")
+    assert [(line["file"], line["preview"]) for line in saved] == [
+        ("raw/preview1.dng", 1), ("raw/preview1_002.dng", 1)]
+    assert {"raw/" + name for name in out["previewFilesAfter"]} == \
+        {line["file"] for line in saved}
+    assert lines_on(out["scanLog"], "preview.not_saved") == []
 
 
 oldscan = run_fixture("oldscan", "oldscan")
@@ -1962,7 +2019,8 @@ def check_end_to_end(tmp_path, out, box):
     assert out["live"]["err"] is False, out["live"]["said"]
     assert out["live"]["files"] == \
         library_files_after_scan(
-            out["folder"], first_preview((1, 2, 3, 5, 6))), \
+            out["folder"], first_preview((1, 2, 3, 5, 6)),
+            crops=focus_crop_files(out["scanLanded"])), \
         out["live"]
     dng = base64.b64decode(out["dng1"])
     w, h, _ = dng_pixels(dng)
@@ -2002,7 +2060,8 @@ def check_end_to_end(tmp_path, out, box):
     assert last[1]["raw"]["task"] not in (t1["id"], t2["id"])
     assert out["filesLast"] == \
         library_files_after_scan(
-            out["folder"], ["1_01_2"] + first_preview((2, 3, 5, 6))), \
+            out["folder"], ["1_01_2"] + first_preview((2, 3, 5, 6)),
+            crops=focus_crop_files(out["scanLanded"])), \
         out["filesLast"]
     assert any(f.startswith(r["name"] + "@") for f in out["opfs"])
     assert not (box / "strips").exists()
@@ -2145,15 +2204,622 @@ def test_page_setup_says_whose_list_it_is_with_another_scanner(faultypixels):
     assert shown["enabled"] == ["Remove", "Remove"]
 
 
-def answer_crops_with_amplitudes(table):
+def answer_crops_with_amplitudes(table, focus_answer_delay_s=0):
     def rule(px, head):
+        if FOCUS_ANSWER_PUT.match(head):
+            return [("delay", focus_answer_delay_s)]
         return [("recs", {"amp": table})] \
             if WS_OPEN_TASK_FROM.match(head) else None
     return rule
 
 
 mapok = run_fixture("mapok", "mapok",
-                    rule=answer_crops_with_amplitudes({1: 400, 2: 400, 3: 300}))
+                    rule=answer_crops_with_amplitudes(
+                        {1: 400, 2: 400, 3: 300}, focus_answer_delay_s=0.5))
+LATE_CROP_GAP_MS = 3000
+SECOND_CROP_HELD_S = 3.5
+
+
+def hold_the_second_crop(px, head):
+    return [("recs", {"late": {2: SECOND_CROP_HELD_S}})] \
+        if WS_OPEN_TASK_FROM.match(head) else None
+
+
+cropheld = run_fixture("cropheld", "cropheld", rule=hold_the_second_crop)
+crophalfheld = run_fixture("crophalfheld", "crophalfheld", gate="second crop")
+cropleft = run_fixture("cropleft", "cropleft", gate="second crop")
+cropsunsaved = run_fixture("cropsunsaved", "cropsunsaved",
+                           rule=answer_crops_with_amplitudes(
+                               {1: 400, 2: 400, 3: 300}))
+deletedscan = run_fixture("deletedscan", "deletedscan")
+probereload = run_fixture("probereload", "probereload")
+HTTP_CONFLICT = 409
+
+
+def refuse_the_second_focus_answer(px, head):
+    if not FOCUS_ANSWER_PUT.match(head):
+        return None
+    px.focus_answers = getattr(px, "focus_answers", 0) + 1
+    if px.focus_answers == 1:
+        return []
+    return [("reply", (HTTP_CONFLICT, b'{"error":"no such answer now"}'))]
+
+
+answerrefused = run_fixture("answerrefused", "answerrefused",
+                            rule=refuse_the_second_focus_answer)
+failsafterthechoice = run_fixture("failsafterthechoice",
+                                  "failsafterthechoice")
+failsatthestream = run_fixture("failsatthestream", "failsatthestream")
+probestoppedunseen = run_fixture("probestoppedunseen", "probestoppedunseen")
+windowendedunseen = run_fixture("windowendedunseen", "windowendedunseen")
+probelistunread = run_fixture("probelistunread", "probelistunread")
+probelistunreadnopreview = run_fixture("probelistunreadnopreview",
+                                       "probelistunreadnopreview")
+stepfails = run_fixture("stepfails", "stepfails")
+leftoverwindow = run_fixture("leftoverwindow", "leftoverwindow")
+sweptwhileswitching = run_fixture("sweptwhileswitching",
+                                  "sweptwhileswitching")
+switchedwhiledeciding = run_fixture("switchedwhiledeciding",
+                                    "switchedwhiledeciding")
+numberusedagain = run_fixture("numberusedagain", "numberusedagain")
+deleteasks = run_fixture("deleteasks", "deleteasks")
+deletewhilestarting = run_fixture("deletewhilestarting",
+                                  "deletewhilestarting")
+deletewhilestarted = run_fixture("deletewhilestarted", "deletewhilestarted")
+deletewhilesavingno = run_fixture("deletewhilesavingno",
+                                  "deletewhilesavingno")
+deletewhilesavingyes = run_fixture("deletewhilesavingyes",
+                                   "deletewhilesavingyes")
+deletewhilesavingfails = run_fixture("deletewhilesavingfails",
+                                     "deletewhilesavingfails")
+fileerror = run_fixture("fileerror", "fileerror")
+
+
+def lines_on(lines, topic):
+    return [line for line in lines if line["topic"] == topic]
+
+
+def ids_of(lines):
+    return [line["id"] for line in lines]
+
+
+def dng_description(b):
+    _, count, at = dng_tags(b)[TIFF_IMAGE_DESCRIPTION]
+    return b[at:at + count].rstrip(b"\0").decode()
+
+
+@needs_chrome
+def test_page_every_focus_crop_is_scored_and_kept(mapok):
+    out, _, _ = mapok
+    [start] = lines_on(out["log"], "focus.start")
+    [more] = lines_on(out["log"], "focus.more")
+    [chosen] = lines_on(out["log"], "focus.chosen")
+    crops = lines_on(out["log"], "focus.crop")
+    step, focus = out["seed"]["step"], by_frame(out["scanEnd"])[1]["focus"]
+    assert (start["frames"], start["expected"], start["source"],
+            start["sweep"]) == ([1], 0, "probe", [-step, step])
+    assert start["half_depth"] > 0 and start["reference"] == 0
+    assert out["crops"][:len(crops)] == [1, 2, 3]
+    assert [[c["offset"], c["sharpness"]] for c in crops] == focus["crops"]
+    assert [c["cause"] for c in crops] == [[start["id"]]] * 3
+    assert more["sweep"] == out["more"]
+    assert more["cause"] == ids_of(crops[:2])
+    assert chosen["cause"] == ids_of(crops)
+    assert (chosen["frames"], chosen["frame"], chosen["offset"],
+            chosen["crops"]) == ([1], 1, focus["offset"], 3)
+    assert (chosen["peak"], chosen["top"], chosen["expected"]) == \
+        (focus["peak"], focus["top"], focus["expected"])
+    assert lines_on(out["log"], "focus.crop_not_kept") == []
+    kept = lines_on(out["log"], "focus.crop_kept")
+    assert [line["cause"] for line in kept] == [[c["id"]] for c in crops]
+    for number, (crop, line, height) in enumerate(
+            zip(crops, kept, out["cropHeights"]), 1):
+        assert (crop["frame"], crop["frames"]) == (1, [1])
+        assert (line["frames"], line["crop"], line["file"]) == (
+            [1], number, "focus/01_%03d_%d.dng" % (number, crop["offset"]))
+        dng = base64.b64decode(out["focusDngs"][line["file"]])
+        assert dng_pixels(dng)[1] == height
+        assert dng_description(dng) == "focus crop %d of frame 1 at %d" % (
+            number, crop["offset"])
+    assert len(out["focusFiles"]) == 3
+
+
+@needs_chrome
+def test_page_the_log_says_what_became_of_a_found_focus(mapok):
+    out, _, _ = mapok
+    [chosen] = lines_on(out["log"], "focus.chosen")
+    [check] = lines_on(out["log"], "focus.finished_check")
+    [calibration] = lines_on(out["log"], "focus.calibration")
+    updated = [line for line in lines_on(out["log"], "focus.map_updated")
+               if "cause" in line]
+    assert check["cause"] == calibration["cause"] == [chosen["id"]]
+    assert (check["frames"], check["result"]) == \
+        ([1], by_frame(out["scanEnd"])[1]["focus"]["check"])
+    assert calibration["result"]["bucket"] == out["seed"]["bucket"]
+    assert calibration["said"] == ""
+    [line] = updated
+    assert line["cause"] == [chosen["id"]]
+    assert line["line"].strip() in out["map"]
+
+
+@needs_chrome
+def test_page_a_rescan_keeps_the_first_scans_crops(mapok):
+    out, _, _ = mapok
+    first, both = out["focusFiles"], out["focusFilesAgain"]
+    assert {name: both.get(name) for name in first} == first
+    crops = lines_on(out["logAgain"], "focus.crop")
+    kept = lines_on(out["logAgain"], "focus.crop_kept")
+    assert len(crops) > 3 and len(crops) == len(kept) == len(out["crops"])
+    assert [line["crop"] for line in kept] == list(range(1, len(kept) + 1))
+    assert sorted(line["file"] for line in kept) == sorted(both)
+
+
+@needs_chrome
+def test_page_no_crop_is_written_before_the_focus_answer(mapok):
+    out, _, _ = mapok
+    more, chosen = out["focusAnsweredAt"][:2]
+    begun = [at / 1000 for _, at in out["begun"]]
+    dngs_begun = [at / 1000 for at in out["wholeDngsBegun"]]
+    assert len(begun) == len(dngs_begun) == 3
+    assert min(begun) > min(dngs_begun) > chosen > more
+
+
+@needs_chrome
+def test_page_a_reload_between_two_sweeps_loses_no_crop(probereload):
+    out, _, _ = probereload
+    planted = {"focus/01_001_-5.dng", "focus/01_002_5.dng"}
+    assert set(out["focusFilesBefore"]) == planted
+    crops = lines_on(out["log"], "focus.crop")
+    offsets = [crop["offset"] for crop in crops]
+    assert out["scoredBefore"] == offsets[:2]
+    assert len(lines_on(out["logBefore"], "focus.crop")) == 2
+    assert offsets == [
+        o for o, _ in by_frame(out["scanEnd"])[1]["focus"]["crops"]]
+    kept = lines_on(out["log"], "focus.crop_kept")
+    assert [line["file"] for line in kept] == [
+        "focus/01_%03d_%d.dng" % (n, o) for n, o in enumerate(offsets, 3)]
+    assert [line.get("cause") for line in kept] == [
+        None, None, [crops[2]["id"]]]
+    assert set(out["focusFiles"]) == planted | {line["file"] for line in kept}
+    assert {name: out["focusFiles"][name] for name in planted} == \
+        out["focusFilesBefore"]
+    assert out["leftScored"] == []
+
+
+@needs_chrome
+def test_page_a_reload_leaves_out_causes_it_cannot_name_in_full(probereload):
+    log = probereload[0]["log"]
+    [start], [more], [chosen] = (lines_on(log, "focus." + topic)
+                                 for topic in ("start", "more", "chosen"))
+    crops = lines_on(log, "focus.crop")
+    assert more["cause"] == ids_of(crops[:2])
+    assert chosen["crops"] == 3 and "cause" not in chosen
+    assert [crop.get("cause") for crop in crops] == [
+        [start["id"]], [start["id"]], None]
+
+
+@needs_chrome
+def test_page_a_crop_whose_picture_a_reload_lost_is_said(probereload):
+    [line] = lines_on(probereload[0]["log"], "focus.crop_not_kept")
+    assert (line["frames"], line["offset"], line["why"]) == (
+        [2], 7, "its scan data was no longer in this browser")
+    assert "file" not in line and "cause" not in line
+
+
+def every_scored_crop_was_kept(out, count):
+    offsets = [line["offset"] for line in lines_on(out["log"], "focus.crop")]
+    assert len(offsets) == count
+    assert not [line for line in lines_on(out["log"], "focus.crop_not_kept")
+                if line["offset"] in offsets]
+    files = ["focus/01_%03d_%d.dng" % (n, o) for n, o in enumerate(offsets, 1)]
+    kept = lines_on(out["log"], "focus.crop_kept")
+    assert [line["file"] for line in kept] == files
+    assert sorted(out["focusFiles"]) == sorted(files)
+
+
+@needs_chrome
+def test_page_crops_of_a_probe_stopped_during_a_reload_are_kept(
+        probestoppedunseen):
+    out, _, _ = probestoppedunseen
+    assert out["task"] == ["stopped", 1]
+    every_scored_crop_was_kept(out, 2)
+    [line] = lines_on(out["log"], "focus.crop_not_kept")
+    assert (line["offset"], line["why"]) == (
+        99, "crop 9 was not whole in its scan data: stopped")
+
+
+@needs_chrome
+def test_page_crops_of_a_window_that_ended_during_a_reload_are_kept(
+        windowendedunseen):
+    out, _, _ = windowendedunseen
+    assert out["scored"] == 3 and out["task"] == ["done", 1]
+    every_scored_crop_was_kept(out, 3)
+
+
+@needs_chrome
+@pytest.mark.parametrize("name", ["probelistunread",
+                                  "probelistunreadnopreview"])
+def test_page_crops_wait_for_a_task_list_that_was_not_read(
+        name, probelistunread, probelistunreadnopreview):
+    out, _, _ = {"probelistunread": probelistunread,
+                 "probelistunreadnopreview": probelistunreadnopreview}[name]
+    assert out["scoredUnread"] == 2
+    assert not lines_on(out["logUnread"], "focus.crop_not_kept")
+    assert not lines_on(out["logUnread"], "focus.crop_kept")
+    assert not lines_on(out["log"], "focus.crop_not_kept")
+    kept = lines_on(out["log"], "focus.crop_kept")
+    crops = lines_on(out["log"], "focus.crop")
+    assert [line["file"] for line in kept[:2]] == [
+        "focus/01_%03d_%d.dng" % (n, crop["offset"])
+        for n, crop in enumerate(crops[:2], 1)]
+
+
+@needs_chrome
+def test_page_a_lasting_probe_error_is_said_once_in_its_own_scan(stepfails):
+    out, _, _ = stepfails
+    assert out["asked"] >= 4 and out["isStillWaiting"]
+    assert out["misfiled"] == []
+    failed = lines_on(out["log"], "focus.failed")
+    assert [(line["frames"], line["why"]) for line in failed] == [
+        ([1], "no step to take"), ([1], "failed after the switch"),
+        ([1], "the crops could not be read")]
+
+
+@needs_chrome
+def test_page_a_focus_failure_after_a_switch_is_told_in_its_own_scan(
+        stepfails):
+    out, _, _ = stepfails
+    late = [
+        "frame 1: failed after the switch",
+        "frame 1: focus: the crops could not be read: not scanned",
+        "frame 1: edge check: the scanner sent no calibration: scan again "
+        "(not checked)",
+        "frame 1: the edge looks softer than usual: focus may have drifted",
+        "focus is out of reach: calibrate focus",
+        "frame 1: focus map not updated: the peak could not be added",
+        "focus map: the scanner kept its own"]
+    said = [line["text"] for line in lines_on(out["log"], "message")]
+    assert [said.count(text) for text in late] == [1] * len(late), said
+    other = out["logOfTheOther"]
+    assert "start.scan" in [line["topic"] for line in other]
+    assert not [line for line in other if line["topic"].startswith("focus") or
+                line.get("text") in late]
+
+
+@needs_chrome
+def test_page_a_leftover_window_never_holds_up_a_focus_answer(leftoverwindow):
+    out, _, _ = leftoverwindow
+    answered, leftover_read = out["order"]
+    assert 0 <= answered < leftover_read, out["order"]
+    assert out["before"][0] > 60 << 20
+    assert out["after"] == out["before"]
+    kept = lines_on(out["log"], "focus.crop_kept")
+    assert "focus/02_001_33.dng" in [line["file"] for line in kept]
+    assert not lines_on(out["log"], "focus.crop_not_kept")
+
+
+@needs_chrome
+def test_page_reading_stored_crops_stops_at_its_limit(leftoverwindow):
+    assert leftoverwindow[0]["tooMuch"] == [
+        "reading it on would pass the limit of 1000 bytes", 0]
+
+
+@needs_chrome
+def test_page_a_leftover_window_read_well_is_no_failure(leftoverwindow):
+    assert leftoverwindow[0]["readSaid"].endswith(" end")
+
+
+@needs_chrome
+def test_page_a_discarded_crop_is_not_read_on(leftoverwindow):
+    assert leftoverwindow[0]["discarded"] == {
+        "waiting": ["0 waiting"], "reading": ["read", "0 waiting"],
+        "finishing": ["read", "kept", "0 waiting"]}
+
+
+@needs_chrome
+def test_page_whole_crops_before_an_error_are_a_good_read(leftoverwindow):
+    why = "the lamp went out"
+    assert leftoverwindow[0]["beforeAnError"] == [
+        [1, "", "end"], [0, why, "fail: " + why]]
+
+
+@needs_chrome
+def test_page_a_deleted_scans_window_is_never_saved_as_another_scans(
+        numberusedagain):
+    out, _, _ = numberusedagain
+    assert out["newFolder"] == "2026-12-24_001"
+    assert out["have"] == [] and out["saved"] == []
+
+
+@needs_chrome
+def test_page_deleting_a_scan_removes_its_browser_files_only(numberusedagain):
+    out, _, _ = numberusedagain
+    deleted = ["2026-12-24_001.preview1", "2026-12-24_001.preview2",
+               "2026-12-24_001"]
+    others = ["2026-12-24_0010.preview1", "2026-12-24_0010",
+              "2026-12-24_001.preview7", "2026-12-24_001.preview2x"]
+    assert out["refusedByTheUser"] == deleted + others
+    assert out["deleteFailed"] == deleted + others
+    assert out["deleted"] == others
+
+
+@needs_chrome
+def test_page_a_browser_file_left_by_a_delete_is_said(numberusedagain):
+    [said] = numberusedagain[0]["removalSaid"]
+    assert "2026-12-24_001.preview7" in said and "NotAllowedError" in said
+
+
+@needs_chrome
+def test_page_delete_asks_before_frames_not_saved_yet_go(deleteasks):
+    out, _, _ = deleteasks
+    end = " This cannot be undone."
+    perhaps = (" This browser may hold frames of it that are not saved yet: "
+               "they are deleted too.")
+    assert out["asked"] == {
+        "none": False,
+        "new": "Delete new from the disk? This browser still has scans of "
+               "frames 1, 2 that are not in the folder: they are deleted "
+               "too." + end,
+        "saved": "Delete saved and its 1 file from the disk?" + end,
+        "again": "Delete again and its 1 file from the disk? This browser "
+                 "still has a scan of frame 1 that is not in the folder: it "
+                 "is deleted too." + end,
+        "told": "Delete told, its log and 2 focus crops from the disk?" + end,
+        "unread": "Delete unread from the disk?" + perhaps + end,
+        "unlisted": "Delete unlisted from the disk?" + perhaps + end}
+    assert out["unchangedByNo"] == dict.fromkeys(
+        ["new", "saved", "again", "told", "unread", "unlisted"], True)
+    assert out["left"] == []
+
+
+@needs_chrome
+def test_page_delete_waits_for_a_frame_being_developed(deleteasks):
+    out, _, _ = deleteasks
+    assert out["whileDeveloping"] == (
+        "delete told: told has a frame being developed: wait until it is done")
+
+
+@needs_chrome
+def test_page_a_failed_delete_loses_no_line_and_no_crop(deleteasks):
+    out, _, _ = deleteasks
+    assert out["removalFailed"].startswith("delete told: ")
+    after = out["toldAfterwards"]
+    assert after["names"] == [
+        "focus/01_001_9.dng", "focus/01_002_-7.dng", "focus/01_003_11.dng",
+        "focus/01_004_12.dng", "preview1.json", "scan.log"]
+    assert after["scored"] == []
+    assert after["lines"] == [
+        ["start.page", None], ["start.scan", None],
+        ["scan.not_deleted",
+         "told has a frame being developed: wait until it is done"],
+        ["focus.crop", 11], ["focus.crop", 12],
+        ["scan.not_deleted", "NoModificationAllowedError: no writing"],
+        ["focus.crop_kept", "focus/01_003_11.dng"],
+        ["focus.crop_kept", "focus/01_004_12.dng"]]
+
+
+@needs_chrome
+def test_page_a_delete_of_a_folder_already_gone_writes_no_line(deleteasks):
+    out, _, _ = deleteasks
+    assert out["notDeletedLinesOnceGone"] == 3
+
+
+@needs_chrome
+@pytest.mark.parametrize("topic", ["frames.undecided", "scan.not_deleted"])
+def test_page_a_line_said_while_its_log_is_unread_keeps_its_time(
+        deleteasks, topic):
+    case = deleteasks[0]["saidWhileTheLogWasUnread"][topic]
+    late, = case["lateMs"]
+    assert 0 <= late < 1000
+    assert case["topics"] == [topic]
+
+
+@needs_chrome
+@pytest.mark.parametrize("topic", ["frames.undecided", "scan.not_deleted"])
+def test_page_a_later_page_writes_its_own_start_block(deleteasks, topic):
+    case = deleteasks[0]["byALaterPage"][topic]
+    assert "start.page" in topics_of(case["before"])
+    assert topics_of(case["added"]) == ["start.page", "start.scan", topic]
+    block, = {block_of(line) for line in case["added"]}
+    assert block == 1 + max(block_of(line) for line in case["before"])
+
+
+@needs_chrome
+def test_page_a_line_after_its_log_was_given_up_reaches_the_file(deleteasks):
+    assert topics_of(deleteasks[0]["afterTheLogWasGivenUp"]) == [
+        "start.page", "start.scan", "frames.undecided"]
+
+
+@needs_chrome
+def test_page_delete_asks_again_when_a_crop_came_meanwhile(deleteasks):
+    out, _, _ = deleteasks
+    assert out["askedAboutMoreCrops"] == (
+        "Delete told, its log and 3 focus crops from the disk? "
+        "This cannot be undone.")
+
+
+@needs_chrome
+def test_page_a_scan_that_could_not_be_deleted_says_why(
+        deletewhilesavingfails):
+    out, _, _ = deletewhilesavingfails
+    assert out["writersWhileAsking"] == 1
+    assert out["said"] == "delete %s: the disk says no" % out["folder"]
+    log = out["log"]
+    assert [line["why"] for line in lines_on(log, "scan.not_deleted")] == [
+        "NoModificationAllowedError: the disk says no"]
+    assert "its scan is being deleted" in json.dumps(log)
+    assert "its scan was deleted" not in json.dumps(log)
+
+
+@needs_chrome
+def test_page_delete_asks_again_when_more_came_meanwhile(deleteasks):
+    out, _, _ = deleteasks
+    first, second = out["grows"]
+    assert "a scan of frame 1 that" in first
+    assert second and "scans of frames 1, 2 that" in second
+    assert out["stillThere"]
+    assert out["grew"] == []
+
+
+@needs_chrome
+def test_page_delete_ends_a_countdown_only_after_yes(deletewhilestarting):
+    out, _, _ = deletewhilestarting
+    assert out["countdownAfterNo"] and out["countdownWhileAsking"]
+    assert not out["countdownAfterYes"] and not out["mayStillQueue"]
+    assert "deleted " + out["folder"] in out["said"]
+    assert out["files"] == [] and out["scans"] == 0
+
+
+@needs_chrome
+def test_page_a_scan_that_started_meanwhile_is_not_deleted(
+        deletewhilestarted):
+    out, _, _ = deletewhilestarted
+    assert out["countdownWhileAsking"]
+    assert out["said"].startswith("delete " + out["folder"] + ": ")
+    assert out["said"].endswith("stop it first")
+    assert "scans/%s/preview1.json" % out["folder"] in out["files"]
+    assert out["scans"] == 1
+
+
+@needs_chrome
+def test_page_a_frame_is_saved_whole_when_its_delete_is_refused(
+        deletewhilesavingno):
+    out, _, _ = deletewhilesavingno
+    assert ("This browser still has a scan of frame 1 that is not in the "
+            "folder: it is deleted too.") in out["asked"]
+    assert out["writersWhileAsking"] == 1
+    assert out["saved"]["recorded"] == out["saved"]["onDisk"]
+    assert out["saved"]["onDisk"][0] > 0
+
+
+@needs_chrome
+def test_page_a_scan_deleted_while_saving_does_not_come_back(
+        deletewhilesavingyes):
+    out, _, _ = deletewhilesavingyes
+    assert ("This browser still has a scan of frame 1 that is not in the "
+            "folder: it is deleted too.") in out["asked"]
+    assert out["writersWhileAsking"] == 1
+    assert "deleted " + out["folder"] in out["said"]
+    assert out["files"] == [] and out["folders"] == []
+    assert out["windowsLeft"] == []
+
+
+@needs_chrome
+@pytest.mark.parametrize("name", ["sweptwhileswitching",
+                                  "switchedwhiledeciding"])
+def test_page_an_unsaved_window_outlives_a_switch_of_scans(
+        name, sweptwhileswitching, switchedwhiledeciding):
+    out, _, _ = {"sweptwhileswitching": sweptwhileswitching,
+                 "switchedwhiledeciding": switchedwhiledeciding}[name]
+    assert out["removed"] == []
+    assert out["isThere"] and out["isSaved"]
+
+
+@needs_chrome
+def test_page_a_browser_file_error_is_logged_as_it_is(fileerror):
+    [failed] = lines_on(fileerror[0]["log"], "focus.failed")
+    assert failed["why"] == "crop 1: the disk went away"
+
+
+@needs_chrome
+def test_page_a_refused_focus_answer_is_no_missing_focus(answerrefused):
+    log = answerrefused[0]["log"]
+    crops = lines_on(log, "focus.crop")
+    [failed] = lines_on(log, "focus.failed")
+    assert failed["frames"] == [1]
+    assert "no such answer now" in failed["why"]
+    assert len(crops) == 3 and failed["cause"] == ids_of(crops)
+    assert not lines_on(log, "focus.not_found")
+    assert not lines_on(log, "focus.chosen")
+    assert len(answerrefused[0]["focusFiles"]) == 3
+
+
+@needs_chrome
+def test_page_an_error_after_the_focus_was_chosen_is_said(failsafterthechoice):
+    log = failsafterthechoice[0]["log"]
+    [chosen] = lines_on(log, "focus.chosen")
+    [failed] = lines_on(log, "focus.failed")
+    assert (failed["frames"], failed["why"], failed["cause"]) == (
+        [1], "no calibration to read", [chosen["id"]])
+    assert not lines_on(log, "focus.not_found")
+
+
+@needs_chrome
+def test_page_crops_cut_off_on_the_way_are_no_missing_focus(failsatthestream):
+    log = failsatthestream[0]["log"]
+    [failed] = lines_on(log, "focus.failed")
+    assert failed["why"] == "crop 1: the stream was cut"
+    assert "cause" not in failed
+    assert not lines_on(log, "focus.not_found")
+
+
+@needs_chrome
+def test_page_a_crop_of_two_frames_goes_on_from_their_own_number(deletedscan):
+    out, _, _ = deletedscan
+    kept = lines_on(out["logOfB"], "focus.crop_kept")
+    assert [(line["frames"], line["crop"], line["file"]) for line in kept] == [
+        ([5, 6], 3, "focus/05-06_003_-7.dng"),
+        ([5, 6], 4, "focus/05-06_004_-7.dng")]
+    assert dng_description(base64.b64decode(out["pairSaid"])) == \
+        "focus crop 3 of frames 5, 6 at -7"
+
+
+@needs_chrome
+def test_page_crops_that_cannot_be_saved_do_not_stop_the_scan(cropsunsaved):
+    out, _, _ = cropsunsaved
+    assert by_frame(out["scanEnd"])[1]["raw"]
+    crops = lines_on(out["log"], "focus.crop")
+    assert len(crops) == len(out["crops"]) == 3
+    assert [(line["file"], line["cause"], line["why"]) for line in
+            lines_on(out["log"], "focus.crop_not_kept")] == [
+        ("focus/01_001_%d.dng" % crop["offset"], [crop["id"]],
+         "NotAllowedError: no access") for crop in crops]
+    assert not lines_on(out["log"], "focus.crop_kept")
+    assert out["focusFiles"] == {}
+    assert out["status"]["isError"] is False, out["status"]
+
+
+@needs_chrome
+def test_page_a_crop_too_many_is_let_go_and_said(cropsunsaved):
+    too_many = cropsunsaved[0]["tooMany"]
+    assert too_many["waiting"] == 4
+    [fifth] = [line for line in lines_on(too_many["lines"], "focus.crop")
+               if line["offset"] == 5]
+    [let_go] = [line for line in
+                lines_on(too_many["lines"], "focus.crop_not_kept")
+                if "limit" in line["why"]]
+    mb = 1024 * 1024
+    assert (let_go["frames"], let_go["offset"], let_go["cause"],
+            let_go["why"]) == (
+        [1], 5, [fifth["id"]],
+        "crops of %d bytes wait to be written: %d more would pass the "
+        "limit of %d" % (120 * mb, 20 * mb, 128 * mb))
+    assert too_many["left"] == []
+
+
+@needs_chrome
+def test_page_a_preview_that_cannot_be_saved_is_said(cropsunsaved):
+    log = cropsunsaved[0]["logOfAPreviewNotSaved"]
+    [line] = lines_on(log, "preview.not_saved")
+    assert (line["why"], line["preview"]) == ("disk full", 1)
+    assert len(lines_on(log, "preview.saved")) == 1
+
+
+@needs_chrome
+def test_page_a_deleted_scan_stays_deleted(deletedscan):
+    out, _, _ = deletedscan
+    assert out["folders"] == ["B/"]
+    assert out["files"] == [
+        "B/focus/05-06_002_9.dng", "B/focus/05-06_003_-7.dng",
+        "B/focus/05-06_004_-7.dng", "B/focus/05_007_9.dng",
+        "B/focus/06_008_9.dng", "B/preview1.json", "B/raw/1_01.dng",
+        "B/scan.log"]
+    events = out["events"]
+    assert sorted(events[:2]) == ["crop begun", "log begun"]
+    assert events[2:6] == ["crop let go", "crop over", "log let go",
+                           "log over"], events
+    assert events[6] == "removal" and set(events[6:]) == {"removal"}, events
+    assert out["scored"] == []
 
 
 @needs_chrome
@@ -2216,6 +2882,10 @@ def test_page_probe_off_takes_no_crops(probeoff):
         "lens": None, "expected": 0, "peak": None, "top": None, "crops": [],
         "check": None}, fo
     assert out["scanEnd"]["focus"] is None
+    [line] = lines_on(out["log"], "focus.not_probed")
+    assert (line["frames"], line["source"], line["offset"]) == \
+        ([1], "offset", 0)
+    assert not lines_on(out["log"], "focus.start")
 
 
 mapnear = run_fixture("mapnear", "mapnear",
@@ -2574,6 +3244,11 @@ libviewer = run_fixture("libviewer", "libviewer",
                         make_library_in=viewer_library)
 
 
+editorlog = run_fixture("editorlog", "editorlog", make_library_in=viewer_library)
+editoroverlaps = run_fixture("editoroverlaps", "editoroverlaps",
+                             make_library_in=viewer_library)
+
+
 mixedfolder = run_fixture("mixedfolder", "mixedfolder")
 
 
@@ -2711,7 +3386,11 @@ def test_page_a_second_preview_counts_on_and_reopens_with_its_numbers(
     at = "scans/%s/" % s
     first = [f[len(at):] for f in library_files_after_scan(
         s, first_preview([1])) if f.startswith(at)]
-    assert out["files"] == sorted(first + [
+    crops = [f for f in out["files"] if f.startswith("focus/")]
+    crops_of_7 = focus_crop_files(out["record"])
+    assert crops_of_7 and set(crops_of_7) == {
+        f for f in crops if not f.startswith("focus/01_")}
+    assert out["files"] == sorted(first + crops + [
         "preview2.json", "raw/preview2.dng", "raw/2_07.dng", "out/2_07.jpg",
         "out/thumbs/2_07.jpg"])
     assert out["changed"] == []
@@ -3835,7 +4514,8 @@ def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     lv = out["live"]
     assert lv["said"] == "frame 1 saved", lv["said"]
     assert list(lv["files"]) == library_files_after_scan(
-        out["folder"], first_preview([1])), \
+        out["folder"], first_preview([1]),
+        crops=focus_crop_files(out["scan"])), \
         list(lv["files"])
     for f in ("raw/1_01.dng", "out/1_01.jpg"):
         assert lv["closed"][at + f] is True, lv["closed"]
@@ -3994,8 +4674,8 @@ def test_page_live_stop_leaves_no_file(livestop):
     assert "frame 1: saving" in out["mid"]["said"], out["mid"]["said"]
     st = out["stopped"]
     assert "frame 1: stopped: nothing kept" in st["said"], st["said"]
-    assert list(st["files"]) == \
-        library_files_after_scan(out["folder"], []), st["files"]
+    assert list(st["files"]) == library_files_after_scan(
+        out["folder"], [], crops=focus_crop_files(out["scan"])), st["files"]
     f1 = by_frame(out["scan"])[1]
     assert (f1["raw"], f1["out"], f1["failed"]) == (None, None, "stopped")
     assert st["aborts"] >= 1
@@ -4055,6 +4735,22 @@ def test_page_probe_rising_at_the_reach_asks_for_calibration(caledge):
     assert "focus is out of reach: calibrate focus" in out["fmw"], out["fmw"]
     assert out["map"].count("\n") == 4
     assert out["state1"] == "retry"
+
+
+@needs_chrome
+def test_page_the_log_says_why_no_focus_was_found(caledge):
+    out, _, _ = caledge
+    crops = lines_on(out["log"], "focus.crop")
+    [not_found] = lines_on(out["log"], "focus.not_found")
+    [calibration] = lines_on(out["log"], "focus.calibration")
+    assert not_found["frames"] == [1] and not_found["why"]
+    assert not_found["cause"] == ids_of(crops)
+    assert calibration["cause"] == [not_found["id"]]
+    assert calibration["said"] == "focus is out of reach: calibrate focus"
+    assert not lines_on(out["log"], "focus.chosen")
+    assert len(crops) == len(out["crops"])
+    kept = lines_on(out["log"], "focus.crop_kept")
+    assert sorted(line["file"] for line in kept) == sorted(out["focusFiles"])
 
 
 RUN_PAGE_KEYWORDS_BY_FIXTURE["races"] = dict(mode="races")
@@ -4415,7 +5111,8 @@ def test_review_without_webgpu_reports_no_gpu_error(nogpu):
 def test_without_webgpu_only_the_dng_is_written(nogpu):
     out, _, _ = nogpu
     assert out["files"] == library_files_after_scan(
-        out["folder"], first_preview([1]), jpeg=False)
+        out["folder"], first_preview([1]), jpeg=False,
+        crops=focus_crop_files(out["scanEnd"]))
 
 
 @needs_chrome
@@ -4440,3 +5137,2788 @@ def test_landing_on_swiftshader_locks_skip_development_on(softgpu):
 def test_a_scan_started_without_webgpu_is_not_developed(nogpu):
     out, _, _ = nogpu
     assert out["scanFile"]["jpeg"] is False
+
+
+scanlogwriter = run_fixture("scanlogwriter", "scanlogwriter")
+scanlogtrouble = run_fixture("scanlogtrouble", "scanlogtrouble")
+
+
+scanlogframes = run_fixture("scanlogframes", "scanlogframes")
+
+
+def topics_of(lines):
+    return [line["topic"] for line in lines]
+
+
+def without_id_and_time(line):
+    return {k: v for k, v in line.items() if k not in ("id", "t")}
+
+
+@needs_chrome
+def test_page_scan_log_writer_makes_the_reference_bytes(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert out["golden"] == SCAN_LOG_GOLDEN.hex()
+
+
+@needs_chrome
+def test_page_a_cause_that_is_not_earlier_is_never_written(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert out["causesNotEarlier"] == [
+        ["first", None], ["itself", ["3.1"]], ["later", ["2.9"]],
+        ["after", None]]
+
+
+@needs_chrome
+def test_page_scan_log_is_appended_and_its_causes_survive_reopening(
+        scanlogwriter):
+    out, _, _ = scanlogwriter
+    lines = out["reopened"]["lines"]
+    assert [(line["id"], line["topic"]) for line in lines] == [
+        ("1.1", "a.first"), ("1.2", "a.second"),
+        ("2.1", "a.second"), ("2.2", "a.third"), ("2.3", "a.fourth")]
+    assert lines[3]["cause"] == ["1.1"] and lines[4]["cause"] == ["1.1"]
+    assert out["reopened"]["isEarlyTheLatest"] is True
+    assert out["reopened"]["none"] == [None, None]
+
+
+@needs_chrome
+def test_page_two_tabs_write_one_log(scanlogwriter):
+    out, _, _ = scanlogwriter
+    lines = out["tabs"]
+    assert len(lines) == 100
+    assert len({line["id"] for line in lines}) == 100
+    for tab in (0, 1):
+        own = [line for line in lines if line["tab"] == tab]
+        assert [line["n"] for line in own] == list(range(50))
+        assert [line.get("cause") for line in own] == [None] + [
+            [line["id"]] for line in own[:-1]]
+
+
+@needs_chrome
+def test_page_scan_log_goes_on_after_failed_writes(scanlogwriter):
+    out, _, _ = scanlogwriter
+    *lines, failed = out["fails"]["lines"]
+    assert [(line["topic"], line["n"]) for line in lines] == [
+        (topic, n) for n in range(4) for topic in ("f.line", "f.next")]
+    assert [line["cause"] for line in lines[1::2]] == [
+        [line["id"]] for line in lines[::2]]
+    assert without_id_and_time(failed) == {
+        "topic": "log.write_failed", "times": 3, "why": "no room"}
+    assert out["fails"]["sameText"] is True
+
+
+@needs_chrome
+def test_page_scan_log_never_holds_the_token(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert "s3cr3tt0ken" not in out["token"]["text"]
+    assert without_id_and_time(out["token"]["lines"][0]) == {
+        "topic": "t.line", "path": "/api/x?token=[token]&a=1",
+        "said": "is [token]", "inside": {"deep": ["x [token]"]},
+        "other": 'token=[token]" token=[token] end', "[token]": 1,
+        "preview": 1}
+
+
+@needs_chrome
+def test_page_two_previews_of_a_folder_share_one_log(scanlogwriter):
+    out, _, _ = scanlogwriter
+    lines = out["previews"]["lines"]
+    assert out["previews"]["names"] == ["preview1.json", "scan.log"]
+    assert [(line["topic"], line.get("preview")) for line in lines] == [
+        ("p.early", 1), ("p.starting", 2), ("p.one", None), ("p.two", 2),
+        ("p.frames", None)]
+    assert len({line["id"] for line in lines}) == 5
+    assert lines[3]["cause"] == [lines[2]["id"], lines[1]["id"]]
+    assert out["previews"]["latest"] is True
+
+
+@needs_chrome
+def test_page_a_removed_folder_is_not_made_again(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert "gone" not in out["gone"]["left"]
+    assert "gone" not in out["gone"]["leftAfterDiscard"]
+    assert "discarded" not in out["gone"]["leftAfterDiscard"]
+    assert out["gone"]["latest"] is None
+
+
+@needs_chrome
+def test_page_scan_log_drops_a_cut_off_end(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert [(line["id"], line["topic"]) for line in out["cutOff"]["lines"]] == [
+        ("1.1", "c.first"), ("2.1", "c.x")]
+    assert out["cutOff"]["end"] == "whole"
+
+
+@needs_chrome
+def test_page_scan_log_knows_whether_a_failed_close_changed_the_file(
+        scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    lines = [line for line in out["closing"] if line["topic"] == "c.line"]
+    assert [line["how"] for line in lines] == [
+        "written", "unwritten", "written and unreadable",
+        "unwritten and unreadable", ""]
+    assert [line.get("cause") for line in lines] == [None] + [
+        [line["id"]] for line in lines[:-1]]
+    failed = [line for line in out["closing"]
+              if line["topic"] == "log.write_failed"]
+    assert sum(line["times"] for line in failed) == 3
+    assert len(out["closing"]) == len(lines) + len(failed)
+
+
+@needs_chrome
+def test_page_scan_log_takes_any_value(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    first = out["values"]["first"]
+    first["big"] = float(first["big"])
+    assert {k: first[k] for k in (
+        "nan", "infinite", "big", "edge", "minus", "small", "next", "below",
+        "half", "call", "symbol", "bigint", "cycle", "bare", "holes",
+        "error", "bytes", "lone", "longKey", "words", "text")} == {
+        "nan": None, "infinite": None, "big": 2 ** 60, "edge": -2 ** 53,
+        "minus": 0, "small": 127, "next": 128, "below": -1, "half": 0.5,
+        "call": "() => 1", "symbol": "Symbol(s)", "bigint": "12",
+        "cycle": {"name": "ring", "itself": "[object Object]"}, "bare": {},
+        "holes": [None, None, 1], "error": "TypeError: why",
+        "bytes": [1, 200], "lone": "\ufffd",
+        "longKey": '{"%s":"v"}' % ("k" * 65), "words": "w" * 64,
+        "text": "w" * 65}
+    assert "left" not in first
+    assert isinstance(first["thrown"], str)
+    assert isinstance(first["revoked"], str)
+    assert '{"i":1}' in json.dumps(first["nine"]).replace('\\"', '"')
+    assert 65533 <= out["values"]["longBytes"] <= 65536
+    long_name, nameless, *causes = out["values"]["rest"]
+    assert long_name["topic"] == "v" * 64
+    assert long_name["\u20ac" * 21] == 1
+    assert nameless["topic"] == "null"
+    assert [line.get("cause") for line in causes] == [None, None]
+    assert out["values"]["words"] is True
+    assert out["values"]["count"] == 5005
+
+
+@needs_chrome
+def test_page_frame_boxes_are_what_the_page_shows(scanlogframes):
+    out, _, _ = scanlogframes
+    assert out["boxes"] == {
+        "all": {"2": [1.5, 2, 30, 40], "5": [50, 2, 30, 41]},
+        "some": {"5": [50, 2, 30, 41]}, "none": {}}
+
+
+@needs_chrome
+def test_page_changed_boxes_holds_only_frames_that_differ(scanlogframes):
+    out, _, _ = scanlogframes
+    assert out["changed"] == {
+        "differing": {
+            "before": {"2": [20, 0, 10, 10], "3": [40, 0, 10, 10]},
+            "after": {"2": [20, 0, 10, 11], "4": [60, 0, 10, 10]}},
+        "same": {"before": {}, "after": {}}}
+
+
+@needs_chrome
+def test_page_knows_the_last_line_about_a_frames_box(scanlogframes):
+    out, _, _ = scanlogframes
+    assert out["latest"] == {"seen": [True] * 6, "unknown": None,
+                             "elsewhere": None}
+
+
+@needs_chrome
+def test_page_knows_the_last_line_about_a_frames_box_after_a_reload(
+        scanlogframes):
+    out = scanlogframes[0]["reopened"]
+    assert out["readBack"] == [None, None, "frame.detected", "frame.changed"]
+    assert out["isNewerThanTheFile"] and out["isNewerOnceWritten"]
+    topic_and_frame_by_id = {line["id"]: (line["topic"], line.get("frame"))
+                             for line in out["lines"]}
+    assert [topic_and_frame_by_id[i] for i in out["lines"][-1]["cause"]] == [
+        ("frame.detected", 3), ("frame.changed", 4)]
+
+
+@needs_chrome
+def test_page_scan_log_leaves_a_refused_file_alone(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    refused = out["refused"]
+    assert refused["names"] == ["scan.log", "scan_2.log", "scan_3.log"]
+    assert refused["firstText"] == "not a log at all"
+    assert refused["secondBytes"] == 10
+    assert [without_id_and_time(line) for line in refused["lines"]] == [
+        {"topic": "log.other_file", "file": "scan.log",
+         "why": "not a scan log"},
+        {"topic": "log.other_file", "file": "scan_2.log",
+         "why": "malformed after 8 bytes"},
+        {"topic": "r.line", "n": 1, "preview": 1},
+        {"topic": "r.line", "n": 2, "preview": 1, "cause": ["1.3"]}]
+
+
+@needs_chrome
+def test_page_scan_log_writes_a_focus_map_once(scanlogwriter):
+    out, _, _ = scanlogwriter
+    lines = out["mapped"]
+    same = "as in its cause"
+    assert [line["map"] for line in lines] == [
+        "map A", same, "unknown", same, "map B", same]
+    first, other = lines[0]["id"], lines[4]["id"]
+    assert [line["cause"] for line in lines] == [
+        None, [first], None, [first], None, [other]]
+
+
+@needs_chrome
+def test_page_a_log_too_big_to_read_is_still_written_to(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert out["big"] == {"why": "this log holds too much to read",
+                          "names": ["scan.log"], "lines": 25, "end": "whole"}
+
+
+@needs_chrome
+def test_page_lines_wait_for_a_hundred_scans_at_most(scanlogwriter):
+    out, _, _ = scanlogwriter
+    assert out["manyScans"] == {"count": 100, "last": "scan of long ago 149"}
+
+
+@needs_chrome
+def test_page_a_log_is_opened_with_the_lines_that_waited(scanlog):
+    out, _, _ = scanlog
+    assert out["flushed"] == {"works": 1, "fails": 1}
+
+
+@needs_chrome
+def test_page_the_writer_never_goes_back_to_a_lower_numbered_log(
+        scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["numbered"] == {
+        "names": ["scan_10.log", "scan_11.log", "scan_2.log"],
+        "second": [1, 2, 3], "eleventh": [4]}
+
+
+@needs_chrome
+def test_page_lines_of_a_scan_not_started_wait_in_memory(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["late"]["before"] == []
+    *lines, dropped = out["late"]["lines"]
+    assert [line["n"] for line in lines] == list(range(200, 1200))
+    assert "cause" not in lines[0]
+    assert lines[1]["cause"] == [lines[0]["id"]]
+    assert without_id_and_time(dropped) == {
+        "topic": "log.dropped", "lines": 200}
+
+
+@needs_chrome
+def test_page_another_library_never_gets_a_scans_lines(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert topics_of(out["twins"]["first"]) == ["w.first", "w.still first"]
+    assert topics_of(out["twins"]["second"]) == ["w.second"]
+    assert "cause" not in out["twins"]["second"][0]
+
+
+@needs_chrome
+def test_page_scan_log_never_asks_for_the_folder(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["denied"]["names"] == [] and out["denied"]["asked"] == 0
+    assert topics_of(out["denied"]["lines"]) == ["d.line", "log.write_failed"]
+
+
+@needs_chrome
+def test_page_scan_log_is_written_where_there_are_no_locks(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert topics_of(out["nolocks"]["lines"]) == ["n.line"]
+    assert out["nolocks"]["isBack"] is True
+
+
+@needs_chrome
+def test_page_a_folder_made_anew_gets_no_causes_of_the_old_one(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert [without_id_and_time(line) for line in out["replaced"]["lines"]] == [
+        {"topic": "o.after", "preview": 1}]
+    assert out["replaced"]["latest"] is None
+
+
+@needs_chrome
+def test_page_scan_log_says_how_many_lines_it_dropped(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    many = out["many"]
+    assert many["count"] == 50002
+    assert many["first"]["n"] == 11
+    assert many["last"][0]["n"] == 50010
+    assert "cause" not in many["last"][0]
+    assert [without_id_and_time(line) for line in many["last"][1:]] == [
+        {"topic": "log.write_failed", "times": 1, "why": "no writer"},
+        {"topic": "log.dropped", "lines": 11}]
+
+
+@needs_chrome
+def test_page_a_discarded_log_is_written_no_more(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["deleting"]["over"] == ["written", "discarded"]
+    assert out["deleting"]["sizes"] == [0]
+    assert out["deleting"]["kept"] == 1
+
+
+@needs_chrome
+def test_page_scan_log_is_written_by_time_and_when_the_page_hides(
+        scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["timedMs"] >= 7500
+
+
+@needs_chrome
+def test_page_knows_who_acted(scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["actors"] == ["button", "pagekey", "thrown", "button", None]
+
+
+@needs_chrome
+def test_page_two_tabs_keep_every_line_through_a_storm_of_failures(
+        scanlogtrouble):
+    out, _, _ = scanlogtrouble
+    assert out["storm"]["names"] == ["preview1.json", "scan.log"]
+    assert out["storm"]["end"] == "whole"
+    lines = out["storm"]["lines"]
+    assert len({line["id"] for line in lines}) == len(lines)
+    said = [line for line in lines if line["topic"] == "s.line"]
+    for tab in (0, 1):
+        own = [line for line in said if line["tab"] == tab]
+        assert [line["n"] for line in own] == list(range(150))
+        assert [line["preview"] for line in own] == [1, 2] * 75
+        assert [line.get("cause") for line in own] == [None] + [
+            [line["id"]] for line in own[:-1]]
+    assert {line["topic"] for line in lines} == {"s.line", "log.write_failed"}
+
+
+scanlogdiscard = run_fixture("scanlogdiscard", "scanlogdiscard")
+SCAN_LOG_DISCARD_WAITS_MOST_MS = 2000
+
+
+@needs_chrome
+def test_page_scan_log_discard_does_not_wait_for_another_tabs_lock(
+        scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["held"]["ms"] < SCAN_LOG_DISCARD_WAITS_MOST_MS
+    assert out["held"]["names"] == []
+
+
+@needs_chrome
+@pytest.mark.parametrize("where", ["write", "closed"])
+def test_page_scan_log_discard_gives_up_on_a_write_that_never_ends(
+        scanlogdiscard, where):
+    out, _, _ = scanlogdiscard
+    stuck = out["stuck"][where]
+    assert stuck["ms"] >= SCAN_LOG_DISCARD_WAITS_MOST_MS - 100
+    assert stuck["whyNotRemoved"] == ""
+    assert stuck["isBack"] is False
+    assert stuck["names"] == []
+
+
+@needs_chrome
+def test_page_a_scan_log_written_after_the_discard_gave_up_is_removed(
+        scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    late = out["tooLate"]
+    assert late["late"]["before"] == ["scan.log"]
+    assert late["late"]["names"] == []
+
+
+@needs_chrome
+def test_page_a_late_write_only_removes_a_scan_log_it_made(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    late = out["tooLate"]
+    assert late["newer"]["names"] == ["scan.log"]
+    assert late["newer"]["topics"] == ["k.newer"]
+    assert late["foreign"]["names"] == ["scan.log"]
+    assert late["empty"]["names"] == ["scan.log"]
+
+
+@needs_chrome
+def test_page_scan_log_discard_while_a_close_succeeds(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["closing"] == {"topics": ["c.line"], "isSame": True}
+
+
+@needs_chrome
+def test_page_a_scan_log_started_right_after_its_discard_is_kept(
+        scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["again"] == [["a.new", n, n] for n in (1, 2, 3)]
+
+
+@needs_chrome
+def test_page_a_new_scan_gets_nothing_of_a_deleted_one_of_its_name(
+        scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    same_name = out["sameName"]
+    assert same_name["kept"] == {
+        "one": [False] * 7, "two": [False] * 7, "other": [True] * 7}
+    assert same_name["known"] == [None, None]
+    assert same_name["otherLines"] >= 3
+    assert same_name["lines"] == [
+        ["a.new", 1, 1], ["a.repeated", "new", 1], ["a.added", 2, 2]]
+
+
+@needs_chrome
+def test_page_scan_log_goes_on_after_a_failed_delete(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["stays"] == {
+        "why": "NotAllowedError", "names": ["preview1.json", "scan.log"],
+        "lines": [
+            ["s.written", 1, 1], ["s.waiting", 2, 1], ["s.waiting", 3, 2],
+            ["s.meanwhile", 4, 1], ["s.later", 5, 2]]}
+
+
+@needs_chrome
+def test_page_a_dropped_scan_log_never_comes_back_dead(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["dead"] == ["d.new"]
+
+
+@needs_chrome
+def test_page_scan_log_keeps_order_and_causes_through_a_restart(
+        scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["restart"]["isKnown"] is True
+    lines = out["restart"]["lines"]
+    assert topics_of(lines) == ["r.first", "r.one", "r.two"]
+    assert [line.get("cause") for line in lines] == [
+        None, [lines[0]["id"]], [lines[1]["id"]]]
+
+
+@needs_chrome
+def test_page_scan_log_keeps_order_when_a_preview_starts_during_a_write(
+        scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    lines = out["between"]["lines"]
+    assert topics_of(lines) == ["b.one", "b.two", "b.three"]
+    assert lines[2]["cause"] == [lines[1]["id"]]
+    assert out["between"]["first"] == ["b.one"]
+
+
+@needs_chrome
+def test_page_scan_log_pauses_longer_while_writes_fail(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert out["paused"]["waits"] == [
+        8000, 8000, 16000, 32000, 60000, 60000, 60000, 8000]
+    assert out["paused"]["whileFailing"] == 0
+    assert out["paused"]["topics"] == [
+        "p.line", "log.write_failed", "p.line"]
+
+
+@needs_chrome
+def test_page_scan_log_limits_the_items_of_a_line(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    lists, typed, one_object, nested, shared, fields = out["sizes"]
+    assert lists["numbers"] == list(range(1000)) + ["\u2026 500 more"]
+    assert typed["long"] == "Float32Array(1001)"
+    assert typed["short"] == [0] * 1000
+    assert len(one_object["o"]) == 1001
+    assert one_object["o"]["\u2026"] == "\u2026 500 more"
+    assert nested["a"] == list(range(990))
+    assert nested["b"] == {"c": [1, 2, 3],
+                           "d": [0, 1, 2, 3, 4, "\u2026 15 more"],
+                           "\u2026": "\u2026 1 more"}
+    assert nested["frame"] == 4
+    assert len(json.dumps(shared)) < 60000
+    assert fields["f999"] == 999 and "f1000" not in fields
+    assert fields["\u2026"] == "\u2026 500 more"
+
+
+@needs_chrome
+def test_page_scan_log_without_a_token_leaves_text_alone(scanlogdiscard):
+    out, _, _ = scanlogdiscard
+    assert without_id_and_time(out["notoken"][0]) == {
+        "topic": "n.line", "said": "abc", "path": "?token=[token]&a",
+        "preview": 1}
+def log_varint(n):
+    out = bytearray()
+    while True:
+        low = n & 127
+        n >>= 7
+        out.append(low | 128 if n else low)
+        if not n:
+            return bytes(out)
+
+
+def log_record(opcode, payload):
+    return log_varint(opcode) + log_varint(len(payload)) + payload
+
+
+def log_value(v):
+    if v is None:
+        return b"\x00"
+    if 0 <= v <= 127 if isinstance(v, int) else False:
+        return bytes([128 + v])
+    if isinstance(v, int):
+        return b"\x03" + log_varint(2 * v if v >= 0 else -2 * v - 1)
+    text = v.encode()
+    return b"\x06" + log_varint(len(text)) + text
+
+
+def log_file(blocks):
+    out = bytearray(b"vdlog\x00\x01\n")
+    for number, (start, lines) in enumerate(blocks, 1):
+        out += log_record(2, log_varint(number) + log_varint(start))
+        words, kinds = {}, {}
+
+        def word(text):
+            if text not in words:
+                words[text] = len(words)
+                out.extend(log_record(1, text.encode()))
+            return words[text]
+        for topic, fields, causes, ms in lines:
+            key = (topic, tuple(fields))
+            if key not in kinds:
+                numbers = [word(topic)] + [word(f) for f in fields]
+                kinds[key] = len(kinds)
+                out.extend(log_record(3, log_varint(numbers[0]) + log_varint(
+                    len(fields)) + b"".join(log_varint(n) for n in numbers[1:])))
+            body = log_varint(2 * ms) + log_varint(len(causes))
+            body += b"".join(b"".join(log_varint(n) for n in c)
+                             for c in causes)
+            body += b"".join(log_value(v) for v in fields.values())
+            out.extend(log_record(16 + kinds[key], body))
+    return bytes(out)
+
+
+STRANGER_WORD = "<img src=x onerror=window.__ran=1>"
+STRANGER_LOG = log_file([
+    (1798103137000, [
+        (STRANGER_WORD, {STRANGER_WORD: STRANGER_WORD, "frame": 1},
+         [(5, 2)], 100),
+        ("loop.two", {"frame": 1}, [(2,)], 100),
+        ("loop.three", {"frame": 1}, [(19, 99), (2,)], 100)]),
+    (1798103138000, [
+        ("loop.four", {"frame": 2}, [(3, 2)], 100),
+        ("loop.five", {"frame": 2}, [(3, 1), (2,)], 100)])])
+LONG_LOG = log_file([(1798103137000, [
+    ("scan.tick", {"n": 1}, [], 1)] + [
+    ("scan.tick", {"n": n}, [(2,)], 1) for n in range(2, 50001)])])
+
+
+def scan_log_library(tmp):
+    lib = tmp / "lib"
+    scan = json.dumps({"schema": 3, "created": "2026-11-26T10:00:00",
+                       "versions": {"libft": "0.9.0", "sancho": "0.9.0"},
+                       "holder": {"choice": "auto", "type": "24x217",
+                                  "code": "770C", "note": ""},
+                       "ppi": 750, "jpeg": True, "stock": "generic-neg",
+                       "look": "", "proxy": "raw/strip.dng", "detected": "",
+                       "job": "", "focus": None, "frames": []})
+    logs = {"001": {"scan.log": SCAN_LOG_GOLDEN},
+            "002": {},
+            "003": {"scan.log": SCAN_LOG_GOLDEN, "scan_2.log": STRANGER_LOG},
+            "004": {"scan.log": LONG_LOG},
+            "005": {"scan.log": b"not a log at all"},
+            "006": {"scan.log": log_file([(1798103137000, [
+                ("scan.note", {"text": "x" * 1000000}, [], 1)])])}}
+    (lib / "scans").mkdir(parents=True)
+    (lib / "library.json").write_bytes(
+        b'{"format": "flextight-library", "schema": 1}\n')
+    for n, files in logs.items():
+        folder = lib / "scans" / ("2026-12-25_" + n)
+        folder.mkdir()
+        (folder / "scan.json").write_text(scan)
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+    return lib
+
+
+scanlog = run_fixture("scanlog", "scanlog", make_library_in=scan_log_library)
+
+
+@needs_chrome
+def test_page_library_opens_a_scan_log(scanlog):
+    out = scanlog[0]["golden"]
+    assert out["title"] == "2026-12-25_001"
+    assert [r["topic"] for r in out["rows"]] == [
+        "focus.crop", "focus.chosen", "frame.decided"]
+    assert out["rows"][0]["time"] == out["localTime"]
+    assert out["rows"][0]["what"] == \
+        "frame 2  offset -259  sharpness 0.162416"
+    assert out["frames"] == ["", "2"]
+    assert out["topics"] == ["", "focus.chosen", "focus.crop",
+                             "frame.decided"]
+    assert out["frame2"] == 3
+    assert out["pickedAway"]["rows"] == 1
+    assert out["pickedAway"]["hidden"] is False
+    for word in ("focus.crop", "offset -259", "sharpness 0.162416",
+                 "10:05:37.100"):
+        assert word in out["pickedAway"]["text"]
+    assert "focus.chosen" in out["byKey"]
+    assert out["bySpace"] != out["byKey"]
+    assert out["listTab"] is True
+    assert out["released"] is True
+    assert out["chosen"] == 1
+    assert out["led"] == ["1.1", "1.2"]
+    assert out["followed"] == []
+    assert out["firstLed"] == []
+    assert out["firstFollowed"] == ["1.2", "2.1"]
+    assert out["closed"] is True
+
+
+@needs_chrome
+def test_page_library_exports_a_scan_log_as_json(scanlog):
+    out = scanlog[0]["exported"]
+    assert out["name"] == "2026-12-25_001.log.json"
+    assert json.loads(out["text"]) == [
+        json.loads(x) for x in SCAN_LOG_GOLDEN_JSON_LINES.splitlines()]
+    assert out["text"].count("\n") >= 4
+    assert out["laterName"] == "2026-12-25_003.log.json"
+    assert json.loads(out["laterText"])[0]["topic"] == STRANGER_WORD
+    assert len(json.loads(out["laterText"])) == 5
+
+
+@needs_chrome
+def test_page_a_log_from_a_stranger_runs_nothing(scanlog):
+    out = scanlog[0]["stranger"]
+    assert out["ran"] is None
+    assert out["images"] == 0
+    assert out["title"] == "2026-12-25_003"
+    assert STRANGER_WORD in out["rows"][0]["topic"]
+    assert STRANGER_WORD + " " + STRANGER_WORD in out["rows"][0]["what"]
+    assert out["topics"][1:] == sorted(out["topics"][1:])
+    assert out["led"] == ["1.2", "2.1", "2.2"]
+    assert out["followed"] == ["1.2", "1.3", "2.1", "2.2"]
+    assert out["ledOfThird"] == ["1.1", "1.2", "2.1", "2.2"]
+    assert out["msSpent"] < 5000
+    assert (out["frame1"], out["frame2"]) == (3, 2)
+    assert out["ranAfter"] is None and out["imagesAfter"] == 0
+    assert STRANGER_WORD in out["listsText"]
+    assert out["listsText"].count(STRANGER_WORD) == 1
+
+
+@needs_chrome
+def test_page_a_scan_without_a_log_has_grey_buttons(scanlog):
+    out = scanlog[0]["buttons"]
+    assert out["2026-12-25_002"] == [
+        {"text": "Open log", "disabled": True, "title": None},
+        {"text": "Export log", "disabled": True, "title": None}]
+    assert out["2026-12-25_001"] == [
+        {"text": "Open log", "disabled": False, "title": None},
+        {"text": "Export log", "disabled": False, "title": None}]
+    assert out["fileButton"] == "Open a log file"
+    assert ".log" not in out["notes"]
+    assert out["besideAgain"] is True
+    assert out["logFiles"] == {
+        "2026-12-25_001": "scan.log", "2026-12-25_002": "",
+        "2026-12-25_003": "scan_2.log", "2026-12-25_004": "scan.log",
+        "2026-12-25_005": "scan.log", "2026-12-25_006": "scan.log"}
+
+
+@needs_chrome
+def test_page_a_long_log_shows_500_lines_at_a_time(scanlog):
+    out = scanlog[0]["long"]
+    assert out["first"] == 500
+    assert out["more"] == 1000
+    assert out["count"].startswith("1000 of 50000")
+    assert out["ledCount"] == 49998
+    assert out["ledShown"] == 500
+    assert out["scrolled"] is True and out["scrollAfter"] == 0
+    assert out["ledLast"] == "1.500"
+    assert out["msSpent"] < 5000
+
+
+@needs_chrome
+def test_page_a_log_the_engine_refuses_says_so_in_the_library(scanlog):
+    out = scanlog[0]["refused"]
+    assert out["say"] == "2026-12-25_005: not a scan log"
+    assert out["err"] is True
+    assert out["dialogOpen"] is False
+    assert out["picked"] == "sent.log: not a scan log"
+    assert out["fileTitle"] == "sent.log"
+    assert out["fileRows"] == 3
+
+
+@needs_chrome
+def test_page_a_log_says_when_its_end_is_missing(scanlog):
+    ends = scanlog[0]["ends"]
+    lines = [json.loads(x) for x in SCAN_LOG_GOLDEN_JSON_LINES.splitlines()]
+    assert {name: seen["count"] for name, seen in ends.items()} == {
+        "whole": "3 lines",
+        "cut": "2 lines \u00b7 the end of the file is cut off",
+        "damaged": "3 lines \u00b7 the rest of the file is damaged and "
+                   "cannot be read"}
+    assert {name: seen["rows"] for name, seen in ends.items()} == {
+        "whole": 3, "cut": 2, "damaged": 3}
+    assert {name: json.loads(seen["exported"])
+            for name, seen in ends.items()} == {
+        "whole": lines, "cut": lines[:2] + [{"end": "cut_off"}],
+        "damaged": lines + [{"end": "malformed"}]}
+
+
+@needs_chrome
+def test_page_a_log_file_named_with_html_runs_nothing(scanlog):
+    out = scanlog[0]["refused"]
+    name = "<img src=x onerror=window.__ran=1>.log"
+    assert out["htmlRefused"]["say"] == name + ": not a scan log"
+    assert out["htmlRefused"]["ran"] is None
+    assert out["htmlRefused"]["images"] == 0
+    assert out["htmlAccepted"] == {"title": name, "ran": None, "images": 0}
+
+
+@needs_chrome
+def test_page_a_long_field_is_cut_in_the_table_not_in_the_picked_line(
+        scanlog):
+    out = scanlog[0]["capped"]
+    assert out["cell"] == 2001
+    assert out["end"] == "\u2026"
+    assert out["full"] > 1000000
+    assert out["box"] <= 0.3 * out["window"]
+    assert out["listsShown"] is True
+    assert out["boxTab"] == 0
+
+
+@needs_chrome
+def test_page_the_newest_log_asked_for_is_the_one_shown(scanlog):
+    out = scanlog[0]["newest"]
+    assert out["title"] == "2026-12-25_001" and out["rows"] == 3
+    assert out["leftOpen"] is False
+
+
+@needs_chrome
+def test_page_a_log_removed_after_the_listing_says_so(scanlog):
+    out = scanlog[0]["removed"]
+    assert out["say"] == \
+        "2026-12-25_001: scan.log is not in the scan's folder"
+    assert out["open"] is False
+    assert out["errAfter"] is False
+    assert "not in the scan" not in out["sayAfter"]
+
+
+@needs_chrome
+def test_page_a_log_error_during_a_redraw_outlives_it(scanlog):
+    redrawn = scanlog[0]["removed"]["redrawn"]
+    assert redrawn["afterIt"] == [
+        "2026-12-25_001: scan.log is not in the scan's folder", True]
+    said, is_error = redrawn["afterTheNext"]
+    assert said.startswith("library: ") and is_error is False
+
+
+scanlogstart = run_fixture("scanlogstart", "scanlogstart", gate="preview")
+
+
+def of_topic(lines, topic):
+    return [without_id_and_time(line) for line in lines
+            if line["topic"] == topic]
+
+
+def block_of(line):
+    return int(line["id"].split(".")[0])
+
+
+@needs_chrome
+def test_page_scan_log_starts_with_scan(scanlogstart):
+    out, _, _ = scanlogstart
+    assert out["isPreviewRunning"]
+    page, scan = out["started"][:2]
+    assert (page["topic"], scan["topic"]) == ("start.page", "start.scan")
+    assert [page["id"], scan["id"]] == ["1.1", "1.2"]
+    assert topics_of(out["started"]).count("start.page") == 1
+    assert page["page"] == out["version"]
+    assert page["scan_server"] not in ("", "unknown")
+    assert "Chrome" in page["browser"]
+    assert page["gpu"] and page["can_develop"] is True
+    assert page["can_develop_why"] == "" and page["in_control"] is True
+    assert set(page) >= {"scanner_id", "system", "memory_gb", "time_zone"}
+    assert scan["scan"] == out["folder"] and scan["preview"] == 1
+    assert (scan["library"], scan["holder"], scan["film"]) == \
+        ("lib", "24x217", out["film"])
+    assert scan["ppi"] == 525 and scan["jpeg"] is True
+    assert scan["probe_focus"] is True and scan["skip_development"] is False
+    assert scan["focus_map"] == out["map"]
+    assert scan["paper"] == "" and isinstance(scan["microcode"], dict)
+
+
+@needs_chrome
+def test_page_a_refused_scan_leaves_no_log(scanlogstart):
+    out, _, _ = scanlogstart
+    assert "another device controls the scanner" in out["watching"]["said"]
+    assert out["watching"]["folders"] == []
+
+
+@needs_chrome
+def test_page_a_scan_whose_preview_is_refused_leaves_no_folder(scanlogstart):
+    out, _, _ = scanlogstart
+    assert out["refused"] == {"said": "refused by the test", "folders": []}
+
+
+@needs_chrome
+def test_page_errors_reach_the_scan_log(scanlogstart):
+    out, _, _ = scanlogstart
+    errors = of_topic(out["errors"], "page.error")
+    assert [(e["where"], e["text"]) for e in errors] == [
+        ("error", "Error: boom"), ("unhandledrejection", "Error: lost"),
+        ("engine worker", "worker broke")]
+    assert "boom" in errors[0]["stack"] and "lost" in errors[1]["stack"]
+    assert errors[2]["stack"] == "ftweb.js:3:4"
+    assert of_topic(out["errors"], "request.failed") == [
+        {"topic": "request.failed", "method": "GET", "path": "/api/ledger",
+         "status": 500, "why": "no ledger", "preview": 1},
+        {"topic": "request.failed", "method": "PUT", "path": "/api/gone",
+         "status": 0, "why": "Failed to fetch", "preview": 1}]
+    assert out["shownAfter"] == out["shownBefore"]
+
+
+@needs_chrome
+def test_page_a_repeating_error_is_counted_once_a_second(scanlogstart):
+    out, _, _ = scanlogstart
+    first, *counts = [e for e in of_topic(out["repeated"], "page.error")
+                      if e["text"] == "Error: again and again"]
+    assert "times" not in first
+    assert 1 <= len(counts) <= 5
+    assert 1 + sum(e["times"] for e in counts) >= 500
+    assert sum(e["times"] for e in counts) % 50 == 49
+
+
+@needs_chrome
+def test_page_a_slow_engine_call_is_logged(scanlogstart):
+    out, _, _ = scanlogstart
+    first, second = [e for e in of_topic(out["repeated"], "engine.slow")
+                     if e["op"] == "version"]
+    assert first["ms"] >= 700 and second["ms"] >= 700
+    assert second["waiting"] >= 1 and second["times"] == 1
+
+
+@needs_chrome
+def test_page_what_it_says_reaches_the_scan_log(scanlogstart):
+    out, _, _ = scanlogstart
+    said = of_topic(out["repeated"], "message")
+    ours = [m for m in said if m["source"] == "test" or
+            m["text"].endswith(" said") or "sentence" in m["text"] or
+            "said on" in m["text"] or "raw reason" in m["text"]]
+    assert [(m["source"], m["text"], m.get("error")) for m in ours] == [
+        ("page", "said on the page", None), ("focus map", "focus said", None),
+        ("writer", "writer said", None), ("test", "one\ntwo", None),
+        ("engine", "someOp: raw reason", None),
+        ("page", "plain sentence", "raw reason")]
+    texts = [m["text"] for m in said]
+    assert not [t for t in texts if t.strip() == "" or t.endswith("%")]
+    assert not [t for t in texts if "the log's own question" in t]
+
+
+@needs_chrome
+def test_page_a_changed_setting_repeats_the_scans_start_line(scanlogstart):
+    out, _, _ = scanlogstart
+    assert len(out["settingsSame"]) == 1
+    first, changed = out["settingsChanged"]
+    assert first["film"] == out["film"]
+    assert changed["film"] == out["otherFilm"]
+
+
+@needs_chrome
+def test_page_a_refused_add_scan_is_logged_in_the_folders_log(scanlogstart):
+    out, _, _ = scanlogstart
+    lines = out["addRefused"]["lines"]
+    assert of_topic(lines, "scan.start_failed") == [
+        {"topic": "scan.start_failed", "why": "refused by the test",
+         "preview": 2}]
+    assert "preview2.json" not in out["addRefused"]["names"]
+    refused = of_topic(lines, "request.failed")[-1]
+    assert (refused["path"], refused["preview"]) == ("/api/tasks", 2)
+
+
+@needs_chrome
+@pytest.mark.parametrize("left, preview, record", [
+    ("addLeft", 2, "preview2.json"), ("newLeft", 1, "preview1.json")])
+def test_page_a_refused_scan_left_in_the_library_says_so_in_its_log(
+        scanlogstart, left, preview, record):
+    out, _, _ = scanlogstart
+    lines = out[left]
+    assert of_topic(lines, "scan.start_failed")[-1] == {
+        "topic": "scan.start_failed", "why": "refused by the test",
+        "preview": preview}
+    assert of_topic(lines, "scan.not_deleted") == [
+        {"topic": "scan.not_deleted", "file": record, "preview": preview,
+         "why": "NoModificationAllowedError: the disk says no"}]
+
+
+@needs_chrome
+def test_page_reopening_a_scan_starts_its_log_again(scanlogstart):
+    out, _, _ = scanlogstart
+    again = [line["topic"] for line in out["reopened"]
+             if block_of(line) == 2 and line["topic"].startswith("start.")]
+    assert again == ["start.page", "start.scan"]
+
+
+def box_of(frame):
+    return [frame[side] for side in "xywh"]
+
+
+@needs_chrome
+def test_page_scan_log_says_where_each_frame_was_detected(scanlogstart):
+    previewed = scanlogstart[0]["previewed"]
+    detected = of_topic(previewed["lines"], "frame.detected")
+    assert len(detected) == 6
+    assert [{k: v for k, v in line.items() if k not in ("grid", "cause")}
+            for line in detected] == [
+        {"topic": "frame.detected", "frame": f["n"], "box": box_of(f),
+         "type": f["type"]} for f in previewed["frames"]]
+    assert {type(line["grid"]) for line in detected} == {bool}
+
+
+@needs_chrome
+def test_page_a_detected_box_is_logged_before_the_kept_one_replaces_it(
+        scanlogstart):
+    out = scanlogstart[0]
+    first = of_topic(out["previewed"]["lines"], "frame.detected")
+    again = out["previewedAgain"]
+    detected = of_topic(again["lines"], "frame.detected")
+    assert [{**line, "cause": None} for line in detected[-6:]] == [
+        {**line, "cause": None} for line in first]
+    assert len(detected) == 12
+    dragged_width = box_of(again["dragged"])[2]
+    assert dragged_width < first[1]["box"][2] - 1
+    assert abs(box_of(again["kept"])[2] - dragged_width) < 1
+
+
+def said_by(lines, source):
+    return [(m["scanId"], m["text"], m.get("error")) for m in lines
+            if m["topic"] == "message" and m["source"] == source]
+
+
+@needs_chrome
+def test_page_two_overlapping_failures_keep_their_own_errors(scanlogstart):
+    out, _, _ = scanlogstart
+    words = [m for m in said_by(out["overlapping"], "writer")
+             if "dropped" not in m[1]]
+    assert sorted(words) == [
+        ("elsewhere", "frame 1: saving failed: scan it again", "bad row A"),
+        ("elsewhere", "frame 2: saving failed: scan it again", "disk B"),
+        ("elsewhere", "frame 3: the disk holding the library folder is full"
+         ": nothing kept", "no room left")]
+
+
+@needs_chrome
+def test_page_an_error_is_told_once_and_only_with_its_own_sentence(
+        scanlogstart):
+    out, _, _ = scanlogstart
+    assert [m[1:] for m in said_by(out["stalePairing"], "page")] == [
+        ("it could not run on this frame", None), ("it could not run", None),
+        ("a plain sentence", "said once")]
+
+
+@needs_chrome
+def test_page_requests_made_without_api_are_logged_when_they_fail(
+        scanlogstart):
+    out, _, _ = scanlogstart
+    failed = [(r["method"], r["path"], r["status"], r["why"])
+              for r in out["fetchedDirectly"]
+              if r["topic"] == "request.failed"]
+    assert failed == [("GET", "/api/focusmap", 500, "500 Broken"),
+                      ("DELETE", "/api/tasks/77", 500, "held"),
+                      ("GET", "/api/focusmap", 0, "Failed to fetch")]
+
+
+@needs_chrome
+def test_page_a_request_never_answered_costs_only_its_own_value(scanlogstart):
+    hanging = scanlogstart[0]["hanging"]
+    known = {"holder": "24x217", "film": scanlogstart[0]["otherFilm"],
+             "ppi": 525, "jpeg": True, "library": "lib"}
+    for scan in (hanging["atOnce"], hanging["later"]):
+        assert {name: scan[name] for name in known} == known
+        assert scan["paper"] != "unknown"
+        assert scan["focus_map"] == "unknown"
+    assert hanging["isStarted"] and hanging["isChangeSaid"]
+    assert hanging["later"]["scan"] == scanlogstart[0]["folder"]
+    assert hanging["changed"]["paper"] == "another paper"
+
+
+@needs_chrome
+def test_page_a_failing_status_leaves_its_values_unknown(scanlogstart):
+    out, _, _ = scanlogstart
+    page = out["hanging"]["page"]
+    assert (page["scan_server"], page["scanner_id"]) == ("unknown", "unknown")
+    assert page["page"] == out["version"] and page["can_develop"] is True
+
+
+@needs_chrome
+def test_page_values_that_come_after_the_line_give_a_second_line(
+        scanlogstart):
+    out, _, _ = scanlogstart
+    first, second = of_topic(out["late"], "start.scan")
+    assert (first["focus_map"], second["focus_map"]) == \
+        ("unknown", "a late map")
+    assert first["holder"] == second["holder"] == "24x217"
+
+
+@needs_chrome
+def test_page_a_line_goes_to_the_scan_it_is_about(scanlogstart):
+    out, _, _ = scanlogstart
+    older = out["older"]
+    assert [m[:2] for m in said_by(out["review"], "page")] == [
+        (older, "in the review")]
+    assert out["home"] == []
+    engine = [(m[0], m[1] if m[1].startswith("someOp") else
+               m[1].split(" ")[0] + " ")
+              for m in said_by(out["homeAtWork"], "engine")]
+    assert sorted(engine) == sorted([
+        (older, "someOp: saving at home"),
+        (older, "someOp: saving beside the editor"),
+        ("edited", "lookRows: "), ("developed", "window: "),
+        (older, "window: ")])
+    assert [m[:2] for m in said_by(out["homeAtWork"], "page")] == [
+        (older, "frames 1, 2 \u00b7 calibrating"),
+        ("starting", "on its way"), ("starting", "its review opens")]
+    assert [m[:2] for m in said_by(out["homeAtWork"], "editor")] == [
+        ("edited", "the editor's own words")]
+    assert sorted(m["scanId"] for m in out["homeAtWork"]
+                  if m["topic"] == "request.failed") == sorted(
+        ["edited", older])
+
+
+@needs_chrome
+def test_page_a_refused_scan_is_not_told_in_an_older_scans_log(scanlogstart):
+    out, _, _ = scanlogstart
+    refused = out["refusedBesideOlder"]
+    assert refused["said"] == "refused by the test"
+    assert refused["folders"] == [out["folder"]]
+    assert [g for g in refused["given"] if g["topic"] == "request.failed"]
+    assert out["older"] not in {g["scanId"] for g in refused["given"]}
+    assert said_by(refused["given"], "page") == []
+
+
+@needs_chrome
+def test_page_a_failed_save_of_the_scan_left_is_told_in_its_own_log(
+        scanlogstart):
+    out, _, _ = scanlogstart
+    older, leaving = out["older"], out["leaving"]
+    assert leaving["open"] == older
+    not_kept = "the change to this scan could not be saved: reload the page"
+    given = leaving["given"]
+    assert [m for m in said_by(given, "page") if "refused" in str(m)] == [
+        (older, not_kept, "the step was refused"),
+        (older, "the write was refused", None)]
+    assert ("scanChange: the step was refused", older) in [
+        (m[1], m[0]) for m in said_by(given, "engine")]
+    assert [g["scanId"] for g in given if g["topic"] == "request.failed"
+            and g["path"] == "/api/none"] == [older]
+
+
+def held_lines(log):
+    return [line["text"] for line in log["lines"]]
+
+
+@needs_chrome
+def test_page_a_line_during_add_scan_goes_to_the_new_preview(scanlogstart):
+    out, _, _ = scanlogstart
+    assert [(m["scanId"], m["topic"], m["text"])
+            for m in out["scannerLines"]] == [
+        ("being.added", "message", "while Add scan opens it"),
+        (out["next"], "scanner.line", "of no task")]
+
+
+@needs_chrome
+def test_page_a_scanner_line_waits_until_its_task_is_listed(scanlogstart):
+    held = scanlogstart[0]["held"]
+    assert held["beforeAnyQueue"] is None
+    assert held["afterAQueueWithoutIt"] is None
+    listed = held["listed"]
+    assert held_lines(listed) == [
+        "held first", "held second", "after it is listed"]
+    assert {line["task"] for line in listed["lines"]} == {4322}
+    for line in listed["lines"][:2]:
+        assert held["arrivedAfter"] <= line["t"] <= held["arrivedBefore"]
+    assert listed["lines"][2]["t"] >= held["arrivedBefore"] + 50
+    assert listed["dropped"] == 0
+
+
+@needs_chrome
+def test_page_scanner_lines_over_the_limit_are_counted(scanlogstart):
+    held = scanlogstart[0]["held"]
+    flooded, first = held["flooded"], held["beforeTheFlood"]
+    assert held_lines(flooded) == [f"line {n}" for n in range(999)]
+    assert flooded["dropped"] == 6
+    assert held_lines(first) == ["another task's settings"]
+    assert first["dropped"] == 0
+
+
+@needs_chrome
+def test_page_scanner_lines_after_a_network_drop_reach_the_log(scanlogstart):
+    held = scanlogstart[0]["held"]
+    known = ["after one drop"]
+    assert held["afterOneDrop"] == known
+    known += ["between two drops", "after two drops"]
+    assert held["afterTwoDrops"] == held["whileRefused"] == known
+    assert held["afterTheNextQueue"] == [*known, "while the list is refused"]
+
+
+@needs_chrome
+def test_page_a_held_line_never_goes_to_a_later_boots_task(scanlogstart):
+    held = scanlogstart[0]["held"]
+    assert held_lines(held["running"]) == ["of its own task"]
+    assert [held_lines(log) for log in held["later"]] == [
+        ["of the later boot"], ["of the later boot"]]
+
+
+@needs_chrome
+def test_page_lines_held_as_control_is_lost_are_counted(scanlogstart):
+    held = scanlogstart[0]["held"]
+    assert held["whileWatching"] is None
+    assert held["takenBack"] == {"dropped": 1, "lines": []}
+
+
+@needs_chrome
+def test_page_the_scanners_first_lines_of_a_scan_are_in_its_log(
+        scanlogstart):
+    out, _, _ = scanlogstart
+    lines = [m["text"] for m in of_topic(out["errors"], "scanner.line")
+             if m["task"] == 1]
+    settings = [text for text in lines if "CCD/lens" in text]
+    assert len(settings) == 1 and "lamp" in settings[0]
+
+
+@needs_chrome
+def test_page_a_watching_page_writes_no_log(two):
+    out, _, _ = two
+    before = out["logWhileWatching"]
+    assert {block_of(line) for line in before} == {1}
+    after = out["logAfterTakingOver"]
+    assert "while watching" not in json.dumps(after)
+    bs = [line for line in after if block_of(line) == 2]
+    page = of_topic(bs, "start.page")
+    assert len(page) == 1 and page[0]["in_control"] is True
+
+
+@needs_chrome
+def test_page_the_editor_starts_the_log_of_the_scan_it_opens(libviewer):
+    editor = libviewer[0]["editor"]
+    topics = topics_of(editor["log"])
+    assert topics.count("start.page") == topics.count("start.scan") == 1
+    scan = editor["log"][topics.index("start.scan")]
+    opened = [line.get("text") for line in editor["log"]].index(
+        "open 2026-11-26_001 frame 2")
+    assert topics.index("start.page") < topics.index("start.scan") < opened
+    assert scan["scan"] == "2026-11-26_001" and scan["preview"] == 1
+    assert scan["film"] != "unknown" and scan["ppi"] != "unknown"
+    said = [(m["source"], m["text"]) for m in of_topic(editor["log"],
+                                                       "message")]
+    assert ("library", "developed") in said
+    assert "scan.log" not in editor["otherNames"]
+
+
+scanlogscan = run_fixture("scanlogscan", "scanlogscan")
+
+
+def lines_of(lines, topic, **fields):
+    return [line for line in lines if line["topic"] == topic and
+            all(line.get(k) == v for k, v in fields.items())]
+
+
+def about_frame(line, n):
+    return n in (line.get("frames") or [line.get("frame")])
+
+
+def scan_tasks_of(lines):
+    return {line["task"]: line["frames"] for line in lines
+            if line["topic"] == "scan.queued"}
+
+
+def lines_behind(lines, line):
+    by_id = {one["id"]: one for one in lines}
+    found, left = [], list(line.get("cause", []))
+    while left:
+        cause = by_id[left.pop()]
+        found.append(cause)
+        left += cause.get("cause", [])
+    return found
+
+
+@needs_chrome
+def test_page_scan_log_says_what_happened_to_each_frame(scanlogscan):
+    out = scanlogscan[0]["scanned"]
+    lines = out["lines"]
+    raw_by_frame = {f["n"]: f["raw"] for f in out["scan"]["frames"]}
+    for n in (1, 2):
+        def at(topic, **fields):
+            return next(i for i, line in enumerate(lines)
+                        if about_frame(line, n) and
+                        line in lines_of(lines, topic, **fields))
+        assert at("frame.detected") < at("frame.decided") < \
+            at("scan.queued") < \
+            at("task.state", to="running") < at("file.opened") < \
+            at("file.closed")
+        done = lines[at("task.state", to="done")]
+        assert at("task.state", to="running") < lines.index(done)
+        assert done["kind"] == "scan" and done["frames"] == [n]
+        dng = lines[at("file.closed")]
+        raw = raw_by_frame[n]
+        assert {k: dng[k] for k in (
+            "file", "bytes", "columns", "rows", "sha256")} == \
+            {k: raw[k] for k in ("file", "bytes", "columns", "rows",
+                                 "sha256")}
+        jpeg = lines_of(lines, "file.closed", file="out/1_%02d.jpg" % n)
+        assert len(jpeg) == 1 and jpeg[0]["bytes"] > 0
+
+
+@needs_chrome
+def test_page_causes_lead_from_the_finished_frame_to_its_detection(
+        scanlogscan):
+    lines = scanlogscan[0]["fed"]
+    place = {line["id"]: i for i, line in enumerate(lines)}
+    for i, line in enumerate(lines):
+        assert all(place[cause] < i for cause in line.get("cause", [])), line
+    dng = lines_of(lines, "file.closed", file="raw/1_01.dng")[0]
+    behind = lines_behind(lines, dng)
+    assert {line["topic"] for line in behind if about_frame(line, 1)} >= {
+        "task.state", "scan.queued", "scan.planned", "frame.decided",
+        "frame.detected"}
+    detected = lines_of(behind, "frame.detected", frame=1)[0]
+    previewing = lines_behind(lines, detected)
+    assert previewing[0]["topic"] == "task.state"
+    assert (previewing[0]["kind"], previewing[0]["to"]) == \
+        ("preview", "running")
+
+
+def box_before_and_after(line, n):
+    topic, before = line["topic"], line.get("before", {})
+    if line.get("changed") is False or topic == "frames.matched":
+        return None
+    if topic == "frame.detected" and line["frame"] == n:
+        return None, line["box"]
+    if topic in ("frame.moved", "frame.changed", "frame.added") and \
+            line["frame"] == n:
+        return line.get("from"), line.get("kept", line["to"])
+    if str(n) in before or str(n) in line.get("after", {}):
+        return before.get(str(n)), line["after"].get(str(n))
+    return None
+
+
+def boxes_in_job(tmp_path, job):
+    frames = worker(tmp_path, [
+        {"op": "job", "a": [job]},
+        {"op": "jobJson", "a": ["px=666\nx=2\nbin=12\n"]}])[1]["r"]["frames"]
+    return {f["n"]: [f[side] for side in "xywh"] for f in frames}
+
+
+def direct_cause(lines, line, topic):
+    one, = [cause for cause in lines if cause["topic"] == topic and
+            cause["id"] in line.get("cause", [])]
+    return one
+
+
+@needs_chrome
+def test_page_from_the_log_alone_each_frame_can_be_explained(
+        scanlogscan, tmp_path):
+    whole = scanlogscan[0]["whole"]
+    log, record = json.loads(whole["exported"]), whole["record"]
+    listed = {task["id"]: task for task in whole["queue"]["tasks"]}
+    boot = whole["queue"]["boot"]
+    matched, = lines_of(log, "frames.matched")
+    assert matched["result"]["text"] == record["detected"]
+    detected_boxes = boxes_in_job(tmp_path, record["detected"])
+    boxes = boxes_in_job(tmp_path, record["job"])
+    changes = {}
+    for f in record["frames"]:
+        n, box, topics = f["n"], None, []
+        for line in log:
+            change = box_before_and_after(line, n)
+            if change is None:
+                continue
+            before, after = change
+            if before is None:
+                assert line["topic"] in ("frame.detected", "frame.added"), line
+            else:
+                assert before == pytest.approx(box, abs=0.11), line
+            box = after
+            topics.append(line["topic"])
+        changes[n] = topics
+        assert box == pytest.approx(boxes[n], abs=0.11), n
+        detected = lines_of(log, "frame.detected", frame=n)[-1]
+        assert detected["box"] == pytest.approx(
+            matched["before"][str(n)], abs=0.11)
+        assert matched["after"][str(n)] == pytest.approx(
+            detected_boxes[n], abs=0.11)
+
+        decided = [line["to"] for line in
+                   lines_of(log, "frame.decided", frame=n)
+                   if line.get("changed") is not False]
+        assert f["decision"] == (decided[-1] if decided else "pending"), n
+
+        files = lines_of(log, "file.closed", frame=n)
+        dngs = [line for line in files if line["file"].startswith("raw/")]
+        if f["raw"] is None:
+            assert not files and not lines_of(log, "focus.chosen", frame=n)
+            continue
+        saved = dngs[-1]
+        assert saved["file"] == f["raw"]["file"]
+        ran = direct_cause(log, saved, "task.state")
+        queued, = lines_of(log, "scan.queued", task=ran["task"])
+        assert queued in lines_behind(log, ran)
+        assert (boot, queued["task"]) == (f["raw"]["boot"], f["raw"]["task"])
+        task = listed[queued["task"]]
+        assert (task["name"], task["kind"], task["frames"], task["state"]) \
+            == (queued["name"], "scan", queued["frames"], "done")
+        assert n in queued["frames"]
+
+        chosen = direct_cause(log, saved, "focus.chosen")
+        crops = [line for line in log if line["id"] in chosen["cause"]]
+        assert chosen["frame"] == n and chosen["offset"] == \
+            f["focus"]["offset"]
+        assert (chosen["peak"], chosen["top"], chosen["expected"]) == (
+            f["focus"]["peak"], f["focus"]["top"], f["focus"]["expected"])
+        assert [[c["offset"], c["sharpness"]] for c in crops] == \
+            f["focus"]["crops"]
+        for crop in crops:
+            assert crop["topic"] == "focus.crop"
+            start = direct_cause(log, crop, "focus.start")
+            assert direct_cause(log, start, "scan.queued") == queued
+    assert changes == {
+        1: ["frame.detected"] * 2,
+        2: ["frame.detected", "frame.moved", "frame.detected",
+            "frame.changed"],
+        3: ["frame.detected"] * 2,
+        4: ["frame.detected", "frame.moved", "edit.undone",
+            "frame.detected"],
+        5: ["frame.detected", "frame.moved", "frame.moved",
+            "frame.detected", "frame.changed"],
+        6: ["frame.detected"] * 2}
+
+
+@needs_chrome
+def test_page_a_full_log_holds_no_token(scanlogscan):
+    out = scanlogscan[0]
+    token, whole = out["token"], out["whole"]
+    assert len(token) >= 8
+    assert token not in whole["file"] and token not in whole["exported"]
+    failed = lines_of(json.loads(whole["exported"]), "request.failed")
+    assert "/api/not-there/[token]" in [line["path"] for line in failed]
+
+
+@needs_chrome
+def test_page_the_first_frames_settings_line_is_in_the_log(scanlogscan):
+    lines = scanlogscan[0]["scanned"]["lines"]
+    first = lines_of(lines, "scan.queued")[0]
+    before = lines[:lines.index(first)]
+    assert not [line for line in before if line["topic"] == "task.state"
+                and line["kind"] != "preview"]
+    assert lines_of(before, "task.state", kind="preview")[-1]["to"] == "done"
+    said = [line["text"] for line in
+            lines_of(lines, "scanner.line", task=first["task"])]
+    settings = [text for text in said if "CCD/lens" in text]
+    assert settings and all("lamp" in text for text in settings)
+    assert first["frames"] == [1]
+
+
+@needs_chrome
+def test_page_logs_which_frames_a_focus_search_started_from(scanlogscan):
+    lines = scanlogscan[0]["rescanned"]
+    first, again = lines_of(lines, "scan.queued", frames=[1])
+    second, = lines_of(lines, "scan.queued", frames=[2])
+    chosen = {n: lines_of(lines, "focus.chosen", frame=n)[0]
+              for n in (1, 2)}
+
+    def started_from(line):
+        return line.get("offset_from_frame"), line.get("lean_from_frame")
+    assert started_from(first) == (None, None)
+    assert started_from(second) == (1, None)
+    assert started_from(again) == (1, 2)
+    assert chosen[1]["id"] in second["cause"]
+    assert again["cause"][-2:] == [chosen[1]["id"], chosen[2]["id"]]
+    assert "offset_from_frame" not in first
+    start = lines_of(lines, "focus.start", frames=[2])[0]
+    assert start["expected"] == round(chosen[1]["peak"])
+    assert start["cause"] == [second["id"]]
+
+
+@needs_chrome
+def test_page_a_page_that_falls_behind_a_focus_crop_leaves_its_times(
+        crophalfheld):
+    log = crophalfheld[0]["log"]
+    received = lines_of(log, "focus.crop_received")[:2]
+    scored = lines_of(log, "focus.crop")[:2]
+    assert [line["task_crop"] for line in received] == [1, 2]
+    assert [line["task_crop"] for line in scored] == [1, 2]
+    assert [line["cause"] for line in scored] == \
+        [line["cause"] for line in received]
+    first, second = scored
+    assert received[0]["t"] <= first["t"]
+    assert received[1]["t"] - first["t"] >= LATE_CROP_GAP_MS
+    assert received[1]["t"] <= second["t"]
+
+
+@needs_chrome
+def test_page_a_return_to_the_scan_logs_no_focus_crop_received_twice(cropleft):
+    out = cropleft[0]
+    received = lines_of(out["log"], "focus.crop_received")
+    crops = [line["task_crop"] for line in received]
+    assert len(crops) >= 2 and crops == list(range(1, len(crops) + 1))
+    assert received[0]["t"] <= out["leftAt"]
+    assert out["returnedAt"] <= received[1]["t"]
+
+
+@needs_chrome
+def test_page_a_scan_failed_by_a_late_focus_crop_leaves_its_times(cropheld):
+    out = cropheld[0]
+    lines = out["log"]
+    assert out["state"] == "failed"
+    received, = lines_of(lines, "focus.crop_received")
+    start, = lines_of(lines, "focus.start")
+    assert (received["frames"], received["task_crop"], received["cause"]) == (
+        [1], 1, [start["id"]])
+    assert not lines_of(lines, "focus.crop")
+    failed, = lines_of(lines, "task.state", kind="scan", to="failed")
+    assert failed["reason"] == "this computer fell behind the scanner"
+    said, = [line for line in lines_of(lines, "scanner.line",
+                                       task=failed["task"])
+             if "the page let the scanner wait 1000 ms" in line["text"]]
+    assert received["t"] < said["t"] <= failed["t"]
+    stream_over, = [line for line in lines_of(lines, "message")
+                    if line["source"].startswith("stream[") and
+                    line["text"].startswith("fail: crop 2: ")]
+    assert stream_over["t"] - received["t"] >= LATE_CROP_GAP_MS
+
+
+@needs_chrome
+def test_page_logs_the_plan_with_its_estimates(scanlogscan):
+    out = scanlogscan[0]["planned"]
+    planned = lines_of(out["lines"], "scan.planned", frames=[1, 2, 3, 4, 5, 6])
+    assert planned and planned[-1]["windows"] >= 1
+    assert planned[-1]["estimate_s"] == out["estimates"]
+    assert planned[-1]["estimate_s"]["1"] > 0
+
+
+@needs_chrome
+def test_page_logs_the_posted_task(scanlogscan):
+    lines = scanlogscan[0]["scanned"]["lines"]
+    first = lines_of(lines, "scan.queued", frames=[1])[0]
+    assert first["rescan"] is False
+    assert first["body"]["name"] == first["name"]
+    assert first["body"]["frames"] == [1] and "focus" in first["body"]
+    states = [(s.get("from"), s["to"]) for s in
+              lines_of(lines, "task.state", task=first["task"])]
+    assert states[0][0] == "queued" and states[-1][1] == "done"
+    assert all(a != b for a, b in states)
+    assert [a for a, _ in states[1:]] == [b for _, b in states[:-1]]
+
+
+@needs_chrome
+def test_page_preview_again_is_logged_before_and_after_matching(scanlogscan):
+    again = scanlogscan[0]["again"]
+    lines, kept = again["lines"], again["kept"]
+    matched = lines_of(lines, "frames.matched")
+    assert len(matched) == 1
+    matched = matched[0]
+    at = lines.index(matched)
+    asked = lines_of(lines, "preview.again")[0]
+    detected = [line for line in lines[lines.index(asked):]
+                if line["topic"] == "frame.detected"]
+    assert len(detected) == 6
+    assert all(lines.index(line) < at for line in detected)
+    assert sorted(matched["cause"]) == sorted(
+        [line["id"] for line in detected] + [asked["id"]])
+    assert matched["result"]["text"] and "n" in matched["result"]
+    assert matched["before"] == {str(d["frame"]): d["box"] for d in detected}
+    assert matched["after"]["2"] == pytest.approx(kept["2"], abs=0.11)
+    changed = lines_of(lines, "frame.changed")
+    assert {line["frame"]: (line["from"], line["to"]) for line in changed} == {
+        int(n): (matched["before"][n], box)
+        for n, box in matched["after"].items() if matched["before"][n] != box}
+    assert 2 in [line["frame"] for line in changed]
+    assert all(line["cause"] == [matched["id"]] for line in changed)
+
+
+@needs_chrome
+def test_page_the_line_of_a_full_strip_is_whole(scanlogscan):
+    line = scanlogscan[0]["fullStrip"]
+    assert line["causes"] == 64 + 1
+    for boxes in ("before", "after"):
+        assert sorted(map(int, line["fields"][boxes])) == list(range(1, 65))
+        assert {len(box) for box in line["fields"][boxes].values()} == {4}
+    assert len(line["fields"]["result"]["n"]) == 64
+    assert "more" not in json.dumps(line["fields"])
+
+
+@needs_chrome
+def test_page_scan_log_volume(scanlogscan):
+    lines = scanlogscan[0]["scanned"]["lines"]
+    tenths = collections.defaultdict(list)
+    for line in lines_of(lines, "task.progress"):
+        tenths[line["task"], line["step"]].append(line["tenth"])
+    assert {step for _, step in tenths} >= {"lines"}
+    for of_a_step in tenths.values():
+        assert len(of_a_step) <= 11
+        assert of_a_step == sorted(set(of_a_step))
+        assert set(of_a_step) <= set(range(11))
+    of_a_task = collections.Counter(
+        line["task"] for line in lines if line.get("task"))
+    for task, frames in scan_tasks_of(lines).items():
+        own = lines_of(lines, "file.opened") + lines_of(lines, "file.closed")
+        of_a_task[task] += sum(1 for line in own if line["frame"] in frames)
+    assert len(of_a_task) == 3
+    assert max(of_a_task.values()) < 110, of_a_task
+
+
+@needs_chrome
+def test_page_progress_is_logged_once_a_tenth(scanlogscan):
+    lines = scanlogscan[0]["fed"]
+    assert [line["tenth"] for line in lines_of(
+        lines, "task.progress", task=9001, step="lines")] == list(range(11))
+    said = lines_of(lines, "scanner.line")
+    assert all(line["from"] == "scan server" for line in said)
+    assert [(line.get("task"), line["text"], line.get("times"))
+            for line in said if line.get("task", 9001) == 9001] == [
+        (9001, "the same words", None),
+        (9001, "progress focus 3 frame 2 at +500", None),
+        (None, "no task's words", None), (9001, "last words", None),
+        (9001, "the same words", 49)]
+
+
+@needs_chrome
+def test_page_scanner_lines_from_before_their_task_was_listed(scanlogscan):
+    assert not lines_of(scanlogscan[0]["fed"], "scanner.line", task=9999)
+    later = scanlogscan[0]["listedLater"]
+    lines = [line for line in later["lines"] if line.get("task") == 9999]
+    assert [(line["topic"], line.get("text"), line.get("tenth"))
+            for line in lines] == [
+        ("scanner.line", "words before their task", None),
+        *[("task.progress", None, tenth) for tenth in range(6)]]
+    assert all(line["t"] <= later["saidBefore"] for line in lines)
+
+
+@needs_chrome
+def test_page_logs_nothing_twice(scanlogscan):
+    out = scanlogscan[0]["scanned"]
+    page = "\n".join(out["pageLog"])
+    for words in ("progress lines ", "writer: frame 1: open ",
+                  "writer: frame 1: closed ", "writer: frame 1: done "):
+        assert words in page, words
+    messages = [m["text"] for m in lines_of(out["lines"], "message")]
+    assert not [t for t in messages if re.search(
+        r"^progress |: (open|closed|done) .*/raw/", t)]
+    assert not [m for m in lines_of(out["lines"], "message")
+                if m["source"].startswith("scanner")]
+
+
+@needs_chrome
+def test_page_a_rescan_names_the_decision_and_the_focus_it_used(scanlogscan):
+    lines = scanlogscan[0]["rescanned"]
+    first, again = lines_of(lines, "scan.queued", frames=[1])
+    chosen = lines_of(lines, "focus.chosen", frame=1)[0]
+    decided, = lines_of(lines, "frame.decided", frame=1)
+    planned = lines_of(lines, "scan.planned", frames=[1])[-1]
+    assert again["rescan"] is True
+    assert again["cause"][:3] == [planned["id"], decided["id"], chosen["id"]]
+    assert planned["cause"] == [decided["id"]]
+    assert chosen["id"] not in first["cause"]
+
+
+@needs_chrome
+def test_page_only_what_was_used_is_a_cause(scanlogscan):
+    lines = scanlogscan[0]["fed"]
+    planned = lines_of(lines, "scan.planned", frames=[1, 2, 3, 4, 5, 6])[-1]
+    decided = {n: lines_of(lines, "frame.decided", frame=n)
+               for n in range(1, 7)}
+    assert [line["to"] for line in decided[4]] == [
+        "confirmed", "skipped", "pending"]
+    assert "refused" in decided[3][1] and decided[5][1]["changed"] is False
+    assert planned["cause"] == [decided[4][0]["id"]]
+    chosen = lines_of(lines, "focus.chosen", frame=1)[-1]["id"]
+    used = [planned["id"], decided[4][0]["id"]]
+    by_task = {line["task"]: line["cause"] for line in
+               lines_of(lines, "scan.queued") if line["task"] > 9000}
+    assert by_task == {9001: [*used, chosen], 9002: used, 9003: used}
+
+
+@needs_chrome
+def test_page_a_tasks_lines_go_to_the_scan_it_belongs_to(scanlogscan):
+    out = scanlogscan[0]
+    task = {"topic": "task.state", "task": 9100, "kind": "scan",
+            "frames": [7]}
+    assert out["otherScan"] == [
+        {**task, "to": "running", "hasCause": False},
+        {"topic": "task.progress", "task": 9100, "step": "lines", "tenth": 5,
+         "hasCause": False},
+        {"topic": "scanner.line", "task": 9100, "from": "scan server",
+         "text": "words of the other scan", "hasCause": False},
+        {**task, "from": "running", "to": "failed",
+         "reason": "the lamp is cold", "hasCause": True}]
+    assert "words of the other scan" not in json.dumps(out["afterRestart"])
+
+
+@needs_chrome
+def test_page_logs_once_why_no_scan_starts(scanlogscan):
+    out = scanlogscan[0]
+    why = "no confirmed frame waits to be scanned"
+    assert out["notStarted"] == {"first": [why], "isSaidOnce": True}
+    whys = [line["why"] for line in lines_of(
+        out["scanned"]["lines"], "scan.not_started")]
+    assert "the preview is running" not in whys[1:]
+    assert all(a != b for a, b in zip(whys, whys[1:]))
+
+
+@needs_chrome
+def test_page_stop_without_a_task_logs_nothing(scanlogscan):
+    assert scanlogscan[0]["stopWithoutATask"] == {
+        "isLogged": False, "isSaid": False}
+
+
+@needs_chrome
+def test_page_follows_the_queue_when_logging_throws(scanlogscan):
+    assert scanlogscan[0]["loggingThrows"] == {
+        "isHeard": True, "thrown": []}
+
+
+@needs_chrome
+def test_page_logs_a_restarted_scan_server(scanlogscan):
+    out = scanlogscan[0]
+    lines, restarted = out["afterRestart"], out["restarted"]
+    line, = lines_of(lines, "server.restarted")
+    assert (line["from"], line["to"]) == (restarted["from"], restarted["to"])
+    unknown = [s for s in lines_of(lines, "task.state", to="unknown")
+               if s["task"] not in (9007, 9008, 9011, 9013)]
+    cleared, = lines_of(lines, "task.state", task=9014)
+    assert cleared["to"] == "dropped" and line["id"] not in cleared["cause"]
+    assert {s["task"] for s in unknown} >= {9006}
+    ended = {s["task"] for s in lines[:lines.index(line)]
+             if s["topic"] == "task.state" and
+             s["to"] in ("done", "failed", "stopped", "dropped")}
+    assert not ended & {s["task"] for s in unknown}
+    assert all(line["id"] in s["cause"] for s in unknown)
+    assert restarted["other"] == [
+        {"topic": "server.restarted", "to": restarted["to"],
+         "isCausedByTheRestart": False},
+        {"topic": "task.state", "to": "unknown", "task": 9101,
+         "isCausedByTheRestart": True}]
+    assert restarted["sibling"] == [
+        {"topic": "task.state", "to": "running",
+         "isCausedByTheRestart": False},
+        {"topic": "task.state", "to": "unknown",
+         "isCausedByTheRestart": True}]
+
+
+@needs_chrome
+def test_page_without_control_logs_only_lines_of_no_task(scanlogscan):
+    assert scanlogscan[0]["withoutControl"] == [
+        ["scanner.line", "control taken over: the job ends"]]
+
+
+@needs_chrome
+def test_page_logs_the_holder_it_decided_on(scanlogscan):
+    out = scanlogscan[0]["scanned"]
+    holder = out["scan"]["holder"]
+    assert of_topic(out["lines"], "holder.decided") == [
+        {"topic": "holder.decided", "choice": holder["choice"],
+         "type": holder["type"], "code": holder["code"],
+         "note": holder["note"], "preview": 1}]
+
+
+@needs_chrome
+def test_page_logs_the_rotation_it_chose(orient):
+    out, _, _ = orient
+    chosen = lines_of(out["log"], "frame.rotation_chosen")
+    assert {str(line["frame"]): line["to"] for line in chosen} == out["shown"]
+    detected = {line["id"]: line["frame"] for line in
+                lines_of(out["log"], "frame.detected")}
+    assert all(detected[line["cause"][0]] == line["frame"] for line in chosen)
+
+
+@needs_chrome
+def test_page_logs_that_no_rotation_was_chosen(scanlogscan):
+    lines = scanlogscan[0]["scanned"]["lines"]
+    chosen = lines_of(lines, "frame.rotation_chosen")
+    assert [(line["frame"], line["ran"]) for line in chosen] == [
+        (n, False) for n in range(1, 7)]
+    assert not [line for line in chosen if "to" in line]
+
+
+@needs_chrome
+def test_page_logs_a_slow_folder_and_the_file_it_dropped(stuckfolder):
+    out, _, _ = stuckfolder
+    waiting = lines_of(out["log"], "writer.waiting")
+    assert waiting and waiting[0]["full"] is True
+    assert all(a["full"] != b["full"] for a, b in zip(waiting, waiting[1:]))
+    assert len(waiting) < 60
+    dropped = lines_of(out["log"], "file.dropped")
+    assert [(d["frame"], d["file"]) for d in dropped] == [
+        (6, "raw/1_06.dng")]
+    assert "fell behind" in dropped[0]["why"]
+    cause = next(line for line in out["log"]
+                 if line["id"] == dropped[0]["cause"][0])
+    assert cause["topic"] == "task.state" and cause["frames"] == [6]
+
+
+@needs_chrome
+def test_page_logs_the_edge_check(probeoff):
+    check, = lines_of(probeoff[0]["log"], "focus.edge_check")
+    assert check["frames"] == [1]
+    cause, = [line for line in probeoff[0]["log"]
+              if line["id"] in check["cause"]]
+    assert cause["topic"] == "task.state" and cause["frames"] == [1]
+    assert isinstance(check["result"]["blocks"], list)
+
+
+@needs_chrome
+def test_page_logs_frames_it_undecided_and_the_rule(
+        leftunread, stopthenadd, leftforanother):
+    undecided = {"topic": "frames.undecided", "from": "confirmed",
+                 "to": "pending"}
+    for folder, rule in (("T", "undecideAsItOpens"),
+                         ("U", "undecideAsItOpens"),
+                         ("W", "undecideOnDiskOrOnceOpened"),
+                         ("X", "undecideAsItOpens")):
+        lines = leftunread[0]["logs"][folder]
+        assert of_topic(lines, "frames.undecided") == [
+            {**undecided, "frames": [1], "rule": rule}], folder
+        topics = topics_of(lines)
+        assert topics.index("start.page") < topics.index("frames.undecided")
+    assert of_topic(stopthenadd[0]["log"], "frames.undecided") == [
+        {**undecided, "frames": [2, 3], "rule": "undecideInTheReview"}]
+    assert of_topic(leftforanother[0]["log"], "frames.undecided") == [
+        {**undecided, "frames": [2], "rule": "undecideOnDiskOrOnceOpened"}]
+
+
+@needs_chrome
+def test_page_logs_the_frames_it_recovers(recover):
+    recovered = lines_of(recover[0]["log"], "queue.recovered")
+    assert [line["frames"] for line in recovered] == [[6], [3]], recovered
+
+
+@needs_chrome
+def test_page_marks_the_states_it_found_when_it_loaded(recover, scanlogscan):
+    assert scanlogscan[0]["firstLook"] == [False, True]
+    known, found_once = set(), 0
+    of_a_page = collections.defaultdict(dict)
+    for line in lines_of(recover[0]["log"], "task.state"):
+        of_a_page[block_of(line)].setdefault(line["task"], []).append(line)
+    for states_by_task in of_a_page.values():
+        for task, states in states_by_task.items():
+            marks = [line.get("found", False) for line in states]
+            assert marks == [task in known] + [False] * (len(states) - 1), \
+                (states, known)
+            found_once += marks[0]
+        known |= set(states_by_task)
+    assert found_once >= 2
+
+
+@needs_chrome
+def test_page_logs_the_end_of_tasks_the_user_removed(scanlogscan,
+                                                     stopthenadd):
+    ends = {}
+    for line in lines_of(scanlogscan[0]["removed"], "task.state"):
+        ends[line["task"]] = line["to"]
+    assert {task: ends.get(task) for task in range(9005, 9014)
+            if task != 9012} == {
+        9005: "dropped", 9006: "running", 9007: "unknown", 9008: "running",
+        9009: "dropped", 9010: "done", 9011: "unknown", 9013: "unknown"}
+    assert scanlogscan[0]["goneAtOnce"] == {
+        "unlisted": "unknown", "stillListed": "queued"}
+    lines = stopthenadd[0]["log"]
+    cleared, = [task for task, frames in scan_tasks_of(lines).items()
+                if frames == [3]]
+    assert lines_of(lines, "task.state", task=cleared)[-1]["to"] == "dropped"
+
+
+@needs_chrome
+def test_page_logs_a_start_that_failed_once_and_in_its_own_scan(scanlogscan):
+    starts = scanlogscan[0]["starts"]
+    failed = "the table fails"
+    assert starts["elsewhere"] == []
+    assert len(starts["leftWhileAsking"]["here"]) == 1
+    assert failed in starts["leftWhileAsking"]["here"][0]
+    assert starts["cancelled"]["here"] == []
+    assert len(starts["failed"]["here"]) == 1
+    assert failed in starts["failed"]["here"][0]
+    assert starts["failedAgain"]["here"] == starts["failed"]["here"]
+    assert starts["failedTwiceAtOnce"]["here"] == starts["failed"]["here"] * 2
+    assert starts["timesAtOnce"] == 1
+    nothing = "no confirmed frame waits to be scanned"
+    assert starts["silentTwice"]["here"] == [nothing]
+    assert starts["silentAfterConfirm"]["here"] == [nothing]
+    assert starts["noFramesYet"]["here"] == ["the preview is running"]
+    told = {moment: len([text for text in starts[moment]["messages"]
+                         if failed in text])
+            for moment in ("leftWhileAsking", "cancelled", "failed",
+                           "failedAgain", "failedTwiceAtOnce", "noFramesYet")}
+    assert told == {**dict.fromkeys(told, 0), "cancelled": 1}
+
+
+@needs_chrome
+def test_page_a_dropped_file_is_logged_after_its_removal(scanlogscan):
+    drops = scanlogscan[0]["drops"]
+    assert drops["removals"] == [0, 1, 2, 3, 4, 5]
+    assert drops["said"] == [[1, True], [3, True], [5, True],
+                             [2, False], [4, False], [6, False]]
+
+
+@needs_chrome
+def test_page_matching_is_logged_only_for_the_preview_it_is_about(
+        scanlogscan):
+    out = scanlogscan[0]
+    assert out["fullStrip"]["isThePressRefused"] is True
+    assert out["fullStrip"]["namesAPressThatDidNothing"] is False
+    assert out["fullStrip"]["isLoggedAfterMovingOn"] is False
+
+
+@needs_chrome
+def test_page_undeciding_with_no_scan_open_does_nothing(scanlogscan):
+    assert scanlogscan[0]["nothingOpen"] == {"isChanged": False, "said": []}
+
+
+@needs_chrome
+def test_page_logs_that_it_lost_control(two):
+    lost, = lines_of(two[0]["logOfTheOneTakenOver"], "control.lost")
+    assert lost["to"] == lost["from"] + 1
+
+
+TOPIC_BY_COLOUR_SLIDER = dict.fromkeys(
+    ("Cyan", "Magenta", "Yellow", "Density"), "frame.colour")
+TOPIC_BY_TONE_SLIDER = dict.fromkeys(
+    ("Blacks", "Shadows", "Highlights", "Whites"), "frame.tone")
+TOPIC_BY_EDITOR_CONTROL = {
+    "ed-film": "film.chosen", "ed-paper": "paper.chosen",
+    "ed-tl": "frame.turned", "ed-tr": "frame.turned",
+    "ed-cmp": "editor.compare", "ed-reset": "frame.colour",
+    "ed-dust": "frame.dust", "ed-nr": "frame.noise_reduction",
+    "ed-prev": "frame.picked", "ed-next": "frame.picked",
+    "ed-close": "editor.closed", "ed-render": "develop.asked",
+    **TOPIC_BY_COLOUR_SLIDER, **TOPIC_BY_TONE_SLIDER}
+TOPIC_BY_EDITOR_KEY = {
+    "left": "frame.turned", "right": "frame.turned", "prev": "frame.picked",
+    "next": "frame.picked", "esc": "editor.closed", "reset": "frame.colour",
+    **{f"{c}{sign}": "frame.colour" for c in "cmyd" for sign in "+-"}}
+
+
+@needs_chrome
+def test_page_every_editor_control_leaves_a_line(editorlog):
+    out = editorlog[0]
+    assert set(out["controls"]) <= set(TOPIC_BY_EDITOR_CONTROL)
+    assert set(TOPIC_BY_EDITOR_CONTROL) <= set(out["controls"])
+    used = {use["name"]: use for use in out["used"]}
+    assert set(used) == set(TOPIC_BY_EDITOR_CONTROL)
+    for name, topic in TOPIC_BY_EDITOR_CONTROL.items():
+        assert topic in used[name]["topics"], name
+        line = [x for x in used[name]["lines"] if x["topic"] == topic][0]
+        assert line["by"] == "button" and line["screen"] == "editor", name
+    keys = {use["name"].split()[0]: use for use in out["byKey"]}
+    assert set(keys) == set(TOPIC_BY_EDITOR_KEY)
+    for action, topic in TOPIC_BY_EDITOR_KEY.items():
+        line = [x for x in keys[action]["lines"] if x["topic"] == topic]
+        assert line and line[0]["by"] == "key", action
+
+
+SETTING_BY_TOPIC = {
+    "film.chosen": "film", "paper.chosen": "paper", "frame.colour": "cmyd",
+    "frame.tone": "tone", "frame.turned": "rotate", "frame.dust": "dust",
+    "frame.noise_reduction": "noise"}
+
+
+@needs_chrome
+def test_page_an_edit_has_from_to_and_no_cause(editorlog):
+    out = editorlog[0]
+    used = {use["name"]: use for use in out["used"]}
+    checked = set()
+    for use in out["used"]:
+        for line in use["lines"]:
+            setting = SETTING_BY_TOPIC.get(line["topic"])
+            if setting is None:
+                continue
+            checked.add(setting)
+            assert line["from"] == use["was"][setting], use["name"]
+            assert line["to"] == use["is"][setting], use["name"]
+            assert ("changed" in line) == (line["from"] == line["to"])
+            assert "cause" not in line
+            assert line.get("frame", 2) == 2
+    assert checked == set(SETTING_BY_TOPIC.values())
+    for name in ("ed-film", "ed-paper", "ed-dust", "ed-nr"):
+        line = used[name]["lines"][0]
+        assert line["from"] != line["to"], name
+    assert [used[name]["lines"][0]["frames_losing_clicks"]
+            for name in ("ed-film", "ed-paper")] == [0, 0]
+    compare = used["ed-cmp"]["lines"][0]
+    assert (compare["from"], compare["to"]) == (False, True)
+    picked = used["ed-prev"]["lines"]
+    assert [(x["from"], x["to"]) for x in picked
+            if x["topic"] == "frame.picked"] == [(2, 1)]
+    assert "editor.opened" in used["ed-prev"]["topics"]
+
+
+@needs_chrome
+def test_page_a_render_from_the_editor_logs_started_and_done(editorlog):
+    lines = [x for x in editorlog[0]["used"] if x["name"] == "ed-render"]
+    asked, started, done = [x for x in lines[0]["lines"]
+                            if x["topic"].startswith("develop.")]
+    assert [x["topic"] for x in (asked, started, done)] == [
+        "develop.asked", "develop.started", "develop.done"]
+    assert set(started) >= {"frame", "file", "columns", "rows", "dust",
+                            "noise_reduction", "cause"}
+    reset, = [x for x in editorlog[0]["used"] if x["name"] == "ed-reset"]
+    assert started["colour"] == started["tone"] == [0, 0, 0, 0]
+    assert started["cause"] == [asked["id"], *(
+        the_one(reset["lines"], topic)["id"]
+        for topic in ("frame.colour", "frame.tone"))]
+    assert done["cause"] == [started["id"]]
+    assert done["ms"] >= 0 and done["file"] == started["file"]
+
+
+@needs_chrome
+def test_page_editing_one_scan_never_writes_in_another(editorlog):
+    out = editorlog[0]
+    assert "frame.detected" in topics_of(out["reviewLinesBefore"])
+    assert out["reviewLinesAfter"] == out["reviewLinesBefore"]
+    topics = topics_of(out["otherLines"])
+    assert "editor.opened" in topics and "frame.colour" in topics
+    assert all(line.get("scan", "2026-11-26_002") == "2026-11-26_002"
+               for line in out["otherLines"])
+
+
+def edits_of(case):
+    assert case["unhandled"] == []
+    return [(x["topic"], x.get("from"), x.get("to"), x.get("changed"))
+            for x in case["lines"]]
+
+
+@needs_chrome
+def test_page_overlapping_edits_each_log_what_they_changed(editoroverlaps):
+    out = editoroverlaps[0]
+    three, none, one, two = ([c, 0, 0, 0] for c in (3, 0, 1, 2))
+    assert edits_of(out["resetThenColour"]) == [
+        ("frame.colour", three, none, None),
+        ("frame.colour", none, one, None)]
+    assert edits_of(out["plusThenMinus"]) == [
+        ("frame.colour", one, two, None), ("frame.colour", two, one, None)]
+    a, b, c = out["films"]
+    assert len({a, b, c}) == 3
+    assert edits_of(out["filmTwice"]) == [("film.chosen", a, b, None),
+                                          ("film.chosen", b, c, None)]
+    was = out["noiseWas"]
+    assert edits_of(out["noiseTwice"]) == [
+        ("frame.noise_reduction", was, not was, None),
+        ("frame.noise_reduction", not was, was, None)]
+
+
+@needs_chrome
+def test_page_a_refused_edit_logs_what_was_asked_and_why(editoroverlaps):
+    out = editoroverlaps[0]
+    most, over = [99, 0, 0, 0], [100, 0, 0, 0]
+    refused = out["refused"]
+    assert edits_of(refused) == [("frame.colour", most, over, False)]
+    assert "nothing changed" in refused["lines"][0]["refused"]
+    assert refused["settings"]["cmyd"] == most
+    both = out["refusedThenColour"]
+    assert edits_of(both) == [("frame.colour", most, over, False),
+                              ("frame.colour", most, most, False)]
+    assert ["refused" in x for x in both["lines"]] == [True, False]
+
+
+@needs_chrome
+def test_page_a_refused_value_never_stays_in_the_record(editoroverlaps):
+    out = editoroverlaps[0]
+    begin, most, over = [98, 0, 0, 0], [99, 0, 0, 0], [100, 0, 0, 0]
+    made = ("frame.colour", begin, most, None)
+    refused = ("frame.colour", most, over, False)
+    assert out["secondRefusedBetween"]["cmyd"] == over
+    assert edits_of(out["secondRefused"]) == [made, refused]
+    assert out["secondRefused"]["record"]["cmyd"] == most
+    assert out["closedBeforeTheRefusalBetween"]["cmyd"] == over
+    closed = out["closedBeforeTheRefusal"]
+    assert edits_of(closed) == [
+        made, ("editor.closed", None, None, None), refused]
+    assert "refused" in closed["lines"][2]
+    assert closed["record"]["cmyd"] == most
+    film = out["filmRefusedOnAnotherFrame"]
+    assert out["filmRefusedOnAnotherFrameBetween"]["film"] == \
+        out["blackAndWhite"]
+    line, = [x for x in film["lines"] if x["topic"] == "film.chosen"]
+    assert line["refused"] and line["changed"] is False
+    assert line["to"] == out["blackAndWhite"] != line["from"]
+    assert film["record"]["film"] == line["from"]
+
+
+@needs_chrome
+def test_page_a_kept_value_that_cannot_be_saved_again_is_said(editoroverlaps):
+    case = editoroverlaps[0]["secondRefusedAndNotSaved"]
+    said = [x["text"] for x in of_topic(case["all"], "message")]
+    assert "not kept: the disk is full" in said
+    assert case["said"] == "not kept: the disk is full"
+
+
+@needs_chrome
+def test_page_a_refused_reset_says_what_it_did_to_noise_reduction(
+        editoroverlaps):
+    out = editoroverlaps[0]
+    was = out["noiseBeforeTheRefusedReset"]
+    noise, colour = out["resetRefused"]["lines"][:2]
+    assert (noise["topic"], noise["from"], noise["to"]) == (
+        "frame.noise_reduction", was, not was)
+    assert "changed" not in noise
+    assert colour["topic"] == "frame.colour" and colour["refused"]
+    assert out["resetRefused"]["record"]["noise"] is not was
+
+
+@needs_chrome
+def test_page_two_presses_on_edit_start_the_log_once(editoroverlaps):
+    case = editoroverlaps[0]["editPressedTwice"]
+    topics = topics_of(case["all"])
+    assert topics.count("start.page") == topics.count("start.scan") == 1
+    assert topics.count("editor.opened") == 2
+
+
+@needs_chrome
+def test_page_an_edit_left_before_it_was_made_is_not_logged_as_made(
+        editoroverlaps):
+    out = editoroverlaps[0]
+    none, one = [0, 0, 0, 0], [1, 0, 0, 0]
+    closed = out["closedDuringAnEdit"]
+    assert edits_of(closed) == [("editor.closed", None, None, None),
+                                ("frame.colour", none, one, False)]
+    assert closed["saved"] == none
+    twice = out["closedDuringTwoEdits"]
+    assert edits_of(twice)[1:] == [
+        ("frame.colour", none, one, False),
+        ("frame.colour", none, [2, 0, 0, 0], False)]
+    assert twice["saved"] == none
+    left = out["anotherFrameDuringAnEdit"]
+    assert edits_of(left) == [("frame.picked", 2, 1, None),
+                              ("editor.opened", None, None, None),
+                              ("frame.colour", none, one, False)]
+    assert left["lines"][2]["frame"] == 2 and left["saved"] == none
+    kept = out["savedWithAnotherEditThenClosed"]
+    assert [x[0] for x in edits_of(kept)] == [
+        "frame.dust", "editor.closed", "frame.colour"]
+    assert edits_of(kept)[2] == ("frame.colour", none, one, None)
+    assert kept["saved"] == one
+    reset = edits_of(out["closedDuringAReset"])
+    assert reset[0][0] == "editor.closed"
+    assert {x[0] for x in reset[1:]} == {
+        "frame.noise_reduction", "frame.colour", "frame.dust"}
+    assert all(x[3] is False for x in reset[1:])
+    assert ("frame.colour", one, none, False) in reset
+
+
+@needs_chrome
+def test_page_editor_actions_that_do_nothing_are_logged(editoroverlaps):
+    out = editoroverlaps[0]
+    opening = out["whileOpening"]
+    assert edits_of(opening)[:5] == [
+        ("editor.opened", None, None, None),
+        ("frame.colour", None, None, False),
+        ("frame.picked", 1, None, False),
+        ("frame.turned", None, None, False),
+        ("frame.colour", [0, 0, 0, 0], [1, 0, 0, 0], False)]
+    assert [(x[0], x[3]) for x in edits_of(opening)[5:]] == [
+        ("frame.turned", False), ("frame.colour", False),
+        ("frame.dust", False), ("frame.noise_reduction", False)]
+    assert opening["lines"][1]["clicks"] == [1, 0, 0, 0]
+    assert opening["lines"][3]["degrees"] == 90
+    assert not any("clicks" in x or "degrees" in x
+                   for x in opening["lines"][4:])
+    failed = out["afterAFailedOpening"]
+    assert edits_of(failed) == [
+        ("editor.opened", None, None, None),
+        ("frame.colour", [0, 0, 0, 0], [0, 1, 0, 0], False)]
+
+
+@needs_chrome
+def test_page_an_opening_that_was_overtaken_is_logged(editoroverlaps):
+    out = editoroverlaps[0]
+    assert edits_of(out["overtaken"]) == [
+        ("frame.picked", 1, 2, None), ("frame.picked", 1, 2, None),
+        ("editor.opened", None, None, False),
+        ("editor.opened", None, None, None)]
+    closed = out["closedWhileOpening"]
+    assert edits_of(closed) == [("frame.picked", 2, 1, None),
+                                ("editor.closed", None, None, None),
+                                ("editor.opened", None, None, False)]
+    assert [x.get("frame") for x in closed["lines"]] == [None, 2, 1]
+    assert closed["settings"] is None
+
+
+@needs_chrome
+def test_page_a_develop_whose_edit_could_not_be_saved_has_failed(
+        editoroverlaps):
+    dust, asked, failed = editoroverlaps[0]["notSaved"]["lines"]
+    assert (dust["topic"], asked["topic"]) == ("frame.dust", "develop.asked")
+    assert failed["topic"] == "develop.failed" and failed["frame"] == 2
+    assert failed["why"] == "the disk is full"
+    assert failed["cause"] == [asked["id"]]
+
+
+@needs_chrome
+def test_page_each_render_names_the_press_that_asked_for_it(editoroverlaps):
+    out = editoroverlaps[0]
+    lines = out["developedByTheReviewAndTheEditor"]["lines"]
+    colour = the_one(out["resetBoth"]["lines"], "frame.colour")
+    tone = the_one(out["developedDuringADrag"]["lines"], "frame.tone")
+    of_frame_2 = [colour["id"], tone["id"]]
+    asked, = [x for x in lines if x["topic"] == "develop.asked"]
+    started = [x for x in lines if x["topic"] == "develop.started"]
+    assert [x.get("cause") for x in started] == [
+        None, of_frame_2, [asked["id"], *of_frame_2]]
+    assert [x["frame"] for x in started] == [1, 2, 2]
+    assert [x["tone"] for x in started][1:] == [tone["to"]] * 2
+
+
+NONE = [0, 0, 0, 0]
+
+
+@needs_chrome
+def test_page_a_drag_in_the_editor_is_one_line(editoroverlaps):
+    out = editoroverlaps[0]
+    for name, topic, setting, at in [
+            ("dragged", "frame.tone", "tone", 1),
+            ("draggedAColour", "frame.colour", "cmyd", 0)]:
+        line, = out[name]["lines"]
+        reached = out[name]["settings"][setting]
+        assert edits_of(out[name]) == [(topic, NONE, reached, None)]
+        assert reached[at] > 5 and reached.count(0) == 3
+        assert (line["by"], line["frame"], line["screen"]) == (
+            "pointer", 2, "editor")
+    dragged = out["dragged"]["settings"]["tone"]
+    assert edits_of(out["draggedBack"]) == [
+        ("frame.tone", dragged, dragged, False)]
+    lifted = [0, 100, 0, 0]
+    assert edits_of(out["doubleClicked"]) == [
+        ("frame.tone", dragged, lifted, None),
+        ("frame.tone", lifted, NONE, None)]
+    assert edits_of(out["pressedOnASlider"]) == [
+        ("frame.tone", NONE, [1, 0, 0, 0], None),
+        ("frame.tone", [1, 0, 0, 0], [2, 0, 0, 0], None)]
+    assert [x["by"] for x in out["pressedOnASlider"]["lines"]] == ["key"] * 2
+
+
+@needs_chrome
+def test_page_a_refused_drag_in_the_editor_says_what_was_kept(editoroverlaps):
+    out = editoroverlaps[0]
+    before, kept = [2, 0, 0, 0], [40, 0, 0, 0]
+    refused, = out["dragRefused"]["lines"]
+    assert edits_of(out["dragRefused"]) == [
+        ("frame.tone", before, [30, 0, 0, 0], False)]
+    assert refused["refused"] and out["dragRefused"]["settings"][
+        "tone"] == before
+    last, = out["lastStepOfADragRefused"]["lines"]
+    assert edits_of(out["lastStepOfADragRefused"]) == [
+        ("frame.tone", before, [50, 0, 0, 0], None)]
+    assert last["refused"] and last["kept"] == kept
+    assert out["lastStepOfADragRefused"]["settings"]["tone"] == kept
+
+
+@needs_chrome
+def test_page_a_reset_in_the_editor_logs_what_it_changed(editoroverlaps):
+    out = editoroverlaps[0]
+    colour, tone = out["resetBoth"]["lines"]
+    assert (colour["topic"], colour["to"]) == ("frame.colour", NONE)
+    assert colour["from"][0] > 5 and "changed" not in colour
+    assert (tone["topic"], tone["from"], tone["to"]) == (
+        "frame.tone", [40, 0, 0, 0], NONE)
+    assert edits_of(out["resetTheToneAlone"]) == [
+        ("frame.tone", NONE, [10, 0, 0, 0], None),
+        ("frame.tone", [10, 0, 0, 0], NONE, None)]
+
+
+@needs_chrome
+def test_page_a_drag_left_held_in_the_editor_is_logged(editoroverlaps):
+    out = editoroverlaps[0]
+    assert edits_of(out["greyedDuringADrag"]) == [
+        ("frame.tone", NONE, [5, 0, 0, 0], None)]
+    tone, film = edits_of(out["filmDuringADrag"])
+    assert tone == ("frame.tone", [5, 0, 0, 0], [9, 0, 0, 0], None)
+    assert film[0] == "film.chosen"
+
+
+@needs_chrome
+def test_page_a_drag_the_editor_was_left_in_keeps_its_line(editoroverlaps):
+    out = editoroverlaps[0]
+    left, at_the_close = [20, 0, 0, 0], [25, 0, 0, 0]
+    moved = out["anotherFrameDuringADrag"]
+    assert edits_of(moved)[0] == ("frame.tone", NONE, left, None)
+    assert moved["lines"][0]["frame"] == 2
+    assert [x[0] for x in edits_of(moved)[1:]] == [
+        "frame.picked", "editor.opened"]
+    closed = out["closedDuringADrag"]
+    assert edits_of(closed) == [("frame.tone", left, at_the_close, None),
+                                ("editor.closed", None, None, None)]
+    assert closed["saved"] == at_the_close
+    assert edits_of(out["closedBeforeADragWasMade"]) == [
+        ("editor.closed", None, None, None),
+        ("frame.tone", at_the_close, [27, 0, 0, 0], False)]
+
+
+@needs_chrome
+def test_page_a_develop_names_the_tone_and_the_line_that_set_it(
+        editoroverlaps):
+    out = editoroverlaps[0]
+    tone, asked, started, _ = out["developedDuringADrag"]["lines"]
+    before = out["closedDuringADrag"]["saved"]
+    assert (tone["topic"], tone["from"], tone["to"]) == (
+        "frame.tone", before, [*before[:3], 6])
+    colour = the_one(out["resetBoth"]["lines"], "frame.colour")
+    assert started["topic"] == "develop.started"
+    assert (started["colour"], started["tone"]) == (NONE, tone["to"])
+    assert started["cause"] == [asked["id"], colour["id"], tone["id"]]
+
+
+@needs_chrome
+def test_page_closing_the_editor_with_back_is_not_a_button(editoroverlaps):
+    line, = editoroverlaps[0]["back"]["lines"]
+    assert (line["topic"], line["by"]) == ("editor.closed", "page")
+
+
+scanlogcontrols = run_fixture("scanlogcontrols", "scanlogcontrols")
+TOPIC_BY_CONTROL = {
+    **TOPIC_BY_COLOUR_SLIDER, **TOPIC_BY_TONE_SLIDER,
+    "dr": "rescan.answered", "dk": "rescan.answered", "dx": "rescan.answered",
+    "sp": "frame.split", "mg": "frame.merged",
+    "un": "edit.undone", "rd": "edit.redone",
+    "ok": "frame.decided", "skip": "frame.decided",
+    "tl": "frame.turned", "tr": "frame.turned", "name": "frame.named",
+    "pfilm": "film.chosen", "ppaper": "paper.chosen",
+    "fppi": "frame.resolution", "fprobe": "frame.probe",
+    "ffast": "frame.fastest", "fdmax": "frame.fastest",
+    "fdust": "frame.dust", "fnr": "frame.noise_reduction",
+    "prev": "frame.picked", "next": "frame.picked", "zm": "view.zoom",
+    "kh": "keys.shown", "kx": "keys.shown", "kp": "keys.layout",
+    "stop": "scan.stop", "tc": "scan.start_cancelled",
+    "clr": "queue.cleared", "dsc": "retry.cancelled",
+    "again": "preview.again", "add": "preview.added",
+    "alw": "folder.allow", "tko": "control.taken"}
+TOPIC_BY_KEY_ACTION = {
+    **{colour + step: "frame.colour" for colour in "cmyd" for step in "+-"},
+    "reset": "frame.colour", "left": "frame.turned", "right": "frame.turned",
+    "name": "frame.named", "zoom": "view.zoom", "invert": "view.invert",
+    "prev": "frame.picked", "next": "frame.picked",
+    "first": "frame.picked", "last": "frame.picked",
+    "confirm": "frame.decided", "skip": "frame.decided",
+    "undo": "frame.decided", "split-here": "frame.split",
+    "merge-next": "frame.merged", "res+": "frame.resolution",
+    "res-": "frame.resolution", "probe-focus": "frame.probe",
+    "keys": "keys.shown", "esc": "keys.shown",
+    "undo-edit": "edit.undone", "redo-edit": "edit.redone"}
+
+
+def the_one(lines, topic):
+    line, = [x for x in lines if x["topic"] == topic]
+    return line
+
+
+ANSWERS_THAT_MOVE_NOTHING = {"dx", "dk", "answer by key k"}
+TOPICS_BESIDE_THE_CONTROLS_OWN = {
+    **{name: ["frame.moved"] for name in
+       ("dr", "dk", "dx", "answer by key k", "answer by key r")},
+    **{name: ["frame.fastest"] for name in ("fppi", "key u")},
+    "stop": ["scan.start_cancelled"]}
+CONTROLS_USED_OFTEN = {"un": 5}
+
+
+@needs_chrome
+def test_page_every_review_control_leaves_one_line(scanlogcontrols):
+    out, _, _ = scanlogcontrols
+    assert set(out["controls"]) == set(TOPIC_BY_CONTROL)
+    actions = {"key " + k: a for k, a in out["keys"].items()} | \
+        {"ctrl " + k: a for k, a in out["ctrlKeys"].items()}
+    assert set(actions.values()) == set(TOPIC_BY_KEY_ACTION)
+    wanted = {
+        **{name: (topic, "button") for name, topic in TOPIC_BY_CONTROL.items()},
+        **{name: (TOPIC_BY_KEY_ACTION[a], "key") for name, a in actions.items()},
+        "frame label": ("frame.picked", "button"),
+        "tap on the strip": ("frame.picked", "pointer"),
+        "drag on the strip": ("frame.added", "pointer"),
+        "answer by key k": ("rescan.answered", "key"),
+        "answer by key r": ("rescan.answered", "key")}
+    wrong = {}
+    for name, (topic, by) in wanted.items():
+        beside = TOPICS_BESIDE_THE_CONTROLS_OWN.get(name, [])
+        uses = out["linesOfEachUse"][name]
+        if len(uses) != CONTROLS_USED_OFTEN.get(name, 1):
+            wrong[name] = uses
+        for lines in uses:
+            if name == "alw":
+                lines = lines[1:]
+            is_as_wanted = [x["topic"] for x in lines] == [topic, *beside] \
+                and lines[0]["by"] == by \
+                and not any("changed" in x for x in lines[:-1]) \
+                and ("changed" in lines[-1]) == \
+                (name in ANSWERS_THAT_MOVE_NOTHING)
+            if not is_as_wanted:
+                wrong[name] = [(x["topic"], x["by"], x.get("changed"))
+                               for x in lines]
+    assert wrong == {}
+
+
+@needs_chrome
+def test_page_a_dragged_border_is_logged_from_and_to(scanlogcontrols):
+    out, _, _ = scanlogcontrols
+    line, = out["used"]["drag right edge"]
+    assert (line["topic"], line["frame"]) == ("frame.moved", 1)
+    assert (line["edge"], line["by"]) == ("right", "pointer")
+    assert line["from"] == out["boxesFirst"]["1"]
+    assert line["to"][2] < line["from"][2]
+    assert "kept" not in line and "changed" not in line
+    box_line, = [x for x in out["lines"] if x["id"] in line["cause"]]
+    assert box_line["topic"] in ("frame.detected", "frame.changed")
+    assert box_line["frame"] == 1
+    turned, = out["used"]["drag right edge of a turned frame"]
+    assert turned["edge"] == "top"
+    assert turned["to"][1] > turned["from"][1] + 1
+    assert turned["to"][2] == pytest.approx(turned["from"][2], abs=0.5)
+
+
+@needs_chrome
+def test_page_a_moved_box_is_logged_as_asked_and_as_kept(scanlogcontrols):
+    used = scanlogcontrols[0]["used"]
+    outside, = used["crop outside the holder"]
+    assert outside["to"][1] == -60 and outside["kept"][1] > -60
+    refused, = used["crop refused"]
+    assert refused["refused"] and "kept" not in refused
+    assert refused["changed"] is False
+    assert refused["to"][2] == -5 and refused["from"][2] > 0
+
+
+@needs_chrome
+def test_page_key_and_button_log_the_same_action(scanlogcontrols):
+    used = scanlogcontrols[0]["used"]
+    button, = used["Cyan"]
+    key, = used["w"]
+    assert button["by"] == "button" and key["by"] == "key"
+    assert button["to"] == [button["from"][0] + 1, *button["from"][1:]]
+    assert key["to"] == [key["from"][0] + 1, *key["from"][1:]]
+    differing = {"by", "from", "to", "id", "t", "cause"}
+    assert {k: v for k, v in button.items() if k not in differing} == \
+        {k: v for k, v in key.items() if k not in differing}
+
+
+@needs_chrome
+def test_page_refused_actions_are_logged(scanlogcontrols):
+    used = scanlogcontrols[0]["used"]
+    merge, = used["merge the last"]
+    assert (merge["topic"], merge["by"]) == ("frame.merged", "key")
+    assert merge["refused"] == "frame 6 is the last frame: nothing to merge"
+    assert merge["changed"] is False
+    pick, = used["next on the last"]
+    assert (pick["topic"], pick["from"], pick["to"], pick["changed"]) == \
+        ("frame.picked", 6, 6, False)
+    split, = used["split a queued frame"]
+    assert "is in the job" in split["refused"] and split["frames"] == [1]
+    assert split["changed"] is False
+    adding, = used["add while a scan starts"]
+    assert adding["refused"] == "a scan is starting"
+    assert adding["changed"] is False and adding["holder"]
+
+
+@needs_chrome
+def test_page_edits_are_logged_with_the_boxes_they_changed(scanlogcontrols):
+    out = scanlogcontrols[0]
+    used = out["used"]
+    split = the_one(used["sp"], "frame.split")
+    old, new = split["frames"]
+    assert set(split["before"]) == {str(old)}
+    assert set(split["after"]) == {str(old), str(new)}
+    left, right = sorted(split["after"].values())
+    assert left[0] + left[2] <= split["at"] + 1 and right[0] >= split["at"] - 1
+    merge = the_one(used["mg"], "frame.merged")
+    assert set(merge["before"]) == {str(old), str(new)}
+    assert len(merge["after"]) == 1
+    undone, redone = used["un"][0], used["rd"][0]
+    assert (undone["edit"], redone["edit"]) == ("crop", "crop")
+    assert set(redone["before"]) == set(redone["after"]) == {"1"}
+    assert max(abs(a - b) for a, b in zip(
+        redone["before"]["1"], redone["after"]["1"])) > 1
+    for n, box in out["boxesUndone"].items():
+        assert box == pytest.approx(out["boxesFirst"][n], abs=0.11)
+    added = used["drag on the strip"][0]
+    assert added["frame"] > new
+    assert added["to"][2] == pytest.approx(150, abs=3)
+
+
+@needs_chrome
+def test_page_a_question_answered_leads_to_the_move_it_was_about(
+        scanlogcontrols):
+    used = scanlogcontrols[0]["used"]
+    for name, answer in [("dx", "cancel"), ("dk", "keep"), ("dr", "rescan"),
+                         ("answer by key k", "keep"),
+                         ("answer by key r", "rescan")]:
+        answered, moved = used[name]
+        assert (answered["topic"], answered["answer"]) == \
+            ("rescan.answered", answer)
+        assert (moved["topic"], moved["by"]) == ("frame.moved", "pointer")
+        assert answered["id"] in moved["cause"]
+        assert ("changed" in moved) == (answer != "rescan")
+
+
+@needs_chrome
+def test_page_actions_say_what_they_were_about(scanlogcontrols):
+    used = scanlogcontrols[0]["used"]
+    typed, = used["name typed by key"]
+    assert (typed["from"], typed["to"], typed["by"]) == ("dog", "cat", "key")
+    stop = the_one(used["stop"], "scan.stop")
+    assert stop["frames"] == [1] and isinstance(stop["task"], int)
+    cleared, = used["clr"]
+    assert cleared["frames"] == [1] and len(cleared["task"]) == 1
+    cancelled, = used["tc"]
+    assert cancelled["frames"] == [1]
+    decided, = used["ok"]
+    assert (decided["frame"], decided["from"], decided["to"]) == \
+        (1, "skipped", "confirmed")
+    assert len(decided["box"]) == 4 and decided["cause"]
+    retry, = used["dsc"]
+    assert (retry["task"], retry["frames"]) == (999, [4])
+    again, = used["again"]
+    assert set(again["boxes"]) == set("123456")
+    added, = used["add"]
+    assert (added["from"], added["to"]) == (1, 2)
+    assert used["alw"][1]["answer"] == "granted"
+    assert used["tko"][0]["answer"] == "take over"
+    declined, = used["take over refused"]
+    assert (declined["answer"], declined["changed"]) == ("cancel", False)
+    denied = used["alw"][0]
+    assert (denied["answer"], denied["changed"]) == ("denied", False)
+    film, = used["pfilm"]
+    assert film["frames_losing_clicks"] == 0 and film["from"] != film["to"]
+
+
+scanlogactions = run_fixture("scanlogactions", "scanlogactions")
+REFUSED_BY_THE_TEST = "refused by the test"
+
+
+def choices(lines):
+    return [(x["topic"], x["from"], x["to"]) for x in lines]
+
+
+def caused_by(out, line):
+    by_id = {x["id"]: x for x in out["lines"]}
+    return [(by_id[i]["topic"], by_id[i].get("frame"))
+            for i in line.get("cause", [])]
+
+
+@needs_chrome
+def test_page_two_choices_at_once_each_start_from_the_one_before(
+        scanlogactions):
+    out, _, _ = scanlogactions
+    did = out["did"]
+    film_a = out["others"]["filmFirst"]
+    film_b, film_c = out["others"]["film"][:2]
+    assert choices(did["two films at once"]) == [
+        ("film.chosen", film_a, film_b), ("film.chosen", film_b, film_c)]
+    paper_b, paper_c = out["papers"][:2]
+    assert choices(did["two papers at once"]) == [
+        ("paper.chosen", out["paperFirst"], paper_b),
+        ("paper.chosen", paper_b, paper_c)]
+    assert choices(did["two names at once"]) == [
+        ("frame.named", "", "one"), ("frame.named", "one", "two")]
+    named = the_one(did["a name during a film choice"], "frame.named")
+    assert (named["from"], named["to"]) == ("two", "three")
+    dropping, = did["a film that drops clicks"]
+    assert dropping["frames_losing_clicks"] == 2
+
+
+@needs_chrome
+def test_page_a_move_queued_behind_an_undo_starts_from_the_box_undone_to(
+        scanlogactions):
+    did = scanlogactions[0]["did"]
+    dragged, = did["a drag"]
+    undone, moved = did["an undo and a move at once"]
+    assert undone["topic"] == "edit.undone"
+    assert moved["from"] == pytest.approx(dragged["from"], abs=0.11)
+    assert moved["from"] == undone["after"]["1"]
+    assert moved["cause"] == [undone["id"]]
+
+
+@needs_chrome
+def test_page_a_decision_names_the_line_that_set_its_box(scanlogactions):
+    out, _, _ = scanlogactions
+    did = out["did"]
+    refused, = did["a refused move"]
+    assert refused["refused"] and refused["changed"] is False
+    moved = did["an undo and a move at once"][1]
+    for name, cause in [
+            ("confirm after a move", moved),
+            ("confirm after a refused move", moved),
+            ("skip after an undo", did["undo the move"][0]),
+            ("confirm after a redo", did["redo the move"][0]),
+            ("confirm the kept box", did["a drag out of the holder"][0]),
+            ("confirm a split frame", did["split another frame"][0]),
+            ("skip a merged frame", did["merge it again"][0])]:
+        decided, = did[name]
+        assert decided["topic"] == "frame.decided"
+        assert decided["cause"] == [cause["id"]], name
+
+
+@needs_chrome
+def test_page_a_box_the_engine_kept_is_the_one_logged_afterwards(
+        scanlogactions):
+    out, _, _ = scanlogactions
+    did = out["did"]
+    dragged, = did["a drag out of the holder"]
+    assert dragged["to"][1] == -60
+    assert dragged["kept"] == out["engineBox2"] != out["pageBox2"]
+    assert did["confirm the kept box"][0]["box"] == dragged["kept"]
+    split, = did["split another frame"]
+    assert set(split["before"]) == {"5"} and "2" not in split["after"]
+    same, = did["a move to the same box"]
+    assert same["changed"] is False and "refused" not in same
+    unread, = did["a move whose box cannot be read"]
+    assert unread["kept"] == "unknown" and "changed" not in unread
+    split, = did["a split after a box that could not be read"]
+    assert set(split["before"]) == {"5"}
+    assert len(split["after"]) == 2 and "3" not in split["after"]
+    decided, = did["skip the frame whose box could not be read"]
+    assert decided["cause"] == [unread["id"]]
+
+
+@needs_chrome
+def test_page_a_split_leaves_a_line_when_its_frames_cannot_be_read(
+        scanlogactions):
+    did = scanlogactions[0]["did"]
+    split, = did["a split whose frames cannot be read"]
+    assert split["topic"] == "frame.split" and "changed" not in split
+    assert split["after"] == "unknown" and len(split["frames"]) == 2
+    merged, = did["merge that one"]
+    assert merged["cause"] == [split["id"]]
+    drawn, = did["a drawn frame that cannot be read"]
+    assert (drawn["topic"], drawn["frame"]) == ("frame.added", 3)
+    assert drawn["kept"] == "unknown" and "changed" not in drawn
+
+
+@needs_chrome
+def test_page_colour_and_turn_say_what_the_engine_took(scanlogactions):
+    did = scanlogactions[0]["did"]
+    one, = did["a refused colour"]
+    assert (one["from"], one["to"]) == ([0, 0, 0, 0], [1, 0, 0, 0])
+    assert one["changed"] is False and "nothing changed" in one["refused"]
+    first, second = did["a refused colour and another at once"]
+    assert first["refused"] and first["from"] == second["from"] == [0] * 4
+    assert second["to"] == [2, 0, 0, 0] and "changed" not in second
+    turned, = did["a refused turn"]
+    assert (turned["from"], turned["to"]) == (0, 90)
+    assert turned["changed"] is False and turned["refused"]
+    refused, taken = did["a colour while the refused one is read back"]
+    assert refused["refused"] and refused["from"] == [2, 0, 0, 0]
+    assert (taken["from"], taken["to"]) == ([2, 0, 0, 0], [4, 0, 0, 0])
+    refused, = did["a refused colour not read back"]
+    assert refused["refused"] and refused["from"] == [4, 0, 0, 0]
+    taken, = did["a colour after that"]
+    assert (taken["from"], taken["to"]) == ([4, 0, 0, 0], [6, 0, 0, 0])
+
+
+@needs_chrome
+def test_page_a_value_being_read_is_logged_as_unknown(scanlogactions):
+    did = scanlogactions[0]["did"]
+    lines = did["colour while the print is read"]
+    assert choices(lines) == [
+        ("frame.colour", "unknown", "unknown"),
+        ("frame.turned", "unknown", "unknown"),
+        ("frame.named", "unknown", "four")]
+    assert [x.get("step") for x in lines] == ["magenta +1", 90, None]
+    assert [x["changed"] for x in lines] == [False] * 3
+
+
+@needs_chrome
+def test_page_an_action_not_taken_says_what_was_asked(scanlogactions):
+    out, _, _ = scanlogactions
+    did = out["did"]
+    early, = did["reset before its settings load"]
+    assert early["to"] == "reset" and out["resetThrew"] == ""
+    key, reset = did["a colour key without JPEGs"]
+    assert key["to"] == [7, 0, 0, 0] and reset["to"] == [0, 0, 0, 0]
+    step, = did["no higher resolution"]
+    assert (step["from"], step["to"]) == (99999, "higher")
+    nameless, = did["a name with no frame"]
+    assert nameless["to"] == "lost" and "frame" not in nameless
+    picked, = did["a pick that fails"]
+    assert (picked["from"], picked["to"]) == (1, 3)
+    for line in (early, key, reset, step, nameless, picked):
+        assert line["changed"] is False and "refused" not in line
+
+
+@needs_chrome
+def test_page_a_resolution_says_that_it_forces_fast(scanlogactions):
+    did = scanlogactions[0]["did"]
+    resolution, fast = did["a resolution that forces fast"]
+    assert (resolution["topic"], resolution["to"]) == ("frame.resolution", 1220)
+    assert (fast["topic"], fast["from"], fast["to"]) == \
+        ("frame.fastest", False, True)
+    assert fast["cause"] == [resolution["id"]]
+
+
+@needs_chrome
+def test_page_the_strip_is_logged_as_it_is_shown(scanlogactions):
+    did = scanlogactions[0]["did"]
+    plain, = did["strip as scanned"]
+    assert (plain["from"], plain["to"]) == ("printed", "as scanned")
+    refused, = did["strip printed, refused"]
+    assert (refused["from"], refused["to"]) == ("as scanned", "printed")
+    assert refused["changed"] is False and refused["refused"]
+    again, = did["strip after the refusal"]
+    assert again["from"] == again["to"] == "as scanned"
+    assert again["changed"] is False
+    printed, = did["strip printed"]
+    assert (printed["from"], printed["to"]) == ("as scanned", "printed")
+    assert "changed" not in printed
+
+
+@needs_chrome
+def test_page_taking_back_a_queued_frame_is_logged_once_it_is_known(
+        scanlogactions):
+    did = scanlogactions[0]["did"]
+    skipped, undone = did["skip then undo a queued frame"]
+    assert (skipped["from"], skipped["to"]) == ("confirmed", "skipped")
+    assert undone["to"] == "pending" and "changed" not in undone
+    assert undone["from"] == \
+        ("skipped" if "changed" not in skipped else "confirmed")
+    skipped, undone = did["skip then undo before the queue is free"]
+    assert (skipped["from"], skipped["to"], skipped["changed"]) == \
+        ("confirmed", "skipped", False)
+    assert (undone["from"], undone["to"]) == ("confirmed", "pending")
+    assert "changed" not in undone
+    refused, = did["a refused take back"]
+    assert (refused["from"], refused["to"]) == ("confirmed", "skipped")
+    assert REFUSED_BY_THE_TEST in refused["refused"]
+    assert refused["changed"] is False
+    left, = did["a take back left while it is sent"]
+    assert (left["from"], left["to"]) == ("confirmed", "skipped")
+    assert left["changed"] is False
+    assert left["dropped"] == scanlogactions[0]["takenBackTask"]
+    assert not any("dropped" in line for line in (skipped, undone, refused))
+    unread, = did["a decision whose queue read fails"]
+    assert unread["topic"] == "frame.decided" and unread["to"] == "skipped"
+    assert unread["refused"] and unread["changed"] is False
+
+
+@needs_chrome
+def test_page_refused_requests_are_logged_as_refused(scanlogactions):
+    did = scanlogactions[0]["did"]
+    refused_stop, stop = did["a refused stop, then a stop"]
+    assert "refused" not in stop and "changed" not in stop
+    for name, topic, lines in [
+            ("a refused clear queue", "queue.cleared",
+             did["a refused clear queue"]),
+            ("a refused stop", "scan.stop", [refused_stop]),
+            ("a refused preview again", "preview.again",
+             did["a refused preview again"])]:
+        line, = lines
+        assert line["topic"] == topic
+        assert REFUSED_BY_THE_TEST in line["refused"], name
+        assert line["changed"] is False
+    cleared, again = did["clear queue twice"]
+    assert cleared["frames"] == [1] and "changed" not in cleared
+    assert again["frames"] == [] and again["changed"] is False
+    ended, = did["a stop of a task that had ended"]
+    assert ended["changed"] is False and "refused" not in ended
+    assert did["a refused clear queue"][0]["task"] == cleared["task"]
+
+
+scanlogsliders = run_fixture("scanlogsliders", "scanlogsliders")
+
+
+@needs_chrome
+def test_page_a_drag_in_the_review_is_one_line(scanlogsliders):
+    did = scanlogsliders[0]["did"]
+    for name, kind, at in [("a colour drag", "colour", 0),
+                           ("a tone drag", "tone", 1)]:
+        line, = did[name]["lines"]
+        reached = did[name]["values"][0][kind]
+        assert reached[at] > 5 and reached.count(0) == 3
+        assert choices([line]) == [("frame." + kind, NONE, reached)]
+        assert (line["frame"], line["by"]) == (1, "pointer")
+        assert "changed" not in line
+    clicked, = did["a double-click"]["lines"]
+    assert choices([clicked]) == [("frame.tone", [0, 100, 0, 0], NONE)]
+    assert clicked["by"] == "pointer"
+    back, = did["a drag back to where it began"]["lines"]
+    assert choices([back]) == [("frame.tone", NONE, NONE)]
+    assert back["changed"] is False and "refused" not in back
+    first, second = did["two key presses on a slider"]["lines"]
+    assert choices([first, second]) == [
+        ("frame.tone", NONE, [0, 0, 0, 1]),
+        ("frame.tone", [0, 0, 0, 1], [0, 0, 0, 2])]
+    assert first["by"] == second["by"] == "key"
+
+
+@needs_chrome
+def test_page_no_drag_in_the_review_is_lost(scanlogsliders):
+    did = scanlogsliders[0]["did"]
+    cancelled, = did["a cancelled drag"]["lines"]
+    assert choices([cancelled]) == [
+        ("frame.tone", [0, 0, 0, 2], [9, 0, 0, 2])]
+    cyan = did["a colour drag"]["values"][0]["colour"][0]
+    lines = did["a colour key during a drag"]["lines"]
+    assert choices(lines) == [
+        ("frame.colour", [cyan, 0, 0, 0], [cyan, 5, 0, 0]),
+        ("frame.colour", [cyan, 5, 0, 0], [cyan, 6, 0, 0]),
+        ("frame.colour", [cyan, 6, 0, 0], [cyan, 9, 0, 0])]
+    assert [x["by"] for x in lines] == ["pointer", "key", "pointer"]
+    lines = did["another frame during a drag"]["lines"]
+    assert choices(lines) == [
+        ("frame.tone", [9, 0, 0, 2], [30, 0, 0, 2]),
+        ("frame.tone", NONE, [7, 0, 0, 0])]
+    assert [x["frame"] for x in lines] == [1, 2]
+    hidden, = did["a page hidden during a drag"]["lines"]
+    assert choices([hidden]) == [("frame.colour", NONE, [0, 0, 0, 6])]
+    left, = did["the scan left during a drag"]["lines"]
+    assert choices([left]) == [
+        ("frame.colour", [0, 0, 0, 6], [0, 0, 4, 6])]
+
+
+@needs_chrome
+@pytest.mark.parametrize("name, before, after", [
+    ("a drag begun while the print is read", 0, 6),
+    ("a drag ended while the print is read", 6, 8)])
+def test_page_a_drag_over_a_reading_of_the_print_says_what_was_made(
+        scanlogsliders, name, before, after):
+    case = scanlogsliders[0]["did"][name]
+    line, = case["lines"]
+    assert choices([line]) == [
+        ("frame.tone", [before, 0, 0, 0], [after, 0, 0, 0])]
+    assert case["values"][0]["tone"] == line["to"]
+    assert not {"kept", "refused", "changed", "step"} & set(line)
+
+
+@needs_chrome
+@pytest.mark.parametrize("name, before, after, other", [
+    ("the tab hidden during a drag", 8, 10, []),
+    ("a paper chosen during a drag", 10, 15, ["paper.chosen"]),
+    ("a film chosen during a drag", 15, 20, ["film.chosen"])])
+def test_page_a_drag_left_held_in_the_review_is_logged(
+        scanlogsliders, name, before, after, other):
+    lines = scanlogsliders[0]["did"][name]["lines"]
+    assert sorted(topics_of(lines)) == sorted([*other, "frame.tone"])
+    assert choices([the_one(lines, "frame.tone")]) == [
+        ("frame.tone", [before, 0, 0, 0], [after, 0, 0, 0])]
+
+
+@needs_chrome
+def test_page_a_refused_drag_says_what_the_engine_kept(scanlogsliders):
+    did = scanlogsliders[0]["did"]
+    refused, = did["a refused drag"]["lines"]
+    assert choices([refused]) == [
+        ("frame.tone", [30, 0, 0, 2], [44, 0, 0, 2])]
+    assert refused["changed"] is False
+    assert "nothing changed" in refused["refused"]
+    last, = did["a drag whose last step is refused"]["lines"]
+    assert choices([last]) == [("frame.tone", [30, 0, 0, 2], [70, 0, 0, 2])]
+    assert last["refused"] and last["kept"] == [60, 0, 0, 2]
+    assert "changed" not in last
+    way, = did["a drag with a refused step on the way"]["lines"]
+    assert choices([way]) == [("frame.tone", [60, 0, 0, 2], [63, 0, 0, 2])]
+    assert "refused" not in way and "kept" not in way
+    lines = did["a drag while the print is read"]["lines"]
+    assert choices(lines) == [("frame.colour", "unknown", "unknown"),
+                              ("frame.tone", "unknown", "unknown")]
+    assert [x["step"] for x in lines] == ["cyan to 12", "whites to -3"]
+    assert [x["changed"] for x in lines] == [False, False]
+
+
+@needs_chrome
+def test_page_a_reset_logs_the_colour_and_the_tone_it_changed(scanlogsliders):
+    did = scanlogsliders[0]["did"]
+    nothing, = did["reset of a frame at 0"]["lines"]
+    assert choices([nothing]) == [("frame.colour", NONE, NONE)]
+    assert nothing["changed"] is False
+    colour, tone = did["a reset of both"]["lines"]
+    assert (colour["topic"], colour["to"]) == ("frame.colour", NONE)
+    assert colour["from"][1] == 9 and "changed" not in colour
+    assert choices([tone]) == [("frame.tone", [63, 0, 0, 2], NONE)]
+    alone, = did["a reset of the tone alone"]["lines"]
+    assert choices([alone]) == [("frame.tone", [1, 2, 3, 4], NONE)]
+
+
+@needs_chrome
+def test_page_an_action_stays_with_the_scan_it_was_taken_in(scanlogactions):
+    out, _, _ = scanlogactions
+    assert out["inTheSecond"] == []
+    before = out["stateAtTheLeave"]
+    left = {line["topic"]: line for line in out["leftBehind"]}
+    assert len(left) == len(out["leftBehind"]) == 5
+    assert left["frame.decided"]["changed"] is False
+    assert left["frame.decided"]["from"] == before["dec"]
+    assert left["film.chosen"]["from"] == before["film"]
+    assert left["frame.named"]["from"] == before["name"]
+    assert left["frame.colour"]["from"] == before["cmyd"]
+    moved = left["frame.moved"]
+    assert moved["frame"] == 1 and moved["kept"] == "unknown"
+    assert "changed" not in moved
+    reopened, = out["did"]["a decision waiting while its scan is reopened"]
+    assert reopened["frame"] == 1 and "changed" not in reopened

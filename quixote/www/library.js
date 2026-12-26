@@ -277,8 +277,14 @@ async function libReady() {
       allowButton.hidden = false;
       st("the library folder needs your permission again before the scan goes on", 1);
       allowButton.onclick = async () => {
-        if ((await libPermission(true)) !== "granted")
-          return st("library: the browser refused access to the folder", 1);
+        const allowing = actionTaken("folder.allow"),
+          answer = await libPermission(true),
+          refused = answer === "granted" ? undefined : "library: the browser refused access to the folder";
+        if (refused) {
+          allowing.notDone({ answer, refused });
+          return st(refused, 1);
+        }
+        allowing.done({ answer });
         allowButton.hidden = true;
         libPermissionClickWait = null;
         st("");
@@ -381,7 +387,7 @@ async function libOpenLatest(name) {
     opened.folder = (await libPlace(name)).folder;
     opened.id = (await libLatest(opened.folder)).id;
   } catch (e) {
-    logSay("library", "scans/" + name + ": " + libErr(e));
+    logSay("library", "scans/" + name + ": " + libErr(e), opened.id);
   }
   libIdOpened = opened.id;
   return opened;
@@ -399,7 +405,16 @@ async function libScans(dir = lib.dir) {
   listing.unknown.sort();
   return listing;
 }
-const isFrameFile = (path) => /^(raw\/(?!(preview\d*|strip)\.dng$)|out\/)/.test(path);
+const isFrameFile = (path) => /^(raw\/(?!(preview\d*(_\d{3,})?|strip)\.dng$)|out\/)/.test(path);
+function libLogNumber(name) {
+  const m = /^scan(?:_([2-9]|[1-9]\d+))?\.log$/.exec(name);
+  return m ? Number(m[1] || 1) : 0;
+}
+function libLogName(paths) {
+  let best = "";
+  for (const path of paths) if (libLogNumber(path) > libLogNumber(best)) best = path;
+  return best;
+}
 async function folderLook(folder, dir) {
   const files = await libTree(dir),
     places = (await libRule("previews", { folder, names: [...files.keys()] })).previews,
@@ -415,9 +430,12 @@ async function folderLook(folder, dir) {
   const named = new Set(readable.flatMap((p) => pathsScanJsonNames(p.scan))),
     unnamed = [...files.keys()].filter((path) => !named.has(path) && !places.some((place) => place.record === path));
   look.namedFiles = [...named];
+  look.logFile = libLogName([...files.keys()]);
+  look.logs = [...files.keys()].filter(libLogNumber).length;
+  look.focusCrops = [...files.keys()].filter((path) => path.startsWith("focus/")).length;
   look.frameFilesOnDisk = readable.length
     ? new Set([...files.keys(), ...look.namedFiles.filter((path) => path.startsWith("raw/"))].filter(isFrameFile)).size
-    : files.size - places.length;
+    : files.size - places.length - look.logs - look.focusCrops;
   for (const p of readable) {
     const sizes = new Map([...new Set(pathsScanJsonNames(p.scan)), ...(p === readable[0] ? unnamed : [])]
       .filter((path) => files.has(path)).map((path) => [path, null]));

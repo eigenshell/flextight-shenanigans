@@ -27,7 +27,46 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 <p class="note" id="ed-note"></p></div></aside></div>`;
 
 let ed = null,
-  edLatestOpen = 0;
+  edLatestOpen = 0,
+  edIdWithLogStarted = "";
+
+function edLog({ id }, topic, by, fields) {
+  const { from, to, kept } = fields,
+    isChanged = fields.changed ?? !isSameValue(from, kept ?? to);
+  return printIsSetBy(scanLog(id, topic, { ...fields, by, screen: "editor", changed: isChanged ? undefined : false }), id);
+}
+const edNoiseReductionOf = (detail) => detail.nr_sensor > 0;
+const ED_WHOLE_SCAN_TOPICS = ["film.chosen", "paper.chosen"];
+const ED_SETTING_BY_TOPIC = {
+  "film.chosen": ({ scan }) => scan.emulsion,
+  "paper.chosen": ({ scan }) => scan.paper,
+  "frame.colour": ({ frame }) => frame.cmyd.slice(),
+  "frame.tone": ({ frame }) => frame.tone.slice(),
+  "frame.turned": ({ frame }) => frame.rotate,
+  "frame.dust": ({ frame }) => !!frame.dust,
+  "frame.noise_reduction": ({ frame }) => edNoiseReductionOf(frame.detail),
+};
+const edSettingOrUndefined = (opened, topic) => (opened.frame ? ED_SETTING_BY_TOPIC[topic](opened) : undefined);
+function edKeepAll(opened) {
+  for (const topic of Object.keys(ED_SETTING_BY_TOPIC)) opened.kept[topic] = edSettingOrUndefined(opened, topic);
+}
+function edLogSetting(opened, topic, by, fields) {
+  return edLog(opened, topic, by, ED_WHOLE_SCAN_TOPICS.includes(topic) ? fields : { frame: opened.n, ...fields });
+}
+function edLogNotMade(opened, topic, by, to) {
+  edLogSetting(opened, topic, by, { from: opened.kept[topic], to, changed: false });
+}
+const edActionBegun = (opened, topic, by) => ({
+  done: (outcome) => edLogSetting(opened, topic, by, outcome),
+  notDone: (outcome) => edLogSetting(opened, topic, by, { ...outcome, changed: false }),
+});
+const edFilm = (id) => ({ topic: "film.chosen", to: id, set: ({ scan }) => (scan.emulsion = id) }),
+  edPaper = (id) => ({ topic: "paper.chosen", to: id, set: ({ scan }) => (scan.paper = id) }),
+  edColour = (cmyd, pressed) => ({ topic: "frame.colour", to: cmyd, pressed, set: ({ frame }) => (frame.cmyd = cmyd) }),
+  edTone = (tone, pressed) => ({ topic: "frame.tone", to: tone, pressed, set: ({ frame }) => (frame.tone = tone) }),
+  edRotation = (rotate, degrees) => ({ topic: "frame.turned", to: rotate, pressed: { degrees }, set: ({ frame }) => (frame.rotate = rotate) }),
+  edNoiseReduction = (detail) => ({ topic: "frame.noise_reduction", to: edNoiseReductionOf(detail),
+                                    set: ({ frame }) => (frame.detail = detail) });
 
 function edBuild() {
   if ($("ed")) return;
@@ -40,13 +79,15 @@ function edBuild() {
   d.innerHTML = ED_HTML;
   $("lib").prepend(d);
   $("ed-close").onclick = () => edClose();
-  $("ed-film").onchange = () => edChange(() => (ed.scan.emulsion = $("ed-film").value));
-  $("ed-paper").onchange = () => edChange(() => (ed.scan.paper = $("ed-paper").value));
+  $("ed-film").onchange = () => edChange([edFilm($("ed-film").value)]);
+  $("ed-paper").onchange = () => edChange([edPaper($("ed-paper").value)]);
   $("ed-tl").onclick = () => edTurn(-90);
   $("ed-tr").onclick = () => edTurn(90);
   $("ed-cmp").onclick = async () => {
     if (!ed) return;
-    ed.compare = !ed.compare;
+    const from = ed.compare;
+    ed.compare = !from;
+    edLog(ed, "editor.compare", actedBy(), { from, to: ed.compare });
     await edCtrls();
     edRedraw();
   };
@@ -74,7 +115,8 @@ function edFit() {
     w.style.setProperty("--top", Math.round(w.getBoundingClientRect().top + scrollY) + "px");
 }
 const ED_DUST_FAILED = "it could not run on this frame";
-function edSay(m, bad) {
+function edSay(m, bad, scanId = ed ? ed.id : NO_SCAN_LOG) {
+  scanLogMessage("editor", m, scanId, bad);
   const el = $("ed-say");
   if (!el) return;
   el.textContent = m;
@@ -123,22 +165,43 @@ function edButtons() {
   $("ed-render").textContent = vw.renderingFrameKey === ed.id + "/" + ed.n ? "Developing…" : "Develop";
 }
 
+function edLogStart(id, scanEditedBefore) {
+  if (scanEditedBefore === id || edIdWithLogStarted === id || !libWritable()) return;
+  edIdWithLogStarted = id;
+  scanLogStart(id, false);
+  scanLogStartBlock(id);
+}
 async function edOpen(id, n) {
+  const by = actedBy();
+  dragsOver();
   edBuild();
   await edFlush();
-  const openGeneration = ++edLatestOpen,
+  const scanEditedBefore = ed && ed.id,
+    openGeneration = ++edLatestOpen,
     openStartedAt = performance.now(),
+    logOpening = (fields) => {
+      edLogStart(id, scanEditedBefore);
+      edLog({ id }, "editor.opened", by, { frame: n, ...fields });
+    },
     said = await scanInWords(id);
-  if (openGeneration !== edLatestOpen) return;
-  await ft("lookEnd").catch(() => {});
-  ed = { id, said, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", compare: false };
+  if (openGeneration === edLatestOpen) {
+    await ft("lookEnd").catch(() => {});
+    await edKeptValuesSaved;
+  }
+  if (openGeneration !== edLatestOpen) {
+    logOpening({ changed: false });
+    return;
+  }
+  ed = { id, said, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", dustError: null, compare: false,
+         changesUnderWay: [], kept: {}, lastSavedOrNull: null };
+  logOpening({});
   $("ed").hidden = false;
   $("lib").classList.add("editing");
   document.body.classList.add("rvon");
   edFit();
   for (const c of ["ed-a", "ed-b"]) $(c).width = $(c).height = 0;
   await edCtrls();
-  logSay("editor", "open " + id + " frame " + n);
+  logSay("editor", "open " + id + " frame " + n, id);
   edSay("opening…");
   try {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");
@@ -156,6 +219,7 @@ async function edOpen(id, n) {
     if (openGeneration !== edLatestOpen) return;
     ed.scan = s;
     ed.frame = f;
+    edKeepAll(ed);
     await edCtrls();
     const dir = await vwScanDir(id),
       file = async (path) => {
@@ -181,19 +245,20 @@ async function edOpen(id, n) {
       } catch (e) {
         if (openGeneration !== edLatestOpen) return;
         ed.dustState = textForUser(e, ED_DUST_FAILED);
+        ed.dustError = e;
       }
     }
     ed.printChoicesAccepted = edPrintChoices();
     ed.ready = true;
     logSay("editor", "frame " + n + " opened in " + Math.round(performance.now() - openStartedAt) + " ms" +
-      (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + (f.dust ? ", dust " + ed.dustState : ""));
+      (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + (f.dust ? ", dust " + ed.dustState : ""), id);
     const dustFailed = f.dust && ed.dustState !== "ok";
-    edSay(dustFailed ? "dust removal: " + ed.dustState : "", dustFailed);
+    edSay(dustFailed ? "dust removal: " + ed.dustState : "", dustFailed && ed.dustError);
   } catch (e) {
     if (openGeneration !== edLatestOpen) return;
     if (ed.dustState === "busy") ed.dustState = textForUser(e, ED_DUST_FAILED);
-    logSay("editor", "frame " + n + ": open failed: " + ((e && e.message) || e));
-    edSay("frame " + n + ": " + textForUser(e, "it could not be opened: open it again"), true);
+    logSay("editor", "frame " + n + ": open failed: " + ((e && e.message) || e), id);
+    edSay("frame " + n + ": " + textForUser(e, "it could not be opened: open it again"), e);
   }
   await edCtrls();
   edRedraw();
@@ -224,7 +289,7 @@ async function edReadScanned(openGeneration) {
     const count = Math.min(rowsPerBand, keptRows - kept),
       band = await edReadRowsOneIn(layout.rowStep, kept, count);
     if (band.length !== count * layout.rowBytes) {
-      logSay("editor", frame.raw.file + ": short read at kept row " + kept + ": " + band.length + " of " + count * layout.rowBytes + " bytes");
+      logSay("editor", frame.raw.file + ": short read at kept row " + kept + ": " + band.length + " of " + count * layout.rowBytes + " bytes", ed.id);
       throw new Error("its raw file is incomplete");
     }
     await ft.t("lookRows", [band.buffer], 0, band);
@@ -236,7 +301,7 @@ async function edClean(openGeneration) {
   const look = await ft("lookScannedRows"),
     rowBytes = look.columns * 6,
     rowsPerBand = (await libSizes()).look_band_rows;
-  const cleaner = await dustCleaner(look.columns, look.count, ed.layout.lookPpi);
+  const cleaner = await dustCleaner(look.columns, look.count, ed.layout.lookPpi, ed.id);
   await ft("lookRows", 1, null);
   try {
     for (let row = 0; row < look.count; row += rowsPerBand) {
@@ -310,21 +375,59 @@ async function edDrawNow() {
 
 const edPrintChoices = () =>
   JSON.stringify([ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate]);
-async function edChange(applyChange) {
-  if (!ed || !ed.ready) return;
-  applyChange();
-  const opened = ed,
-    asked = edPrintChoices();
+function edSettled(opened, change) {
+  opened.changesUnderWay = opened.changesUnderWay.filter((other) => other !== change);
+  const { topic, action, from, to } = change,
+    isMade = !change.isUndone && (ed === opened || change.isSaved);
+  if (!isMade) return action.notDone({ from: opened.kept[topic], to });
+  opened.kept[topic] = to;
+  action.done({ from, to, frames_losing_clicks: ED_WHOLE_SCAN_TOPICS.includes(topic) ? 0 : undefined });
+}
+const edIsInRecipe = ({ topic }) => topic !== "frame.noise_reduction";
+function edRefused(opened, changes, refused) {
+  const undone = [...new Set([...changes, ...opened.changesUnderWay])].filter(edIsInRecipe),
+    isInTheRecord = undone.some((change) => change.isSaved),
+    isMoreToSave = ed === opened && !changes.every(edIsInRecipe);
+  for (const change of undone) Object.assign(change, { isUndone: true, isSaved: false });
+  for (const change of changes) {
+    if (!edIsInRecipe(change)) edSettled(opened, change);
+    else change.action.notDone({ from: opened.kept[change.topic], to: change.to, refused });
+  }
+  opened.changesUnderWay = opened.changesUnderWay.filter((change) => !changes.includes(change));
+  return isInTheRecord || isMoreToSave ? edSaveKept(opened) : null;
+}
+async function edChange(changes, by = actedBy(), dragOrNull = null) {
+  const opened = ed;
+  if (!opened) return;
+  for (const change of changes)
+    change.action = actionOrStepOfADrag(dragOrNull, opened.openGeneration, () => edActionBegun(opened, change.topic, by));
+  if (!opened.ready) {
+    for (const { topic, to, pressed, action } of changes) action.notDone({ from: opened.kept[topic], to, ...(opened.frame ? {} : pressed) });
+    return;
+  }
+  for (const change of changes) {
+    Object.assign(change, { from: edSettingOrUndefined(opened, change.topic), isSaved: false, isUndone: false });
+    change.set(opened);
+    opened.changesUnderWay.push(change);
+  }
+  const asked = edPrintChoices();
   try {
     await ft("lookSet", await edRecipe());
-    opened.printChoicesAccepted = asked;
+    if (!changes.some((change) => change.isUndone)) opened.printChoicesAccepted = asked;
   } catch (e) {
+    const refusal = textForUser(e, "this change could not be made: nothing changed");
+    if (ed === opened)
+      [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate] = JSON.parse(ed.printChoicesAccepted);
+    const savingOrNull = edRefused(opened, changes, refusal);
     if (ed !== opened) return;
-    [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate] = JSON.parse(ed.printChoicesAccepted);
     await ft("lookSet", await edRecipe()).catch(() => {});
     await edCtrls();
-    return edSay(textForUser(e, "this change could not be made: nothing changed"), true);
+    const isSaveFailedAndSaid = !!savingOrNull && !!savingOrNull.whyNotWritten;
+    if (!isSaveFailedAndSaid) edSay(refusal, e);
+    return;
   }
+  for (const change of changes) edSettled(opened, change);
+  if (ed !== opened) return;
   edSay("");
   const drawn = edCtrls();
   edSave();
@@ -332,23 +435,46 @@ async function edChange(applyChange) {
   await drawn;
 }
 async function edReset() {
-  if (!ed || !ed.ready) return;
   const opened = ed,
-    reset = await ft("printRules", "reset", "{}");
-  if (ed !== opened) return;
-  ed.frame.detail = reset.detail;
-  await edChange(() => {
-    ed.frame.cmyd = reset.cmyd;
-    ed.frame.tone = reset.tone;
-  });
-  if (ed && !!ed.frame.dust !== reset.dust) await edDust(reset.dust);
+    by = actedBy();
+  if (!opened) return;
+  if (!opened.ready) return edLogNotMade(opened, "frame.colour", by, PRINT_RESET.cmyd);
+  const reset = await ft("printRules", "reset", "{}"),
+    noise = edNoiseReduction(reset.detail),
+    isToneToChange = !isSameValue(edSettingOrUndefined(opened, "frame.tone"), reset.tone),
+    isColourToChange = !isSameValue(edSettingOrUndefined(opened, "frame.colour"), reset.cmyd),
+    changes = isColourToChange || !isToneToChange ? [edColour(reset.cmyd)] : [],
+    isDustToChange = () => !!opened.frame.dust !== reset.dust;
+  if (edSettingOrUndefined(opened, noise.topic) !== noise.to) changes.unshift(noise);
+  if (isToneToChange) changes.push(edTone(reset.tone));
+  if (ed === opened) {
+    if (!changes.includes(noise)) opened.frame.detail = reset.detail;
+    await edChange(changes, by);
+  } else {
+    for (const { topic, to } of changes) edLogNotMade(opened, topic, by, to);
+  }
+  if (!isDustToChange()) return;
+  if (ed === opened) await edDust(reset.dust, by);
+  else edLogNotMade(opened, "frame.dust", by, reset.dust);
 }
-const edClick = (cmydIndex, clicks) => edChange(() => (ed.frame.cmyd[cmydIndex] += clicks));
-const edSlide = (list, at, value) => edChange(() => (ed.frame[list][at] = value));
-const edTurn = (degrees) => edChange(() => (ed.frame.rotate = (ed.frame.rotate + degrees + 360) % 360));
-async function edDust(on) {
-  if (!ed || !ed.ready) return;
+function edClick(cmydIndex, clicks) {
+  const cmyd = ed && ed.frame ? ed.frame.cmyd.slice() : undefined;
+  if (cmyd) cmyd[cmydIndex] += clicks;
+  return edChange([edColour(cmyd, { clicks: [0, 1, 2, 3].map((index) => (index === cmydIndex ? clicks : 0)) })]);
+}
+function edSlide(list, at, value, dragOrNull) {
+  const values = ed && ed.frame ? ed.frame[list].with(at, value) : undefined,
+    change = list === "tone" ? edTone : edColour;
+  return edChange([change(values, { step: sliderSaid(list, at, value) })], actedBy(), dragOrNull);
+}
+const edTurn = (degrees) =>
+  edChange([edRotation(ed && ed.frame ? (ed.frame.rotate + degrees + 360) % 360 : undefined, degrees)]);
+async function edDust(on, by = actedBy()) {
+  if (!ed) return;
+  if (!ed.ready) return edLogNotMade(ed, "frame.dust", by, on);
+  const from = !!ed.frame.dust;
   ed.frame.dust = on;
+  edLogSetting(ed, "frame.dust", by, { from, to: on });
   edSave();
   if (on && ed.dustState !== "ok") {
     const openGeneration = ed.openGeneration;
@@ -361,7 +487,7 @@ async function edDust(on) {
     } catch (e) {
       if (openGeneration !== edLatestOpen) return;
       ed.dustState = textForUser(e, ED_DUST_FAILED);
-      edSay("dust removal: " + ed.dustState, true);
+      edSay("dust removal: " + ed.dustState, e);
     }
     await drawn;
   }
@@ -369,11 +495,16 @@ async function edDust(on) {
   edRedraw();
 }
 async function edNr(on) {
-  if (!ed || !ed.ready) return;
   const opened = ed,
-    detail = await ft("printRules", "detail", JSON.stringify({ on }));
-  if (ed !== opened) return;
-  ed.frame.detail = detail;
+    topic = "frame.noise_reduction",
+    by = actedBy();
+  if (!opened) return;
+  if (!opened.ready) return edLogNotMade(opened, topic, by, on);
+  const detail = await ft("printRules", "detail", JSON.stringify({ on }));
+  if (ed !== opened) return edLogNotMade(opened, topic, by, on);
+  const from = edSettingOrUndefined(opened, topic);
+  opened.frame.detail = detail;
+  edLogSetting(opened, topic, by, { from, to: edSettingOrUndefined(opened, topic) });
   edSave();
   const drawn = edCtrls();
   edSay("noise reduction " + (on ? "on" : "off") + ": seen in the JPEG once developed, at 1:1");
@@ -381,10 +512,26 @@ async function edNr(on) {
 }
 
 let edPendingWrite = null,
-  edWriteInFlight = null;
+  edWriteInFlight = null,
+  edKeptValuesSaved = Promise.resolve();
+const edSettingsOf = ({ id, n, scan, frame }) =>
+  ({ id, n, emulsion: scan.emulsion, paper: scan.paper, cmyd: frame.cmyd.slice(), tone: frame.tone.slice(), rotate: frame.rotate, dust: frame.dust,
+     detail: Object.assign({}, frame.detail) });
 function edSave() {
-  const want = { id: ed.id, n: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(), tone: ed.frame.tone.slice(),
-                 rotate: ed.frame.rotate, dust: ed.frame.dust, detail: Object.assign({}, ed.frame.detail) };
+  return edSaveAs(ed, edSettingsOf(ed));
+}
+function edSaveKept(opened) {
+  const { kept } = opened,
+    pending = edSaveAs(opened, { ...(ed === opened ? edSettingsOf(opened) : opened.lastSavedOrNull), emulsion: kept["film.chosen"],
+                                 paper: kept["paper.chosen"], cmyd: kept["frame.colour"].slice(), tone: kept["frame.tone"].slice(), rotate: kept["frame.turned"] });
+  edKeptValuesSaved = pending.p;
+  return pending;
+}
+function edSaveAs(opened, want) {
+  opened.lastSavedOrNull = want;
+  opened.kept["frame.dust"] = !!want.dust;
+  opened.kept["frame.noise_reduction"] = edNoiseReductionOf(want.detail);
+  if (ed === opened) for (const change of opened.changesUnderWay) change.isSaved = !change.isUndone;
   const pendingIsOtherFrame = edPendingWrite && (edPendingWrite.want.id !== want.id || edPendingWrite.want.n !== want.n);
   if (pendingIsOtherFrame) edFlush();
   if (!edPendingWrite) {
@@ -393,7 +540,7 @@ function edSave() {
     (edWriteInFlight || Promise.resolve()).then(() => edPendingWrite === pending && edFlush());
   }
   edPendingWrite.want = want;
-  return edPendingWrite.p;
+  return edPendingWrite;
 }
 function edFlush() {
   const pending = edPendingWrite;
@@ -402,7 +549,8 @@ function edFlush() {
   edWriteInFlight = pending.p;
   pending.p.then(() => edWriteInFlight === pending.p && (edWriteInFlight = null));
   edWrite(pending.want).then(() => pending.resolveWritten(true), (e) => {
-    edSay("not kept: " + textForUser(e, "this frame's settings could not be saved"), true);
+    pending.whyNotWritten = (e && e.message) || String(e);
+    edSay("not kept: " + textForUser(e, "this frame's settings could not be saved"), e, pending.want.id);
     pending.resolveWritten(false);
   });
   return pending.p;
@@ -415,12 +563,19 @@ async function edWrite(wanted) {
 }
 
 async function edRender() {
-  if (!ed || !ed.ready) return;
-  const { id, n, openGeneration } = ed;
-  if (!(await edFlush())) return;
+  if (!ed) return;
+  dragsOver();
+  const { id, n, openGeneration, ready } = ed,
+    asked = edLog(ed, "develop.asked", actedBy(), { frame: n, changed: ready ? undefined : false });
+  if (!ready) return;
+  const settingsToWrite = edPendingWrite;
+  if (!(await edFlush())) {
+    scanLog(id, "develop.failed", { frame: n, why: settingsToWrite.whyNotWritten }, [asked]);
+    return;
+  }
   await vwRender(id, n, (m, bad) => {
     if (ed && ed.openGeneration === openGeneration) edSay(m, bad);
-  });
+  }, null, asked);
   const r = await scanRead(id).catch(() => null);
   if (!ed || ed.openGeneration !== openGeneration || !r || r.state !== "ok") return;
   const f = r.scan.frames.find((x) => x.n === n);
@@ -428,20 +583,31 @@ async function edRender() {
   await edCtrls();
 }
 function edStep(direction) {
-  if (!ed || !ed.scan) return;
+  if (!ed) return;
+  dragsOver();
+  if (!ed.scan) {
+    edLog(ed, "frame.picked", actedBy(), { from: ed.n, changed: false });
+    return;
+  }
   const framesWithRaw = ed.scan.frames.filter((x) => x.raw).map((x) => x.n),
-    index = framesWithRaw.indexOf(ed.n) + direction;
-  if (index >= 0 && index < framesWithRaw.length) edOpen(ed.id, framesWithRaw[index]);
+    index = framesWithRaw.indexOf(ed.n) + direction,
+    isThere = index >= 0 && index < framesWithRaw.length;
+  edLog(ed, "frame.picked", actedBy(), { from: ed.n, to: isThere ? framesWithRaw[index] : ed.n });
+  if (isThere) edOpen(ed.id, framesWithRaw[index]);
 }
 async function edClose() {
   if (!ed && (!$("ed") || $("ed").hidden)) return;
+  dragsOver();
+  if (ed) edLog(ed, "editor.closed", actedBy(), { frame: ed.n });
   edLatestOpen++;
   ed = null;
+  edIdWithLogStarted = "";
   await edFlush();
   await ft("lookEnd").catch(() => {});
   $("ed").hidden = true;
   $("lib").classList.remove("editing");
   document.body.classList.remove("rvon");
+  await edKeptValuesSaved;
   if (location.hash === "#lib") vwShow();
 }
 function edKey(e) {
@@ -458,5 +624,5 @@ function edKey(e) {
           reset: () => edReset() }[a];
   if (!go) return;
   e.preventDefault();
-  go();
+  asActor("key", go);
 }

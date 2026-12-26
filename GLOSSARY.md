@@ -143,6 +143,12 @@ size, the strip's whole preview, and its print choices. A scan folder holds one
 per preview, so several when previews were added. Quixote reads it back to open the scan.
 _Avoid_: scan.json, stored scan, scan metadata
 
+**Scan log**:
+The file scan.log in a scan folder: what the user did, what Quixote decided and
+measured, and every error, in order. Each line names the earlier lines it came
+from. One per folder, shared by all its previews.
+_Avoid_: history, journal, verbose log (the page's live text)
+
 **Faulty pixel**:
 A CCD pixel that reads wrong and is repaired from its neighbours in every scan:
 one in the scanner's own table, or one the user added to the scan server's list.

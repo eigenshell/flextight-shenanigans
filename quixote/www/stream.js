@@ -8,6 +8,7 @@ const REC = { HEAD: 1, CAL: 2, FAUL: 3, IMAGE: 4, END: 5, ERROR: 6 },
   SPOOL_READ_AHEAD_BYTES = 256 * 1024 * 1024,
   SPOOL_READ_AHEAD_BLOCKS = 4,
   SPOOL_STATUS_MIN_INTERVAL_MS = 200,
+  STORED_CROPS_READ_BYTES = 1024 * 1024,
   SOCKET_CLOSE_RECORDS_GONE = 4410;
 
 function recParser(onRecord) {
@@ -524,9 +525,10 @@ function sdPage() {
     }
     return this.calc.length ? this.calc : null;
   }
+  const SCAN_FAILED = "scan failed";
   const SD_UNREADABLE = "the scanner sent data this page cannot read";
   const sdLog = (td, text) => {
-    if (typeof logSay === "function") logSay("stream[" + td.k + " " + td.options.name + "]", text);
+    if (typeof logSay === "function") logSay("stream[" + td.k + " " + td.options.name + "]", text, td.options.strip);
   };
   class TD {
     constructor(o) {
@@ -548,6 +550,7 @@ function sdPage() {
       this.heldUntilOffsets = null;
       this.waitsForTheServersWord = 0;
       this.isLostForGood = false;
+      this.browserError = "";
     }
     emit(ev) {
       for (const f of this.ls) this.q = this.q.then(() => f(ev)).catch((e) =>
@@ -617,6 +620,7 @@ function sdPage() {
       }
       else if (d.ev === "err") {
         sdLog(this, "err: " + d.m);
+        this.browserError = d.m;
         this.fin(0, SD_UNREADABLE);
       }
       else if (d.ev === "held") {
@@ -637,7 +641,8 @@ function sdPage() {
         this.fin(0, d.m);
         if (SD.onRetryStateChange) SD.onRetryStateChange(this);
       }
-      else if (d.ev === "close") this.fin(0, this.whyTheServerFailedItOr(SD_TORN));
+      else if (d.ev === "cropsRead" && d.parts.every((k) => (this.parts[k] || {}).whole)) this.fin(1, "");
+      else if (d.ev === "close" || d.ev === "cropsRead") this.fin(0, d.why || this.whyTheServerFailedItOr(SD_TORN));
     }
     whyTheServerFailedItOr(whyThisBrowserSees) {
       return (SD.whyTheServerFailedTask && SD.whyTheServerFailedTask(this.options)) || whyThisBrowserSees;
@@ -700,7 +705,7 @@ function sdPage() {
         for (const k of Object.keys(this.parts)) this.seal(this.parts[k]);
         return this.fin(1, "");
       }
-      if (r.t === REC.ERROR) return this.fin(0, dec.decode(b) || "scan failed");
+      if (r.t === REC.ERROR) return this.fin(0, dec.decode(b) || SCAN_FAILED);
       const p = this.p;
       if (!p) return;
       if (r.t === REC.CAL) {
@@ -784,6 +789,37 @@ function sdPage() {
         retry: RETRY.waitsMs, cap: SD.spoolCapBytesOrNull });
       return td;
     },
+    async readStoredCrops({ strip, name, id, boot, parts = [] }, mostBytes) {
+      const td = new TD({ strip, name, id: 0, boot, live: false, keep: false }),
+        found = (await SD.list(strip)).find(([n, i, b]) => n === name && i === id && b === boot);
+      await tablesReady;
+      if (!found) return td.fin(0, SD_MISSING), td;
+      let isOver = false,
+        bytes = 0,
+        bytesPerByte = 1;
+      const parse = recParser((t, i, d) => {
+        if (isOver) return;
+        if (t === REC.HEAD) {
+          const { crop, bits } = kvOf(dec.decode(d));
+          isOver = !+(crop || 0);
+          bytesPerByte = bits === "8" ? 2 : 1;
+        }
+        bytes += t === REC.IMAGE ? d.length * bytesPerByte : d.length;
+        if (bytes > mostBytes) {
+          isOver = true;
+          td.msg({ ev: "lost", m: "reading it on would pass the limit of " + mostBytes + " bytes" });
+        } else if (t === REC.ERROR) {
+          isOver = true;
+          td.msg({ ev: "cropsRead", parts, why: dec.decode(d) || SCAN_FAILED });
+        } else td.msg({ recs: [{ t, i, n: 1, b: d.slice().buffer }] });
+      });
+      const file = await found[3].getFile();
+      for (let at = 0; at < file.size && !isOver; at += STORED_CROPS_READ_BYTES)
+        parse(new Uint8Array(await file.slice(at, at + STORED_CROPS_READ_BYTES).arrayBuffer()));
+      td.msg({ ev: "cropsRead", parts });
+      await td.done;
+      return td;
+    },
     async whole(o, k = 0) {
       const td = SD.open(o);
       await td.done;
@@ -833,13 +869,27 @@ function sdPage() {
     onSpoolHeldByOtherTab: null,
     onCalibration: null,
     spoolCapBytesOrNull: null,
-    async list(strip) {
+    stripsDirectory: async () => (await navigator.storage.getDirectory()).getDirectoryHandle("strips"),
+    async strips() {
+      const strips = [];
+      try {
+        for await (const name of (await SD.stripsDirectory()).keys()) strips.push(decodeURIComponent(name));
+      } catch (e) {
+        if (e.name !== "NotFoundError") throw e;
+      }
+      return strips;
+    },
+    async removeStrip(strip) {
+      for (const td of [...byName.values()]) if (td.options.strip === strip) SD.drop(td);
+      await libRemoveOnceUnlocked(await SD.stripsDirectory(), encodeURIComponent(strip), { recursive: true });
+    },
+    async list(strip, isAFailureThrown = false) {
       const r = [];
       let dir;
       try {
-        dir = await (await (await navigator.storage.getDirectory()).getDirectoryHandle("strips"))
-          .getDirectoryHandle(encodeURIComponent(strip));
+        dir = await (await SD.stripsDirectory()).getDirectoryHandle(encodeURIComponent(strip));
       } catch (e) {
+        if (isAFailureThrown && e.name !== "NotFoundError") throw e;
         return r;
       }
       for await (const [k, h] of dir.entries()) {
