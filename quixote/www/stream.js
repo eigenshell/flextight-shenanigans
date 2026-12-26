@@ -77,6 +77,7 @@ function sdWorker() {
     closedBeforeRun = new Set(),
     runsPerSpool = new Map(),
     fedTasks = new Set(),
+    heldTasks = new Set(),
     nm = (s) => encodeURIComponent(s);
   const runOwningSpool = async (spoolPath, taskKey, fn) => {
     const name = "spool:" + spoolPath,
@@ -131,6 +132,7 @@ function sdWorker() {
   self.onmessage = (e) => {
     const m = e.data;
     if (m.op === "open") {
+      if (m.isHeld) heldTasks.add(m.k);
       runOwningSpool(m.strip + "/" + m.name, m.k, () => run(m)).catch((e) => console.error(e));
     } else if (m.op === "close") {
       const o = runs.get(m.k);
@@ -139,12 +141,17 @@ function sdWorker() {
         if (o.ab) o.ab.abort();
         if (o.wake) o.wake();
         if (o.drained) o.drained();
+        if (o.followed) o.followed();
       } else closedBeforeRun.add(m.k);
     } else if (m.op === "feed") {
       const o = runs.get(m.k);
       if (m.on) fedTasks.add(m.k);
       else fedTasks.delete(m.k);
       if (o) o.feed();
+    } else if (m.op === "follow") {
+      const o = runs.get(m.k);
+      heldTasks.delete(m.k);
+      if (o && o.followed) o.followed();
     } else if (m.op === "ret") {
       const o = runs.get(m.k);
       if (o) o.ret(m.n);
@@ -177,7 +184,7 @@ function sdWorker() {
   }
   async function run(m) {
     if (closedBeforeRun.delete(m.k)) return;
-    const o = { stop: 0, ab: null, wake: null, feed: null, ret: null, ack: null, drained: null,
+    const o = { stop: 0, ab: null, wake: null, feed: null, ret: null, ack: null, drained: null, followed: null,
                 socketOrder: 0, gotOnThisSocket: 0, yielded: 0, yieldSocket: null, skipTheNextRetryWait: 0,
                 opensNoNewSocket: 0 },
       k = m.k;
@@ -461,6 +468,7 @@ function sdWorker() {
         }
       }
       if (!o.stop) say("close", { ended });
+      if (heldTasks.has(k) && !o.stop) await new Promise((y) => (o.followed = y));
       if (fed() && !o.stop && syncHandle) {
         await new Promise((y) => {
           o.drained = y;
@@ -478,6 +486,7 @@ function sdWorker() {
     } finally {
       if (syncHandle) syncHandle.close();
       runs.delete(k);
+      heldTasks.delete(k);
     }
   }
 }
@@ -551,6 +560,7 @@ function sdPage() {
       this.waitsForTheServersWord = 0;
       this.isLostForGood = false;
       this.browserError = "";
+      this.heldUntilThePageFollows = null;
     }
     emit(ev) {
       for (const f of this.ls) this.q = this.q.then(() => f(ev)).catch((e) =>
@@ -592,7 +602,17 @@ function sdPage() {
       if (p.raw) p.raw = p.raw.subarray(0, p.lineCount * p.lineBytes);
       this.waits = this.waits.filter(([k, y]) => (k === p.crop ? (y(p), 0) : 1));
     }
+    letThePageFollowOnceItsListenersAreOn() {
+      queueMicrotask(() => {
+        const held = this.heldUntilThePageFollows;
+        if (!held) return;
+        this.heldUntilThePageFollows = null;
+        IO.postMessage({ op: "follow", k: this.k });
+        for (const d of held) this.msg(d);
+      });
+    }
     msg(d) {
+      if (this.heldUntilThePageFollows) return void this.heldUntilThePageFollows.push(d);
       const goesOnPastEnd = d.blk || d.last || d.ev === "spool";
       if ((this.state === "done" || this.waitsForTheServersWord) && !goesOnPastEnd) return;
       if (this.heldUntilOffsets) return void this.heldUntilOffsets.push(d);
@@ -778,15 +798,19 @@ function sdPage() {
         const fail = ex.state === "done" && !ex.ok,
           readAnewFromFile = keep && !ex.options.keep && ex.state === "done";
         const same = ex.options.id === id && ex.options.boot === boot;
-        if (!fail && !readAnewFromFile && (!id || same || (ex.ok && !ex.options.id))) return ex;
+        if (!fail && !readAnewFromFile && (!id || same || (ex.ok && !ex.options.id))) {
+          ex.letThePageFollowOnceItsListenersAreOn();
+          return ex;
+        }
         if (readAnewFromFile) byName.delete(key);
         else SD.drop(ex);
       }
       const td = new TD({ strip: o.strip, name: o.name, id, boot, live, keep });
+      if (o.isHeld) td.heldUntilThePageFollows = [];
       byName.set(key, td);
       byK.set(td.k, td);
       IO.postMessage({ op: "open", k: td.k, strip: o.strip, name: o.name, id, boot, live, tok: sessionToken,
-        retry: RETRY.waitsMs, cap: SD.spoolCapBytesOrNull });
+        retry: RETRY.waitsMs, cap: SD.spoolCapBytesOrNull, isHeld: !!o.isHeld });
       return td;
     },
     async readStoredCrops({ strip, name, id, boot, parts = [] }, mostBytes) {
@@ -819,6 +843,21 @@ function sdPage() {
       td.msg({ ev: "cropsRead", parts });
       await td.done;
       return td;
+    },
+    receiveBeforeThePageFollows(o) {
+      const td = byName.get(o.strip + "/" + o.name);
+      const isReceived = td && td.options.id === o.id && td.options.boot === o.boot;
+      if (!isReceived) SD.open(Object.assign({ isHeld: true }, o));
+    },
+    letThePageFollowTheRest() {
+      for (const td of byName.values()) td.letThePageFollowOnceItsListenersAreOn();
+    },
+    isReceivedBeforeThePageFollows(strip, name) {
+      const td = byName.get(strip + "/" + name);
+      return !!td && !!td.heldUntilThePageFollows;
+    },
+    dropWhatThePageNeverFollowed() {
+      for (const td of [...byName.values()]) if (td.heldUntilThePageFollows) SD.drop(td);
     },
     async whole(o, k = 0) {
       const td = SD.open(o);

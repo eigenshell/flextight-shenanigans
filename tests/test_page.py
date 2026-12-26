@@ -76,6 +76,7 @@ FAKE_SCANNER_DARK, FAKE_SCANNER_WHITE = 300, 5000
 PREVIEW_IMAGE_LINES = 4795
 HOLD_UNDER_THE_SWEEP_TIMEOUT_S = 25
 GATE_MAX_S = 60
+GATED_LINE_EVERY_S = 0.02
 REC_HEADER, REC_CAL, REC_FAUL, REC_IMAGE, REC_END = 1, 2, 3, 4, 5
 REC_ERROR = 6
 REC_PREFIX = "<BII"
@@ -141,7 +142,7 @@ class Proxy:
     def hold(self, file, at_most_s):
         t0 = self.clock.now_s()
         while Path(file).exists() and self.clock.now_s() - t0 < at_most_s:
-            time.sleep(0.05)
+            time.sleep(min(0.05, at_most_s))
 
     def one(self, c):
         data = b""
@@ -463,8 +464,11 @@ class Shaper:
                 self.hold(r["end_gate"], GATE_MAX_S)
         elif t == REC_IMAGE and self.crop == 0 and self.gate_line is not None:
             self.crop0_lines_so_far += 1
-            if self.crop0_lines_so_far == self.gate_line:
-                self.hold(r["gate"], GATE_MAX_S)
+            if self.crop0_lines_so_far >= self.gate_line:
+                if Path(r["gate"]).exists():
+                    self.hold(r["gate"], GATED_LINE_EVERY_S)
+                else:
+                    self.gate_line = None
         elif t == REC_IMAGE and self.amp is not None:
             if self.lines_until_the_last == 0 and self.crop == 2 and \
                     r.get("second_crop_gate"):
@@ -4035,6 +4039,21 @@ takeoverlibraries = run_fixture("takeoverlibraries", "takeoverlibraries",
 olderrecent = run_fixture("olderrecent", "olderrecent")
 reloadmidscan = run_fixture("reloadmidscan", "reloadmidscan", gate="window",
                             gate_at=0.25, alone=True)
+REDRAW_HELD_FOR_S = 3
+
+
+def hold_the_redraw_after_a_reload(px, head):
+    is_reloaded = sum(h.startswith("GET / ") for h in px.heads) > 1
+    if is_reloaded and head.startswith("GET /api/focusmap "):
+        return [("delay", REDRAW_HELD_FOR_S)]
+
+
+reloadslowredraw = run_fixture(
+    "reloadslowredraw", "reloadmidscan", gate="window", gate_at=0.25,
+    alone=True, rule=hold_the_redraw_after_a_reload)
+reloadstepheld = run_fixture(
+    "reloadstepheld", "reloadstepheld", gate="window", gate_at=0.25,
+    alone=True, rule=hold_the_redraw_after_a_reload)
 
 
 @needs_chrome
@@ -4056,11 +4075,38 @@ def test_page_an_older_scan_opened_after_a_new_preview_queues_nothing(
     assert (out["posted"], out["decision2"]) == ([], "pending")
 
 
-@needs_chrome
-def test_page_a_reload_in_the_middle_of_a_scan_goes_on(reloadmidscan):
-    assert reloadmidscan[0]["decisions"] == [
+def assert_both_frames_scanned_once_without_waiting_for_the_page(run):
+    out, box, _ = run
+    assert out["decisions"] == [
         ["pending", False], ["confirmed", True], ["confirmed", True],
         ["pending", False], ["pending", False], ["pending", False]]
+    assert "the page let the scanner wait" not in \
+        (box / "ftwebd.out").read_text(errors="replace")
+    assert out["scanTasks"] == [[[2], "done"], [[3], "done"]]
+    for task in (2, 3):
+        states = [line["to"] for line in
+                  lines_of(out["log"], "task.state", task=task)]
+        assert states[-1] == "done" and states.count("done") == 1, states
+
+
+@needs_chrome
+def test_page_a_reload_in_the_middle_of_a_scan_goes_on(reloadmidscan):
+    assert_both_frames_scanned_once_without_waiting_for_the_page(reloadmidscan)
+
+
+@needs_chrome
+def test_page_a_reload_in_the_middle_of_a_scan_goes_on_however_slow_the_redraw(
+        reloadslowredraw):
+    assert_both_frames_scanned_once_without_waiting_for_the_page(
+        reloadslowredraw)
+
+
+@needs_chrome
+def test_page_a_scan_that_ends_as_a_reloaded_page_starts_to_follow_is_kept(
+        reloadstepheld):
+    assert reloadstepheld[0]["stepsHeld"] == 1
+    assert_both_frames_scanned_once_without_waiting_for_the_page(
+        reloadstepheld)
 
 
 tasksunread = run_fixture("tasksunread", "tasksunread")
@@ -5739,7 +5785,7 @@ def test_page_library_opens_a_scan_log(scanlog):
     assert out["pickedAway"]["rows"] == 1
     assert out["pickedAway"]["hidden"] is False
     for word in ("focus.crop", "offset -259", "sharpness 0.162416",
-                 "10:05:37.100"):
+                 out["localTime"]):
         assert word in out["pickedAway"]["text"]
     assert "focus.chosen" in out["byKey"]
     assert out["bySpace"] != out["byKey"]

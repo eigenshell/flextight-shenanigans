@@ -35,6 +35,7 @@ addEventListener("pagehide", () => {
     });
 });
 function releaseSpoolHandlesForTheTabThatTookOver() {
+  SD.dropWhatThePageNeverFollowed();
   for (const j of stripTasksById.values())
     if (j.td && j.td.state !== "done") {
       SD.drop(j.td);
