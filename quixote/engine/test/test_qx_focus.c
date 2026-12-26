@@ -265,6 +265,48 @@ static void test_a_frame_focused_on_this_strip_moves_the_window_offset(void) {
   free(focus);
 }
 
+static void put_focus_of_frame(qx_focus* focus, int32_t frame, double band_mm,
+                               int32_t bucket, double offset_steps) {
+  qx_out reply = {NULL, 0, 0};
+  CHECK(qx_focus_strip_put(focus, frame, band_mm, bucket, offset_steps,
+                           FOUND_TOP, &reply, NULL) == 0);
+  qx_out_free(&reply);
+}
+
+static void test_a_window_names_the_frames_its_start_was_taken_from(void) {
+  qx_focus* focus = new_focus();
+  window_case c = make_window_case(1);
+  int32_t bucket = c.question.bucket;
+  qx_focus_window_verdict none = judge(focus, &c);
+  CHECK(none.offset_from_or_null == NULL && none.lean_from_or_null == NULL);
+
+  put_focus_of_frame(focus, 1, FRAME_MIDDLE_MM - 80, bucket, 10);
+  qx_focus_window_verdict one = judge(focus, &c);
+  CHECK(one.offset_from_or_null->frame_number == 1);
+  CHECK(one.lean_from_or_null == NULL);
+
+  put_focus_of_frame(focus, 2, FRAME_MIDDLE_MM - 40, bucket, 30);
+  put_focus_of_frame(focus, 7, FRAME_MIDDLE_MM + 120, bucket, 50);
+  qx_focus_window_verdict two = judge(focus, &c);
+  CHECK(two.offset_from_or_null->frame_number == 2);
+  CHECK(two.offset_from_or_null->focus_offset_steps == 30);
+  CHECK(two.lean_from_or_null->frame_number == 1);
+  free(c.plan);
+  free(focus);
+}
+
+static void test_a_frame_at_the_same_place_gives_no_lean(void) {
+  qx_focus* focus = new_focus();
+  window_case c = make_window_case(1);
+  put_focus_of_frame(focus, 1, FRAME_MIDDLE_MM - 40, c.question.bucket, 10);
+  put_focus_of_frame(focus, 2, FRAME_MIDDLE_MM - 40, c.question.bucket, 30);
+  qx_focus_window_verdict verdict = judge(focus, &c);
+  CHECK(verdict.offset_from_or_null->frame_number == 1);
+  CHECK(verdict.lean_from_or_null == NULL);
+  free(c.plan);
+  free(focus);
+}
+
 static void test_strip_focus_text_reads_back_the_same_frames(void) {
   qx_focus* written = new_focus();
   qx_focus* read = new_focus();
@@ -408,6 +450,8 @@ int main(void) {
   test_a_window_with_a_frame_gets_a_band_in_the_frame();
   test_a_window_without_its_frames_has_no_band();
   test_a_frame_focused_on_this_strip_moves_the_window_offset();
+  test_a_window_names_the_frames_its_start_was_taken_from();
+  test_a_frame_at_the_same_place_gives_no_lean();
   test_strip_focus_text_reads_back_the_same_frames();
   test_strip_focus_refuses_a_bad_result();
   test_strip_focus_text_skips_numbers_no_frame_can_hold();

@@ -511,10 +511,64 @@ static int compare_listed_file_paths_for_qsort(const void* a, const void* b) {
                                 file_b->path_from_scan_folder);
 }
 
+static size_t digits_at(const char* text, size_t length, size_t at) {
+  size_t count = 0;
+  while(
+    at + count < length && text[at + count] >= '0' && text[at + count] <= '9')
+    count++;
+  return count;
+}
+
+static bool has_ending_at(const char* text, size_t length, size_t at,
+                          const char* ending) {
+  size_t ending_length = strlen(ending);
+  return length - at == ending_length &&
+         memcmp(text + at, ending, ending_length) == 0;
+}
+
+static bool is_a_scan_log_name(const char* text, size_t length) {
+  static const char FIRST[] = "scan.log";
+  static const char NUMBERED[] = "scan_";
+  if(has_ending_at(text, length, 0, FIRST)) return true;
+  size_t start = sizeof NUMBERED - 1;
+  if(length <= start || memcmp(text, NUMBERED, start) != 0) return false;
+  size_t digits = digits_at(text, length, start);
+  return digits > 0 && has_ending_at(text, length, start + digits, ".log");
+}
+
+static bool is_a_kept_preview_name(const char* text, size_t length) {
+  static const char FOLDER[] = "raw/preview";
+  size_t at = sizeof FOLDER - 1;
+  if(length <= at || memcmp(text, FOLDER, at) != 0) return false;
+  at += digits_at(text, length, at);
+  if(at < length && text[at] == '_') {
+    size_t digits = digits_at(text, length, at + 1);
+    if(digits < 3) return false;
+    at += 1 + digits;
+  }
+  return has_ending_at(text, length, at, ".dng");
+}
+
+static bool is_a_known_file_of_the_folder(const qx_json* path) {
+  if(path == NULL || path->type != QX_JSON_STRING) return false;
+  static const char FOCUS[] = "focus/";
+  static const char DNG[] = ".dng";
+  const char* text = path->string;
+  size_t length = path->string_length;
+  if(is_a_scan_log_name(text, length) || is_a_kept_preview_name(text, length))
+    return true;
+  size_t focus = sizeof FOCUS - 1;
+  size_t dng = sizeof DNG - 1;
+  return length > focus + dng &&
+         memcmp(text, FOCUS, focus) == 0 &&
+         memcmp(text + length - dng, DNG, dng) == 0;
+}
+
 static void write_look(heap_text* out, const qx_json* scan, listed_file* files,
                        size_t file_count) {
   for(size_t i = 0; i < file_count; i++) {
-    if(is_text(files[i].path_from_scan_folder, "scan.json"))
+    if(is_text(files[i].path_from_scan_folder, "scan.json") ||
+       is_a_known_file_of_the_folder(files[i].path_from_scan_folder))
       files[i].is_named_by_scan_json = true;
   }
   const char* proxy = "none";

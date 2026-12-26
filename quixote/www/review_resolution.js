@@ -48,11 +48,12 @@ function framePpiCtrl(n, locked) {
     (isScannable ? ". " + dmaxSaidByPpi.get(ppi) : "");
 }
 async function framePpiPick(n, ppi) {
-  if (await frameSet(n, ppi, probeOf(n))) ls("ppi", "" + ppi);
+  if (await frameSet(n, ppi, probeOf(n), "frame.resolution")) ls("ppi", "" + ppi);
 }
 function resStep(d) {
   const ps = ppisTheHolderScans(),
     now = ppiOf(sel),
     next = d > 0 ? ps.find((p) => p > now) : ps.findLast((p) => p < now);
   if (sel && next) framePpiPick(sel, next);
+  else actionTaken("frame.resolution", { frame: sel, from: now, to: next || (d > 0 ? "higher" : "lower") }).notDone();
 }

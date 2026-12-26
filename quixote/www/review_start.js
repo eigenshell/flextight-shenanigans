@@ -6,25 +6,33 @@ let cancelCountdown = null,
   queueFull = 0;
 const windowsScannedWhole = new Set();
 const todoFrames = () => queueTable.todo.filter(fitsTheFolder);
-async function maybeStart() {
+function scanNotStartedAndWhy(scanId, why, errorOrUndefined) {
+  scanNotStartedShown(scanId, why, errorOrUndefined);
+  st(why, 1, NO_SCAN_LOG);
+}
+async function maybeStart({ isAfterConfirm = false } = {}) {
+  const asked = cur,
+    notStarted = (why) => scanNotStartedSay(cur, why, { isRepeatSaid: isAfterConfirm });
   try {
     while (qStale()) await qSync();
   } catch (e) {
-    return st(textForUser(e, QUEUE_NOT_READ), 1);
+    return scanNotStartedAndWhy(asked, textForUser(e, QUEUE_NOT_READ), e);
   }
-  if (!frames.length || !ctl() || !mayQueueFrames()) return;
-  if (pvOpen()) return;
+  if (!ctl()) return;
+  if (pvOpen()) return notStarted("the preview is running");
+  if (!frames.length) return notStarted("the preview has no frames");
+  if (!mayQueueFrames()) return notStarted(startingScan ? "another preview is being started" : "the scan is not open");
   const todo = todoFrames();
-  if (!todo.length) return;
+  if (!todo.length) return notStarted("no confirmed frame waits to be scanned");
   const nopx = todo.find((n) => !pxOf(n));
   if (nopx)
-    return st(
+    return scanNotStartedAndWhy(
+      cur,
       longSidePxByPpi.size
         ? "frame " + nopx + ": this holder does not scan " + ppiOf(nopx) + " ppi: pick another resolution, then Confirm"
         : "no resolution for frame " + nopx,
-      1,
     );
-  if (waitForTheTaskList) return st(TASK_LIST_NOT_READ, 1);
+  if (waitForTheTaskList) return scanNotStartedAndWhy(cur, TASK_LIST_NOT_READ);
   if (cancelCountdown) cancelCountdown();
   $("tt").textContent =
     ([...stripTasksById.values()].some((j) => !j.closed && j.kind !== "preview")
@@ -39,8 +47,10 @@ async function maybeStart() {
     try {
       while (qStale()) await qSync();
     } catch (e) {
-      if (cancelCountdown === thisCountdown) endCountdown();
-      return st(textForUser(e, QUEUE_NOT_READ), 1);
+      const why = textForUser(e, QUEUE_NOT_READ);
+      if (cancelCountdown !== thisCountdown) return st(why, e, ctl() ? asked : NO_SCAN_LOG);
+      endCountdown();
+      return scanNotStartedAndWhy(asked, why, e);
     }
     if (cancelCountdown !== thisCountdown) return;
     cancelCountdown = null;
@@ -57,9 +67,15 @@ function endCountdown() {
   addButtonShow();
   $("toast").hidden = true;
 }
-function cancelStart() {
-  if (!cancelCountdown) return;
+function cancelStart(by = actedBy(), causes = []) {
+  const isCounting = !!cancelCountdown;
+  const cancelling = actionTaken("scan.start_cancelled", { frames: isCounting ? todoFrames() : undefined }, by);
+  if (!isCounting) {
+    cancelling.notDone({}, causes);
+    return;
+  }
   endCountdown();
+  cancelling.done({}, causes);
   st("scan not started: confirm or skip a frame to start it");
 }
 const enqueue = (todo) =>
@@ -87,8 +103,9 @@ async function postPlan(frameNumbers, isRescan) {
     );
   await ft("focusmapUse", focusMapHolderType);
   estRedo();
-  const ds = await planFor(frameNumbers),
-    ts = await ft("tasks", cur);
+  const s = cur,
+    { dofs, plannedLine, decisionLines } = await planFor(frameNumbers),
+    ts = await ft("tasks", s);
   for (const t of ts) {
     if (probing()) return;
     const p = await ft("planTask", {
@@ -96,11 +113,12 @@ async function postPlan(frameNumbers, isRescan) {
       open: [...stripTasksById.values()].filter((j) => !j.closed).map((j) => j.name),
       wins: [...windowsScannedWhole],
       rescan: isRescan,
-      dofs: ds,
+      dofs,
       asked: frameNumbers,
     });
     if (!p) continue;
-    for (const cut of t.cut || []) logSay("engine", cut);
+    const focusLines = focusLinesTheTaskStartsFrom(s, p.record);
+    for (const cut of t.cut || []) logSay("engine", cut, s);
     let o;
     try {
       await redo(cur, p.record.name);
@@ -111,9 +129,12 @@ async function postPlan(frameNumbers, isRescan) {
       return st(p.full, 1);
     }
     const j = Object.assign({ id: o.id }, p.record);
+    focusStartSay(s, j, scanQueuedSay(s, j, { plannedLine, decisionLines, focusLines }));
     ownSentTaskMergedIntoTheEventThatCameFirst(j);
     if (p.say) st(p.say);
-    if (p.focus) focusPut(j, p.focus);
+    if (!p.focus) continue;
+    scanLog(s, "focus.not_probed", { frames: j.frames, source: p.focus.source, offset: p.focus.offset });
+    focusPut(j, p.focus);
   }
 }
 function ownSentTaskMergedIntoTheEventThatCameFirst(j) {

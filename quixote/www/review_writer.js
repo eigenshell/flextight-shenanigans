@@ -3,20 +3,31 @@
 
 const writersByWindowTask = new Map(),
   lastWordByFrame = new Map();
-function wrSay(n, m, bad) {
+function wrSay(n, m, bad, scanIdOrUndefined) {
+  scanLogMessage("writer", m, scanIdOrUndefined, bad);
   lastWordByFrame.set(n, [m, bad]);
   wrShow();
 }
+const wrLog = (q, text) => logSay("writer", text, NO_SCAN_LOG);
+const dngPath = (f) => "raw/" + f.base + ".dng",
+  jpegPath = (f) => "out/" + f.base + ".jpg";
+const wrFileSay = (q, f, topic, fields) => {
+  const { line, focusChosenLine } = scanLogTaskOf(q.boot, q.id);
+  scanLog(q.s, topic, { frame: f.n, ...fields }, [line, focusChosenLine]);
+};
 function wrShow() {
   const el = $("qsw");
   if (!el) return;
   const all = [...lastWordByFrame.values()];
   for (const q of writersByWindowTask.values()) {
     const sp = q.td.spool,
-      isFull = !!(sp && sp.full);
+      isFull = !!(sp && sp.full),
+      mb = Math.round((sp ? sp.b : 0) / 1048576);
     if (isFull !== !!q.wasSpoolFull)
-      logSay("writer", q.name + ": spool " + (isFull ? "full" : "draining") + " at " +
-        Math.round((sp ? sp.b : 0) / 1048576) + " MB, " + (q.wb || 0) + " bytes written");
+      wrLog(q, q.name + ": spool " + (isFull ? "full" : "draining") + " at " + mb + " MB, " + (q.wb || 0) + " bytes written");
+    const isWaiting = isFull || (!!q.wasWaiting && sp.b * 2 >= sp.cap);
+    if (isWaiting !== !!q.wasWaiting) scanLog(q.s, "writer.waiting", { full: isWaiting, mb });
+    q.wasWaiting = isWaiting;
     q.wasSpoolFull = isFull;
     if (isFull) all.push(["saving is slower than the scanner: it waits", 0]);
   }
@@ -53,7 +64,7 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
   const run = (f) => {
     q.chain = q.chain
       .then(() => (q.dead ? null : f()))
-      .catch((e) => wrFail(q, savingWhy(e)));
+      .catch((e) => wrFail(q, savingWhy(e), e));
   };
   const holdTheWindowsPartPastADropThatEmptiesTdParts = () => {
     if (!q.p) q.p = td.parts[0];
@@ -106,7 +117,7 @@ function wrFollow(s, name, id, frs, td, boot = lastQ.boot || 0) {
             q.short = fail.short;
             return wrFail(q, fail.why);
           },
-          (err) => wrFail(q, savingWhy(err)),
+          (err) => wrFail(q, savingWhy(err), err),
         );
     }
   });
@@ -122,7 +133,7 @@ async function wrLetGo(f) {
     if (!x) continue;
     if (x.h) await ft(op, x.h).catch(() => {});
     x.h = 0;
-    if (x.sink) await x.sink.abort();
+    if (x.sink) x.isRemoved = await x.sink.abort();
   }
 }
 async function wrBegin(q, p) {
@@ -150,8 +161,9 @@ async function wrBegin(q, p) {
       d = await ft("dngBegin", n, cal, mt, p.faul, t.description, t.date);
     f.dng = { h: d.handle, sink: null, done: 0 };
     if (await letGoIfWriterDied(q, f)) return;
-    f.dng.sink = await fileSink(q.dir.raw, f.base + ".dng");
+    f.dng.sink = await fileSink(q.dir.raw, f.base + ".dng", q.s);
     if (await letGoIfWriterDied(q, f)) return;
+    wrFileSay(q, f, "file.opened", { file: dngPath(f) });
     await f.dng.sink.put(new Uint8Array(d.head));
     if (jpg && !f.jpegOnlyFromWholeDng) {
       const nr = nrOf(n),
@@ -162,11 +174,12 @@ async function wrBegin(q, p) {
       const r = await ft("jpegBegin", n, cal, mt, p.faul, await thumbLongSidePx());
       f.jpg = { h: r.handle, sink: null, done: 0, out: null };
       if (await letGoIfWriterDied(q, f)) return;
-      f.jpg.sink = await fileSink(q.dir.out, f.base + ".jpg");
+      f.jpg.sink = await fileSink(q.dir.out, f.base + ".jpg", q.s);
       if (await letGoIfWriterDied(q, f)) return;
+      wrFileSay(q, f, "file.opened", { file: jpegPath(f) });
       await f.jpg.sink.put(new Uint8Array(r.jpg));
     }
-    logSay("writer", "frame " + n + ": open " + q.s + "/raw/" + f.base + ".dng" +
+    wrLog(q, "frame " + n + ": open " + q.s + "/raw/" + f.base + ".dng" +
       (f.jpg ? " + out/" + f.base + ".jpg" : ""));
     wrSay(n, "frame " + n + ": saving 0 %");
   }
@@ -184,22 +197,22 @@ async function wrFeed(q, b) {
     if (di >= 0)
       try {
         const d = r.dng[di];
-        if (d.err) throw engineRefusal("feed", d.err);
+        if (d.err) throw engineRefusal("feed", d.err, undefined, q.s);
         f.heightRows = Math.max(f.heightRows, d.left);
         if (d.bytes.length) await f.dng.sink.put(d.bytes);
         if (!d.left) await wrDngClose(q, f);
       } catch (e) {
-        await wrDrop(q, f, savingWhy(e));
+        await wrDrop(q, f, savingWhy(e), e);
         continue;
       }
     if (ji >= 0 && f.jpg.h)
       try {
         const o = r.jpeg[ji];
-        if (o.err) throw engineRefusal("feed", o.err);
+        if (o.err) throw engineRefusal("feed", o.err, undefined, q.s);
         if (o.jpg.length) await f.jpg.sink.put(o.jpg);
         if (!o.left) await wrJpegClose(q, f);
       } catch (e) {
-        await wrJpegDrop(q, f, errText(e));
+        await wrJpegDrop(q, f, errText(e), e);
       }
     if (f.dng.done && !(f.jpg && f.jpg.h)) wrDone(q, f);
     else if (!f.dng.done)
@@ -212,13 +225,14 @@ async function wrDngClose(q, f) {
   f.dng.h = 0;
   const d = await ft("dngEnd", h);
   if (d.bytes !== f.dng.sink.bytes) {
-    logSay("writer", f.base + ".dng: " + f.dng.sink.bytes + " bytes written, engine gave " + d.bytes);
+    logSay("writer", f.base + ".dng: " + f.dng.sink.bytes + " bytes written, engine gave " + d.bytes, q.s);
     throw new Error("not saved completely: scan it again");
   }
-  logSay("writer", "frame " + f.n + ": closed " + q.s + "/raw/" + f.base + ".dng " + d.bytes +
+  wrLog(q, "frame " + f.n + ": closed " + q.s + "/raw/" + f.base + ".dng " + d.bytes +
     " bytes " + d.columns + "x" + d.rows + " sha256=" + d.sha256);
   await f.dng.sink.close();
   f.dng.done = 1;
+  wrFileSay(q, f, "file.closed", { file: dngPath(f), bytes: d.bytes, columns: d.columns, rows: d.rows, sha256: d.sha256 });
   if (!openScan || openScanId !== q.s) return;
   const wasScannedBeforeItWasUndecided = dec[f.n] === "pending";
   if (wasScannedBeforeItWasUndecided) dec[f.n] = "confirmed";
@@ -244,24 +258,29 @@ async function wrJpegClose(q, f) {
     await libWrite(q.dir.thumbs, f.base + ".jpg", r.thumb);
   } catch (e) {
     await q.dir.thumbs.removeEntry(f.base + ".jpg").catch(() => {});
-    await q.dir.out.removeEntry(f.base + ".jpg").catch(() => {});
+    const removed = await fileIsRemoved(q.dir.out, f.base + ".jpg");
     x.done = 0;
     x.dead = 1;
-    logSay("writer", "frame " + f.n + ": thumb: " + libErr(e) + ": out/" + f.base + ".jpg removed");
+    wrLog(q, "frame " + f.n + ": thumb: " + libErr(e) + ": out/" + f.base + ".jpg removed");
+    wrFileSay(q, f, "file.dropped", { file: jpegPath(f), bytes: x.sink.bytes, why: "thumb: " + libErr(e), removed });
+    f.error = e;
     f.why = "its JPEG was not kept";
     return;
   }
+  wrFileSay(q, f, "file.closed", { file: jpegPath(f), bytes: x.sink.bytes });
   x.out = f.recipe;
 }
-async function wrJpegDrop(q, f, why) {
+async function wrJpegDrop(q, f, why, errorOrUndefined) {
   const x = f.jpg;
   if (!x || x.done || x.dead) return;
   x.dead = 1;
   if (x.h) await ft("jpegAbort", x.h).catch(() => {});
   x.h = 0;
   if (!x.sink) return;
-  await x.sink.abort();
-  logSay("writer", "frame " + f.n + ": jpeg: " + why + ": out/" + f.base + ".jpg aborted");
+  const removed = await x.sink.abort();
+  wrLog(q, "frame " + f.n + ": jpeg: " + why + ": out/" + f.base + ".jpg aborted");
+  wrFileSay(q, f, "file.dropped", { file: jpegPath(f), bytes: x.sink.bytes, why, removed });
+  f.error = errorOrUndefined;
   f.why = "its JPEG was not kept";
 }
 function wrDone(q, f) {
@@ -278,22 +297,24 @@ function wrDone(q, f) {
     if (out) deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out }));
     if (!outMadeAsAsked(out, f.n)) outRender(q.s, f.n);
   }
-  logSay("writer", "frame " + f.n + ": done " + q.s + "/raw/" + f.base + ".dng" +
+  wrLog(q, "frame " + f.n + ": done " + q.s + "/raw/" + f.base + ".dng" +
     (out ? " out/" + f.base + ".jpg thumbs/" + f.base + ".jpg" : ""));
-  wrSay(f.n, "frame " + f.n + " saved" + (f.why ? "; " + f.why : ""), !!f.why);
+  wrSay(f.n, "frame " + f.n + " saved" + (f.why ? "; " + f.why : ""), f.error || !!f.why, q.s);
   if (f.n === sel) stateCtrls(sel);
   drawMarks();
   jobs();
 }
-async function wrDrop(q, f, why) {
+async function wrDrop(q, f, why, errorOrUndefined) {
   if (f.done || f.dead) return;
   f.dead = 1;
   const files = [f.dng, f.jpg].filter((x) => x && x.sink).map((x) => x.sink.file);
+  const filesToDrop = [[f.dng, dngPath(f)], [f.jpg, jpegPath(f)]].filter(([x]) => x && x.sink && !x.dead);
   await wrLetGo(f);
+  for (const [x, file] of filesToDrop) wrFileSay(q, f, "file.dropped", { file, bytes: x.sink.bytes, why, removed: x.isRemoved });
   if (files.length) scanFailed(q, f.n, why);
   framesToRetry.add(f.n);
-  logSay("writer", "frame " + f.n + ": dropped: " + why + (files.length ? ": " + files.join(" ") : ""));
-  wrSay(f.n, "frame " + f.n + ": " + why + (files.length ? ": nothing kept" : ""), 1);
+  wrLog(q, "frame " + f.n + ": dropped: " + why + (files.length ? ": " + files.join(" ") : ""));
+  wrSay(f.n, "frame " + f.n + ": " + why + (files.length ? ": nothing kept" : ""), errorOrUndefined || 1, q.s);
   const now = { halted: q.halt, open: q.td.state === "open", frames_to_write: q.n, frames: wrFramesNow(q) };
   const stopLeftToSanchoWhenTheEngineCannotAnswer = { stop: false };
   if ((await wrAsk("stop", now).catch(() => stopLeftToSanchoWhenTheEngineCannotAnswer)).stop)
@@ -319,28 +340,29 @@ async function wrEnd(q) {
   q.fin(q.fs.length ? 1 : 0);
   wrShow();
 }
-function stopWritersKeepingTheBrowsersCopies(why) {
-  for (const q of writersByWindowTask.values()) {
-    wrFail(q, why);
+function stopWritersKeepingTheBrowsersCopies(why, isToStop = () => true) {
+  return Promise.all([...writersByWindowTask.values()].filter(isToStop).map((q) => {
+    const failed = wrFail(q, why);
     const isReadAnewWhenTheScanIsOpenedAgain = q.td.state === "done";
     if (isReadAnewWhenTheScanIsOpenedAgain) SD.drop(q.td);
-  }
+    return failed.then(() => q.chain);
+  }));
 }
-async function wrFail(q, why) {
+async function wrFail(q, why, errorOrUndefined) {
   if (q.dead) return;
   q.dead = 1;
   writersByWindowTask.delete(q.k);
   addButtonShow();
   SD.feed(q.td, 0);
-  for (const f of q.fs) await wrDrop(q, f, why);
+  for (const f of q.fs) await wrDrop(q, f, why, errorOrUndefined);
   const begun = q.fs.map((f) => f.n);
   try {
     const now = { short: q.short, todo: q.todo, begun, frames: await windowFrames(q.name), why },
       left = await wrAsk("not_written", now);
     for (const n of left.failed) scanFailed(q, n, why);
-    if (left.say) wrSay(0, left.say, 1);
+    if (left.say) wrSay(0, left.say, errorOrUndefined || 1, q.s);
   } catch (e) {
-    wrSay(0, plainAfterLog("writer", e, "some frames were not saved: scan them again"), 1);
+    wrSay(0, plainAfterLog("writer", e, "some frames were not saved: scan them again", q.s), 1, q.s);
   }
   q.fin(0);
   wrShow();

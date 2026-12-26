@@ -104,6 +104,8 @@ typedef struct qx_focus_window_verdict {
   ft_focusmap_base_source base_source;
   int64_t offset_steps;
   int32_t lean;
+  const qx_focus_strip_frame* offset_from_or_null;
+  const qx_focus_strip_frame* lean_from_or_null;
   double dof95_steps;
   bool is_map_trusted;
 } qx_focus_window_verdict;

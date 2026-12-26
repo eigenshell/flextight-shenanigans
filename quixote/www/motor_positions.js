@@ -93,9 +93,9 @@ async function mpServerText(path, missingIsEmpty) {
   throw new Error(path + ": " + r.status);
 }
 
-function mpSaveText(name, text) {
+function pageSaveText(name, text, type = "text/plain") {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  a.href = URL.createObjectURL(new Blob([text], { type }));
   a.download = name;
   a.click();
   clockAfter(60000, () => URL.revokeObjectURL(a.href));
@@ -115,7 +115,7 @@ async function mpExport() {
     return;
   }
   const name = (exported.scanner_id.replace(/[^A-Za-z0-9._-]/g, "_") || "motor-positions") + ".txt";
-  mpSaveText(name, exported.file);
+  pageSaveText(name, exported.file);
   mpSay("Exported the focus curve and focus map as " + name + ".");
 }
 

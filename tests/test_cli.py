@@ -155,6 +155,10 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
      "--ppi", "1000"],
     ["--sancho", "https://127.0.0.1:1", "scan", "--window", "1,2,3,4",
      "--ppi", "1000", "--holder", "auto"],
+    ["log"],
+    ["log", "f", "--take-over"],
+    ["log", "f", "--library", "d"],
+    ["log", "f", "--frame", "1"],
 ], ids=["none", "no-address", "plain-unasked", "no-tls-on-https", "ftp",
         "short-fingerprint", "take-over-a-viewer", "bad-id", "id-and-queued",
         "unknown", "frames-of-a-preview", "fastest-and-most-dmax",
@@ -165,7 +169,8 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
         "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
         "faulty-alone", "faulty-put-no-file", "faulty-get-a-file",
         "faulty-for-status", "probe-for-status", "window-of-three-numbers",
-        "window-without-a-holder", "window-on-autodetect"])
+        "window-without-a-holder", "window-on-autodetect", "log-alone",
+        "log-take-over", "log-library", "log-frame"])
 def test_command_line_mistakes(tools, tmp_path, args):
     r = subprocess.run([str(tools[1]), *args], capture_output=True, text=True,
                        timeout=30, env=environment(tmp_path))
@@ -1810,3 +1815,109 @@ def test_setup_wifi_lists_joins_and_hands_off_as_the_portal_does(
     assert "passphrase" not in r.stdout + r.stderr + srv.output()
     assert 'setup joins "Home"' in srv.output()
 
+
+SCAN_LOG_GOLDEN = bytes.fromhex(
+    "76646c6f6700010a020701ccf6b1baaa34010a666f6375732e63726f7001056672616d"
+    "6501066f6666736574010973686172706e65737303050003010203100f00008203850404"
+    "f46e2c280ccac43f010c666f6375732e63686f73656e030404020102110780050102820361"
+    "020702a08db2baaa34010d6672616d652e6465636964656401056672616d650102746f0102"
+    "6f6b030500030102030109636f6e6669726d656410081301030282050402")
+SCAN_LOG_GOLDEN_JSON_LINES = (
+    '{"id":"1.1","t":1798103137100,"topic":"focus.crop","frame":2,'
+    '"offset":-259,"sharpness":0.162416}\n'
+    '{"id":"1.2","t":1798103137420,"topic":"focus.chosen","frame":2,'
+    '"offset":-49,"cause":["1.1"]}\n'
+    '{"id":"2.1","t":1798103139990,"topic":"frame.decided","frame":2,'
+    '"to":"confirmed","ok":true,"cause":["1.2"]}\n')
+
+
+def test_log_prints_a_scan_log_as_json_lines(tools, tmp_path):
+    log = tmp_path / "scan.log"
+    log.write_bytes(SCAN_LOG_GOLDEN)
+    r = subprocess.run([str(tools[1]), "log", str(log)], capture_output=True,
+                       text=True, timeout=30, env=environment(tmp_path))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == SCAN_LOG_GOLDEN_JSON_LINES
+
+
+def test_log_prints_up_to_the_last_whole_line_of_a_cut_off_log(
+        tools, tmp_path):
+    log = tmp_path / "scan.log"
+    log.write_bytes(SCAN_LOG_GOLDEN[:-3])
+    r = subprocess.run([str(tools[1]), "log", str(log)], capture_output=True,
+                       text=True, timeout=30, env=environment(tmp_path))
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "".join(
+        SCAN_LOG_GOLDEN_JSON_LINES.splitlines(keepends=True)[:2]) + (
+        '{"end":"cut_off"}\n')
+
+
+def qx_log(tools, tmp_path, path):
+    return subprocess.run([str(tools[1]), "log", str(path)],
+                          capture_output=True, text=True, timeout=30,
+                          env=environment(tmp_path))
+
+
+def test_log_refuses_a_file_that_is_no_log(tools, tmp_path):
+    other = tmp_path / "notes.txt"
+    other.write_text("not a log at all\n")
+    for path, said in ((other, "not a scan log"),
+                       (tmp_path / "missing.log", "cannot be read")):
+        r = qx_log(tools, tmp_path, path)
+        assert r.returncode == EXIT_FAILED, r.stderr
+        assert r.stdout == ""
+        assert said in r.stderr
+
+
+def unknown_record(size):
+    for length in range(size, 0, -1):
+        varint = bytearray()
+        n = length
+        while True:
+            byte = n & 0x7f
+            n >>= 7
+            varint.append(byte | (0x80 if n else 0))
+            if not n:
+                break
+        if 1 + len(varint) + length == size:
+            return b"\x04" + bytes(varint) + bytes(length)
+    raise AssertionError(size)
+
+
+def test_log_reads_a_log_larger_than_its_first_buffer(tools, tmp_path):
+    line_count = 20000
+    line = bytes([16, 7, 2, 0, 0x81, 6, 1, ord("x"), 2])
+    log = tmp_path / "big.log"
+    log.write_bytes(SCAN_LOG_GOLDEN + line * line_count)
+    assert log.stat().st_size > 2 * 65536
+    r = qx_log(tools, tmp_path, log)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert len(lines) == 3 + line_count
+    assert "\n".join(lines[:3]) + "\n" == SCAN_LOG_GOLDEN_JSON_LINES
+    last = json.loads(lines[-1])
+    assert (last["id"], last["to"], last["ok"]) == \
+        ("2.%d" % (line_count + 1), "x", True)
+    assert [json.loads(l)["id"] for l in lines[3:]] == \
+        ["2.%d" % n for n in range(2, line_count + 2)]
+
+
+def test_log_reads_a_log_of_exactly_its_first_buffer(tools, tmp_path):
+    log = tmp_path / "exact.log"
+    log.write_bytes(SCAN_LOG_GOLDEN
+                    + unknown_record(65536 - len(SCAN_LOG_GOLDEN)))
+    assert log.stat().st_size == 65536
+    r = qx_log(tools, tmp_path, log)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == SCAN_LOG_GOLDEN_JSON_LINES
+
+
+def test_log_says_a_write_that_failed(tools, tmp_path):
+    log = tmp_path / "scan.log"
+    log.write_bytes(SCAN_LOG_GOLDEN)
+    with open("/dev/full", "wb") as full:
+        r = subprocess.run([str(tools[1]), "log", str(log)], stdout=full,
+                           stderr=subprocess.PIPE, text=True, timeout=30,
+                           env=environment(tmp_path))
+    assert r.returncode == EXIT_FAILED
+    assert "not written" in r.stderr

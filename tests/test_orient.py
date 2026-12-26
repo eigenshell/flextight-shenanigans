@@ -398,6 +398,7 @@ Object.assign(globalThis, {
   turns: {}, scanSave: () => saved.push(1),
   st: () => { throw new Error("the page said something"); },
   logSay: () => { throw new Error("the page logged something"); },
+  scanLog() {}, frameBox() {}, taskRunningLine() {},
 });
 vm.runInThisContext(fs.readFileSync(path.join(www, "orient.js"), "utf8"));
 vm.runInThisContext(fs.readFileSync(path.join(www, "review_preview.js"), "utf8"));

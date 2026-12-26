@@ -37,37 +37,59 @@ function undoClear() {
 }
 const startedNow = () => queueTable.started.slice();
 const undoDiff = (was, now) => ft("jobChanged", was, now);
-const undoEdit = (dir) => inTurn(() => undoStep(dir));
-async function undoStep(dir) {
+function undoEdit(dir) {
+  const step = actionTaken(dir < 0 ? "edit.undone" : "edit.redone");
+  return inTurn(() => undoStep(dir, step));
+}
+async function undoStep(dir, step) {
   const from = dir < 0 ? undo.up : undo.re,
     to = dir < 0 ? undo.re : undo.up,
     e = from[from.length - 1];
-  if (!e) return st(dir < 0 ? "nothing to undo" : "nothing to redo");
+  const edit = e && e.op,
+    refuse = (refused, isError) => {
+      step.notDone({ edit, refused });
+      return st(refused, isError);
+    };
+  if (!e) return refuse(dir < 0 ? "nothing to undo" : "nothing to redo");
   const now = (openScan && openScan.job) || "";
-  const changed = await undoDiff(e.text, now);
-  const refusal = await queueCallUntilInputHolds(
-    "undoRefusal",
-    () => JSON.stringify({ ...qPage(), changed, before: e.started || [], dir }),
-    (r) => r.text,
-  );
-  if (refusal) return st(refusal, 1);
+  const { changed, refusal } = await orNotDone(step, QUEUE_NOT_READ, async () => {
+    const changed = await undoDiff(e.text, now),
+      refusal = await queueCallUntilInputHolds(
+        "undoRefusal",
+        () => JSON.stringify({ ...qPage(), changed, before: e.started || [], dir }),
+        (r) => r.text,
+      );
+    return { changed, refusal };
+  });
+  if (refusal) return refuse(refusal, 1);
   const here = await undoSnap(e.op, e.nums),
-    was = frame(sel);
+    was = frame(sel),
+    isOfTheOpenScan = step.isOfTheOpenScan(),
+    boxesBefore = frameBoxes();
   let r;
   try {
     r = await ft("framesSet", await probesNow(e.text));
   } catch (err) {
-    return st(textForUser(err, dir < 0 ? "this edit could not be undone" : "this edit could not be redone"), 1);
+    return refuse(textForUser(err, dir < 0 ? "this edit could not be undone" : "this edit could not be redone"), 1);
   }
-  while (qStale()) await qSync();
-  from.pop();
-  if (here) {
-    here.started = startedNow();
-    to.push(here);
-  }
-  for (const n of changed) rescan.add(n);
-  frames = (await ft("jobJson", meta)).frames;
-  sortFrames();
+  if (!isOfTheOpenScan) step.notDone({ edit });
+  const framesReadAfterTheStep = async () => {
+    while (qStale()) await qSync();
+    from.pop();
+    if (here) {
+      here.started = startedNow();
+      to.push(here);
+    }
+    for (const n of changed) rescan.add(n);
+    await framesReadAfterAnEdit();
+  };
+  await boxesChangedSince(boxesBefore, changed, step, framesReadAfterTheStep, (boxes) => {
+    const areBoxesRead = boxes.after !== NOT_READ,
+      framesMoved = areBoxesRead ? framesIn(boxes.before, boxes.after) : changed,
+      isChanged = framesMoved.length > 0 || !areBoxesRead,
+      line = step.done({ edit, ...boxes, changed: isChanged }, framesMoved.map((n) => latestBoxLine(n, step.scanId)));
+    if (line) boxesAreSetBy(line, step.scanId, framesMoved);
+  });
   if (!frame(sel) && was && frames.length) await nearest(was);
   st("");
   await putJob();

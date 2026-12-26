@@ -53,6 +53,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 |---|---|---|
 | Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | every scan folder shows, in scan-id (date) order, with the frames of all its previews |
 | Editor | "Edit" on a frame: Film/Paper for the whole scan, the colour and tone sliders (`#ed-keys`), turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D, no tone sliders, no dust removal |
+| Scan log | "Open log" / "Export log" beside "Delete scan"; "Open a log file" (`#vw-log-file`) for one from elsewhere | Open log lists every action, decision, measurement and error of the scan by time, filtered by topic and frame; a picked line shows what led to it and what followed. Export log saves the same as JSON. Both say when the end of the file is cut off or damaged. The file is `scans/<folder>/scan.log`, one for all previews of the folder, and is always written; both buttons are greyed for a scan without one |
 
 ## Setup (`#settings`)
 

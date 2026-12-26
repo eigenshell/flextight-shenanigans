@@ -2,7 +2,8 @@
 "use strict";
 
 async function load() {
-  const s = cur;
+  const s = cur,
+    opened = openScan;
   const storedPreview = await SD.whole(sdOpen(s, "strip"));
   if (s !== cur || !openScan) return;
   await scanLanded();
@@ -41,7 +42,7 @@ async function load() {
   } catch (e) {
     const why = textForUser(e, "it could not be shown: press Preview again");
     pvSay("the scan's preview: " + why);
-    return st("preview: " + why, 1);
+    return st("preview: " + why, e);
   }
   frames = (await ft("jobJson", meta)).frames;
   await ownJob();
@@ -52,7 +53,7 @@ async function load() {
   const ws = await winFiles(s);
   if (s !== cur) return;
   for (const [n] of ws) windowsScannedWhole.add(n);
-  const have = await spoolSweep(s, ws).catch(() => new Set());
+  const have = await spoolSweep(s, ws, opened).catch(() => new Set());
   if (s !== cur) return;
   for (const [n, id, b] of ws) if (have.has(n)) await spoolWrite(s, n, id, b);
   drawStrip();
@@ -62,8 +63,10 @@ async function load() {
   st("");
   if (first) await pick(first.n);
 }
-async function spoolSweep(s, ws) {
+async function spoolSweep(s, ws, opened) {
+  const isStillOpen = () => cur === s && openScanId === s && openScan === opened;
   const spools = (await SD.list(s)).map(([name, id, boot]) => [name, id, boot]);
+  if (!isStillOpen()) return new Set();
   return queueCallUntilInputHolds(
     "spoolSweep",
     () =>
@@ -75,7 +78,9 @@ async function spoolSweep(s, ws) {
         landed: framesWithDngInLibrary,
       }),
     (r) => {
-      if (!keepSpoolsForTests) for (const n of r.gone) SD.remove(s, n);
+      if (!isStillOpen()) return new Set();
+      const namesWithCropsToRead = new Set(focusCropsScored().filter((crop) => crop.scanId === s).map((crop) => crop.name));
+      if (!keepSpoolsForTests) for (const n of r.gone) if (!namesWithCropsToRead.has(n)) SD.remove(s, n);
       return new Set(r.have);
     },
   );
@@ -83,7 +88,9 @@ async function spoolSweep(s, ws) {
 async function spoolWrite(s, name, id, boot) {
   const fr = (await windowFrames(name)).filter((n) => !framesWithDngInLibrary.includes(n));
   if (s !== cur || !fr.length) return;
-  wrFollow(s, name, id, fr, SD.open(Object.assign(sdOpen(s, name), { keep: false })), boot);
+  const td = SD.open(Object.assign(sdOpen(s, name), { keep: false }));
+  wrFollow(s, name, id, fr, td, boot);
+  for (const crop of focusCropsTakenIntoCare(s, (c) => c.task === id && c.boot === boot)) focusCropFromItsStreamKeep(crop, td);
   const fin = writerFinishedByKey.get(wrKey(name, boot, id));
   if (fin)
     fin.then(() => {

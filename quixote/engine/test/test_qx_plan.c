@@ -194,6 +194,19 @@ static void test_without_history_or_offset_source_say_is_empty_focus_null(
   free(text);
 }
 
+static void test_the_record_names_the_frames_the_focus_started_from(void) {
+  static const char ASK[] =
+    "{\"task\":{\"task\":{\"name\":\"w03_h0badf00d\",\"frames\":[3]},"
+    "\"name\":\"w03_h0badf00d\",\"source\":\"probe\",\"skipped\":0,"
+    "\"offset_from\":{\"frame\":2,\"offset\":30},"
+    "\"lean_from\":{\"frame\":1,\"offset\":10}},"
+    "\"open\":[],\"wins\":[],\"rescan\":0,\"dofs\":{},\"asked\":[3]}";
+  char* text = qx_plan_task(ASK, strlen(ASK), NULL);
+  CHECK(strstr(text, "\"offset_from\":{\"frame\":2,\"offset\":30}") != NULL);
+  CHECK(strstr(text, "\"lean_from\":{\"frame\":1,\"offset\":10}") != NULL);
+  free(text);
+}
+
 static void test_a_task_open_already_or_done_and_not_rescanned_is_not_posted(
   void) {
   static const char OPEN[] = "{\"task\":" OFFSET_WINDOW_TASK_FROM_FTW_TASKS
@@ -503,6 +516,7 @@ int main(void) {
   test_dofs_refuse_a_frame_whose_n_writes_no_key();
   test_a_window_task_posts_its_record_with_the_history_focus();
   test_without_history_or_offset_source_say_is_empty_focus_null();
+  test_the_record_names_the_frames_the_focus_started_from();
   test_a_task_open_already_or_done_and_not_rescanned_is_not_posted();
   test_a_rescan_of_a_done_window_takes_the_first_free_g_k();
   test_a_task_name_is_w_nn_dot_nn_h_8_hex_and_an_optional_g_k();

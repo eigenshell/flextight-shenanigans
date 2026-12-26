@@ -5,4 +5,4 @@ QX_UNITS = qx_text qx_json qx_scan qx_job_text qx_dust_model qx_keymap qx_librar
 	qx_frame_print qx_box_average qx_develop_cpu qx_output qx_exposure qx_estimate \
 	qx_frames qx_stream qx_writer qx_scan_rules qx_window \
 	qx_scan_place qx_library_rules qx_print_rules \
-	qx_print
+	qx_print qx_log qx_log_json qx_log_index

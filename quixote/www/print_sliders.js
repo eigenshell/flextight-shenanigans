@@ -12,6 +12,7 @@ const PRINT_SLIDERS = [
   { list: "tone", at: 3, name: "Whites", ends: "#aaa,#fff", says: "how bright the brightest white is" },
 ];
 const PRINT_SLIDER_END = { cmyd: 30, tone: 100 };
+const KEYS_THAT_MOVE_A_SLIDER = /^(Arrow(Left|Right|Up|Down)|Page(Up|Down)|Home|End)$/;
 const PRINT_SLIDER_CSS = `.sl{display:grid;grid-template-columns:88px minmax(0,1fr) 38px;gap:8px;min-height:27px;align-items:center}
 .sl i{font:700 11px var(--m);text-transform:uppercase}.sl b{text-align:right}.sl.first-tone{border-top:3px dashed #0003;margin-top:5px;padding-top:5px}
 .sl input{appearance:none;width:100%;min-width:0;margin:0;height:22px;touch-action:pan-y;cursor:ew-resize;background:linear-gradient(var(--ink),var(--ink)) 50% 50%/2px 16px no-repeat,linear-gradient(90deg,var(--ends)) 0 50%/100% 8px no-repeat}
@@ -21,6 +22,7 @@ const PRINT_SLIDER_CSS = `.sl{display:grid;grid-template-columns:88px minmax(0,1
 @media (hover:none){.sl{min-height:40px}.sl input{height:36px}}`;
 const filmIsBlackAndWhite = (emulsionId) => (ems.find((e) => e.id === emulsionId) || {}).mode === "bw";
 const signed = (value) => (value > 0 ? "+" : "") + value;
+const sliderSaid = (list, at, value) => PRINT_SLIDERS.find((s) => s.list === list && s.at === at).name.toLowerCase() + " to " + value;
 const sliderRowOf = (box, slider) => box.querySelector('[data-slider="' + slider.list + slider.at + '"]');
 
 function printSlidersBuild(box, onMove) {
@@ -34,27 +36,40 @@ function printSlidersBuild(box, onMove) {
     row.innerHTML = "<i>" + slider.name + '</i><input type="range" min="-' + end + '" max="' + end +
       '" step="1" value="0" aria-label="' + slider.name + '" style="--ends:' + slider.ends + '"><b>0</b>';
     const input = row.querySelector("input");
-    let isHeld = false;
+    let dragOrNull = null,
+      isKeyDown = false;
     const letGo = () => {
-      if (!isHeld) return;
-      isHeld = false;
+      if (!dragOrNull) return;
+      dragOver(dragOrNull);
+      dragOrNull = null;
       input.blur();
     };
-    input.onpointerdown = () => (isHeld = true);
-    input.onpointerup = input.onpointercancel = input.onchange = letGo;
-    input.oninput = () => {
+    const move = (dragOfTheMove) => {
       row.querySelector("b").textContent = signed(+input.value);
-      onMove(slider.list, slider.at, +input.value);
+      onMove(slider.list, slider.at, +input.value, dragOfTheMove);
+    };
+    input.onpointerdown = () => {
+      dragsOver();
+      dragOrNull = dragBegun();
+    };
+    input.onpointerup = input.onpointercancel = input.onchange = letGo;
+    input.onkeydown = (e) => (isKeyDown = KEYS_THAT_MOVE_A_SLIDER.test(e.key));
+    input.onkeyup = input.onblur = () => (isKeyDown = false);
+    input.oninput = () => {
+      if (isKeyDown) asActor("key", () => move(null));
+      else if (dragOrNull) asActor("pointer", () => move(dragOrNull));
+      else move(null);
     };
     input.ondblclick = () => {
       input.value = 0;
-      input.oninput();
+      asActor("pointer", () => move(null));
     };
     return row;
   }));
 }
 function printSlidersShow(box, values, { isBlackAndWhite, isDisabled }, onMove) {
   if (!box.firstElementChild) printSlidersBuild(box, onMove);
+  if (isDisabled) dragsOver();
   for (const slider of PRINT_SLIDERS) {
     const row = sliderRowOf(box, slider),
       input = row.querySelector("input"),

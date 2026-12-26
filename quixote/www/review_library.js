@@ -27,7 +27,7 @@ async function scanDirs(s) {
       thumbs: await out.getDirectoryHandle("thumbs", { create: true }),
     };
   } catch (e) {
-    logSay("library", "scans/" + s + ": " + (e && (e.message || e.name)));
+    logSay("library", "scans/" + s + ": " + (e && (e.message || e.name)), s);
     throw new Error("the scan's folder could not be opened: " + libErr(e), { cause: e });
   }
 }
@@ -58,9 +58,11 @@ function libWriteRefusedText(e) {
   if (e && e.name === "NotFoundError") return libErr(e);
   return "the library folder refused the write: pick it again in Library";
 }
-async function fileSink(dir, file) {
+const fileIsRemoved = (dir, file) =>
+  dir.removeEntry(file).then(() => true, (e) => e.name === "NotFoundError");
+async function fileSink(dir, file, scanIdOrUndefined) {
   const refused = (e) =>
-    new Error(plainAfterLog("library", file + ": " + (e.name || "") + " " + (e.message || ""), libWriteRefusedText(e)));
+    new Error(plainAfterLog("library", file + ": " + (e.name || "") + " " + (e.message || ""), libWriteRefusedText(e), scanIdOrUndefined), { cause: e });
   let w = null,
     bytes = 0;
   try {
@@ -94,7 +96,7 @@ async function fileSink(dir, file) {
     async abort() {
       if (w) await w.abort().catch(() => {});
       w = null;
-      await dir.removeEntry(file).catch(() => {});
+      return fileIsRemoved(dir, file);
     },
   };
 }

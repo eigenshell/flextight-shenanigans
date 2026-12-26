@@ -12,6 +12,7 @@ function pull(j) {
       checks = windowChecks(j);
     edgeFollow(j, td, checks);
     afterFollow(j, td, checks);
+    focusCropsReceivedSay(s, j, td);
     if (j.kind === "scan") wrFollow(s, j.name, j.id, j.frames, td);
   }
   else if (!keep) j.td.done.then(() => SD.drop(j.td));
@@ -41,7 +42,8 @@ function busy(b) {
 }
 function onLine(t, id) {
   const j = stripTasksById.get(id);
-  logSay(id ? "scanner[" + id + "]" : "scanner", t);
+  logSay(id ? "scanner[" + id + "]" : "scanner", t, NO_SCAN_LOG);
+  scanLogScannerLine(t, id);
   const w = t.split(" ");
   if (w[0] !== "progress") return;
   if (!j || cur !== j.strip && j.strip !== undefined) return;
@@ -87,6 +89,7 @@ async function endATaskTheServerHasDropped(j) {
   const isWhole = !!j.td && (await j.td.done);
   if (stripTasksById.get(j.id) !== j) return;
   j.srv = isWhole ? "done" : "stopped";
+  taskStateSay(lastQ.boot, j, j.srv);
   await done(j);
 }
 async function done(j) {

@@ -2,8 +2,11 @@
 "use strict";
 
 async function get(path, asBytes) {
-  const response = await fetch(path, { headers: H() });
-  if (!response.ok) return null;
+  const response = await fetchSayingWhyNot(path, { headers: H() });
+  if (!response.ok) {
+    scanLogRequestFailed("GET", path, response.status, response.status + " " + response.statusText);
+    return null;
+  }
   return asBytes ? new Uint8Array(await response.arrayBuffer()) : response.text();
 }
 async function scanNew(ppi, holder, emulsion, jpeg) {
@@ -13,6 +16,7 @@ async function scanNew(ppi, holder, emulsion, jpeg) {
 }
 const SCAN_SERVER_OLDER_THAN_THIS_PAGE = "the scan server is older than this page: update it";
 async function postPreview(strip, holder) {
+  scansWhosePreviewWePosted.add(strip);
   try {
     return await post("/api/tasks", { strip, kind: "preview", name: "strip", then: "wait", holder });
   } catch (e) {

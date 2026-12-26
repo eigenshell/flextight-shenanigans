@@ -110,6 +110,7 @@ function drawStrip() {
   if (printed) invRender();
   const i = printed && inv.img ? inv.img : pvImg || liveBar.scannedRows;
   inv.shown = !!i && i === inv.img;
+  if (invShown()) invToggleEnds(true);
   if (i) {
     const w = i.naturalWidth || i.width,
       h = i.naturalHeight || i.height;
@@ -137,7 +138,7 @@ function liveDown(e) {
     f = frameAt(x, y);
   if (f) {
     lastFrameTap = { n: f.n, x };
-    return pick(f.n);
+    return pickAsAsked(f);
   }
   stripBarRubberBand = { x0: x, y0: y, x1: x, y1: y, moved: 0 };
   $("live").setPointerCapture(e.pointerId);
@@ -167,7 +168,11 @@ async function liveUp() {
     Math.abs(d.x1 - d.x0),
     Math.abs(d.y1 - d.y0),
   ];
-  const r = await doEdit("add", null, () => ft("frameAdd", box, meta));
+  const fieldsOf = ({ n: [n] }, { after }) => {
+      const kept = after === NOT_READ ? NOT_READ : after[n];
+      return { frame: n, kept: isSameBox(kept, box) ? undefined : kept };
+    },
+    r = await doEdit("add", null, () => ft("frameAdd", box, meta), actionTaken("frame.added", { to: box }), fieldsOf);
   if (!r) return;
   await pick(r.n[0]);
   st("frame " + r.n[0] + " drawn: confirm it to scan it");

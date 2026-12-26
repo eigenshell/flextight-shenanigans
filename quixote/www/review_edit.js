@@ -7,9 +7,11 @@ function inTurn(fn) {
   lastEditStep = p.catch(() => {});
   return p;
 }
-async function afterEdit(r) {
+async function framesReadAfterAnEdit() {
   frames = (await ft("jobJson", meta)).frames;
   sortFrames();
+}
+async function afterEdit(r) {
   const selectionRetired = !frame(sel) && r && r.n && frame(r.n[0]);
   if (selectionRetired) sel = r.n[0];
   drawStrip();
@@ -26,47 +28,109 @@ const FRAME_EDITS_THE_ENGINE_EXPLAINS = /^frame(Box|Add|Split|Merge)$/;
 const frameEditWhy = (e) =>
   e && FRAME_EDITS_THE_ENGINE_EXPLAINS.test(e.op) ? e.message : textForUser(e, "this edit could not be made: nothing changed");
 const touchedAlreadyCut = (touched) => touched.filter((n) => framesWithDngInLibrary.includes(n));
-function doEdit(op, touched, run) {
+async function boxesChangedSince(before, numbersOfTheEdit, action, readFrames, log) {
+  try {
+    await readFrames();
+  } catch (e) {
+    log({ before: NOT_READ, after: NOT_READ });
+    throw e;
+  }
+  log(action.isOfTheOpenScan() ? changedBoxes(before, frameBoxes(), numbersOfTheEdit) : { before: NOT_READ, after: NOT_READ });
+}
+const framesIn = (...boxesByFrame) => [...new Set(boxesByFrame.flatMap((boxes) => (boxes === NOT_READ ? [] : Object.keys(boxes).map(Number))))];
+function doEdit(op, touched, run, action, fieldsOf) {
   return inTurn(async () => {
-    const snap = await undoSnap(op, touched);
+    const snap = await undoSnap(op, touched),
+      isOfTheOpenScan = action.isOfTheOpenScan(),
+      before = frameBoxes(),
+      causes = (touched || []).map((n) => latestBoxLine(n, action.scanId));
     let r;
     try {
       r = await run();
     } catch (e) {
-      return st(frameEditWhy(e), 1);
+      const refused = frameEditWhy(e);
+      action.notDone({ refused }, causes);
+      return st(refused, 1);
     }
+    if (!isOfTheOpenScan) action.notDone({}, causes);
     if (snap && !touched) snap.nums = r.n.slice();
     for (const n of touchedAlreadyCut(touched || [])) {
       rescan.add(n);
       dec[n] = fitsTheFolder(n) ? "confirmed" : "pending";
     }
+    await boxesChangedSince(before, touched || r.n, action, framesReadAfterAnEdit, (boxes) => {
+      const edit = action.done(fieldsOf(r, boxes), causes);
+      if (edit) boxesAreSetBy(edit, action.scanId, [...r.n, ...framesIn(boxes.before, boxes.after)]);
+    });
     await afterEdit(r);
     await undoPush(snap);
     return r;
   });
 }
-async function crop(f, b) {
-  while (qStale()) await qSync();
+async function crop(f, b, edge) {
+  const move = actionTaken("frame.moved", { frame: f.n, edge, from: frameBox(f), to: frameBox(b) }),
+    answers = [],
+    moveNotDone = (fields) => {
+      const now = move.isOfTheOpenScan() && frame(f.n);
+      move.notDone({ ...(now && { from: frameBox(now) }), ...fields }, [latestBoxLine(f.n, move.scanId), ...answers]);
+    };
+  await orNotDone(move, QUEUE_NOT_READ, async () => {
+    while (qStale()) await qSync();
+  });
   if (started(f) && !rescan.has(f.n)) {
-    if (!sayUnlessItFitsTheFolder(f.n)) return drawBig();
-    const a = await ask(
+    if (!sayUnlessItFitsTheFolder(f.n)) {
+      moveNotDone({ refused: whyItDoesNotFitTheFolder(f.n) });
+      return drawBig();
+    }
+    const { answer, answeredBy } = await ask(
       "Frame " +
         f.n +
         " is already " +
         (stateOf(f) === "done" ? "scanned" : stateOf(f)) +
         ". A new crop needs a rescan.",
     );
-    if (a !== "rescan") return drawBig();
+    answers.push(scanLog(move.scanId, "rescan.answered", { frame: f.n, by: answeredBy, answer }));
+    if (answer !== "rescan") {
+      moveNotDone();
+      return drawBig();
+    }
     rescan.add(f.n);
     dec[f.n] = "confirmed";
     scanSave();
   }
-  return inTurn(() => cropNow(f, b));
+  return inTurn(() => cropNow(f, b, move, answers));
 }
-async function cropNow(f, b) {
-  const snap = await undoSnap("crop", [f.n]);
+async function boxTheEngineKept(n) {
+  return frameBox((await ft("jobJson", meta)).frames.find((f) => f.n === n));
+}
+function logTheMove(move, { n, from, asked, kept }, causes) {
+  const isKept = !isSameBox(kept, asked),
+    fields = { from, kept: isKept ? kept : undefined };
+  if (isSameBox(from, kept)) move.notDone(fields, causes);
+  else boxesAreSetBy(move.done(fields, causes), move.scanId, [n]);
+}
+async function cropNow(f, b, move, answers) {
+  const snap = await undoSnap("crop", [f.n]),
+    now = move.isOfTheOpenScan() ? frame(f.n) : undefined,
+    from = frameBox(now || f),
+    causes = [latestBoxLine(f.n, move.scanId), ...answers],
+    refuse = (e) => {
+      st(frameEditWhy(e), 1);
+      drawBig();
+    };
   try {
     await ft("frameBox", f.n, [b.x, b.y, b.w, b.h], meta);
+  } catch (e) {
+    move.notDone({ from, refused: frameEditWhy(e) }, causes);
+    return refuse(e);
+  }
+  try {
+    const boxRead = await boxTheEngineKept(f.n).catch(() => NOT_READ),
+      kept = move.isOfTheOpenScan() ? boxRead : NOT_READ;
+    if (now) {
+      logTheMove(move, { n: f.n, from, asked: frameBox(b), kept }, causes);
+      boxesKeptByTheEngine.set(now, kept);
+    } else move.notDone({ from }, causes);
     Object.assign(f, { x: b.x, y: b.y, w: b.w, h: b.h });
     sortFrames();
     if (!pvOpen()) await putJob();
@@ -77,32 +141,56 @@ async function cropNow(f, b) {
     maybeStart();
     await undoPush(snap);
   } catch (e) {
-    st(frameEditWhy(e), 1);
-    drawBig();
+    refuse(e);
   }
 }
+const framesOfEdit = (touched, r) => [...new Set([...touched, ...r.n])];
 async function splitFrame() {
-  const f = frame(sel);
-  if (!f) return;
-  if (jobOf(f.n)) return st(inRunSaid(f), 1);
-  const at = await ft("splitCut", f.x, f.w, splitCutPreviewPx, lastFrameTap ? lastFrameTap.n : NaN, lastFrameTap ? lastFrameTap.x : NaN, f.n);
+  const f = frame(sel),
+    split = actionTaken("frame.split", { frames: f && [f.n] });
+  if (!f) {
+    split.notDone();
+    return;
+  }
+  if (jobOf(f.n)) {
+    split.notDone({ refused: inRunSaid(f) }, [latestBoxLine(f.n)]);
+    return st(inRunSaid(f), 1);
+  }
+  const at = await orNotDone(split, "this edit could not be made: nothing changed", () =>
+    ft("splitCut", f.x, f.w, splitCutPreviewPx, lastFrameTap ? lastFrameTap.n : NaN, lastFrameTap ? lastFrameTap.x : NaN, f.n));
   const r = await doEdit("split", [f.n], () =>
     ft("frameSplit", f.n, at, meta),
+    split,
+    (r, boxes) => ({ frames: framesOfEdit([f.n], r), at, ...boxes }),
   );
   if (r) st("");
 }
 async function mergeNext() {
-  const f = frame(sel);
-  if (!f) return;
-  const i = frames.indexOf(f),
-    next = frames[i + 1];
-  if (!next) return st("frame " + f.n + " is the last frame: nothing to merge", 1);
-  for (const n of [f.n, next.n]) {
-    const o = frame(n);
-    if (o && jobOf(n)) return st(inRunSaid(o), 1);
+  const f = frame(sel),
+    i = frames.indexOf(f),
+    next = f && frames[i + 1],
+    merge = actionTaken("frame.merged", { frames: [f, next].filter(Boolean).map(({ n }) => n) });
+  if (!f) {
+    merge.notDone();
+    return;
   }
-  const r = await doEdit("merge", [f.n, next.n], () =>
+  if (!next) {
+    const refused = "frame " + f.n + " is the last frame: nothing to merge";
+    merge.notDone({ refused }, [latestBoxLine(f.n)]);
+    return st(refused, 1);
+  }
+  const both = [f.n, next.n];
+  for (const n of both) {
+    const o = frame(n);
+    if (o && jobOf(n)) {
+      merge.notDone({ refused: inRunSaid(o) }, both.map((other) => latestBoxLine(other)));
+      return st(inRunSaid(o), 1);
+    }
+  }
+  const r = await doEdit("merge", both, () =>
     ft("frameMerge", f.n, meta),
+    merge,
+    (r, boxes) => ({ frames: framesOfEdit(both, r), ...boxes }),
   );
   if (r) st("");
 }
@@ -114,19 +202,19 @@ const ask = (q) =>
     const done = (v) => {
       d.close();
       d.onkeydown = null;
-      y(v);
+      y({ answer: v, answeredBy: actedBy() });
     };
     $("dr").onclick = () => done("rescan");
     $("dk").onclick = () => done("keep");
     $("dx").onclick = () => done("cancel");
     d.oncancel = (e) => {
       e.preventDefault();
-      done("cancel");
+      asActor("key", () => done("cancel"));
     };
     d.onkeydown = (e) => {
       const k = e.key.toLowerCase();
-      if (k === "r") done("rescan");
-      else if (k === "k") done("keep");
+      if (k === "r") asActor("key", () => done("rescan"));
+      else if (k === "k") asActor("key", () => done("keep"));
     };
   });
 function editButtons() {

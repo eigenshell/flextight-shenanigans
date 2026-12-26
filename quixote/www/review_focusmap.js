@@ -19,11 +19,13 @@ async function mapBoot() {
   estRedo();
   fm.ok = 1;
 }
-const putLineTheEnginesMapAlreadyHas = (line) =>
-  api("/api/focusmap", { method: "PUT", body: line }).catch((e) =>
-    fmSay("focus map: " + e.message),
+const putLineTheEnginesMapAlreadyHas = (scanId, line, causes) =>
+  api("/api/focusmap", { method: "PUT", body: line }).then(
+    () => scanLog(scanId, "focus.map_updated", { line }, causes),
+    (e) => fmSay("focus map: " + e.message, undefined, scanId),
   );
-function fmSay(m) {
+function fmSay(m, errorOrUndefined, scanIdOrUndefined) {
+  scanLogMessage("focus map", m, scanIdOrUndefined, errorOrUndefined);
   const el = $("fmw"),
     old = el.textContent ? el.textContent.split("\n") : [];
   if (!old.includes(m)) el.textContent = old.concat(m).join("\n");
@@ -46,24 +48,26 @@ function edgeFollow(j, td, checks) {
           await ft("edgeBegin", edge.bucket, cal, e.p.head, edge.along_mm, meta || null);
           edgeBegun = 1;
         }
-        await edgeSay(j, await ft("edgeLines", e.b));
+        await edgeSay(j, await ft("edgeLines", e.b), s);
       } else if (e.ev === "end" && edgeBegun) {
-        await edgeSay(j, await ft("edgeEnd"));
+        const result = await ft("edgeEnd");
+        scanLog(s, "focus.edge_check", { frames: j.frames, result }, [taskStateLine(td.options.boot, td.options.id)]);
+        await edgeSay(j, result, s);
         const line = await ft("edgeJoinStrip", s);
         if (line) {
           estRedo();
-          await putLineTheEnginesMapAlreadyHas(line);
+          await putLineTheEnginesMapAlreadyHas(s, line);
         }
       }
     } catch (err) {
       bad = 1;
-      fmSay(what(j) + ": edge check: " + textForUser(err, "it could not run") + " (not checked)");
+      fmSay(what(j) + ": edge check: " + textForUser(err, "it could not run") + " (not checked)", err, s);
     }
   });
 }
-async function edgeSay(j, r) {
+async function edgeSay(j, r, scanId) {
   const e = await ft("edgeSaid", what(j), r);
-  for (const m of e.said) fmSay(m);
+  for (const m of e.said) fmSay(m, undefined, scanId);
   edgeMarks.push(...e.marks);
   if (e.said.length) drawMarks();
 }

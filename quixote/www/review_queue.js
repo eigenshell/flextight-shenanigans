@@ -3,6 +3,10 @@
 
 let lastQ = { tasks: [] };
 const eventSourceGaveUpReconnecting = (source) => source.readyState === EventSource.CLOSED;
+function queueIsSeen(q) {
+  lastQ = q;
+  scannerLinesOfListedTasksWrite();
+}
 let stripWhoseReviewHandlesItsQueue = "";
 const taskOf = (s, name) =>
   lastQ.tasks.find((x) => x.strip === s && x.name === name);
@@ -11,21 +15,32 @@ const sdOpen = (s, name) => {
   return { strip: s, name, id: t ? t.id : 0, boot: t ? lastQ.boot || 0 : 0, live: 1 };
 };
 const windowFrames = async (name) => (await ft("window", "frames", JSON.stringify({ name }))).frames;
-const clearQ = () =>
-  (queueChangesInTurn = queueChangesInTurn
+const queuedScans = () => [...stripTasksById.values()].filter((j) => j.state === "queued" && j.kind !== "preview");
+function clearQ() {
+  const named = (queued) => ({ task: queued.map((j) => j.id), frames: queued.flatMap((j) => j.frames) }),
+    clearing = actionTaken("queue.cleared", named(queuedScans())),
+    namedNow = () => clearing.isOfTheOpenScan() && named(queuedScans());
+  return (queueChangesInTurn = queueChangesInTurn
     .then(async () => {
       qTouch++;
-      await api("/api/tasks?state=queued", { method: "DELETE" });
-      for (const [id, j] of stripTasksById)
-        if (j.state === "queued" && j.kind !== "preview") {
-          for (const n of j.frames) if (dec[n] === "confirmed") framesToRetry.add(n);
-          stripTasksById.delete(id);
-        }
+      const { boot } = lastQ;
+      const { dropped } = await api("/api/tasks?state=queued", { method: "DELETE" });
+      queuedTasksCleared(boot);
+      if (dropped) clearing.done(namedNow());
+      else clearing.notDone(namedNow());
+      for (const j of queuedScans()) {
+        for (const n of j.frames) if (dec[n] === "confirmed") framesToRetry.add(n);
+        stripTasksById.delete(j.id);
+      }
       jobs();
       drawMarks();
       st("queue cleared: its frames to retry (Confirm)");
     })
-    .catch((e) => st(e.message, 1)));
+    .catch((e) => {
+      clearing.notDone({ ...namedNow(), refused: e.message });
+      st(e.message, 1);
+    }));
+}
 const ended = (s) => /^(done|failed|stopped)$/.test(s);
 const jobOf = (n) =>
   [...stripTasksById.values()].find(
@@ -47,13 +62,23 @@ const sanchoSay = (type, detail) => dispatchEvent(new CustomEvent(type, { detail
 function watchQ() {
   if (eventStream) eventStream.close();
   const me = (eventStream = new EventSource("/api/tasks/events" + (sessionToken ? "?token=" + sessionToken : "")));
+  let hasOpenedBefore = false;
   me.onopen = () => {
     eventStreamFailuresInARow = 0;
+    scannerStreamOpened();
+    if (hasOpenedBefore) scannerStreamAskItsBoot(me);
+    hasOpenedBefore = true;
     sanchoSay(SANCHO_STREAM_OPENED_ASK_AGAIN);
   };
-  me.addEventListener("queue", (e) => onQueue(JSON.parse(e.data)).then(() => sanchoSay(SANCHO_STATE_HANDLED)));
+  me.addEventListener("queue", (e) => {
+    const q = JSON.parse(e.data);
+    scannerStreamSaysItsBoot(q.boot);
+    onQueue(q).then(() => sanchoSay(SANCHO_STATE_HANDLED));
+  });
   me.addEventListener("session", (e) => {
-    onSession(JSON.parse(e.data));
+    const session = JSON.parse(e.data);
+    scannerStreamSaysItsBoot(session.boot);
+    onSession(session);
     sanchoSay(SANCHO_STATE_HANDLED);
   });
   me.addEventListener("changed", (e) => sanchoSay(SANCHO_PART_CHANGED_ASK_ITS_ROUTE, JSON.parse(e.data)));
@@ -111,7 +136,11 @@ function qApply(q, acts) {
     const j = stripTasksById.get(x);
     switch (a) {
       case "newRun": newRun(); break;
-      case "seen": boxActiveTaskIds = new Set(x); lastQ = q; break;
+      case "seen":
+        boxActiveTaskIds = new Set(x);
+        queueIsSeen(q);
+        taskStatesSay(q);
+        break;
       case "warn": warn(q); break;
       case "viewer": staleDrawingBits &= ~STALE_JOBS; return viewerQ(q);
       case "new": unsetWhatJsonLeftOut(x, p); stripTasksById.set(x.id, x); break;
@@ -122,20 +151,23 @@ function qApply(q, acts) {
       case "follow": follow(j); break;
       case "answer": answer(j); break;
       case "done": untilDone(done(j), SAVING); break;
-      case "drop": stripTasksById.delete(x); break;
+      case "drop": taskGoneSay(q.boot, j, "dropped"); stripTasksById.delete(x); break;
       case "show": jobs(); drawMarks(); break;
       case "start": queueFull = 0; maybeStart(); break;
     }
   }
+  focusCropsScoredBeforeAReloadKeep();
   addButtonShow();
 }
-const onQueue = (q) =>
-  (queueChangesInTurn = queueChangesInTurn
+const onQueue = (q) => {
+  queueHeard(q);
+  return (queueChangesInTurn = queueChangesInTurn
     .then(() => {
       const now = Date.now();
       return queueCallUntilInputHolds("step", () => qStep(q, now), (r) => qApply(q, r.do));
     })
     .catch((e) => st(textForUser(e, "the scan queue could not be followed: reload the page"), 1)));
+};
 function newRun() {
   for (const j of stripTasksById.values()) if (j.td && j.td.state !== "done") SD.drop(j.td);
   stripTasksById.clear();

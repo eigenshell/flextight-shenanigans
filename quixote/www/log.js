@@ -44,7 +44,11 @@ function logCommit(line) {
   if (pre) for (let k = 0; k < dropped; k++) pre.firstChild.remove();
 }
 
-function logSay(source, text) {
+const ENGINE_CALLS_ABOUT_LOGS = new Set(["logIndex", "logRead"]);
+const NO_SCAN_LOG = "";
+function logSay(source, text, scanIdOrUndefined) {
+  const isOnThePage = typeof scanLogMessage === "function";
+  if (isOnThePage) scanLogMessage(source, text, scanIdOrUndefined);
   for (const part of String(text).split("\n")) {
     if (part.trim() === "") continue;
     const key = source + ": " + part,
@@ -62,19 +66,48 @@ function logSay(source, text) {
   }
 }
 
-function plainAfterLog(source, error, plainText) {
-  if (!(error && error.isLogged)) logSay(source, (error && error.message) || String(error));
+function originalOf(error) {
+  const first = (error && error.cause) || error;
+  return (first && first.message) || String(first);
+}
+function errorNotIn(said, error) {
+  const original = originalOf(error);
+  return said.includes(original) ? undefined : original;
+}
+let plainTextOfThisTurn = null;
+function plainInsteadOf(error, plainText) {
+  const made = (plainTextOfThisTurn = { plainText, error: errorNotIn(plainText, error) });
+  queueMicrotask(() => {
+    if (plainTextOfThisTurn === made) plainTextOfThisTurn = null;
+  });
   return plainText;
 }
+function takeTheErrorBehind(said) {
+  if (!plainTextOfThisTurn || plainTextOfThisTurn.plainText !== said) return undefined;
+  const { error } = plainTextOfThisTurn;
+  plainTextOfThisTurn = null;
+  return error;
+}
 
-function engineRefusal(op, text, detail) {
-  logSay("engine", op + ": " + text + (detail ? " (" + detail + ")" : ""));
+function plainAfterLog(source, error, plainText, scanIdOrUndefined) {
+  if (!(error && error.isLogged)) logSay(source, (error && error.message) || String(error), scanIdOrUndefined);
+  return plainInsteadOf(error, plainText);
+}
+
+function engineCallIsAbout(scanIdOrUndefined, answer) {
+  if (scanIdOrUndefined !== undefined) calls.get(cid)[3] = scanIdOrUndefined;
+  return answer;
+}
+function engineRefusal(op, text, detail, scanIdOrUndefined) {
+  logSay("engine", op + ": " + text + (detail ? " (" + detail + ")" : ""),
+    ENGINE_CALLS_ABOUT_LOGS.has(op) ? NO_SCAN_LOG : scanIdOrUndefined);
   return Object.assign(new Error(text), { fromEngine: !detail, op, isLogged: true });
 }
 
 function textForUser(error, plainText) {
-  if (error && error.fromEngine) return plainText;
-  return (error && error.message) || String(error);
+  if (error && error.fromEngine) return plainInsteadOf(error, plainText);
+  const original = (error && error.message) || String(error);
+  return plainInsteadOf(error, original);
 }
 
 function logSetVerbose(on) {

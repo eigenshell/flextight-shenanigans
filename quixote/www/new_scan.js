@@ -9,22 +9,24 @@ const whyNothingCanBeAdded = ({ id, firstFrame }) =>
   !LABEL_THE_SCAN_SERVER_TAKES.test(id)
     ? "the scan server only takes folder names of up to 53 letters, digits, dots, _ and -"
     : fitsTheFolder(firstFrame) ? "" : FOLDER_IS_FULL;
+const whyItDoesNotFitTheFolder = (n) => "frame " + n + ": " + FOLDER_IS_FULL + ": press New scan";
 function sayUnlessItFitsTheFolder(n) {
-  if (!fitsTheFolder(n)) st("frame " + n + ": " + FOLDER_IS_FULL + ": press New scan", 1);
+  if (!fitsTheFolder(n)) st(whyItDoesNotFitTheFolder(n), 1);
   return fitsTheFolder(n);
 }
 
 let startingScan = false;
+let idBeingStarted = "";
 let hashOfTheReview = "";
 const isReviewOnTheScreen = () => !!cur && location.hash === hashOfTheReview;
 const mayQueueFrames = () => !startingScan && !!cur && openScanId === cur;
 const workUnderWay = new Map();
-function untilDone(work, said) {
+function untilDone(work, said, scanId = openScanId) {
   const over = () => {
     workUnderWay.delete(work);
     addButtonShow();
   };
-  workUnderWay.set(work, said);
+  workUnderWay.set(work, { said, scanId });
   work.then(over, over);
   addButtonShow();
   return work;
@@ -42,7 +44,7 @@ function scannerBusyWith(t) {
   if (strip === cur) return "the scanner is busy: " + what(t);
   if (!folderByStrip.has(strip)) {
     folderByStrip.set(strip, "another scan");
-    folderRead(strip).catch((e) => logSay("library", "scans/" + strip + ": " + libErr(e)));
+    folderRead(strip).catch((e) => logSay("library", "scans/" + strip + ": " + libErr(e), strip));
   }
   return "the scanner is busy: " + what(t) + " of " + folderByStrip.get(strip);
 }
@@ -51,7 +53,8 @@ function scanBusy() {
   if (live) return scannerBusyWith(live);
   if (cancelCountdown) return "a scan is about to start";
   if (writersByWindowTask.size) return SAVING;
-  return [...workUnderWay.values()][0] || "";
+  const [work] = workUnderWay.values();
+  return work ? work.said : "";
 }
 
 const endedWithNothingToSaveKey = (boot, taskId) => "endedWithNothingToSave:" + taskKey(boot, taskId);
@@ -114,20 +117,27 @@ function addButtonShow() {
 
 const undecideInTheOpenRecord = () =>
   scanStep(async (sc) => {
-    const left = await libRule("leave", { scan: sc });
+    const left = await libRule("leave", { scan: sc }),
+      numbers = framesUndecided(sc.frames, left.scan.frames);
     sc.frames = left.scan.frames;
-    return left.changed;
+    return numbers;
   });
 async function undecideInTheReview(id) {
   if (!(await scanSync())) throw new Error(SCAN_CHANGE_NOT_KEPT);
-  const isChanged = await undecideInTheOpenRecord();
+  const opened = openScan,
+    openedId = openScanId,
+    numbers = (await undecideInTheOpenRecord()) || [],
+    isChanged = numbers.length > 0;
   if (openScan)
     for (const f of openScan.frames)
       if (f.decision === "pending" && dec[f.n] === "confirmed") {
         dec[f.n] = "pending";
         framesToRetry.delete(f.n);
       }
-  if (!isChanged || (await scanSave())) return isChanged;
+  if (!isChanged || (await scanSave())) {
+    framesUndecidedSay(openedId, opened, numbers, "undecideInTheReview");
+    return isChanged;
+  }
   await scanWriteQueues.get(id);
   throw new Error(SCAN_CHANGE_NOT_KEPT);
 }
@@ -145,8 +155,10 @@ async function undecideOnDiskOrOnceOpened(id) {
     return read.why;
   }
   const left = await libRule("leave", { scan: read.scan });
-  if (left.changed) await scanWrite(id, left.scan);
-  else forgetToUndecide(id);
+  if (left.changed) {
+    await scanWrite(id, left.scan);
+    framesUndecidedSay(id, left.scan, framesUndecided(read.scan.frames, left.scan.frames), "undecideOnDiskOrOnceOpened");
+  } else forgetToUndecide(id);
   return "";
 }
 async function undecideTheScansLeft(strips) {
@@ -197,15 +209,22 @@ function showTheFramesOfTheReview() {
   if (frame(sel)) stateCtrls(sel);
 }
 async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", emulsion, paper, jpeg }) {
-  if (startingScan) return st(A_SCAN_IS_STARTING, 1);
+  const adding = addToOrNull && actionTaken("preview.added", { holder, film: emulsion, paper, jpeg });
+  if (startingScan) {
+    if (adding) adding.notDone({ refused: A_SCAN_IS_STARTING });
+    return st(A_SCAN_IS_STARTING, 1);
+  }
   startingScan = true;
+  idBeingStarted = "";
   addButtonShow();
   if (addToOrNull) st("starting the preview");
   else endCountdown();
-  const from = location.hash,
+  const hashAtThePress = location.hash,
     { dir } = lib;
-  let made = null;
+  let made = null,
+    from;
   try {
+    if (adding) from = (await libPlace(addToOrNull)).preview;
     await decisionQueue;
     await queueChangesInTurn;
     if (ctl() && !holder) throw new Error(whyNoHolder);
@@ -223,28 +242,47 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
     const scan = await scanNew(framesStartAtPpi(), holder, emulsion, jpeg);
     if (paper) scan.paper = paper;
     await scanWrite(next.id, scan, true, dir);
+    scanLogStart(next.id, !addToOrNull, dir);
+    scanLogStartBlock(next.id, scan, dir);
     made = next;
+    idBeingStarted = next.id;
     await redo(next.id, "strip");
     await tasksOfTheFreeScanner();
-    if (location.hash !== from || !(await isSameLibrary(lib.dir, dir))) throw new Error("another screen or library was opened: the scan was not started");
+    if (location.hash !== hashAtThePress || !(await isSameLibrary(lib.dir, dir))) throw new Error("another screen or library was opened: the scan was not started");
     await postPreviewUnlessTheAnswerWasLost(next.id, holder);
+    if (adding) adding.done({ from, to: next.preview });
     cur = next.id;
+    scanWhoseLogStartedWithIt = next.id;
     st("");
     const hash = "s=" + encodeURIComponent(next.folder);
     if (location.hash.slice(1) === hash) route();
     else location.hash = hash;
   } catch (e) {
     let said = textForUser(e, "the scan could not be started: try again");
-    if (made)
-      await libRemoveNewRecord(dir, made, !addToOrNull).catch((left) => {
+    if (made) {
+      const startFailedSay = () => scanLog(made.id, "scan.start_failed", { why: (e && e.message) || String(e) });
+      if (addToOrNull) startFailedSay();
+      const remove = () => {
+        idBeingStarted = "";
+        return libRemoveNewRecord(dir, made, !addToOrNull);
+      };
+      await (addToOrNull ? remove() : scanLogDiscardAnd(remove, made.folder, dir)).catch((left) => {
+        if (!addToOrNull) startFailedSay();
+        scanNotDeletedSay(made.id, left, dir, { file: made.record });
         said += "; " + made.folder + "/" + made.record + " could not be removed: " + libErr(left);
       });
-    st(said, 1);
+    }
+    if (adding) adding.notDone({ from, to: made ? made.preview : undefined, refused: said });
+    st(said, e, addToOrNull ? made?.id : NO_SCAN_LOG);
   } finally {
     startingScan = false;
     addButtonShow();
     showTheFramesOfTheReview();
   }
+}
+function reviewIsOpened(id) {
+  const isOpened = openScanId === id || cur === id;
+  if (isOpened && !startingScan) idBeingStarted = "";
 }
 async function scanFromLanding() {
   const select = $("holder"),
@@ -300,9 +338,12 @@ async function undecideAsItOpens(id, dir) {
   const opened = openScan;
   keepToUndecideOnceOpened(id);
   try {
-    const isChanged = await undecideInTheOpenRecord();
-    if (isChanged) await scanWrite(id, opened, false, dir);
-    else forgetToUndecide(id);
+    const numbers = (await undecideInTheOpenRecord()) || [],
+      isChanged = numbers.length > 0;
+    if (isChanged) {
+      await scanWrite(id, opened, false, dir);
+      framesUndecidedSay(id, opened, numbers, "undecideAsItOpens", dir);
+    } else forgetToUndecide(id);
     return isChanged;
   } catch (e) {
     st(textForUser(e, SCAN_CHANGE_NOT_KEPT), 1);

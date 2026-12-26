@@ -65,6 +65,7 @@
 #include "qx_library.h"
 #include "qx_library_rules.h"
 #include "qx_library_view.h"
+#include "qx_log.h"
 #include "qx_meta.h"
 #include "qx_orient.h"
 #include "qx_out.h"
@@ -1906,6 +1907,14 @@ static int out_frames_cut_by_the_ccd(ftw* w, const ft_job* j,
   return rc || cut_count == 0 ? rc : outf(w, "]");
 }
 
+static int out_strip_frame(ftw* w, const char* key,
+                           const qx_focus_strip_frame* measured_or_null) {
+  if(measured_or_null == NULL) return 0;
+  return outf(w, ",\"%s\":{\"frame\":%d,\"offset\":%lld}", key,
+              (int)measured_or_null->frame_number,
+              (long long)measured_or_null->focus_offset_steps);
+}
+
 static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
                          const char* strip, int first) {
   static char keys[SCAN_KEYS_BYTES_WITH_NUL];
@@ -2035,7 +2044,9 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
     rc = rc ? rc
             : outf(w, ",\"width\":%.3f,\"reference\":%.6f,\"lean\":%d",
                    probe->width, probe->reference, (int)focus->lean);
+    rc = rc ? rc : out_strip_frame(w, "lean_from", focus->lean_from_or_null);
   }
+  rc = rc ? rc : out_strip_frame(w, "offset_from", focus->offset_from_or_null);
   rc = rc ? rc : out_frames_cut_by_the_ccd(w, j, h, scan);
   return rc ? rc : outf(w, "}");
 }
@@ -3008,4 +3019,22 @@ int ftw_print_rules(ftw* w, const char* call, size_t call_n, const char* text,
   ft_err error;
   return out_take_owned_text_or_fail(w, qx_print_rules(call, text, n, &error),
                                      &error);
+}
+
+typedef int32_t log_decoder(const uint8_t* bytes, size_t length, qx_out* out,
+                            ft_err* error);
+
+static int out_log_answer(ftw* w, log_decoder* decode,
+                          const unsigned char* bytes, size_t n) {
+  ft_err error = {""};
+  qx_out_clear(&w->out);
+  return status_or_fail(w, decode(bytes, n, &w->out, &error), &error);
+}
+
+int ftw_log_read(ftw* w, const unsigned char* bytes, size_t n) {
+  return out_log_answer(w, qx_log_read, bytes, n);
+}
+
+int ftw_log_index(ftw* w, const unsigned char* bytes, size_t n) {
+  return out_log_answer(w, qx_log_index, bytes, n);
 }

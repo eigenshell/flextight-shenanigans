@@ -10,6 +10,20 @@ You can run the scan server from any of the three listed platforms currently and
  
 - [BlueSCSI/Pico 2 W](sancho/pico/README.md)
 
+## Reporting a problem
+
+From the moment SCAN is pressed, the page keeps a log in the scan's folder in
+your library: `scans/<folder>/scan.log`. It holds what you did, what the page
+decided and measured, and every error. Attach that file to an issue: it shows
+what happened without anyone having been there. Opening an older scan that has
+no log yet starts one too, but it holds nothing from before that moment.
+
+The log is never sent anywhere by itself. It contains the names you gave your
+frames, the names of your library folder and scan folder and your scanner's id,
+and also your browser, graphics card and time zone. Issues can be public, so
+look through it first: in the Library, "Open log" shows it and "Export log"
+saves it as JSON.
+
 ## How it started
 
 Some time ago I managed to get my hands on an old 1999 Flextight Precision II

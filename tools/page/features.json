@@ -61,6 +61,24 @@
       "withinMs": 2500
     },
     {
+      "name": "library-log-file",
+      "user": "opens a log file someone sent from the library",
+      "reach": [
+        {
+          "open": "#lib"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#lib"
+        },
+        {
+          "text": "Open a log file"
+        }
+      ],
+      "withinMs": 2500
+    },
+    {
       "name": "setup-screen",
       "user": "goes to setup: settings, maintenance, the microcode file",
       "reach": [

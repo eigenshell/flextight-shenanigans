@@ -21,8 +21,9 @@ async function orientOpen() {
   await ft("orientOpen", new Uint8Array(await r.arrayBuffer()));
   return true;
 }
-async function orientNewPreviewFrames(numbers) {
-  if (!numbers.length || !(await orientReady())) return [];
+async function orientNewPreviewFramesOrNull(numbers) {
+  if (!numbers.length) return [];
+  if (!(await orientReady())) return null;
   const r = await ft("orientPreview", numbers).catch(() => null);
-  return r ? r.frames.filter((f) => f.rotate) : [];
+  return r && r.frames;
 }

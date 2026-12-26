@@ -18,7 +18,11 @@ function dsShow() {
   el.textContent =
     what(j) + ": lost touch with the scanner: trying again" + (left ? " in " + left + " s" : " now");
   el.hidden = b.hidden = false;
-  b.onclick = () => SD.cancel(j.td);
+  b.onclick = () => {
+    const cancelling = actionTaken("retry.cancelled", { task: j.id, frames: j.frames });
+    SD.cancel(j.td);
+    cancelling.done();
+  };
   if (!stopRetryCountdown) stopRetryCountdown = clockEvery(1000, dsShow);
 }
 SD.onRetryStateChange = async (td) => {

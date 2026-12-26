@@ -289,17 +289,20 @@ typedef struct record_field {
   const char* json_if_falsy_or_null_to_copy_as_is;
 } record_field;
 
-static const record_field RECORD_FIELDS[] = {{"keys", "keys", NULL},
-                                             {"src", "source", NULL},
-                                             {"bucket", "bucket", NULL},
-                                             {"scan", "scan", NULL},
-                                             {"step", "step", NULL},
-                                             {"width", "width", "0"},
-                                             {"reference", "reference", "0"},
-                                             {"lean", "lean", "1"},
-                                             {"frame", "frame", "0"},
-                                             {"band", "band", NULL},
-                                             {"dof", NULL, "0"}};
+static const record_field RECORD_FIELDS[] = {
+  {"keys", "keys", NULL},
+  {"src", "source", NULL},
+  {"bucket", "bucket", NULL},
+  {"scan", "scan", NULL},
+  {"step", "step", NULL},
+  {"width", "width", "0"},
+  {"reference", "reference", "0"},
+  {"lean", "lean", "1"},
+  {"frame", "frame", "0"},
+  {"band", "band", NULL},
+  {"offset_from", "offset_from", NULL},
+  {"lean_from", "lean_from", NULL},
+  {"dof", NULL, "0"}};
 
 static int32_t write_task(const void* context, ft_text_buffer* buffer,
                           ft_err* error) {

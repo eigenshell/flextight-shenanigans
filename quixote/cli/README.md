@@ -49,6 +49,7 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
 | `faulty get` | `POST /api/session`, `GET /api/faulty.txt`, `DELETE /api/session` | the faulty CCD pixels the scan server repairs beside the scanner's own |
 | `faulty put FILE` | `POST /api/session`, `PUT /api/faulty.txt`, `DELETE /api/session` | FILE stored in their place; an empty FILE clears them |
+| `log FILE` | none | a scan log (`scan.log` in a scan folder) read by the engine, one JSON line for each log line; a log cut off or malformed at its end is printed up to its last whole line, then `{"end":"cut_off"}` or `{"end":"malformed"}`, exit 0; a file that is no scan log is refused, exit 1 |
 | `develop SPOOL [--faulty FILE]` | none | a kept window spool's frames written into its scan again, on the holders in `holders.json` beside the spool (`scan` keeps the scan server's `GET /api/holders` there; for a spool kept before that, save it there by hand) |
 | `ls` | none | the library's scan folders, newest first, a line per preview, each frame as the page's Library tiles it |
 | `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
@@ -215,6 +216,11 @@ control (409: another page or client is in control, exit 3, unless
 `--take-over`, which ends that one's job as the page's Take over does),
 and releases it at the end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks
 again (each request keeps the session alive) for up to 10 s.
+
+`log FILE` runs without a scanner or a library and reads a file of any
+size. Its lines go to stdout as the engine writes them: `id`, `t`, `topic`,
+the line's fields, and `cause` when the line has one. A log whose output
+would pass 32 MiB is refused with "this log holds too much to read".
 
 ## Microcode and Wi-Fi setup
 

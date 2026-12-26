@@ -2026,6 +2026,7 @@ DUST_ON_A_REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE_LOST_JS +
 (async () => {
   const { devices, lose } = pageWorkerOnAGpuThatCanBeLost();
   globalThis.logSay = () => {};
+  globalThis.engineCallIsAbout = (scanId, answer) => answer;
   vm.runInThisContext(fs.readFileSync(path.join(www, "dust.js"), "utf8"));
   const dustCleaner = vm.runInThisContext("dustCleaner");
   const sha = bytes => require("crypto").createHash("sha256").update(bytes).digest("hex");
@@ -2540,6 +2541,21 @@ def test_engine_strip_deviation_moves_every_prior_and_sets_the_reference(
                     strip_focus_text=measured, probing_frames=(1,))
     assert got[0]["task"]["focus"]["sweep"] == [-420]
     assert (got[0]["n"], got[0]["reference"]) == (1, 0.08)
+
+
+@needs_cc
+def test_engine_tasks_name_the_frames_a_focus_search_starts_from(
+        tools, tmp_path):
+    def started_from(tasks):
+        return [(t.get("offset_from"), t.get("lean_from")) for t in tasks]
+    first = cli_tasks(tools, tmp_path, probing_frames=(1, 2))
+    assert started_from(first) == [(None, None)] * len(first)
+    measured = "frame 1 = 22.0 1750 -420 0.08\nframe 2 = 60.0 1750 -300 0.08\n"
+    again = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
+                      strip_focus_text=measured)
+    one, two = ({"frame": 1, "offset": -420}, {"frame": 2, "offset": -300})
+    assert started_from(again)[:3] == [(one, two), (two, one), (two, None)]
+    assert again[0]["task"]["focus"]["sweep"] == [-420]
 
 
 @needs_cc
@@ -3288,6 +3304,7 @@ async function cleanTheCases(dustCleaner) {
     self.onmessage({ data: { id, op, a } });
   });
   """ + LOAD_THE_SCAN_SERVERS_HOLDERS_JS + r"""  globalThis.logSay = () => {};
+  globalThis.engineCallIsAbout = (scanId, answer) => answer;
   vm.runInThisContext(fs.readFileSync(path.join(www, "dust.js"), "utf8"));
   const said = await cleanTheCases(vm.runInThisContext("dustCleaner"));
   said.adapter = vm.runInThisContext("dustGpuAdapterName");
@@ -3474,6 +3491,49 @@ def test_wasm_words_ops(wasm):
     assert picked["result"] == "size"
     assert picked["refusal"].startswith("a.bin is 2 bytes, not 65536 ")
     assert (whole, torn) == (True, False)
+
+
+SCAN_LOG_GOLDEN = bytes.fromhex(
+    "76646c6f6700010a020701ccf6b1baaa34010a666f6375732e63726f7001056672616d65"
+    "01066f6666736574010973686172706e65737303050003010203100f00008203850404f4"
+    "6e2c280ccac43f010c666f6375732e63686f73656e030404020102110780050102820361"
+    "020702a08db2baaa34010d6672616d652e6465636964656401056672616d650102746f01"
+    "026f6b030500030102030109636f6e6669726d656410081301030282050402")
+SCAN_LOG_GOLDEN_JSON_LINES = (
+    '{"id":"1.1","t":1798103137100,"topic":"focus.crop","frame":2,'
+    '"offset":-259,"sharpness":0.162416}\n'
+    '{"id":"1.2","t":1798103137420,"topic":"focus.chosen","frame":2,'
+    '"offset":-49,"cause":["1.1"]}\n'
+    '{"id":"2.1","t":1798103139990,"topic":"frame.decided","frame":2,'
+    '"to":"confirmed","ok":true,"cause":["1.2"]}\n')
+
+
+@needs_cc
+@needs_wasm
+def test_worker_reads_a_scan_log(wasm):
+    calls_with_bytes_as_uint8arrays_js = PAGE_WORKER_CALLS_IN_NODE_JS.replace(
+        "for (const [op, args] of JSON.parse(calls))",
+        "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
+        "[o, a.map(x => x && x.bytes ? new Uint8Array(x.bytes) : x)]))")
+    golden = {"bytes": list(SCAN_LOG_GOLDEN)}
+    r = subprocess.run([NODE, "-e", calls_with_bytes_as_uint8arrays_js,
+                        str(ROOT / "quixote" / "www" / "ftweb.js"),
+                        str(wasm.page_with_cpu_noise_reduction_for_node),
+                        json.dumps([
+        ["logRead", [golden]],
+        ["logIndex", [golden]],
+        ["logRead", [{"bytes": list(b"not a log at all")}]]])],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines, index, refused = json.loads(r.stdout)
+    assert lines == SCAN_LOG_GOLDEN_JSON_LINES
+    assert index["whole_bytes"] == 175
+    assert index["last_block"] == 2
+    assert index["end"] == "whole"
+    assert index["frames"]["2"] == {"focus.crop": "1.1",
+                                    "focus.chosen": "1.2",
+                                    "frame.decided": "2.1"}
+    assert refused == {"error": "not a scan log"}
 
 
 
@@ -5855,6 +5915,31 @@ def test_engine_dng_end_before_the_last_row_refuses_and_ends_the_handle(
     rows = round(36 / 25.4 * SHARE_WINDOW_PPI)
     assert early == [REFUSED, "dng: %d of %d rows" % (rows - left, rows)]
     assert again == [REFUSED, "dng: no such handle"]
+
+
+@needs_cc
+@needs_wasm
+def test_engine_a_whole_window_dng_made_between_a_frames_lines_changes_neither(
+        wasm, synthetic_share_window_scan):
+    alone, together = engine_exports(wasm, OPEN_THE_WINDOW_JS + """
+        const ended = (h) => (X.ftw_dng_end(w, h), JSON.parse(said()));
+        const said = () => new TextDecoder().decode(out());
+        const alone = [1, 0].map((frame) => {
+            const h = dngBegin(frame);
+            feed(X.ftw_dng_lines, h);
+            return ended(h);
+        });
+        const frame = dngBegin(1);
+        let whole = 0;
+        feed((_, h, at, bytes) => {
+            X.ftw_dng_lines(w, h, at, bytes);
+            if (!whole) whole = dngBegin(0);
+            return X.ftw_dng_lines(w, whole, at, bytes);
+        }, frame);
+        return [alone, [ended(frame), ended(whole)]];""",
+        window_files(synthetic_share_window_scan))
+    assert together == alone
+    assert alone[0]["sha256"] != alone[1]["sha256"]
 
 
 DARK_LINES_TO_LIGHT = range(3, 6)

@@ -66,18 +66,19 @@ async function review(s) {
   drawBig();
   const touched = qTouch,
     snapOrNull = await api("/api/tasks").catch(() => null);
-  if (snapOrNull && !staleQ(snapOrNull)) lastQ = snapOrNull;
+  if (snapOrNull && !staleQ(snapOrNull)) queueIsSeen(snapOrNull);
   if (!ctl()) {
     opened(false);
     return viewer(snapOrNull || { tasks: [] });
   }
   const ok = await scanOpen(s, !!snapOrNull);
   opened(ok);
+  reviewIsOpened(s);
   if (!ok || s !== cur) return;
   const snap = snapOrNull || lastQ;
   holderSay();
   await frameResolutionsRead();
-  await mapBoot().catch((e) => fmSay("focus map: " + textForUser(e, "the scanner's focus settings could not be read")));
+  await mapBoot().catch((e) => fmSay("focus map: " + textForUser(e, "the scanner's focus settings could not be read"), e));
   await ft("focusStripLoad", openScan.focus || "");
   if (fm.warn) fmSay(fm.warn);
   const queuedPreview = snap.tasks.find((x) => x.strip === s && x.kind === "preview");
@@ -103,9 +104,9 @@ async function review(s) {
 const recoverQueueThenSayOtherFilm = (s, touched) =>
   recoverQueue(s, touched).then(() => s === cur && s === undecidedForOtherFilm && st(OTHER_FILM_MAY_BE_IN));
 function wire() {
-  $("live").onpointerdown = liveDown;
+  $("live").onpointerdown = (e) => asActor("pointer", () => liveDown(e));
   $("live").onpointermove = liveMove;
-  $("live").onpointerup = liveUp;
+  $("live").onpointerup = () => asActor("pointer", liveUp);
   $("live").onpointercancel = () => {
     stripBarRubberBand = null;
     drawMarks();
@@ -113,7 +114,7 @@ function wire() {
   const b = $("big");
   b.onpointerdown = onDown;
   b.onpointermove = onMove;
-  b.onpointerup = onUp;
+  b.onpointerup = () => asActor("pointer", onUp);
   b.addEventListener("pointermove", (e) => {
     if (drag || !bigView) return;
     const [px, py] = cpos(e),
@@ -125,7 +126,10 @@ function wire() {
     drag = null;
     drawBig();
   };
-  $("name").onchange = setName;
+  $("name").onchange = () => {
+    const isTakenByTheKeyThatLeftIt = actedBy() === "key";
+    if (!isTakenByTheKeyThatLeftIt) setName();
+  };
   $("fppi").onchange = () => framePpiPick(sel, +$("fppi").value);
   toggleWire($("fprobe"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
   $("ffast").onclick = () => fastestSet(sel, true);
@@ -145,43 +149,62 @@ function wire() {
   $("mg").onclick = mergeNext;
   $("un").onclick = () => undoEdit(-1);
   $("rd").onclick = () => undoEdit(1);
-  $("tc").onclick = cancelStart;
+  $("tc").onclick = () => cancelStart();
   $("clr").onclick = clearQ;
   $("kh").onclick = (e) => {
     e.preventDefault();
     keymap();
   };
   $("stop").onclick = async () => {
+    if (!task) return;
     qTouch++;
-    const stopped = task;
-    if (stopped) stopped.stopPressed = 1;
+    const stopped = task,
+      { id, frames: numbers } = stopped,
+      stopping = actionTaken("scan.stop", { task: id, frames: numbers });
+    stopped.stopPressed = 1;
     try {
       const { was } = await api("/api/tasks/" + stopped.id, { method: "DELETE" });
-      cancelStart();
+      const hadEndedAlready = was === "dropped",
+        stopLine = hadEndedAlready ? stopping.notDone() : stopping.done();
+      if (cancelCountdown) cancelStart(stopping.by, [stopLine]);
       st("stopping …");
-      const hadEndedAlready = was === "dropped";
       if (hadEndedAlready) untilDone(endATaskTheServerHasDropped(stopped), SAVING);
     } catch (e) {
+      stopping.notDone({ refused: e.message });
       st(e.message, 1);
     }
   };
   $("again").onclick = async () => {
     const s = cur,
       isTooLate = () => startingScan || s !== cur;
-    if (isTooLate()) return;
+    const again = actionTaken("preview.again", { boxes: frameBoxes() });
+    if (isTooLate()) {
+      again.notDone();
+      return;
+    }
     try {
       const old = (openScan && openScan.job) || "",
         isOldKept = await isStructural(old);
-      if (isTooLate()) return;
+      if (isTooLate()) {
+        again.notDone();
+        return;
+      }
       await redo(s, "strip");
-      if (isTooLate()) return;
+      if (isTooLate()) {
+        again.notDone();
+        return;
+      }
       jobBeforePreviewAgain = isOldKept ? old : "";
+      const boxes = frameBoxes();
       await postPreview(s, openScan.holder.choice);
+      again.done({ boxes });
       $("pb").style.width = "0";
       liveReset();
       await streamStart();
     } catch (e) {
-      st(textForUser(e, "the preview could not be started again: try again"), 1);
+      const refused = textForUser(e, "the preview could not be started again: try again");
+      again.notDone({ refused });
+      st(refused, 1);
     }
   };
   addEventListener("keydown", onKey);
