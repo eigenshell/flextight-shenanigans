@@ -103,6 +103,49 @@ static void test_generic_negative_prints_its_aim_density_as_18_percent_grey(
   CHECK_NEAR(o[1], 0.18, 0.01);
 }
 
+static void fill_scene_with_coloured_highlight(ft_image* im,
+                                               const double base[3],
+                                               const double highlight[3]) {
+  for(uint32_t y = 0; y < im->height; y++) {
+    for(uint32_t x = 0; x < im->width; x++) {
+      double share = (double)x / (im->width - 1);
+      for(uint32_t c = 0; c < 3; c++) {
+        im->pixels[3 * ((size_t)y * im->width + x) + c] =
+          (float)pow(10, -(base[c] + share * highlight[c]));
+      }
+    }
+  }
+}
+
+static void test_ektar_prints_every_scene_with_the_same_colour_balance(void) {
+  static const double BASE[3] = {0.26, 0.64, 0.80};
+  static const float BASE_DENSITY[3] = {0.26f, 0.64f, 0.80f};
+  static const double HIGHLIGHTS[2][3] = {{0.81, 1.07, 1.20},
+                                          {1.00, 1.15, 1.07}};
+  const ft_emulsion* ektar = ft_find_emulsion("kodak-ektar-100");
+  ft_recipe recipes[2];
+  ft_err e;
+  for(uint32_t scene = 0; scene < 2; scene++) {
+    ft_image im;
+    const ft_image* one[1] = {&im};
+    ft_print_frame frame;
+    ft_print_roll roll;
+    ft_init_image(&im);
+    CHECK(ft_allocate_image(&im, 200, 60, &e) == 0);
+    fill_scene_with_coloured_highlight(&im, BASE, HIGHLIGHTS[scene]);
+    CHECK(ft_measure_print_roll(ektar, BASE_DENSITY, one, 1, &frame, &roll,
+                                &e) == 0);
+    CHECK(ft_make_print_recipe(ektar, &roll, &frame, (ft_cmyd){0, 0, 0, 0},
+                               &recipes[scene], NULL, NULL, &e) == 0);
+    ft_free_image(&im);
+  }
+  for(uint32_t c = 0; c < 3; c++) {
+    CHECK_NEAR(recipes[0].highlight_above_base_density[c],
+               recipes[1].highlight_above_base_density[c], 1e-6);
+    CHECK_NEAR(recipes[0].filtration_cc[c], recipes[1].filtration_cc[c], 0.01);
+  }
+}
+
 static void check_bands_within(const ft_finish_parameters* finish,
                                float min_chroma, float max_chroma,
                                float max_turn, float max_skin_turn) {
@@ -211,10 +254,10 @@ static void test_changing_an_emulsion_or_a_paper_needs_a_new_rev(void) {
       hash_bytes(hash, &paper->film_mode_bits, sizeof paper->film_mode_bits);
     hash = hash_finish(hash, &paper->change_to_stock_finish);
   }
-  if(hash != 0x1adf3c1067dbad69ull) {
+  if(hash != 0x3cbaa2c92415da7full) {
     fprintf(stderr, "tables hash %016llx\n", (unsigned long long)hash);
   }
-  CHECK(FT_EMULSION_REV == 3 && hash == 0x1adf3c1067dbad69ull);
+  CHECK(FT_EMULSION_REV == 4 && hash == 0x3cbaa2c92415da7full);
 }
 
 int main(void) {
@@ -223,6 +266,7 @@ int main(void) {
   test_the_generic_emulsions_are_in_the_table();
   test_every_emulsion_has_a_unique_id_a_name_and_prints_a_roll();
   test_generic_negative_prints_its_aim_density_as_18_percent_grey();
+  test_ektar_prints_every_scene_with_the_same_colour_balance();
   test_stock_bands_stay_within_the_fit_limits();
   test_paper_bands_stay_within_the_fit_limits();
   test_changing_an_emulsion_or_a_paper_needs_a_new_rev();

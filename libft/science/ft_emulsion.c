@@ -20,6 +20,19 @@ static const ft_frontier_parameters NEGATIVE_BALANCE = {
   .short_roll_aim_colour = {0, 0, 0},
   .min_frames_for_roll_colour = 6};
 
+static const ft_stock_film_parameters EKTAR_100_FILM = {
+  .green_range_density = 1.2f,
+  .has_fixed_ratio = true,
+  .range_ratio_to_green = {0.776f, 1, 0.982f}};
+static const ft_frontier_parameters EKTAR_100_BALANCE = {
+  .aim_print_density = 0.75,
+  .density_correction_share = 0.9,
+  .colour_correction_share = 0,
+  .max_colour_correction_density = 0.3,
+  .max_channel_deviation_density = 0.2,
+  .short_roll_aim_colour = {-0.028, -0.047, 0.075},
+  .min_frames_for_roll_colour = UINT32_MAX};
+
 static const ft_finish_parameters PORTRA_160 = {
   .contrast_factor = 0.9f,
   .channel_contrast_factor = {1, 1, 1},
@@ -97,23 +110,23 @@ static const ft_finish_parameters GOLD_200 = {
   .shadow_tint = {260, 0.006f},
   .highlight_tint = {85, 0.026f}};
 static const ft_finish_parameters EKTAR_100 = {
-  .contrast_factor = 1.3f,
+  .contrast_factor = 1.15f,
   .channel_contrast_factor = {1, 1, 1},
-  .shadow_hardness_factor = 1.15f,
+  .shadow_hardness_factor = 1.05f,
   .highlight_hardness_factor = 1,
-  .paper_black_density = 2.0f,
+  .paper_black_density = 2.2f,
   .paper_white_density = 0,
-  .cast_shift = {0.004f, 0, -0.002f},
+  .cast_shift = {0, 0, 0},
   .saturation_factor = 1,
-  .bands = {{1.24f, 0},
-            {0.797f, 2.6f},
-            {1.165f, -2.6f},
-            {0.981f, 4},
-            {0.895f, 0},
-            {1.167f, -0.4f},
-            {1.008f, 3.1f},
-            {0.787f, -1.4f}},
-  .shadow_tint = {250, 0.006f},
+  .bands = {{1.096f, 0},
+            {0.919f, 1},
+            {1.066f, -1},
+            {0.992f, 1.6f},
+            {0.958f, 0},
+            {1.067f, -0.2f},
+            {1.003f, 1.2f},
+            {0.915f, -0.6f}},
+  .shadow_tint = {0, 0},
   .highlight_tint = {0, 0}};
 static const ft_finish_parameters FUJIFILM_200 = {
   .contrast_factor = 1.05f,
@@ -286,9 +299,9 @@ static const ft_emulsion EMULSIONS[] = {
    .display_name = "Kodak Ektar 100",
    .mode = FT_RENDER_NEGATIVE,
    .film = &ft_film_module_stock,
-   .film_parameters = &NEGATIVE_FILM,
+   .film_parameters = &EKTAR_100_FILM,
    .balance = &ft_balance_module_frontier,
-   .balance_parameters = &NEGATIVE_BALANCE,
+   .balance_parameters = &EKTAR_100_BALANCE,
    .print = &ft_print_module_finish,
    .print_parameters = &EKTAR_100,
    .output = &ft_output_module_classic,
