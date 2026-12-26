@@ -716,7 +716,7 @@ const invOn = 'invOn()===1 && invShown()',
   invOff = 'invOn()===0 && !invShown()';
 const ENGINE_REFUSES_STRIP_PRINTS = `(()=>{const p=W.postMessage;window.__refuseStrip=1;
 W.postMessage=(m,t)=>{if(!__refuseStrip||m.op!=="stripPrint")return p(m,t);
-__ops.stripRefused=(__ops.stripRefused||0)+1;
+(window.__refusedAtMs=window.__refusedAtMs||[]).push(Date.now());
 setTimeout(()=>W.onmessage({data:{id:m.id,err:"strip: no preview rows"}}),0)}})()`;
 const REFUSED_FOR_MS = 400;
 async function live(out) {
@@ -729,7 +729,7 @@ async function live(out) {
   await ev(ENGINE_REFUSES_STRIP_PRINTS);
   await ev("invReset(),drawStrip()");
   await sleep(REFUSED_FOR_MS);
-  out.refusedWhileStreaming = await ev("[__ops.stripRefused||0,!!pvOpen()]");
+  out.refusedWhileStreaming = await ev("({atMs:window.__refusedAtMs||[],reprintEveryMs:INV_REPRINT_EVERY_MS,isStillStreaming:!!pvOpen()})");
   await ev("__refuseStrip=0");
   await ev("invToggle()");
   await until(invOff + " && !inv.busy", "plain after the refusals");
