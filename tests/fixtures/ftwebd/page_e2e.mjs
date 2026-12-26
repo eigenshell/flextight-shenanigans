@@ -171,7 +171,7 @@ const slideOneStep = (box, name) => ev(`(()=>{const i=document.querySelector('#$
 const slidersIn = (box) => ev(`Object.fromEntries([...document.querySelectorAll("#${box} .sl")]
   .filter((r)=>r.offsetParent).map((r)=>[r.querySelector("i").textContent,
     [r.querySelector("b").textContent,+r.querySelector("input").value]]))`);
-const BIG_LEFT_QUARTER_OF_FRAME_INSIDE_THE_HANDLES = '(async()=>{await new Promise(requestAnimationFrame);' +
+const BIG_LEFT_QUARTER_OF_FRAME_INSIDE_THE_HANDLES = '(async()=>{do await new Promise(requestAnimationFrame);while(render.busy||!bigPrint);' +
   'const S=toScreen(frame(sel)),inset=8*devicePixelRatio,' +
   'd=document.getElementById("big").getContext("2d").getImageData(Math.ceil(S.x+inset),Math.ceil(S.y+inset),' +
   'Math.floor(S.w/4-inset),Math.floor(S.h-2*inset)).data;let h=0;for(let i=0;i<d.length;i++)h=(h*31+d[i])>>>0;return h})()';
@@ -221,7 +221,7 @@ async function openLandingAndOutputRows() {
   await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.getElementById("oq-say") && document.getElementById("oq-say").textContent', "landing and output rows");
 }
-const IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME = "/(^|\\/)scan(_\\d+)?\\.log$/.test";
+const IS_THE_SCAN_LOG_WRITTEN_AT_ANY_TIME = "/(^|\\/)scan(_\\d+)?\\.log(\\.crswap)?$/.test";
 const FSA = (query = "granted", request = "granted", fail = "") =>
   `(()=>{window.__perm=${JSON.stringify([query, request])};
   window.__fail=async(n)=>{${fail}};
@@ -303,7 +303,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "stuckfolder", "blocksitself", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "tasksunread", "takeoversaving"];
+const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "stuckfolder", "blocksitself", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "reloadstepheld", "tasksunread", "takeoversaving"];
 const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
   'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
   'howHref:h.href,stored:ls("skipDevelopment")}})()');
@@ -4630,6 +4630,23 @@ async function reloadmidscan(out) {
   await until("[2,3].every(n=>framesWithDngInLibrary.includes(n))&&" + NOTHING_OPEN, "both frames written after the reload", 120000);
   await ev(WR_IDLE);
   out.decisions = (await scanNow()).frames.map((x) => [x.decision, !!x.raw]);
+  out.log = await linesOfTheScanLog(out.folder);
+  out.scanTasks = await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="scan").map(x=>[x.frames,x.state]))');
+}
+const HOLD_THE_STEP_WITH_BOTH_SCANS_DONE_UNTIL_THE_REVIEW_FOLLOWS = `(()=>{window.__stepsHeld=0;
+  const post=Worker.prototype.postMessage;
+  Worker.prototype.postMessage=function(m,t){
+    if(__stepsHeld||m.op!=="queue"||m.a[0]!=="step")return post.call(this,m,t);
+    const {q,reviewed}=JSON.parse(m.a[1]),scans=q.tasks.filter(x=>x.kind==="scan");
+    if(reviewed||scans.length!==2||scans.some(x=>x.state!=="done"))return post.call(this,m,t);
+    __stepsHeld++;
+    const w=this,look=setInterval(()=>{
+      if(stripWhoseReviewHandlesItsQueue!==cur)return;
+      clearInterval(look);post.call(w,m,t)},5)}})()`;
+async function reloadstepheld(out) {
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: HOLD_THE_STEP_WITH_BOTH_SCANS_DONE_UNTIL_THE_REVIEW_FOLLOWS }, R().sid);
+  await reloadmidscan(out);
+  out.stepsHeld = await ev("__stepsHeld");
 }
 async function takeoverleft(out) {
   const f = out.folder, id = f + ".preview1", a = R().sid,
@@ -7759,7 +7776,7 @@ async function scanlogsliders(out) {
   });
 }
 
-const MODES = { scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const MODES = { scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
   if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);

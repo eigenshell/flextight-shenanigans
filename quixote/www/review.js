@@ -71,6 +71,29 @@ async function review(s) {
     opened(false);
     return viewer(snapOrNull || { tasks: [] });
   }
+  const opening = (scanBeingOpenedOrNull = { strip: s });
+  if (snapOrNull) receiveEveryScanTheOpeningPageCannotFollowYet(snapOrNull);
+  try {
+    await openScanThenFollowItsQueue(s, snapOrNull, touched, opened);
+  } finally {
+    if (scanBeingOpenedOrNull === opening) {
+      scanBeingOpenedOrNull = null;
+      SD.letThePageFollowTheRest();
+    }
+  }
+}
+const isStreaming = (task) => /^(running|waiting)$/.test(task.state);
+let scanBeingOpenedOrNull = null;
+function receiveEveryScanTheOpeningPageCannotFollowYet(q) {
+  if (!scanBeingOpenedOrNull || !ctl()) return;
+  const { strip } = scanBeingOpenedOrNull;
+  if (stripWhoseReviewHandlesItsQueue === strip) return;
+  for (const x of q.tasks)
+    if (x.strip === strip && isStreaming(x))
+      SD.receiveBeforeThePageFollows({ strip, name: x.name, id: x.id, boot: q.boot || 0, live: 1,
+        keep: x.kind === "preview" });
+}
+async function openScanThenFollowItsQueue(s, snapOrNull, touched, opened) {
   const ok = await scanOpen(s, !!snapOrNull);
   opened(ok);
   reviewIsOpened(s);
@@ -89,6 +112,7 @@ async function review(s) {
   } else await load();
   if (s !== cur) return;
   stripWhoseReviewHandlesItsQueue = s;
+  queueTheScanOpenedWithOrNull = snap;
   await onQueue(staleQ(snap) ? lastQ : snap);
   const { folder } = await libPlace(s);
   if (s !== cur) return;

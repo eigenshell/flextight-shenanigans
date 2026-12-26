@@ -55,7 +55,10 @@ async function load() {
   for (const [n] of ws) windowsScannedWhole.add(n);
   const have = await spoolSweep(s, ws, opened).catch(() => new Set());
   if (s !== cur) return;
-  for (const [n, id, b] of ws) if (have.has(n)) await spoolWrite(s, n, id, b);
+  for (const [n, id, b] of ws) {
+    const isLeftToTheQueue = SD.isReceivedBeforeThePageFollows(s, n);
+    if (have.has(n) && !isLeftToTheQueue) await spoolWrite(s, n, id, b);
+  }
   drawStrip();
   jobs();
   while (qStale()) await qSync();

@@ -92,12 +92,12 @@ async function undoStep(dir, step) {
   });
   if (!frame(sel) && was && frames.length) await nearest(was);
   st("");
+  await printSync();
   await putJob();
   drawStrip();
   jobs();
   maybeStart();
   editButtons();
-  await printSync();
   if (frame(sel)) pick(sel);
   return r;
 }

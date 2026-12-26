@@ -7,7 +7,9 @@ function queueIsSeen(q) {
   lastQ = q;
   scannerLinesOfListedTasksWrite();
 }
-let stripWhoseReviewHandlesItsQueue = "";
+let stripWhoseReviewHandlesItsQueue = "",
+  queueTheScanOpenedWithOrNull = null;
+const stripWhoseQueueAStepHandles = () => (queueTheScanOpenedWithOrNull ? "" : stripWhoseReviewHandlesItsQueue);
 const taskOf = (s, name) =>
   lastQ.tasks.find((x) => x.strip === s && x.name === name);
 const sdOpen = (s, name) => {
@@ -110,7 +112,7 @@ const qStep = (q, now) =>
     strip: cur,
     review: location.hash.slice(1, 3) === "s=",
     control: ctl(),
-    reviewed: stripWhoseReviewHandlesItsQueue,
+    reviewed: stripWhoseQueueAStepHandles(),
     full: queueFull,
     preview_live: !!streamedPreview.live,
     took_over: [...tasksEndedByOurTakeOver],
@@ -139,7 +141,8 @@ function qApply(q, acts) {
       case "seen":
         boxActiveTaskIds = new Set(x);
         queueIsSeen(q);
-        taskStatesSay(q);
+        if (!q.isSeenAlready) taskStatesSay(q);
+        receiveEveryScanTheOpeningPageCannotFollowYet(q);
         break;
       case "warn": warn(q); break;
       case "viewer": staleDrawingBits &= ~STALE_JOBS; return viewerQ(q);
@@ -159,13 +162,27 @@ function qApply(q, acts) {
   focusCropsScoredBeforeAReloadKeep();
   addButtonShow();
 }
+const hasAScanFinishedSince = (before, now, s) =>
+  before.boot === now.boot &&
+  before.tasks.some((x) => x.strip === s && !ended(x.state) &&
+    now.tasks.some((y) => y.id === x.id && y.state === "done"));
+function queueStep(q) {
+  const now = Date.now();
+  return queueCallUntilInputHolds("step", () => qStep(q, now), (r) => qApply(q, r.do));
+}
+async function queueFollow(q) {
+  const before = queueTheScanOpenedWithOrNull,
+    newest = staleQ(q) ? lastQ : q;
+  queueTheScanOpenedWithOrNull = null;
+  if (!before || stripWhoseReviewHandlesItsQueue !== cur || !hasAScanFinishedSince(before, newest, cur)) return queueStep(q);
+  lastQ = before;
+  await queueStep({ ...before, isSeenAlready: true });
+  return queueStep(newest);
+}
 const onQueue = (q) => {
   queueHeard(q);
   return (queueChangesInTurn = queueChangesInTurn
-    .then(() => {
-      const now = Date.now();
-      return queueCallUntilInputHolds("step", () => qStep(q, now), (r) => qApply(q, r.do));
-    })
+    .then(() => queueFollow(q))
     .catch((e) => st(textForUser(e, "the scan queue could not be followed: reload the page"), 1)));
 };
 function newRun() {
