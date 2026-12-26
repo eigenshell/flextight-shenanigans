@@ -3,6 +3,7 @@
 
 let decisionQueue = Promise.resolve();
 function decide(d) {
+  if (!ctl()) return d === "confirmed" && openTheScanAgainInControl();
   const decision = actionTaken("frame.decided", { ...decisionNow(sel), to: d });
   return (decisionQueue = decisionQueue
     .then(async () => {

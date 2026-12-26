@@ -384,6 +384,15 @@ bool sc_data_is_drain_urgent(sc_data* data) {
   return is_urgent;
 }
 
+bool sc_data_has_unread_records(sc_data* data) {
+  sc_lock_take(&data->lock);
+  bool has_unread = data->used_bytes > 0 &&
+                    data->is_failed == false &&
+                    is_reader_gone_locked(data) == false;
+  sc_lock_give(&data->lock);
+  return has_unread;
+}
+
 void sc_data_drop(sc_data* data) {
   sc_lock_take(&data->lock);
   if(data->is_scanning == false && data->task != SC_DATA_NO_TASK) {

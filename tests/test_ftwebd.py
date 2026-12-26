@@ -1992,6 +1992,26 @@ def test_events(ctl):
         b"id: %d\n" % seen[-1][0])
 
 
+def test_an_open_event_stream_does_not_hold_an_idle_controller(ctl):
+    ctl.claim(force=True)
+    page = controller_stream_keeping_the_session_alive(ctl)
+    ask = ("POST", "/api/session")
+    assert ctl.req(*ask, token="") == (409, {"error": "held"})
+    assert ctl.req("PUT", "/api/session?unfinished=1")[0] == 200
+    time.sleep(3 * SHORT_SESSION_ALIVE_MS / 1000)
+    assert ctl.req(*ask, token="") == (409, {"error": "held"})
+    assert ctl.req("PUT", "/api/session?unfinished=0")[0] == 200
+    time.sleep(2 * SHORT_SESSION_ALIVE_MS / 1000)
+    assert ctl.req("GET", "/api/tasks")[0] == 200
+    code, first = ctl.req(*ask, token="")
+    assert code == 200
+    assert ctl.req(*ask, token="") == (409, {"error": "held"})
+    assert ctl.req("PUT", "/api/session?unfinished=1")[0] == 403
+    page.until(lambda e: e[1] == "session" and
+               e[2]["epoch"] == first["epoch"])
+    page.close()
+
+
 def test_session_events(ctl):
     st = EventStream(ctl)
     st.event()

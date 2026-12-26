@@ -113,6 +113,7 @@ function addButtonShow() {
   const why = whyAddScanIsOff();
   $("add").disabled = !!why;
   $("add").title = why;
+  unfinishedWorkTell();
 }
 
 const undecideInTheOpenRecord = () =>
@@ -227,7 +228,8 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
     if (adding) from = (await libPlace(addToOrNull)).preview;
     await decisionQueue;
     await queueChangesInTurn;
-    if (ctl() && !holder) throw new Error(whyNoHolder);
+    if (!(await claimToStartAScan())) throw new Error(NO_CONTROL);
+    if (!holder) throw new Error(whyNoHolder);
     const queue = await tasksOfTheFreeScanner();
     await scanFlush();
     const folder = addToOrNull && (await libPlace(addToOrNull)).folder,

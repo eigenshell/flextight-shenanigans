@@ -173,6 +173,108 @@ static void test_shorter_alive_ms_is_gone_after_it_and_kept_by_release(void) {
   CHECK(strcmp(token, TOKEN_A) == 0);
 }
 
+static sc_claim_result claim_for_b(sc_session* session, uint32_t now_ms,
+                                   bool job_in_progress) {
+  char token[SC_TOKEN_TEXT];
+  return sc_session_claim(session, now_ms, job_in_progress, false, NULL,
+                          RANDOM_B, token);
+}
+
+static sc_session make_held_by_a_with_a_stream_since_start(void) {
+  sc_session session = make_held_by_a_since_start();
+  sc_session_stream_opened(&session, TOKEN_A, START_MS);
+  return session;
+}
+
+static void test_a_stream_and_requests_without_work_hold_control_30_s(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  CHECK(sc_session_touch(&session, TOKEN_A, START_MS + 29000));
+  CHECK(claim_for_b(&session, START_MS + 29999, false) == SC_CLAIM_HELD);
+  CHECK(claim_for_b(&session, START_MS + 30000, false) == SC_CLAIM_GRANTED);
+  CHECK(sc_session_touch(&session, TOKEN_A, START_MS + 30000) == false);
+}
+
+static void test_an_idle_controller_nobody_asks_stays_in_control(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  for(uint32_t ms = START_MS; ms < START_MS + 3600000; ms += 1000)
+    sc_session_note_work(&session, ms, false);
+  CHECK(sc_session_touch(&session, TOKEN_A, START_MS + 3600000));
+}
+
+static void test_30_s_count_from_the_end_of_the_work(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  uint32_t work_ends_ms = START_MS + 600000;
+  sc_session_note_work(&session, work_ends_ms - 900, true);
+  sc_session_note_work(&session, work_ends_ms, false);
+  sc_session_note_work(&session, work_ends_ms + 1000, false);
+  CHECK(claim_for_b(&session, work_ends_ms + 29999, false) == SC_CLAIM_HELD);
+  CHECK(claim_for_b(&session, work_ends_ms + 30000, false) == SC_CLAIM_GRANTED);
+}
+
+static void test_a_job_of_an_alive_controller_is_busy_however_long(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  CHECK(claim_for_b(&session, START_MS + 3600000, true) == SC_CLAIM_BUSY);
+}
+
+static void test_unfinished_work_said_by_the_controller_holds_control(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  sc_session_say_unfinished_work(&session, true);
+  sc_session_note_work(&session, START_MS + 600000, false);
+  CHECK(claim_for_b(&session, START_MS + 600000, false) == SC_CLAIM_HELD);
+  sc_session_say_unfinished_work(&session, false);
+  sc_session_note_work(&session, START_MS + 600500, false);
+  CHECK(claim_for_b(&session, START_MS + 630499, false) == SC_CLAIM_HELD);
+  CHECK(claim_for_b(&session, START_MS + 630500, false) == SC_CLAIM_GRANTED);
+}
+
+static void test_unfinished_work_of_a_gone_controller_holds_nothing(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  sc_session_say_unfinished_work(&session, true);
+  sc_session_stream_closed(&session, TOKEN_A, START_MS + 600000);
+  sc_session_note_work(&session, START_MS + 629999, true);
+  CHECK(claim_for_b(&session, START_MS + 629999, false) == SC_CLAIM_HELD);
+  sc_session_note_work(&session, START_MS + 630000, true);
+  CHECK(claim_for_b(&session, START_MS + 630000, false) == SC_CLAIM_GRANTED);
+}
+
+static void test_a_new_controller_and_a_reloaded_one_start_without_work(void) {
+  char token[SC_TOKEN_TEXT];
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  sc_session_say_unfinished_work(&session, true);
+  CHECK(sc_session_claim(&session, START_MS, false, true, NULL, RANDOM_B,
+                         token) == SC_CLAIM_GRANTED);
+  CHECK(session.has_unfinished_work == false);
+  sc_session_say_unfinished_work(&session, true);
+  CHECK(sc_session_claim(&session, START_MS, false, false, TOKEN_B, RANDOM_A,
+                         token) == SC_CLAIM_GRANTED);
+  CHECK(session.has_unfinished_work == false);
+}
+
+static void test_the_second_of_two_claims_at_once_is_held(void) {
+  char token[SC_TOKEN_TEXT];
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  CHECK(claim_for_b(&session, START_MS + 60000, false) == SC_CLAIM_GRANTED);
+  CHECK(sc_session_claim(&session, START_MS + 60000, false, false, TOKEN_A,
+                         RANDOM_A, token) == SC_CLAIM_HELD);
+  CHECK(sc_session_touch(&session, TOKEN_B, START_MS + 60000));
+}
+
+static void test_30_s_count_across_the_clock_wrap(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  sc_session_note_work(&session, UINT32_MAX - 1009, true);
+  sc_session_note_work(&session, UINT32_MAX - 9, false);
+  CHECK(claim_for_b(&session, 29989, false) == SC_CLAIM_HELD);
+  CHECK(claim_for_b(&session, 29990, false) == SC_CLAIM_GRANTED);
+}
+
+static void test_a_controller_idle_for_a_whole_clock_turn_stays_idle(void) {
+  sc_session session = make_held_by_a_with_a_stream_since_start();
+  uint32_t quarter_turn_ms = UINT32_MAX / 4;
+  for(uint32_t quarter = 1; quarter <= 4; quarter++)
+    sc_session_note_work(&session, START_MS + quarter * quarter_turn_ms, false);
+  CHECK(claim_for_b(&session, START_MS + 10, false) == SC_CLAIM_GRANTED);
+}
+
 int main(void) {
   test_idle_and_released_is_granted();
   test_idle_and_gone_30_s_is_granted();
@@ -190,5 +292,15 @@ int main(void) {
   test_touch_10_ms_before_clock_wrap_is_gone_29990_ms_after();
   test_release();
   test_watchdog_says_gone_once_per_absence_and_only_with_a_job();
+  test_a_stream_and_requests_without_work_hold_control_30_s();
+  test_an_idle_controller_nobody_asks_stays_in_control();
+  test_30_s_count_from_the_end_of_the_work();
+  test_a_job_of_an_alive_controller_is_busy_however_long();
+  test_unfinished_work_said_by_the_controller_holds_control();
+  test_unfinished_work_of_a_gone_controller_holds_nothing();
+  test_a_new_controller_and_a_reloaded_one_start_without_work();
+  test_the_second_of_two_claims_at_once_is_held();
+  test_30_s_count_across_the_clock_wrap();
+  test_a_controller_idle_for_a_whole_clock_turn_stays_idle();
   return TEST_DONE();
 }

@@ -13,6 +13,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Wi-Fi setup | the scanner's own access point (Scanner-XXXX), captive portal page "Scanner setup": choose network, password, optional name, Join | "Scanner is on your Wi-Fi", Finish; the page then loads from the home network |
 | Microcode step | Shown instead of every screen while the scanner has no microcode: "Choose MICROCOD.3XX…" (`#mc-pick`) | the file is accepted, the step closes and the Scan screen opens |
 | One controller | The first page to open controls the scanner; any other is a viewer ("viewer" in the header) | a viewer's "Take over" (`#tko`) makes it the controller; the other page turns viewer |
+| Control of a scanner not in use | A viewer's SCAN, or Confirm in its review; a page opened anew; another program | control is given once nothing was queued, scanning or being saved for 30 s; before that the page says "another device controls the scanner (Take over)". Confirm brings the scan's frames back, to be confirmed. If nobody asks, the page keeps control however long it is idle |
 
 ## Scan (`#`)
 

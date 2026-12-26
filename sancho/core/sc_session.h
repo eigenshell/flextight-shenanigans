@@ -26,7 +26,10 @@ typedef struct sc_session {
   bool has_controller;
   char token[SC_TOKEN_TEXT];
   uint32_t last_seen_ms;
+  uint32_t last_work_ms;
   uint32_t open_streams;
+  bool was_working;
+  bool has_unfinished_work;
   bool is_this_absence_reported;
   uint32_t gone_after_quiet_ms;
 } sc_session;
@@ -47,6 +50,12 @@ void sc_session_stream_opened(sc_session* session, const char* token,
 
 void sc_session_stream_closed(sc_session* session, const char* token,
                               uint32_t now_ms);
+
+void sc_session_note_work(sc_session* session, uint32_t now_ms,
+                          bool is_working);
+
+void sc_session_say_unfinished_work(sc_session* session,
+                                    bool has_unfinished_work);
 
 bool sc_session_is_alive(const sc_session* session, uint32_t now_ms);
 
