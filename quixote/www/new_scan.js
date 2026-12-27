@@ -200,7 +200,7 @@ async function postPreviewUnlessTheAnswerWasLost(id, holder) {
     if (wasRefused) throw e;
     const queue = await api("/api/tasks").catch(() => null);
     if (!queue) previewWithoutAnAnswer = id;
-    else if (!queue.tasks.some((t) => t.strip === id)) throw e;
+    else if (!queue.tasks.some((t) => t.strip === id && t.kind === "preview")) throw e;
   }
 }
 function showTheFramesOfTheReview() {
@@ -208,6 +208,14 @@ function showTheFramesOfTheReview() {
   drawMarks();
   jobs();
   if (frame(sel)) stateCtrls(sel);
+}
+async function recordReplace({ id, folder, record }, scan, dir) {
+  const old = await scanReadAfterItsWrites(id),
+    text = await libText(await (await libFolder(folder, dir)).getFileHandle(record));
+  if (old.state !== "ok") throw new Error(old.why);
+  stripWhoseReviewHandlesItsQueue = "";
+  await scanWrite(id, scan, false, dir, { created: old.scan.created, text: scanAsText(scan) });
+  return { undo: () => scanWrite(id, old.scan, false, dir, { created: scan.created, text }) };
 }
 async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", emulsion, paper, jpeg }) {
   const adding = addToOrNull && actionTaken("preview.added", { holder, film: emulsion, paper, jpeg });
@@ -221,8 +229,12 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
   if (addToOrNull) st("starting the preview");
   else endCountdown();
   const hashAtThePress = location.hash,
+    handledBefore = stripWhoseReviewHandlesItsQueue,
     { dir } = lib;
   let made = null,
+    emptied = null,
+    replacementOrNull = null,
+    notRemoved = "",
     from;
   try {
     if (adding) from = (await libPlace(addToOrNull)).preview;
@@ -232,18 +244,20 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
     if (!holder) throw new Error(whyNoHolder);
     const queue = await tasksOfTheFreeScanner();
     await scanFlush();
-    const folder = addToOrNull && (await libPlace(addToOrNull)).folder,
-      next = folder ? await libNextPreview(folder) : await libNewFolder(today());
+    const folder = addToOrNull && (await libPlace(addToOrNull)).folder;
+    if (folder && openScanId === addToOrNull) emptied = await emptyPreviewLeftOrNull();
+    const next = folder ? await libNextPreview(folder, emptied) : await libNewFolder(today());
     if (folder) {
       const why = whyNothingCanBeAdded(next);
       if (why) throw new Error(why + ": press New scan");
-      const unsaved = whyThePreviewIsNotSaved(await whatIsSavedOf(next.latest), queue);
+      const unsaved = !emptied && whyThePreviewIsNotSaved(await whatIsSavedOf(next.latest), queue);
       if (unsaved) throw new Error(unsaved);
     }
     await undecideTheScansLeft(queue.tasks.map((t) => t.strip));
     const scan = await scanNew(framesStartAtPpi(), holder, emulsion, jpeg);
     if (paper) scan.paper = paper;
-    await scanWrite(next.id, scan, true, dir);
+    if (emptied && emptied.id === next.id) replacementOrNull = await recordReplace(next, scan, dir);
+    else await scanWrite(next.id, scan, true, dir);
     scanLogStart(next.id, !addToOrNull, dir);
     scanLogStartBlock(next.id, scan, dir);
     made = next;
@@ -253,9 +267,15 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
     if (location.hash !== hashAtThePress || !(await isSameLibrary(lib.dir, dir))) throw new Error("another screen or library was opened: the scan was not started");
     await postPreviewUnlessTheAnswerWasLost(next.id, holder);
     if (adding) adding.done({ from, to: next.preview });
+    made = null;
+    if (!addToOrNull) emptied = await emptyPreviewLeftOrNull();
+    if (emptied) {
+      if (!addToOrNull) await closeTheLastScanAfterItsPendingSave();
+      notRemoved = await emptyPreviewRemove(emptied, addToOrNull ? next : null);
+    }
     cur = next.id;
     scanWhoseLogStartedWithIt = next.id;
-    st("");
+    st(notRemoved, notRemoved ? 1 : undefined);
     const hash = "s=" + encodeURIComponent(next.folder);
     if (location.hash.slice(1) === hash) route();
     else location.hash = hash;
@@ -266,7 +286,7 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
       if (addToOrNull) startFailedSay();
       const remove = () => {
         idBeingStarted = "";
-        return libRemoveNewRecord(dir, made, !addToOrNull);
+        return replacementOrNull ? replacementOrNull.undo() : libRemoveNewRecord(dir, made, !addToOrNull);
       };
       await (addToOrNull ? remove() : scanLogDiscardAnd(remove, made.folder, dir)).catch((left) => {
         if (!addToOrNull) startFailedSay();
@@ -274,6 +294,7 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
         said += "; " + made.folder + "/" + made.record + " could not be removed: " + libErr(left);
       });
     }
+    if (addToOrNull && cur === addToOrNull) stripWhoseReviewHandlesItsQueue = handledBefore;
     if (adding) adding.notDone({ from, to: made ? made.preview : undefined, refused: said });
     st(said, e, addToOrNull ? made?.id : NO_SCAN_LOG);
   } finally {

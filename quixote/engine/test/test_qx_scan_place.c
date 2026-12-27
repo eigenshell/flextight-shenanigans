@@ -234,6 +234,111 @@ static void test_a_folder_name_of_any_length_works(void) {
   free(folder);
 }
 
+#define PREVIEW_2 "\"id\":\"F.preview2\",\"record\":\"preview2.json\","
+#define NO_FRAMES "\"scan\":{\"frames\":[]},"
+#define UNSCANNED                                                       \
+  "\"scan\":{\"frames\":[{\"n\":5,\"decision\":\"confirmed\","          \
+  "\"raw\":null,\"out\":null,\"failed\":{\"why\":\"x\"},\"earlier\":[]" \
+  "}]},"
+#define NOT_EMPTY "{\"empty\":false}"
+
+static bool empty_gives(const char* place_and_scan, int first_frame,
+                        const char* names, const char* tasks,
+                        const char* want) {
+  char input[1600];
+  snprintf(input, sizeof input,
+           "{%s\"first_frame\":%d,\"names\":[%s],\"tasks\":[%s]}",
+           place_and_scan, first_frame, names, tasks);
+  return gives(qx_scan_place_write_empty, input, want);
+}
+
+static void test_an_empty_preview_names_its_own_files(void) {
+  CHECK(empty_gives(
+    PREVIEW_2 UNSCANNED, 5,
+    "\"preview1.json\",\"raw/1_01.dng\",\"preview2.json\","
+    "\"raw/preview2.dng\",\"raw/preview2_002.dng\",\"raw/preview1_002.dng\","
+    "\"focus/05-06_001_-50.dng\",\"focus/02_001_0.dng\",\"scan.log\"",
+    "{\"id\":3,\"strip\":\"F.preview2\",\"kind\":\"scan\","
+    "\"state\":\"failed\"},"
+    "{\"id\":4,\"strip\":\"F.preview1\",\"kind\":\"scan\","
+    "\"state\":\"running\"},"
+    "{\"id\":2,\"strip\":\"F.preview2\",\"kind\":\"preview\","
+    "\"state\":\"done\"}",
+    "{\"empty\":true,\"own\":[\"raw/preview2.dng\",\"raw/preview2_002.dng\","
+    "\"focus/05-06_001_-50.dng\"],\"rest\":[\"preview1.json\","
+    "\"raw/1_01.dng\",\"raw/preview1_002.dng\",\"focus/02_001_0.dng\","
+    "\"scan.log\"],\"tasks\":[3,2],\"alone\":false}"));
+}
+
+static void test_only_logs_beside_an_empty_preview_leave_it_alone(void) {
+  CHECK(empty_gives(PREVIEW_2 NO_FRAMES, 1,
+                    "\"preview2.json\",\"scan.log\",\"scan_12.log\"", "",
+                    "{\"empty\":true,\"own\":[],\"rest\":[\"scan.log\","
+                    "\"scan_12.log\"],\"tasks\":[],\"alone\":true}"));
+  CHECK(empty_gives(PREVIEW_2 NO_FRAMES, 1, "\"preview2.json\",\"scan_.log\"",
+                    "",
+                    "{\"empty\":true,\"own\":[],\"rest\":[\"scan_.log\"],"
+                    "\"tasks\":[],\"alone\":false}"));
+}
+
+static void test_an_old_empty_scan_owns_the_old_image_names(void) {
+  CHECK(empty_gives(
+    "\"id\":\"F\",\"record\":\"scan.json\"," NO_FRAMES, 1,
+    "\"scan.json\",\"raw/strip.dng\",\"raw/preview.dng\","
+    "\"raw/preview_002.dng\",\"notes.txt\"",
+    "",
+    "{\"empty\":true,\"own\":[\"raw/strip.dng\",\"raw/preview.dng\","
+    "\"raw/preview_002.dng\"],\"rest\":[\"notes.txt\"],\"tasks\":[],"
+    "\"alone\":false}"));
+}
+
+static void test_a_preview_with_a_scan_is_not_empty(void) {
+  static const char* const FRAMES[] = {
+    "{\"n\":5,\"raw\":{\"file\":\"raw/2_05.dng\"}}",
+    "{\"n\":5,\"raw\":null,\"out\":{\"file\":\"out/2_05.jpg\"}}",
+    "{\"n\":5,\"raw\":null,\"earlier\":[\"out/2_05.jpg\"]}",
+  };
+  static const char* const FILES[] = {
+    "\"raw/2_05.dng\"",  "\"out/2_05-dog.jpg\"", "\"out/thumbs/2_05.jpg\"",
+    "\"preview3.json\"", "\"raw/3_07.dng\"",
+  };
+  static const char* const TASKS[] = {
+    "\"kind\":\"preview\",\"state\":\"running\"",
+    "\"kind\":\"scan\",\"state\":\"queued\"",
+    "\"kind\":\"scan\",\"state\":\"waiting\"",
+    "\"kind\":\"scan\",\"state\":\"done\"",
+    "\"kind\":\"scan\"",
+  };
+  for(size_t index = 0; index < sizeof FRAMES / sizeof *FRAMES; index++) {
+    char facts[400];
+    snprintf(facts, sizeof facts, PREVIEW_2 "\"scan\":{\"frames\":[%s]},",
+             FRAMES[index]);
+    CHECK(empty_gives(facts, 5, "\"preview2.json\"", "", NOT_EMPTY));
+  }
+  for(size_t index = 0; index < sizeof FILES / sizeof *FILES; index++)
+    CHECK(empty_gives(PREVIEW_2 UNSCANNED, 5, FILES[index], "", NOT_EMPTY));
+  for(size_t index = 0; index < sizeof TASKS / sizeof *TASKS; index++) {
+    char task[200];
+    snprintf(task, sizeof task, "{\"id\":3,\"strip\":\"F.preview2\",%s}",
+             TASKS[index]);
+    CHECK(empty_gives(PREVIEW_2 UNSCANNED, 5, "", task, NOT_EMPTY));
+  }
+}
+
+static void test_empty_refuses_facts_it_cannot_judge(void) {
+  CHECK(is_refused(qx_scan_place_write_empty, "{}"));
+  CHECK(is_refused(qx_scan_place_write_empty,
+                   "{" PREVIEW_2 "\"names\":[],\"tasks\":[]}"));
+  CHECK(is_refused(qx_scan_place_write_empty,
+                   "{" PREVIEW_2 NO_FRAMES "\"first_frame\":1,"
+                   "\"tasks\":[]}"));
+  CHECK(is_refused(qx_scan_place_write_empty,
+                   "{" PREVIEW_2 NO_FRAMES "\"first_frame\":1,"
+                   "\"names\":[]}"));
+  CHECK(is_refused(qx_scan_place_write_empty,
+                   "{" PREVIEW_2 NO_FRAMES "\"names\":[],\"tasks\":[]}"));
+}
+
 static void test_random_facts_never_crash_and_answer_json(void) {
   static const char* const PIECES[] = {
     "{",
@@ -265,12 +370,16 @@ static void test_random_facts_never_crash_and_answer_json(void) {
     "\"\"",
     "\"/\"",
     "\"raw/\"",
+    "\"scan\"",
+    "\"tasks\"",
+    "\"first_frame\"",
+    "\"record\"",
+    "\"focus/05_\"",
   };
   static place_call* const CALLS[] = {
-    qx_scan_place_write_place,
-    qx_scan_place_write_previews,
-    qx_scan_place_write_next,
-    qx_scan_place_write_first_frame,
+    qx_scan_place_write_place, qx_scan_place_write_previews,
+    qx_scan_place_write_next,  qx_scan_place_write_first_frame,
+    qx_scan_place_write_empty,
   };
   uint32_t state = 12345;
   for(int round = 0; round < 20000; round++) {
@@ -282,7 +391,7 @@ static void test_random_facts_never_crash_and_answer_json(void) {
     }
     state = state * 1664525u + 1013904223u;
     ft_err error;
-    char* got = run(CALLS[(state >> 8) % 4], input, &error);
+    char* got = run(CALLS[(state >> 8) % 5], input, &error);
     if(got != NULL) {
       qx_json* parsed = qx_json_parse(got, strlen(got), &error);
       CHECK(parsed != NULL);
@@ -293,6 +402,11 @@ static void test_random_facts_never_crash_and_answer_json(void) {
 }
 
 int main(void) {
+  test_an_empty_preview_names_its_own_files();
+  test_only_logs_beside_an_empty_preview_leave_it_alone();
+  test_an_old_empty_scan_owns_the_old_image_names();
+  test_a_preview_with_a_scan_is_not_empty();
+  test_empty_refuses_facts_it_cannot_judge();
   test_next_and_first_frame_per_folder();
   test_next_always_answers_the_new_layout();
   test_files_of_a_lost_old_record_are_not_reused();

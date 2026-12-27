@@ -165,6 +165,11 @@ A quick low-resolution pass over the strip, used to find its frames and
 set them up before they are scanned.
 _Avoid_: prescan, overview
 
+**Empty preview**:
+A preview no frame of which was scanned, with no task still queued or running and
+nothing left to save. SCAN and Add scan delete the one being left.
+_Avoid_: unused preview, blank preview
+
 **Preview frame**:
 One frame cut from a preview. A single-frame holder's preview holds one; a strip's holds one per frame.
 _Avoid_: thumbnail, frame proof
