@@ -26,6 +26,10 @@ usage() {
   exit 2
 }
 
+green() {
+  env -u CI -u FT_GREEN_LEDGER "$(dirname "$0")/green.sh" "$@"
+}
+
 die() {
   echo "pr.sh: $*" >&2
   exit 1
@@ -111,6 +115,25 @@ ci_verdict() {
   echo green
 }
 
+local_job_of() {
+  case "$1" in
+    "gpu / "*) echo gpu ;;
+    "ci / "*) echo "$1" | sed -E 's#^ci / ([a-z_-]+) .*#\1#' ;;
+  esac
+}
+
+let_red_jobs_run_again_locally() {
+  local commit=$1 statuses check state job
+  statuses=$(curl -sf -m 20 "$API/commits/$commit/statuses?limit=50") || return 0
+  while IFS= read -r check; do
+    state=$(echo "$statuses" | jq -r --arg c "$check" \
+      '[.[] | select(.context == $c)] | max_by(.id).status // "pending"')
+    case "$state" in failure | error) ;; *) continue ;; esac
+    job=$(local_job_of "$check")
+    [ -z "$job" ] || green went-red "$job" "$commit"
+  done < <(required_checks "$2")
+}
+
 remote_head() {
   curl -sf -m 20 "$API/pulls/$1" | jq -r .head.sha
 }
@@ -164,18 +187,15 @@ or, if it is the same topic, git checkout ${home:-the branch of PR $number}, ame
   done <<<"$open_prs"
 }
 
-refuse_a_tree_ci_local_has_not_passed() {
-  local stamps tree
-  stamps="$(git rev-parse --path-format=absolute --git-common-dir)/ci-local-green"
-  tree=$(git rev-parse "HEAD^{tree}")
-  grep -qx "$tree" "$stamps" 2>/dev/null ||
-    die "CI has not passed locally on this commit's tree: tools/ci-local.sh, then tools/pr.sh draft"
+refuse_a_branch_ci_local_has_not_passed() {
+  green has "every job" ||
+    die "CI has not passed locally on this branch: tools/ci-local.sh, then tools/pr.sh draft"
 }
 
 cmd_draft() {
   the_one_commit_over_main
   refuse_a_new_pr_conflicting_with_an_open_one
-  refuse_a_tree_ci_local_has_not_passed
+  refuse_a_branch_ci_local_has_not_passed
   tools/ci-image.sh runner
   push_with_title "$DRAFT_PREFIX$(git log -1 --format=%s)"
 }
@@ -189,7 +209,9 @@ cmd_watch() {
     verdict=$(ci_verdict "$sha" "$workflows")
     case "$verdict" in
       green) echo "PR #$number: CI green on ${sha:0:9}"; return 0 ;;
-      failed*) echo "PR #$number: CI $verdict on ${sha:0:9}"; return 1 ;;
+      failed*) echo "PR #$number: CI $verdict on ${sha:0:9}"
+        let_red_jobs_run_again_locally "$sha" "$workflows"
+        return 1 ;;
     esac
     [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "CI still pending after ${WATCH_LIMIT_SECONDS}s"
     sleep "$WATCH_INTERVAL_SECONDS"

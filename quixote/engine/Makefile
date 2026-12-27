@@ -8,6 +8,7 @@ CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
 all: ftdev purity-web prefix
 
 include qx_units.mk
+include ../../mk/once.mk
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
 
@@ -84,10 +85,10 @@ fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
 	done
 
 fuzz-replay: $(QX_FUZZ)
-	@for f in $(QX_FUZZ); do ./$$f test/seeds/$$(basename $$f) || exit 1; done
+	@for f in $(QX_FUZZ); do $(ONCE) ./$$f test/seeds/$$(basename $$f) || exit 1; done
 
 test: $(QX_TESTS) $(FTW_TEST) fuzz-replay
-	@for t in $(QX_TESTS) $(FTW_TEST); do ./$$t || exit 1; done
+	@for t in $(QX_TESTS) $(FTW_TEST); do $(ONCE) ./$$t || exit 1; done
 
 ifndef LIBFT_BUILT
 $(LIBFT)/libft.a: FORCE

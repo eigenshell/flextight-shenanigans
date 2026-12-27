@@ -28,6 +28,7 @@ LIBFT_A = $(LIBFT)/libft.a
 include sources.mk
 include ../mk/mbedtls.mk
 include ../mk/archive.mk
+include ../mk/once.mk
 
 all: libsancho.a check-core contract layering built prefix
 
@@ -306,9 +307,9 @@ $(SETUP_TESTS): %: %.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) $(PORTAL_PAGE)
 	$(CC) $(CFLAGS) $(SETUP_INC) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
 
 test-setup: $(SETUP_TESTS)
-	./setup/test/test_record
-	./setup/test/test_config
-	./setup/test/test_setup
+	$(ONCE) ./setup/test/test_record
+	$(ONCE) ./setup/test/test_config
+	$(ONCE) ./setup/test/test_setup
 
 $(API_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) $(TEST_PREREQUISITES)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) $(FUZZ_INC) -o $@ $< \
@@ -321,7 +322,7 @@ $(SETUP_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) setup/sc_record.c \
 
 fuzz-replay: $(FUZZ)
 	@for f in $(FUZZ); do \
-	  ./$$f $$(dirname $$f)/seeds/$$(basename $$f) || exit 1; \
+	  $(ONCE) ./$$f $$(dirname $$f)/seeds/$$(basename $$f) || exit 1; \
 	done
 
 $(API_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(SRC) $(FUZZ_REQUIRE) \
@@ -359,40 +360,40 @@ fuzz-keep:
 	xxd -p $(INPUT) > $$kept && echo "fuzz-keep: $$kept"
 
 test: layering prefix $(TESTS) test-setup contract fuzz-replay
-	./core/test/test_ledger
-	./core/test/test_session
-	./core/test/test_queue
-	./core/test/test_focusmap
-	./core/test/test_lock
-	FTIO_FAKE_DEVS=loader ./core/test/test_connect
-	./core/test/test_data
-	./api/test/test_http
-	./api/test/test_ws
-	./api/test/test_body
-	./api/test/test_api
-	./api/test/test_events
-	./api/test/test_caps
-	./api/test/test_conn
-	./app/test/test_outputs
+	$(ONCE) ./core/test/test_ledger
+	$(ONCE) ./core/test/test_session
+	$(ONCE) ./core/test/test_queue
+	$(ONCE) ./core/test/test_focusmap
+	$(ONCE) ./core/test/test_lock
+	FTIO_FAKE_DEVS=loader $(ONCE) ./core/test/test_connect
+	$(ONCE) ./core/test/test_data
+	$(ONCE) ./api/test/test_http
+	$(ONCE) ./api/test/test_ws
+	$(ONCE) ./api/test/test_body
+	$(ONCE) ./api/test/test_api
+	$(ONCE) ./api/test/test_events
+	$(ONCE) ./api/test/test_caps
+	$(ONCE) ./api/test/test_conn
+	$(ONCE) ./app/test/test_outputs
 	rm -f $(SCANNER_HANDLE_LOG)
-	$(SCANNER_TEST_ENV) ./app/test/test_scanner
+	$(SCANNER_TEST_ENV) $(ONCE) ./app/test/test_scanner
 	rm -f $(SCANNER_HANDLE_LOG)
-	$(FAKE_ENV) ./app/test/test_app_microcode
+	$(FAKE_ENV) $(ONCE) ./app/test/test_app_microcode
 	rm -f $(APP_COMMAND_LOG)
-	$(APP_TEST_ENV) ./app/test/test_app
+	$(APP_TEST_ENV) $(ONCE) ./app/test/test_app
 	rm -f $(APP_COMMAND_LOG)
-	./app/test/test_tls
-	./app/test/test_server
-	./app/test/test_machine_names
-	./app/test/test_portal
-	./app/test/test_portal_wifi
-	./browser/test/test_net_browser
-	./core/test/test_window pins
+	$(ONCE) ./app/test/test_tls
+	$(ONCE) ./app/test/test_server
+	$(ONCE) ./app/test/test_machine_names
+	$(ONCE) ./app/test/test_portal
+	$(ONCE) ./app/test/test_portal_wifi
+	$(ONCE) ./browser/test/test_net_browser
+	$(ONCE) ./core/test/test_window pins
 	rm -f $(WINDOW_LOG)
-	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window refuse
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) $(ONCE) ./core/test/test_window refuse
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) \
-		./core/test/test_window windows $(SC_FIXTURES)
-	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) ./core/test/test_window unplug
+		$(ONCE) ./core/test/test_window windows $(SC_FIXTURES)
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) $(ONCE) ./core/test/test_window unplug
 	rm -f $(WINDOW_LOG)
 
 clean:

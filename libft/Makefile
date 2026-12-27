@@ -8,6 +8,7 @@ CFLAGS ?= $(PLAIN_CFLAGS)
 INC = $(LIBFT_INC) -I.
 include sources.mk
 include ../mk/archive.mk
+include ../mk/once.mk
 SRC = $(CORE) $(CODEC) $(SCIENCE) $(PLAN)
 OBJ = $(SRC:.c=.o)
 ARCHIVES = libft.a libft_scanner.a
@@ -78,7 +79,7 @@ fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
 
 fuzz-replay: $(LIBFT_FUZZ)
 	@for f in $(LIBFT_FUZZ); do \
-	  ./$$f test/seeds/$$(basename $$f) || exit 1; \
+	  $(ONCE) ./$$f test/seeds/$$(basename $$f) || exit 1; \
 	done
 
 test/%: test/%.c test/ftest.h test/holders_from_repo.c test/holders_from_repo.h libft.a
@@ -101,7 +102,7 @@ tests: $(TESTS)
 check: $(TESTS:%=run-%)
 
 $(TESTS:%=run-%): run-%: %
-	@./$<
+	@$(ONCE) ./$<
 
 layering:
 	@sh test/layering.sh
