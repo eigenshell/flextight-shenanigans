@@ -212,7 +212,8 @@ said with its number and the stored list stays. `faulty get` writes the
 stored list to stdout.
 
 `stop`, `scan`, `focusmap` and `faulty` hold a session for as long as they run: each claims
-control (409: another page or client is in control, exit 3, unless
+control (409: another page or client is in control and scanned, or got
+control, less than 30 s ago, exit 3, unless
 `--take-over`, which ends that one's job as the page's Take over does),
 and releases it at the end, on Ctrl-C and on SIGTERM too; while a stopped task winds down it asks
 again (each request keeps the session alive) for up to 10 s.

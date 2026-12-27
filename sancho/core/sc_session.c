@@ -18,6 +18,9 @@ static void grant_new_controller(sc_session* session, uint32_t now_ms,
   }
   session->has_controller = true;
   session->last_seen_ms = now_ms;
+  session->last_work_ms = now_ms;
+  session->was_working = false;
+  session->has_unfinished_work = false;
   session->open_streams = 0;
   session->is_this_absence_reported = false;
 }
@@ -40,22 +43,49 @@ bool sc_session_is_alive(const sc_session* session, uint32_t now_ms) {
   return quiet_ms < session->gone_after_quiet_ms;
 }
 
+static bool has_worked_lately(const sc_session* session, uint32_t now_ms) {
+  return ms_elapsed_across_clock_wrap(now_ms, session->last_work_ms) <
+         session->gone_after_quiet_ms;
+}
+
+void sc_session_note_work(sc_session* session, uint32_t now_ms,
+                          bool is_working) {
+  bool works_now = is_working || session->has_unfinished_work;
+  if(works_now || session->was_working) {
+    session->last_work_ms = now_ms;
+  } else if(has_worked_lately(session, now_ms) == false) {
+    uint32_t idle_even_after_a_whole_clock_turn_ms =
+      now_ms - session->gone_after_quiet_ms;
+    session->last_work_ms = idle_even_after_a_whole_clock_turn_ms;
+  }
+  session->was_working = works_now;
+}
+
+void sc_session_say_unfinished_work(sc_session* session,
+                                    bool has_unfinished_work) {
+  session->has_unfinished_work = has_unfinished_work;
+}
+
 sc_claim_result sc_session_claim(
   sc_session* session, uint32_t now_ms, bool job_in_progress,
   bool force_take_over, const char* presented_token_or_null,
   const uint8_t random_bytes_for_new_token[SC_TOKEN_BYTES],
   char token_out[SC_TOKEN_TEXT]) {
   sc_claim_result answer = SC_CLAIM_GRANTED;
+  bool is_alive = sc_session_is_alive(session, now_ms);
   if(is_controller(session, presented_token_or_null)) {
     session->last_seen_ms = now_ms;
     session->is_this_absence_reported = false;
+    session->has_unfinished_work = false;
   } else if(session->has_controller == false) {
     grant_new_controller(session, now_ms, random_bytes_for_new_token);
   } else if(force_take_over) {
     if(job_in_progress) answer = SC_CLAIM_END_JOB_THEN_GRANTED;
     grant_new_controller(session, now_ms, random_bytes_for_new_token);
-  } else if(sc_session_is_alive(session, now_ms)) {
-    answer = job_in_progress ? SC_CLAIM_BUSY : SC_CLAIM_HELD;
+  } else if(is_alive && job_in_progress) {
+    answer = SC_CLAIM_BUSY;
+  } else if(is_alive && has_worked_lately(session, now_ms)) {
+    answer = SC_CLAIM_HELD;
   } else {
     if(job_in_progress) answer = SC_CLAIM_END_JOB_THEN_GRANTED;
     grant_new_controller(session, now_ms, random_bytes_for_new_token);

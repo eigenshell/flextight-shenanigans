@@ -598,6 +598,7 @@ static void test_routes(void) {
   sc_queue_init(&g_api_queue, &config);
   sc_focusmap_init(&g_api_focusmap, keep_nothing, NULL);
   sc_events_init(&g_api_events, 7);
+  sc_data_init(&g_api_data);
   sc_api_config api = make_config(1000);
   g_now_ms = 5000;
   sc_api_init(&g_api, &api);
@@ -730,6 +731,7 @@ static void test_a_request_with_the_controllers_token_keeps_it_alive(void) {
   sc_queue_init(&g_api_queue, &config);
   sc_focusmap_init(&g_api_focusmap, keep_nothing, NULL);
   sc_events_init(&g_api_events, 7);
+  sc_data_init(&g_api_data);
   sc_api_config api = make_config(1000);
   g_now_ms = 5000;
   sc_api_init(&g_api, &api);
@@ -744,6 +746,76 @@ static void test_a_request_with_the_controllers_token_keeps_it_alive(void) {
   sc_api_run_watchdog(&g_api);
   CHECK(g_log[0] == 0);
   CHECK(sc_api_touch(&g_api, token) == SC_API_CONTROLLER);
+  sc_queue_destroy(&g_api_queue);
+  sc_ledger_destroy(&g_api_ledger);
+  sc_focusmap_destroy(&g_api_focusmap);
+}
+
+#define FIRST_TOKEN "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+
+static void pass_ms_with_the_watchdog(uint32_t ms) {
+  for(uint32_t passed_ms = 0; passed_ms < ms; passed_ms += 1000) {
+    g_now_ms += 1000;
+    sc_api_run_watchdog(&g_api);
+  }
+}
+
+static void check_claim_is(int wanted_code, const char* wanted_text) {
+  route("POST", "/api/session", "", "", false);
+  CHECK(code() == wanted_code && strstr(body(), wanted_text) != NULL);
+}
+
+static void test_control_is_kept_30_s_after_the_last_work(void) {
+  sc_queue_config config;
+  memset(&config, 0, sizeof config);
+  config.lens = &ft_lens_default;
+  config.lamp = 255;
+  config.ledger = &g_api_ledger;
+  sc_ledger_init(&g_api_ledger, 7);
+  sc_queue_init(&g_api_queue, &config);
+  sc_focusmap_init(&g_api_focusmap, keep_nothing, NULL);
+  sc_events_init(&g_api_events, 7);
+  sc_data_init(&g_api_data);
+  sc_api_config api = make_config(SC_SESSION_ALIVE_MS);
+  g_now_ms = UINT32_MAX - 100000;
+  sc_api_init(&g_api, &api);
+  route("POST", "/api/session", "", "", false);
+  CHECK(sc_api_stream_opened(&g_api, FIRST_TOKEN));
+
+  route("POST", "/api/tasks", FIRST_TOKEN, TASK_JSON, false);
+  CHECK(code() == 202);
+  pass_ms_with_the_watchdog(60000);
+  check_claim_is(409, "busy");
+  route("DELETE", "/api/tasks/1", FIRST_TOKEN, "", false);
+  pass_ms_with_the_watchdog(30000);
+  check_claim_is(409, "held");
+
+  CHECK(sc_data_begin(&g_api_data, 1, NULL) == 0);
+  CHECK(sc_data_push(&g_api_data, 1, SC_DATA_END, (const uint8_t*)"x", 1,
+                     NULL) == 0);
+  sc_data_close(&g_api_data, 1);
+  pass_ms_with_the_watchdog(60000);
+  check_claim_is(409, "held");
+  CHECK(sc_data_ack(&g_api_data, 1, 1));
+
+  route("PUT", "/api/session?unfinished=1", "", "", false);
+  CHECK(code() == 401);
+  route("PUT", "/api/session?unfinished=1", "beef", "", false);
+  CHECK(code() == 403);
+  route("PUT", "/api/session?unfinished=yes", FIRST_TOKEN, "", false);
+  CHECK(code() == 422);
+  route("PUT", "/api/session?unfinished=1", FIRST_TOKEN, "", false);
+  CHECK(code() == 200);
+  pass_ms_with_the_watchdog(60000);
+  check_claim_is(409, "held");
+  route("PUT", "/api/session?unfinished=0", FIRST_TOKEN, "", false);
+  CHECK(code() == 200);
+  pass_ms_with_the_watchdog(30000);
+  route("GET", "/api/tasks", FIRST_TOKEN, "", false);
+  check_claim_is(409, "held");
+  pass_ms_with_the_watchdog(1000);
+  route("GET", "/api/tasks", FIRST_TOKEN, "", false);
+  check_claim_is(200, "\"token\"");
   sc_queue_destroy(&g_api_queue);
   sc_ledger_destroy(&g_api_ledger);
   sc_focusmap_destroy(&g_api_focusmap);
@@ -789,6 +861,7 @@ static void test_a_focusmap_put_with_store_stores_it_at_once(void) {
   sc_queue_init(&g_api_queue, &config);
   sc_focusmap_init(&g_api_focusmap, keep_the_focusmap, NULL);
   sc_events_init(&g_api_events, 7);
+  sc_data_init(&g_api_data);
   sc_api_config api = make_config(1000);
   api.store_the_focus_map_now = store_the_test_focus_map_now;
   sc_api_init(&g_api, &api);
@@ -1076,6 +1149,7 @@ int main(void) {
   test_snapshot_rendered_live_from_the_queue();
   test_routes();
   test_a_request_with_the_controllers_token_keeps_it_alive();
+  test_control_is_kept_30_s_after_the_last_work();
   test_a_focusmap_put_with_store_stores_it_at_once();
   test_a_focusmap_put_with_store_stores_it_at_once();
   test_event_stream();

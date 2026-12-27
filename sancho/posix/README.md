@@ -246,7 +246,7 @@ ended and the ring holds none of its records from `from` on. After the
 task's last record the socket stays open; the page closes it. The scan
 server pings every 15 s; nothing heard for 30 s, the socket ends. Received
 frames and sent records keep the controller alive; an idle socket does
-not (the event stream does).
+not (the event stream does). Alive is not in use: see the claim, below.
 
 A record, little-endian:
 
@@ -294,7 +294,14 @@ parks at once.
 
 One page controls the scanner at a time (`POST /api/session` gives its
 token); other devices are viewers: the queue, the progress lines and the
-ledger, no image data. A controller with no open event stream and no
+ledger, no image data. Control stays until another client asks for it.
+A plain claim is refused while a task is queued, waiting or running,
+while a finished task's records are not all acked (11 min after the last
+one read at most), while the controller has said it has unfinished work
+(`PUT /api/session?unfinished=1`: a page counting down to a scan, or
+still saving a frame), and for 30 s after the last of these or after
+the controller got control. After that it is granted, open event stream
+or not. A controller with no open event stream and no
 request for 30 s is gone; during a job that ends the job: the running
 task is aborted (its data dropped: an ERROR record), the queue cleared and the
 scanner parked; the ledger keeps the task that was running. Another device may take
@@ -356,7 +363,8 @@ TLS runs on the loop only.
 | `GET /setup/microcode` | *viewer*; `{"scanner":"loader\|microcode\|none","stored":null\|{"sha256","version","models"},"state":"idle\|uploading\|failed","error":null\|".."}` (scanner: what answered at the last open; state: the last upload of an image) |
 | `POST /setup/microcode` | the MICROCOD.3XX's bytes (`application/octet-stream`): 400 `{"error":"size","size":N}` unless 65536 bytes; 422 `{"error":"unknown","sha256":".."}` unless on libft's known list (`libft/core/ft_microcode.c`); 409 during a job or an upload; else stored in `--state-dir`'s `microcode.flash` (two copies) and 202 `{"stored":{..},"uploading":bool}`: a scanner not running its microcode gets it as the executor's next job (all SCSI is the executor's; poll `GET` until `scanner` is `microcode`); a running one is sent nothing |
 | `GET /api/status` | *viewer*; `{"version"}`, plus `"scanner_id"` once the scanner's ID is read from its flash (a scan's page reads, or the loader's page before the microcode's upload; forgotten when an open finds the loader or no scanner) |
-| `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `held` (idle, its controller alive) or `busy` (a job, its controller alive); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
+| `POST /api/session[?force=1]` | *viewer*; claim: 200 `{token, epoch}`; 409 `busy` (a job, its controller alive) or `held` (its controller alive, with unfinished work or less than 30 s after its last work); a controller gone 30 s: its job ended, then granted; `force=1`: the job ended, then granted |
+| `PUT /api/session?unfinished=1` | the controller has work the queue does not show; `unfinished=0`: done. Forgotten at every claim |
 | `DELETE /api/session` | release; 409 `busy` during a job |
 | `GET /api/tasks` | *viewer*; `{rev, boot, is_park_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
 | `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"scan","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait","holder":"24x217"}` (`holder` is a holder id from `GET /api/holders`; a preview may say `"auto"`: a first pass reads the holder code off the lead (658 lines at 525 ppi), and a code that is missing, unclear or paired with no holder ends the task `unrecognized holder`, the holder parked; the holder's definition sets the preview's ppi and length and ends every pass, a window past its end is a 422, and a definition that fails its rules ends the task `invalid holder definition` before the scanner moves (on `"auto"`, after the barcode pass, the holder parked); a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; `"exposure":200` asks a scan for 2x the light per line at 2x the time, 100..225, by a longer line period with the drum slowed to match): 202 `{id}` (ids start at 1 each run); `strip` is the page's scan id, a label (`[A-Za-z0-9._-]`, 1..63, not starting with `.`); 422 a bad body or an unsafe window or offset; 409 the name exists; 507 the queue is full |

@@ -25,6 +25,49 @@ $("tko").onclick = async () => {
   watchQ();
   route();
 };
+async function claimToStartAScan() {
+  if (ctl()) return true;
+  if ((await claim(0)) !== true) return false;
+  booted = null;
+  watchQ();
+  return true;
+}
+async function openTheScanAgainInControl() {
+  try {
+    if (!(await claimToStartAScan())) return st(NO_CONTROL, 1);
+    await route();
+  } catch (e) {
+    st(plainAfterLog("session", e, SCANNER_NOT_ASKED), 1);
+  }
+}
+const SCANNER_NOT_ASKED = "the scan server did not answer: try again";
+const hasUnfinishedScanWork = () =>
+  !!cancelCountdown || !!writersByWindowTask.size || [...workUnderWay.values()].some(({ said }) => said !== DEVELOPING);
+let unfinishedWorkTold = { token: "", isUnfinished: false },
+  unfinishedWorkTelling = null,
+  unansweredTellingsInARow = 0;
+function unfinishedWorkTell() {
+  if (unfinishedWorkTelling) return;
+  const token = sessionToken,
+    isUnfinished = hasUnfinishedScanWork(),
+    isTold = unfinishedWorkTold.token === token && unfinishedWorkTold.isUnfinished;
+  if (!token || isUnfinished === isTold) return;
+  let isAnswered = false,
+    isRefused = false;
+  unfinishedWorkTelling = fetch("/api/session?unfinished=" + (isUnfinished ? 1 : 0), { method: "PUT", headers: H() })
+    .then((response) => {
+      isAnswered = response.ok;
+      isRefused = response.status >= 400 && response.status < 500;
+      if (isAnswered) unfinishedWorkTold = { token, isUnfinished };
+    })
+    .catch(() => {})
+    .finally(() => {
+      unfinishedWorkTelling = null;
+      if (isAnswered || isRefused) unansweredTellingsInARow = 0;
+      if (isAnswered) unfinishedWorkTell();
+      else if (!isRefused) retryPause(unansweredTellingsInARow++).p.then(unfinishedWorkTell);
+    });
+}
 addEventListener("pagehide", () => {
   scanFlush();
   if (ctl())
@@ -57,7 +100,7 @@ function onSession(x) {
   watchQ();
   if (cur && location.hash.slice(1, 3) === "s=")
     review(cur).then(() =>
-      st("another device took over the scanner: this page only watches", 1),
+      st("another device took over the scanner: this page only watches (Confirm takes it back once it is free)", 1),
     );
   else closeTheLastScanAfterItsPendingSave();
 }
@@ -94,5 +137,6 @@ async function viewerQ(q) {
     if (/running|waiting/.test(x.state)) task = j;
   }
   $("stop").disabled = true;
+  $("ok").disabled = false;
   addButtonShow();
 }

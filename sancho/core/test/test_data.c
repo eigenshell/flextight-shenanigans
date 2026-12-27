@@ -701,6 +701,32 @@ static void test_a_given_back_tail_joins_the_ring_once_it_is_empty(void) {
   sc_data_destroy(&g_data);
 }
 
+static void test_records_are_unread_until_acked_failed_or_no_reader_is_left(
+  void) {
+  sc_data_init(&g_data);
+  watch_fake_clock_near_its_wrap();
+  CHECK(sc_data_has_unread_records(&g_data) == false);
+  CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
+  CHECK(sc_data_push(&g_data, 1, SC_DATA_IMAGE, (const uint8_t*)"abc", 3,
+                     NULL) == 0);
+  CHECK(sc_data_has_unread_records(&g_data));
+  CHECK(sc_data_ack(&g_data, 1, 1));
+  CHECK(sc_data_has_unread_records(&g_data) == false);
+  CHECK(sc_data_push(&g_data, 1, SC_DATA_END, (const uint8_t*)"abc", 3, NULL) ==
+        1);
+  advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1);
+  CHECK(sc_data_has_unread_records(&g_data));
+  advance_fake_clock_ms(1);
+  CHECK(sc_data_has_unread_records(&g_data) == false);
+  CHECK(sc_data_ack(&g_data, 1, 2));
+  CHECK(sc_data_push(&g_data, 1, SC_DATA_IMAGE, (const uint8_t*)"abc", 3,
+                     NULL) == 2);
+  CHECK(sc_data_has_unread_records(&g_data));
+  sc_data_fail(&g_data, 1, "stopped");
+  CHECK(sc_data_has_unread_records(&g_data) == false);
+  sc_data_destroy(&g_data);
+}
+
 int main(void) {
   test_lines_read_into_the_lent_tail_arrive_whole();
   test_a_second_tail_lies_below_the_first_and_goes_back_first();
@@ -723,5 +749,6 @@ int main(void) {
   test_next_task_takes_the_ring_once_nobody_reads_it();
   test_stalls_count_every_wait_across_the_clock_wrap();
   test_the_drain_is_urgent_while_a_reader_races_a_filling_ring();
+  test_records_are_unread_until_acked_failed_or_no_reader_is_left();
   return TEST_DONE();
 }

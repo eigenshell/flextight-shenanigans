@@ -130,6 +130,8 @@ bool sc_data_ack(sc_data* data, uint32_t task, uint32_t free_below_record);
 
 bool sc_data_is_drain_urgent(sc_data* data);
 
+bool sc_data_has_unread_records(sc_data* data);
+
 void sc_data_drop(sc_data* data);
 
 uint32_t sc_data_attach(sc_data* data, uint32_t task, uint32_t from_record);

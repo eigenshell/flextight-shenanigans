@@ -79,8 +79,15 @@ void sc_api_stream_closed(sc_api* api, const char* token) {
   sc_session_stream_closed(&api->session, token, now_ms(api));
 }
 
+static void note_the_controllers_work(sc_api* api, bool has_job) {
+  bool is_working =
+    has_job || sc_data_has_unread_records(api->config.data_ring);
+  sc_session_note_work(&api->session, now_ms(api), is_working);
+}
+
 void sc_api_run_watchdog(sc_api* api) {
   bool has_job = sc_queue_has_job(api->config.queue);
+  note_the_controllers_work(api, has_job);
   if(sc_session_check_gone(&api->session, now_ms(api), has_job)) {
     sc_queue_end_job(api->config.queue);
     log_and_publish_line(api, "the controller is gone: the job ends");
@@ -108,6 +115,7 @@ static void session_claim(sc_api* api, const sc_api_request* request,
   memcpy(before, api->session.token, sizeof before);
   bool had_controller = api->session.has_controller;
   bool has_job = sc_queue_has_job(api->config.queue);
+  note_the_controllers_work(api, has_job);
   sc_claim_result result = sc_session_claim(
     &api->session, now_ms(api), has_job, is_force,
     request->token[0] != 0 ? request->token : NULL, bytes, token);
@@ -151,6 +159,20 @@ static void session_release(sc_api* api, const sc_api_request* request,
       sc_api_reply_error(reply, 403, "not the controller");
       break;
   }
+}
+
+static void session_say_unfinished_work(sc_api* api,
+                                        const sc_api_request* request,
+                                        sc_api_reply* reply) {
+  char unfinished[4];
+  if(sc_http_param(request->raw_query, "unfinished", unfinished,
+                   sizeof unfinished) != 0 ||
+     (strcmp(unfinished, "0") != 0 && strcmp(unfinished, "1") != 0)) {
+    sc_api_reply_error(reply, 422, "PUT /api/session?unfinished=0 or 1 only");
+    return;
+  }
+  sc_session_say_unfinished_work(&api->session, strcmp(unfinished, "1") == 0);
+  sc_api_reply_json(reply, 200, "{\"ok\":true}");
 }
 
 static uint32_t parse_task_id_or_zero(const char* text) {
@@ -498,9 +520,13 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
                        "/api/data is a WebSocket (Upgrade: websocket)");
     return SC_API_REPLIED;
   }
-  if(n == 2 && strcmp(name, "session") == 0 && (m.is_post || m.is_delete)) {
+  if(n == 2 &&
+     strcmp(name, "session") == 0 &&
+     (m.is_post || m.is_put || m.is_delete)) {
     if(m.is_post) {
       session_claim(api, request, reply);
+    } else if(m.is_put) {
+      session_say_unfinished_work(api, request, reply);
     } else {
       session_release(api, request, reply);
     }

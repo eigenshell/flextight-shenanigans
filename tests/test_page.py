@@ -815,7 +815,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
              make_library_in=None, is_orientation_served=False,
              holder="24x217", ppi=0, faulty_txt=None, faulty_table=None,
-             is_film_blank=False):
+             is_film_blank=False, alive_ms=30000):
     box = tmp_path / "box"
     box.mkdir()
     if faulty_txt:
@@ -837,7 +837,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw),
                           FTWEBD_SIMULATED_PAGE_CLOCK=str(pages.clock.path)),
-                 alive_ms=30000, now_s=pages.clock.now_s,
+                 alive_ms=alive_ms, now_s=pages.clock.now_s,
                  args=args(tmp_path) if callable(args) else args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
                                    gate and (gf, gate, gate_at, end_gate),
@@ -1879,6 +1879,8 @@ def test_page_quick_call_passes_a_queued_heavy_one(speed):
                              "stripPrint"], speed["jump"]
 
 
+ONLY_WATCHES = ("another device took over the scanner: this page only watches "
+                "(Confirm takes it back once it is free)")
 two = run_fixture("two", "viewer")
 
 
@@ -1902,8 +1904,7 @@ def test_page_viewer_gets_no_image_data(two):
 @needs_chrome
 def test_page_take_over_ends_the_first_devices_job(two):
     out, _, _ = two
-    assert out["aTko"] and out["aSt"] == ("another device took over the "
-                                          "scanner: this page only watches")
+    assert out["aTko"] and out["aSt"] == ONLY_WATCHES
     assert [x for x in out["aTasks"] if x[1] != "done"] == \
         [[out["aTasks"][-1][0], "stopped", "job ended"]]
 
@@ -4112,6 +4113,7 @@ def test_page_a_scan_that_ends_as_a_reloaded_page_starts_to_follow_is_kept(
 tasksunread = run_fixture("tasksunread", "tasksunread")
 takenwhileopening = run_fixture("takenwhileopening", "takenwhileopening")
 takeoversaving = run_fixture("takeoversaving", "takeoversaving")
+idlecontrol = run_fixture("idlecontrol", "idlecontrol", alive_ms=4000)
 readonlyscan = run_fixture("readonlyscan", "readonlyscan")
 
 
@@ -4146,6 +4148,42 @@ def test_page_a_frame_being_saved_at_a_take_over_is_written_later(
     out, _, _ = takeoversaving
     assert out["isKeptInTheBrowser"] is True
     assert out["raw2"]["file"] == "raw/1_02.dng"
+
+
+NO_CONTROL = "another device controls the scanner (Take over)"
+
+
+@needs_chrome
+def test_page_an_idle_page_gives_control_to_who_asks_and_only_watches(
+        idlecontrol):
+    out, _, _ = idlecontrol
+    assert out["saidOnceDisplaced"] == ONLY_WATCHES
+    assert out["refused"] == {"ctl": False, "takeOver": True}
+    assert out["isClickingAroundTakingControl"] is False
+
+
+@needs_chrome
+def test_page_keeps_control_from_confirm_until_the_frame_is_saved(
+        idlecontrol):
+    out, _, _ = idlecontrol
+    assert out["duringTheCountdown"] == ["409 held"]
+    assert out["whileSaving"] == ["409 held"]
+    assert out["landed"] == [1, 2]
+
+
+@needs_chrome
+def test_page_says_again_that_its_work_is_over_when_that_was_lost(
+        idlecontrol):
+    out, _, _ = idlecontrol
+    assert out["tellingsOfTheEnd"] >= 2
+
+
+@needs_chrome
+def test_page_scan_takes_control_back_once_the_other_device_is_idle(
+        idlecontrol):
+    out, _, _ = idlecontrol
+    assert out["scanRefused"] == {"said": NO_CONTROL, "takeOver": True}
+    assert out["isInControlOfTheNewPreview"] is True
 
 
 @needs_chrome
