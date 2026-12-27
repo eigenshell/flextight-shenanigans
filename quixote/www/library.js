@@ -355,8 +355,11 @@ async function libReadBelow(preview, folder) {
 }
 const libFirstFrameAfter = async ({ names, records }, preview) =>
   (await libRule("first_frame", { preview, names, frames: records.flatMap((r) => r.scan.frames.map((f) => f.n)) })).first_frame;
-async function libNextPreview(folder) {
-  const found = await libReadBelow(Infinity, folder),
+async function libNextPreview(folder, emptiedOrNull = null) {
+  const all = await libReadBelow(Infinity, folder),
+    found = emptiedOrNull
+      ? { names: emptiedOrNull.rest, records: all.records.filter((r) => r.id !== emptiedOrNull.id) }
+      : all,
     next = await libRule("next", { folder, names: found.names });
   if ((await libPlace(next.id)).folder !== folder) throw new Error("another scan folder is named " + next.id);
   return { ...next, latest: found.records.at(-1), firstFrame: await libFirstFrameAfter(found, next.preview) };
@@ -486,8 +489,9 @@ function forgetToUndecide(id) {
   if (ids.delete(id)) ls(UNDECIDE_ONCE_OPENED, JSON.stringify([...ids]));
 }
 const startsNothingWhenOpened = (scan) => scan.frames.every((f) => f.decision !== "confirmed" || f.raw);
-function scanWrite(id, scan, isNewScan, dir = lib.dir) {
-  const text = JSON.stringify(scan, null, 2) + "\n",
+const scanAsText = (scan) => JSON.stringify(scan, null, 2) + "\n";
+function scanWrite(id, scan, isNewScan, dir = lib.dir, replacing = { created: scan && scan.created, text: scanAsText(scan) }) {
+  const { created, text } = replacing,
     isUndecided = !!scan && startsNothingWhenOpened(scan),
     checked = ft("scanCheck", text).then(async (why) => {
       if (why) throw new Error("scan " + (await scanInWords(id)) + ": not written: " + why);
@@ -495,7 +499,7 @@ function scanWrite(id, scan, isNewScan, dir = lib.dir) {
     p = (scanWriteQueues.get(id) || Promise.resolve())
       .catch(() => {})
       .then(() => checked)
-      .then(() => scanPut(dir, id, text, isNewScan))
+      .then(() => scanPut(dir, id, text, isNewScan, created))
       .then(() => {
         if (isUndecided) forgetToUndecide(id);
       });
@@ -513,7 +517,7 @@ async function libRemoveOnceUnlocked(dir, name, options) {
       await retryPause(tries, WAITS_FOR_AN_ABORTED_WRITE_TO_UNLOCK_MS).p;
     }
 }
-async function scanPut(dir, id, text, isNewScan) {
+async function scanPut(dir, id, text, isNewScan, created) {
   const refusal = async (why) => new Error("scan " + (await scanInWords(id)) + ": not written: " + why);
   if (!libWritable()) throw await refusal("no library open for writing (the Library card)");
   if (!(await isSameLibrary(lib.dir, dir))) throw await refusal("it belongs to another library");
@@ -539,5 +543,6 @@ async function scanPut(dir, id, text, isNewScan) {
     now = await libReadRecord(folder, place);
   if (now.state === "read-only") throw await refusal("read only: " + now.why);
   if (now.state !== "ok") throw await refusal("broken: " + now.why);
+  if (now.scan.created !== created) throw await refusal("this preview was replaced: open the scan again");
   await libWrite(folder, place.record, text);
 }

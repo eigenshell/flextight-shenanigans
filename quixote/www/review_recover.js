@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
+const ledgerRecordsOf = async (s, ledger) =>
+  (await ft("queue", "ledger", JSON.stringify({ label: s, ledger }))).map((i) => ledger[i]);
 async function ledgerOf(s) {
-  const l = await api("/api/ledger").catch(() => []);
-  return (await ft("queue", "ledger", JSON.stringify({ label: s, ledger: l }))).map((i) => l[i]);
+  const records = await ledgerRecordsOf(s, await api("/api/ledger").catch(() => []));
+  return records.filter((record) => !isOfAReplacedPreview(record));
 }
 let qTouch = 0;
 async function recoverQueue(s, queueTouchWhenBack = qTouch) {

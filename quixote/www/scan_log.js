@@ -479,6 +479,12 @@ function scanLogEndStart(start) {
   scanLogStopTimer(start);
   if (scanLogStarts.get(start.scanId) === start) scanLogStarts.delete(start.scanId);
 }
+function scanLogForgetTheFramesOf(id) {
+  const firstOfAList = (key) => JSON.parse(key)[0];
+  for (const kept of [linesThatSetABox, linesThatSetThePrint])
+    for (const key of [...kept.keys()]) if (firstOfAList(key) === id) kept.delete(key);
+  for (const key of [...focusProbes.keys()]) if (key.startsWith(id + "/")) focusProbes.delete(key);
+}
 function scanLogForgetTheScansOf(folder) {
   const isOfTheFolder = (scanId) => scanId === folder || scanFolderKnownOf(scanId) === folder,
     firstOfAList = (key) => JSON.parse(key)[0],

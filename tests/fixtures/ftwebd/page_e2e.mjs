@@ -3530,6 +3530,7 @@ const FRAME_PANEL = `(()=>{const t=id=>document.getElementById(id).textContent,n
     offered:controls.filter(c=>!c.disabled).map(c=>c.id),lit:controls.filter(toggleOn).map(c=>c.id)}})()`;
 async function nextscan(out) {
   await previewEnd();
+  await keepAScanOfPreview1(out.folder);
   await ev(COUNTDOWN_NEVER_ENDS);
   await pick(3);
   await key("w");
@@ -3602,10 +3603,94 @@ async function stopsaving(out) {
 const POST_A_SCAN_OF = (strip, frames) => '(async()=>(await post("/api/tasks",{strip:' + JSON.stringify(strip) + ',kind:"scan",name:"blk",' +
   'window:{x:5000,y:5000,w:2000,h:1000,ppi:1000,bin:0},focus:{sweep:[-500,0,500],crop:{x:5000,y:5000,w:200,h:500}},frames:' +
   JSON.stringify(frames) + ',then:"wait",holder:"24x217"})).id)()';
+const keepAScanOfPreview1 = (folder, frame = 1) => ev("libFolder(" + JSON.stringify(folder) + ").then(d=>d.getDirectoryHandle('out',{create:true}))" +
+  ".then(d=>d.getFileHandle('1_" + NN2(frame) + ".jpg',{create:true})).then(()=>0)");
+const TASKS_OF = (strip) => 'api("/api/tasks").then(({tasks})=>tasks.filter(t=>t.strip===' + JSON.stringify(strip) + ').map(t=>[t.kind,t.frames]))';
+const STORED_STREAMS_OF = (strip) => 'SD.list(' + JSON.stringify(strip) + ',true).then(l=>l.map(([name])=>name))';
+const recordNow = async (folder, name) => JSON.parse(await ev(RECORD_OF(folder, name)));
+async function emptypreview(out) {
+  const first = out.folder, second = first + ".preview2",
+    folders = () => ev(SCAN_FOLDERS),
+    files = (folder) => ev(SHA_OF_FOLDER_FILES(folder));
+  await previewEnd();
+  await ev("countdownMs=300");
+  await pick(6);
+  await key("x");
+  await confirmFrame(1);
+  await until("framesWithDngInLibrary.includes(1)&&" + NOTHING_OPEN, "frame 1 written", 120000);
+  await ev(WR_IDLE);
+  await until(ADD_ENABLED, "add scan on", 20000);
+  await quiet();
+  await click("add");
+  await previewOpened(second);
+  await until(ADD_ENABLED, "add scan on after preview 2", 20000);
+  await confirmFrame(8);
+  await until('task&&task.kind==="scan"&&task.srv==="running"', "frame 8 scanning", 60000);
+  await click("stop");
+  await until(NOTHING_LIVE + "&&" + markIs(8, "retry"), "frame 8 stopped", 60000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await quiet();
+  out.before = await files(first);
+  out.recordBefore = await recordNow(first, "preview2.json");
+  out.tasksBefore = await ev(TASKS_OF(second));
+
+  await ev('location.hash=""');
+  await until(LANDING_SHOWN, "landing");
+  await reload();
+  await pressScanOnTheScanScreen();
+  await until("cur&&openScanId===cur&&openScanId!==" + JSON.stringify(second), "another folder", 30000);
+  await previewEnd();
+  out.foldersAfterAReloadedScan = await folders();
+  out.filesAfterAReloadedScan = await files(first);
+
+  await ev('location.hash="lib"');
+  await until('!document.getElementById("lib").hidden&&document.getElementById("vw-scans").textContent.includes(' + JSON.stringify(first) + ')', "library", 30000);
+  await ev('location.hash=' + JSON.stringify("s=" + first));
+  await previewOpened(second);
+  await until(ADD_ENABLED, "add scan on in the first folder", 30000);
+  await quiet();
+  out.foldersAfterLooking = await folders();
+  await click("add");
+  await until("!startingScan&&openScanId===" + JSON.stringify(second) + "&&openScan.created!==" + JSON.stringify(out.recordBefore.created), "preview 2 replaced", 30000);
+  await previewOpened(second);
+  await until("!!openScan.detected", "the new preview is saved", 30000);
+  await quiet();
+  out.numbers = await ev(countsOf);
+  out.labels = await labels();
+  out.after = await files(first);
+  out.recordAfter = await recordNow(first, "preview2.json");
+  out.tasksAfter = await ev(TASKS_OF(second));
+  out.streamsAfter = await ev(STORED_STREAMS_OF(second));
+  await ev("scanLogFlushAll()");
+  out.log = await ev(`libFolder(${JSON.stringify(first)}).then(d=>d.getFileHandle("scan.log")).then(libText)`);
+  out.oldRecordRefused = await errOf("scanWrite(" + JSON.stringify(second) + "," + JSON.stringify(out.recordBefore) + ",false)");
+  await reload();
+  await previewOpened(second);
+  out.labelsAfterAReload = await labels();
+  out.said = await rst();
+  const scansIn = (records) => records + ".then(l=>l.filter(r=>r.kind==='scan').map(r=>r.frame))";
+  out.scansTheServerRemembers = await ev(scansIn('api("/api/ledger").then(l=>ledgerRecordsOf(' + JSON.stringify(second) + ",l))"));
+  out.scansTheReviewCounts = await ev(scansIn("ledgerOf(" + JSON.stringify(second) + ")"));
+
+  await until(ADD_ENABLED, "idle before New scan", 30000);
+  await pressScanOnTheScanScreen();
+  await until("cur&&openScanId===cur&&openScanId!==" + JSON.stringify(second), "a third folder", 30000);
+  await previewEnd();
+  await until("!!openScan.detected", "the third preview is saved", 30000);
+  await quiet();
+  out.third = await ev("location.hash.slice(3)");
+  out.firstAfterScan = await files(first);
+  await until(ADD_ENABLED, "idle before the last SCAN", 30000);
+  await pressScanOnTheScanScreen();
+  await until("cur&&openScanId===cur&&!cur.startsWith(" + JSON.stringify(out.third) + ")", "a fourth folder", 30000);
+  await previewEnd();
+  out.foldersAtTheEnd = await folders();
+}
 async function stoppreview(out) {
   out.scanScreenLine = await ev(SCAN_SCREEN_LINE);
   const f = out.folder;
   await ev(COUNTDOWN_NEVER_ENDS);
+  await keepAScanOfPreview1(out.folder);
   await confirmFrame(1);
   await until(decIs(1, "confirmed"), "frame 1 confirmed during the preview");
   out.during = [await ev(BUTTON("stop")), await ev(BUTTON("add"))];
@@ -3696,6 +3781,7 @@ async function stopthenscan(out) {
 const COUNTDOWN_STATE = '({isCounting:!!cancelCountdown,isToastShown:!document.getElementById("toast").hidden})';
 async function scanincountdown(out) {
   await previewEnd();
+  await keepAScanOfPreview1(out.folder);
   await quiet();
   await ev("countdownMs=1500");
   await confirmFrame(1);
@@ -3859,12 +3945,13 @@ const REFUSE_POSTS = `(()=>{const f0=window.fetch;window.__posts="refuse";window
     return new Response(JSON.stringify({...lastQ,tasks:[{id:99,strip:"elsewhere.preview1",kind:"preview",state:"running"}]}));
   if(String(u)!=="/api/tasks"||!o||o.method!=="POST"||__posts==="pass")return f0(u,o);
   if(__posts==="no answer"){window.__isServerSilent=1;throw new TypeError("no answer")}
-  if(__posts==="never arrives")throw new TypeError("no answer");
+  if(__posts==="never arrives"){window.__tasksSaidOnce=window.__tasksLeft||null;throw new TypeError("no answer")}
   if(__posts==="refuse")return new Response('{"error":"refused by the test"}',{status:400});
   await f0(u,o);throw new TypeError("the answer was lost")}})()`;
 const SCAN_FOLDERS = "lib.dir.getDirectoryHandle('scans').then(libList).then(m=>[...m.keys()].sort())";
 async function addrefused(out) {
   await previewEnd();
+  await keepAScanOfPreview1(out.folder);
   await until(ADD_ENABLED, "buttons on", 20000);
   const f = out.folder, rstNow = 'document.getElementById("rst").textContent',
     refused = async (button) => {
@@ -3924,6 +4011,7 @@ async function folderfull(out) {
     await libPick();
   }, V10_SCAN([V10_FRAME(97, { decision: "pending" })], { holder: { choice: "24x217", type: "24x217", code: "0A1F", note: "" } }));
   await ev(COUNTDOWN_NEVER_ENDS);
+  await keepAScanOfPreview1("A", 97);
   await ev('location.hash="s=A"');
   await until("openScanId===cur&&" + ADD_ENABLED, "add scan offered", 30000);
   await click("add");
@@ -4026,22 +4114,34 @@ async function unanswered(out) {
   await until(ADD_ENABLED, "buttons on", 20000);
   await ev(COUNTDOWN_NEVER_ENDS);
   const f = out.folder, jsons = async () => Object.keys(await ev(SHA_OF_FOLDER_FILES(f))).filter((n) => n.endsWith(".json")).sort();
+  const only = f + ".preview1", record = () => recordNow(f, "preview1.json"),
+    refused = async (posts) => {
+      const before = await ev(SHA_OF_FOLDER_FILES(f));
+      await until(ADD_ENABLED, "buttons on before a refusal", 20000);
+      await ev("window.__tasksLeft=" + JSON.stringify([{ id: 97, strip: only, kind: "scan", state: "failed", frames: [1] }]) +
+        ";__posts=" + JSON.stringify(posts) + ';st("")');
+      await click("add");
+      await until('!startingScan&&document.getElementById("rst").textContent', "the start is over", 30000);
+      return { cur: await ev("cur"), said: await rst(), isAsBefore: JSON.stringify(await ev(SHA_OF_FOLDER_FILES(f))) === JSON.stringify(before) };
+    };
+  await quiet();
   await ev(REFUSE_POSTS);
-  await ev('__posts="never arrives";st("")');
-  await click("add");
-  await until('!startingScan&&document.getElementById("rst").textContent', "the start is over", 30000);
-  out.neverArrived = { cur: await ev("cur"), files: await jsons(), said: await rst() };
+  out.refused = await refused("refuse");
+  await quiet();
+  out.neverArrived = await refused("never arrives");
   await quiet();
   await until(ADD_ENABLED, "buttons on again", 20000);
+  const createdBefore = (await record()).created;
   await ev('__posts="no answer"');
   await click("add");
   await until("!startingScan&&window.__isServerSilent", "the start is over", 30000);
   await until("openScanId===cur&&stripWhoseReviewHandlesItsQueue===cur", "a review open", 30000);
   await quiet();
-  out.silent = { cur: await ev("cur"), files: await jsons(), said: await rst() };
+  out.silent = { cur: await ev("cur"), files: await jsons(), said: await rst(), isReplaced: (await record()).created !== createdBefore,
+                 streams: await ev(STORED_STREAMS_OF(only)) };
   await ev("window.__isServerSilent=0;addButtonShow()");
   await until(ADD_ENABLED, "buttons on again", 20000);
-  await ev(`window.__fail=async n=>{if(/preview[23]\\.json$/.test(n))window.__isRecordWritten=1};
+  await ev(`window.__fail=async n=>{if(/preview1\\.json$/.test(n))window.__isRecordWritten=1};
     const real=window.fetch;window.fetch=async(u,o)=>{if(window.__isRecordWritten&&String(u)==="/api/tasks"&&o&&o.method==="POST"){
     window.__stripPosted=JSON.parse(o.body).strip;window.__tasksSaidOnce=[{id:98,strip:__stripPosted,kind:"preview",state:"failed",frames:[]}];throw new TypeError("the answer was lost")}
     return real(u,o)}`);
@@ -4100,6 +4200,7 @@ async function leftpreview(out) {
   out.startedAnyway = { said: await ev('document.getElementById("st").textContent'), posted: await ev("tasksPosted.length"),
                         cur: await ev("cur") };
   await ev(COUNTDOWN_NEVER_ENDS);
+  await keepAScanOfPreview1(out.folder);
   await ev("location.hash=" + JSON.stringify("s=" + f));
   await previewOpened(f + ".preview1");
   out.numbers1 = await ev(countsOf);
@@ -4238,6 +4339,7 @@ async function lateframes(out) {
 }
 async function watchfolder(out) {
   await previewEnd();
+  await keepAScanOfPreview1(out.folder);
   const b = await newTabWithOwnSession(), rows = '[...document.querySelectorAll("#jobs tr")].slice(1).map(r=>r.cells[0].textContent)';
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("prompt", "denied", "", b, false);
   await cdp("Page.navigate", { url: R().url + "#s=" + out.folder }, b);
@@ -5102,6 +5204,7 @@ async function addbuttons(out) {
   await ev('st("");tasksPosted.length=0;startScan("My film",{holder:"24x217",emulsion:"generic-neg",jpeg:false}).then(()=>0)');
   out.startedAnyway = { said: await rst(), posted: await ev("tasksPosted.length"),
                         files: Object.keys(await ev(SHA_OF_FOLDER_FILES("My film"))) };
+  await keepAScanOfPreview1("B");
   await openIn("B");
   await ev(HOLD_READS_OF_FOLDER(tooLong));
   await ev(`window.__late=addTargetRead(${JSON.stringify(tooLong)});0`);
@@ -6345,6 +6448,7 @@ async function scanlogstart(out) {
   out.settingsChanged = await settings();
 
   await until(ADD_ENABLED, "add scan offered", 30000);
+  await keepAScanOfPreview1(folder);
   await ev('__posts="refuse";st("")');
   await click("add");
   await until('!startingScan&&document.getElementById("rst").textContent', "add scan refused", 30000);
@@ -8041,7 +8145,7 @@ async function scanlogsliders(out) {
   });
 }
 
-const MODES = { librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const MODES = { librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
   if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);

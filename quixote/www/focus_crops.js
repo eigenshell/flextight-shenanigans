@@ -197,14 +197,15 @@ async function focusCropPut(crop, name, dng) {
   }
   return true;
 }
-async function focusCropsDiscard(folder, dir = lib.dir) {
-  const discarded = { scored: [], waiting: [] };
-  for (const crop of focusCropsScored())
+async function focusCropsDiscard(folder, dir = lib.dir, onlyOfScanOrNull = null) {
+  const discarded = { scored: [], waiting: [] },
+    isOfTheScan = ({ scanId }) => !onlyOfScanOrNull || scanId === onlyOfScanOrNull;
+  for (const crop of focusCropsScored().filter(isOfTheScan))
     if ((await libPlace(crop.scanId, dir)).folder === folder) {
       discarded.scored.push(crop);
       focusCropSettled(crop);
     }
-  for (const crop of focusCropsHeld())
+  for (const crop of focusCropsHeld().filter(isOfTheScan))
     if ((await isSameLibrary(crop.dir, dir)) && (await crop.folder.catch(() => "")) === folder) crop.isGone = true;
   discarded.waiting = focusCropsHeld().filter((crop) => crop.isGone);
   focusCropsWaiting = focusCropsWaiting.filter((crop) => !crop.isGone);

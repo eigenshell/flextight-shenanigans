@@ -3572,6 +3572,51 @@ scanincountdown = run_fixture("scanincountdown", "scanincountdown")
 stopsaving = run_fixture("stopsaving", "stopsaving", gate="window",
                          gate_at=0.25)
 stopended = run_fixture("stopended", "stopended", gate="window", gate_at=0.5)
+emptypreview = run_fixture("emptypreview", "emptypreview")
+
+
+@needs_chrome
+def test_page_add_scan_replaces_an_empty_preview(emptypreview):
+    out, _, _ = emptypreview
+    assert out["tasksBefore"] == [["preview", []], ["scan", [8]]]
+    assert out["numbers"] == [7, 8, 9, 10, 11, 12]
+    assert out["recordAfter"]["created"] != out["recordBefore"]["created"]
+    assert all(" retry" not in label for label in out["labels"])
+    assert all(" retry" not in label for label in out["labelsAfterAReload"])
+    assert "8" not in out["said"]
+    assert out["scansTheServerRemembers"] == [8]
+    assert out["scansTheReviewCounts"] == []
+    assert out["tasksAfter"] == [["preview", []]]
+    assert out["streamsAfter"] in ([], ["strip"])
+    assert sorted(out["after"]) == sorted(out["before"])
+    untouched = ("preview1.json", "raw/1_01.dng", "raw/preview1.dng")
+    for name in untouched:
+        assert out["after"][name] == out["before"][name], name
+    assert "preview.deleted" in out["log"]
+
+
+@needs_chrome
+def test_page_a_replaced_preview_is_never_written_again(emptypreview):
+    refused = emptypreview[0]["oldRecordRefused"]
+    assert "this preview was replaced: open the scan again" in refused
+
+
+@needs_chrome
+def test_page_only_scan_deletes_the_empty_preview_last_open(emptypreview):
+    out, _, _ = emptypreview
+    first = out["folder"]
+    reloaded = out["foldersAfterAReloadedScan"]
+    assert len(reloaded) == 2 and first in reloaded
+    kept = out["filesAfterAReloadedScan"]
+    assert {name for name in out["before"]
+            if kept.get(name) != out["before"][name]} == {"preview2.json"}
+    assert out["foldersAfterLooking"] == reloaded
+    assert "preview1.json" in out["firstAfterScan"]
+    assert not [name for name in out["firstAfterScan"] if "preview2" in name]
+    assert out["third"] not in out["foldersAtTheEnd"]
+    assert set(reloaded) < set(out["foldersAtTheEnd"])
+
+
 stoppreview = run_fixture("stoppreview", "stoppreview", gate="preview")
 leftunread = run_fixture("leftunread", "leftunread")
 
@@ -3855,25 +3900,28 @@ unanswered = run_fixture("unanswered", "unanswered")
 def test_page_a_preview_the_server_said_nothing_about_is_kept(unanswered):
     out, _, _ = unanswered
     silent = out["silent"]
-    assert silent["cur"] == out["folder"] + ".preview2"
-    assert silent["files"] == ["preview1.json", "preview2.json"]
+    assert silent["cur"] == out["folder"] + ".preview1"
+    assert silent["files"] == ["preview1.json"]
+    assert silent["isReplaced"] is True
+    assert silent["streams"] == []
     assert "did not answer" in silent["said"]
 
 
 @needs_chrome
-def test_page_a_preview_the_server_never_got_leaves_no_record(unanswered):
+@pytest.mark.parametrize("posts, said", [
+    ("neverArrived", "no answer"), ("refused", "refused by the test")])
+def test_page_a_preview_not_started_leaves_the_empty_one(
+        unanswered, posts, said):
     out, _, _ = unanswered
-    assert out["neverArrived"] == {
-        "cur": out["folder"] + ".preview1", "files": ["preview1.json"],
-        "said": "no answer"}
+    assert out[posts] == {
+        "cur": out["folder"] + ".preview1", "said": said, "isAsBefore": True}
 
 
 @needs_chrome
 def test_page_a_preview_that_ended_before_its_answer_is_kept(unanswered):
     out, _, _ = unanswered
     assert out["endedAlready"] == {
-        "isOpen": True,
-        "files": ["preview1.json", "preview2.json", "preview3.json"]}
+        "isOpen": True, "files": ["preview1.json"]}
 
 
 twolibraries = run_fixture("twolibraries", "twolibraries")

@@ -14,6 +14,11 @@
 #define OLD_PREVIEW_FILE "preview.dng"
 #define OLD_STRIP_FILE "strip.dng"
 #define PREVIEW_WORD "preview"
+#define RAW_DIRECTORY "raw/"
+#define FOCUS_DIRECTORY "focus/"
+#define LOG_NAME "scan"
+#define LOG_ENDING ".log"
+#define FEWEST_DIGITS_OF_A_REPEATED_IMAGE 3
 
 typedef struct place_of_preview {
   const char* folder;
@@ -232,26 +237,30 @@ static bool is_text_property(const qx_json* in, const char* key,
   return is_string(*value);
 }
 
+static place_of_preview read_place_id(const qx_json* id, bool names_a_folder) {
+  place_of_preview place = {id->string, id->string_length, 1, true};
+  size_t dot = id->string_length;
+  while(dot > 0 && id->string[dot - 1] != '.') dot--;
+  if(names_a_folder || dot <= 1) return place;
+  int32_t preview =
+    read_numbered_preview(id->string + dot, id->string_length - dot, "");
+  if(preview > 0) {
+    place.folder_length = dot - 1;
+    place.preview = preview;
+    place.is_old_record = false;
+  }
+  return place;
+}
+
 int32_t qx_scan_place_write_place(const qx_json* in, ft_text_buffer* out,
                                   ft_err* error) {
   const qx_json* id;
   if(is_text_property(in, "id", &id) == false)
     return ft_fail(error, "place: id is not text");
   const qx_json* is_folder = qx_json_get(in, "is_folder");
-  place_of_preview place = {id->string, id->string_length, 1, true};
   bool names_a_folder =
     is_folder != NULL && is_folder->type == QX_JSON_BOOL && is_folder->is_true;
-  size_t dot = id->string_length;
-  while(dot > 0 && id->string[dot - 1] != '.') dot--;
-  if(names_a_folder == false && dot > 1) {
-    int32_t preview =
-      read_numbered_preview(id->string + dot, id->string_length - dot, "");
-    if(preview > 0) {
-      place.folder_length = dot - 1;
-      place.preview = preview;
-      place.is_old_record = false;
-    }
-  }
+  place_of_preview place = read_place_id(id, names_a_folder);
   return write_place(&place, out, error);
 }
 
@@ -348,5 +357,183 @@ int32_t qx_scan_place_write_first_frame(const qx_json* in, ft_text_buffer* out,
       highest_frame = read.file.frame;
   }
   ft_append_format(out, "{\"first_frame\":%d}", (int)highest_frame + 1);
+  return 0;
+}
+
+typedef struct preview_look {
+  const qx_json* id;
+  place_of_preview place;
+  int32_t first_frame;
+} preview_look;
+
+static bool starts_with(const qx_json* name, const char* start) {
+  size_t length = strlen(start);
+  return name->string_length > length &&
+         memcmp(name->string, start, length) == 0;
+}
+
+static bool is_log(const qx_json* name) {
+  const char* text = name->string;
+  size_t length = name->string_length;
+  if(has_text(text, length, 0, LOG_NAME LOG_ENDING)) return true;
+  if(starts_with(name, LOG_NAME "_") == false) return false;
+  size_t number_start = strlen(LOG_NAME "_");
+  digit_run run = read_digits(text, length, number_start);
+  return is_number_from_one(&run) &&
+         has_text(text, length, number_start + run.digits, LOG_ENDING);
+}
+
+static bool is_image_ending(const char* text, size_t length, size_t start) {
+  if(has_text(text, length, start, ".dng")) return true;
+  if(start >= length || text[start] != '_') return false;
+  digit_run repeat = read_digits(text, length, start + 1);
+  return repeat.digits >= FEWEST_DIGITS_OF_A_REPEATED_IMAGE &&
+         has_text(text, length, start + 1 + repeat.digits, ".dng");
+}
+
+static bool is_image_of(const preview_look* look, const qx_json* name) {
+  if(starts_with(name, RAW_DIRECTORY) == false) return false;
+  const char* base = name->string + strlen(RAW_DIRECTORY);
+  size_t length = name->string_length - strlen(RAW_DIRECTORY);
+  size_t word_length = strlen(PREVIEW_WORD);
+  if(look->place.is_old_record && has_text(base, length, 0, OLD_STRIP_FILE))
+    return true;
+  if(length <= word_length || memcmp(base, PREVIEW_WORD, word_length) != 0)
+    return false;
+  if(look->place.is_old_record)
+    return is_image_ending(base, length, word_length);
+  digit_run run = read_digits(base, length, word_length);
+  return is_number_from_one(&run) &&
+         run.value == look->place.preview &&
+         is_image_ending(base, length, word_length + run.digits);
+}
+
+static bool is_focus_crop_of(const preview_look* look, const qx_json* name) {
+  if(starts_with(name, FOCUS_DIRECTORY) == false) return false;
+  size_t start = strlen(FOCUS_DIRECTORY);
+  digit_run frame = read_digits(name->string, name->string_length, start);
+  return frame.digits > 0 &&
+         (frame.is_too_big || frame.value >= look->first_frame);
+}
+
+static bool is_own_record(const preview_look* look, const qx_json* name) {
+  read_name read = read_path(name->string, name->string_length);
+  return is_record(&read) &&
+         read.preview == look->place.preview &&
+         (read.kind == NAME_OLD_RECORD) == look->place.is_old_record;
+}
+
+static bool is_own_file(const preview_look* look, const qx_json* name) {
+  return is_image_of(look, name) || is_focus_crop_of(look, name);
+}
+
+static bool is_scan_kept(const qx_json* frame) {
+  const qx_json* earlier = qx_json_get(frame, "earlier");
+  return qx_json_is_js_truthy(qx_json_get(frame, "raw")) ||
+         qx_json_is_js_truthy(qx_json_get(frame, "out")) ||
+         (earlier != NULL && earlier->count > 0);
+}
+
+static bool is_task_of(const preview_look* look, const qx_json* task) {
+  const qx_json* strip = qx_json_get(task, "strip");
+  return is_string(strip) &&
+         strip->string_length == look->id->string_length &&
+         memcmp(strip->string, look->id->string, strip->string_length) == 0;
+}
+
+static bool may_task_give_a_scan(const qx_json* task) {
+  const qx_json* state = qx_json_get(task, "state");
+  if(qx_json_string_is(state, "failed") || qx_json_string_is(state, "stopped"))
+    return false;
+  bool is_preview = qx_json_string_is(qx_json_get(task, "kind"), "preview");
+  return is_preview == false || qx_json_string_is(state, "done") == false;
+}
+
+static bool is_empty(const preview_look* look, const qx_json* in) {
+  FOR_EACH_MEMBER(frame, qx_json_get(qx_json_get(in, "scan"), "frames")) {
+    if(is_scan_kept(frame)) return false;
+  }
+  FOR_EACH_MEMBER(task, qx_json_get(in, "tasks")) {
+    if(is_task_of(look, task) && may_task_give_a_scan(task)) return false;
+  }
+  FOR_EACH_MEMBER(name, qx_json_get(in, "names")) {
+    if(is_string(name) == false ||
+       is_own_record(look, name) ||
+       is_own_file(look, name))
+      continue;
+    read_name read = read_path(name->string, name->string_length);
+    if(read.kind != NAME_IGNORED && read.preview >= look->place.preview)
+      return false;
+  }
+  return true;
+}
+
+static void write_item(const qx_json* item, bool* is_first,
+                       ft_text_buffer* out) {
+  if(*is_first == false) ft_append_text(out, ",");
+  *is_first = false;
+  qx_json_write(item, out);
+}
+
+static void write_names(const preview_look* look, const qx_json* names,
+                        bool are_own, ft_text_buffer* out) {
+  bool is_first = true;
+  FOR_EACH_MEMBER(name, names) {
+    if(is_string(name) == false || is_own_record(look, name)) continue;
+    if(is_own_file(look, name) == are_own) write_item(name, &is_first, out);
+  }
+}
+
+static bool is_alone(const preview_look* look, const qx_json* names) {
+  FOR_EACH_MEMBER(name, names) {
+    if(is_string(name) == false ||
+       is_own_record(look, name) ||
+       is_own_file(look, name) ||
+       is_log(name))
+      continue;
+    return false;
+  }
+  return true;
+}
+
+static bool is_array(const qx_json* value) {
+  return value != NULL && value->type == QX_JSON_ARRAY;
+}
+
+int32_t qx_scan_place_write_empty(const qx_json* in, ft_text_buffer* out,
+                                  ft_err* error) {
+  const qx_json* id;
+  if(is_text_property(in, "id", &id) == false)
+    return ft_fail(error, "empty: id is not text");
+  const qx_json* names = qx_json_get(in, "names");
+  const qx_json* tasks = qx_json_get(in, "tasks");
+  if(is_array(names) == false ||
+     is_array(tasks) == false ||
+     is_array(qx_json_get(qx_json_get(in, "scan"), "frames")) == false)
+    return ft_fail(error, "empty: names, tasks or the scan's frames missing");
+  bool is_old_record =
+    qx_json_string_is(qx_json_get(in, "record"), OLD_RECORD_FILE);
+  preview_look look = {id, read_place_id(id, is_old_record),
+                       whole_number_or_zero(qx_json_get(in, "first_frame"),
+                                            QX_SCAN_PLACE_NUMBER_LIMIT)};
+  if(look.first_frame == 0)
+    return ft_fail(error, "empty: first_frame is not a number from 1");
+  if(is_empty(&look, in) == false) {
+    ft_append_text(out, "{\"empty\":false}");
+    return 0;
+  }
+  ft_append_text(out, "{\"empty\":true,\"own\":[");
+  write_names(&look, names, true, out);
+  ft_append_text(out, "],\"rest\":[");
+  write_names(&look, names, false, out);
+  ft_append_text(out, "],\"tasks\":[");
+  bool is_first = true;
+  FOR_EACH_MEMBER(task, tasks) {
+    const qx_json* task_id = qx_json_get(task, "id");
+    if(is_task_of(&look, task) && task_id != NULL)
+      write_item(task_id, &is_first, out);
+  }
+  ft_append_format(out, "],\"alone\":%s}",
+                   is_alone(&look, names) ? "true" : "false");
   return 0;
 }
