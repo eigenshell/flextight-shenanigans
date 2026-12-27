@@ -18,7 +18,6 @@
 #include "sc_window.h"
 
 #define DESCRIPTOR_X_OFFSET 14
-#define DESCRIPTOR_Y_OFFSET 18
 #define DESCRIPTOR_LAMP_OFFSET 76
 #define MESSAGE_LINE_CAPACITY_BYTES SC_EVENTS_LINE_MAX
 #define RECORD_TEXT_CAPACITY_BYTES 512
@@ -294,8 +293,7 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
            stream->focus_crop_or_zero_for_the_window, stream->preset, ppi,
            r->pixels_per_line,
            ft_read_big_endian32(descriptor, DESCRIPTOR_X_OFFSET),
-           r->wanted_lines_after_cap,
-           ft_read_big_endian32(descriptor, DESCRIPTOR_Y_OFFSET),
+           r->wanted_lines_after_cap, r->first_line,
            descriptor[SC_RUN_BIN_OFFSET], r->line_period_byte, r->line_bytes,
            is_calibration_reused ? 0 : SC_RUN_CALIBRATION_LINES,
            is_calibration_reused ? "\ncal_from=1" : "",

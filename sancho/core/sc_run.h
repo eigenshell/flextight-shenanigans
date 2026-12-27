@@ -39,6 +39,8 @@ typedef struct sc_scan_request {
   int64_t lines_the_drum_starts_before_line_0;
   int64_t wanted_lines_or_0_for_window;
   uint8_t line_period_byte_or_0_to_leave_it;
+  uint32_t resolution_before_the_drum_slowed_or_0;
+  uint32_t first_line_before_the_drum_slowed;
   uint32_t hold_before_calibration_ms;
   uint32_t first_hold_ms;
   bool is_calibration_reused;
@@ -95,7 +97,7 @@ typedef struct sc_scan_sinks {
 
 typedef struct sc_scan_result {
   uint8_t descriptor_after_set_window[SC_SET_WINDOW_DESCRIPTOR_BYTES];
-  uint32_t resolution_ppi_x10000, pixels_per_line, window_lines;
+  uint32_t resolution_ppi_x10000, first_line, pixels_per_line, window_lines;
   uint16_t line_bytes;
   int64_t wanted_lines_after_cap, kept_lines;
   bool has_image_flood_run;

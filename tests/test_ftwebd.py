@@ -1641,6 +1641,21 @@ def test_3x6x6_fastest_bin_at_1730_is_2(ctl):
     assert [f["bin"] for f in scanned_fields_on_3x6x6(ctl, window)] == [2]
 
 
+def test_a_slowed_scan_names_its_real_ppi_and_first_line(binary, tmp_path):
+    window = {"x": 5000, "w": 24000, "y": 60000, "h": 1000, "ppi": 2000,
+              "bin": 1}
+    headers = []
+    with server_keeping_data_until_acked(binary, tmp_path) as s:
+        for name, exposure in (("stock", 100), ("slowed", 200)):
+            tid = s.add(dict(scan_task(name, window=window), exposure=exposure))
+            records = sock_all(s, tid, ack_every=1)
+            headers.append(records_per_scan(records)[0]["header"])
+            assert s.wait(tid)["state"] == "done"
+    stock, slowed = headers
+    assert slowed["line_period"] != stock["line_period"]
+    assert (slowed["ppi"], slowed["y"]) == (stock["ppi"], stock["y"])
+
+
 def window_column_of_holder_mm(window, across_mm):
     return (across_mm * 1000 - window["x"]) * window["ppi"] / 25400
 

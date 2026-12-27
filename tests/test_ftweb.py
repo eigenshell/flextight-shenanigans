@@ -970,6 +970,16 @@ def test_engine_dmax_is_measured_never_modelled(tools, tmp_path):
 
 
 @needs_cc
+def test_a_slowed_scan_is_not_measured_for_dmax(tools, tmp_path):
+    write_preview_calibration_burst(tmp_path / "slowed")
+    with (tmp_path / "slowed.txt").open("a") as header:
+        header.write("line_period=167\n")
+    r = subprocess.run([str(tools), "--dmax-measure", str(tmp_path / "slowed"),
+                        "2026-12-27"], capture_output=True, text=True)
+    assert r.returncode == 1 and "slowed" in r.stderr
+
+
+@needs_cc
 def test_engine_resolutions_on_3x6x6_are_the_five_it_can_scan(tools,
                                                               tmp_path):
     run = lambda a: subprocess.run([str(tools), *map(str, a)],

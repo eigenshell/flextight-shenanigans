@@ -30,6 +30,7 @@
 #include "ft_icc.h"
 #include "ft_job.h"
 #include "ft_jpeg.h"
+#include "ft_line_period.h"
 #include "ft_microcode.h"
 #include "ft_motor_positions.h"
 #include "ft_noise_model.h"
@@ -640,6 +641,9 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   size_t len;
   if(!is_cal_whole_lines_of_px_on_the_ccd(px, cal_n) || bin < 1 || !(ppi > 0))
     return fail(w, "dmax: the .txt's px, ppi and bin do not fit the .cal");
+  if(qx_meta_whole_number_or_minus1(meta, meta_n, "line_period") >
+     FT_LINE_PERIOD_BYTE_STOCK)
+    return fail(w, "dmax: a slowed scan is not measured");
   if(taken_n == 0 || taken_n >= sizeof m.taken_text_or_empty)
     return fail(w, "dmax: taken must be one word");
   for(i = 0; i < taken_n; i++)
