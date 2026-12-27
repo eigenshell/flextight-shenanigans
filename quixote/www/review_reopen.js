@@ -17,7 +17,6 @@ async function load() {
     partHeader = p && p.head;
   if (!raw || !cal) {
     if (detectedJob && job && (await recover(s, job))) return;
-    $("again").hidden = !!pvOpen();
     if (!pvOpen()) pvSay("the scan's preview is not in this browser");
     if (detectedJob) st("preview: " + storedPreview.m, 1);
     else if (!$("rst").classList.contains("err")) st("no preview yet");
@@ -40,7 +39,7 @@ async function load() {
     pvOk = 1;
     pvSay();
   } catch (e) {
-    const why = textForUser(e, "it could not be shown: press Preview again");
+    const why = textForUser(e, "it could not be shown: " + pressToPreviewAgain());
     pvSay("the scan's preview: " + why);
     return st("preview: " + why, e);
   }

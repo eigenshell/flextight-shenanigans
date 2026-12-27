@@ -40,6 +40,7 @@ async function review(s) {
   framesToRetry.clear();
   task = null;
   rescan.clear();
+  pressesToTakeBack.clear();
   windowsScannedWhole.clear();
   pvOk = 0;
   pvSay("another scan opened");
@@ -206,7 +207,16 @@ function wire() {
       again.notDone();
       return;
     }
+    isPreviewAgainAsked = true;
+    retryButtonsShow();
     try {
+      while (qStale()) await qSync();
+      const refused = whyThePreviewIsNotRepeated() || (mayPreviewAgain() ? "" : "the preview stays: a frame was confirmed. Press Add scan");
+      if (isTooLate() || refused) {
+        again.notDone({ refused: refused || undefined });
+        if (!isTooLate()) st(refused, 1);
+        return;
+      }
       const old = (openScan && openScan.job) || "",
         isOldKept = await isStructural(old);
       if (isTooLate()) {
@@ -229,8 +239,12 @@ function wire() {
       const refused = textForUser(e, "the preview could not be started again: try again");
       again.notDone({ refused });
       st(refused, 1);
+    } finally {
+      isPreviewAgainAsked = false;
+      retryButtonsShow();
     }
   };
+  $("retryall").onclick = () => scanFramesAgain(queueTable.retry.slice(), "retry");
   addEventListener("keydown", onKey);
   let lastBedSize = "";
   const refit = () => {

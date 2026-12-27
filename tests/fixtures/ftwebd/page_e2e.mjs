@@ -303,7 +303,7 @@ async function quiet(quietPastDebouncedSavesMs = 700, max = 60000) {
 
 const STUB_WAKE_LOCK = '(()=>{window.__wake={req:0,rel:0,held:0};Object.defineProperty(navigator,"wakeLock",{configurable:true,value:{request:async()=>{__wake.req++;__wake.held=1;const s={_l:[],addEventListener(e,f){s._l.push(f)},release:async()=>{__wake.rel++;__wake.held=0;s._l.forEach(f=>f())}};return s}}})})()';
 const COUNTDOWN_NEVER_ENDS = "countdownMs=1e9";
-const MODES_WITHOUT_PROBE = ["wideframe", "probeoff", "stuckfolder", "blocksitself", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "reloadstepheld", "tasksunread", "takeoversaving", "idlecontrol"];
+const MODES_WITHOUT_PROBE = ["retryframes", "rescanframe", "reloadmidrescan", "previewretry", "retrygreyed", "wideframe", "probeoff", "stuckfolder", "blocksitself", "short", "recover", "cutnext", "goneunseen", "gonebackoff", "stopthenadd", "stopthenscan", "scanincountdown", "stopsaving", "stopended", "nextscan", "strandedsave", "takeoverleft", "takeoverlibraries", "reloadmidscan", "reloadstepheld", "tasksunread", "takeoversaving", "idlecontrol"];
 const landingSkip = () => ev('(()=>{const s=document.getElementById("skipdev"),h=document.getElementById("webgpuhow");' +
   'return {pressed:s.getAttribute("aria-pressed"),disabled:s.disabled,title:s.title,howHidden:h.hidden,' +
   'howHref:h.href,stored:ls("skipDevelopment")}})()');
@@ -472,6 +472,9 @@ async function replay(out) {
   out.f1End = await ev("JSON.stringify(frame(1))");
   out.linesEnd = await ev("liveBar.line");
   out.pvRecs = await opfsSave(out.strip, "strip", "pv");
+  await ev("endCountdown()");
+  await pick(1);
+  await key("Backspace");
   await again(out.again = {});
 }
 
@@ -628,6 +631,7 @@ async function fail(out) {
 async function again(out) {
   await previewEnd();
   out.first = await ev('[...stripTasksById.values()].filter(j=>j.kind==="preview").map(j=>j.id)');
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
   holdNextStreamAtGate();
   await ev('document.getElementById("again").click()');
   await until('[...stripTasksById.values()].some(j=>j.kind==="preview"&&!j.closed&&j.id!==' + out.first[0] + ') || /error|exists/i.test(document.getElementById("rst").textContent)', "second preview", 30000);
@@ -4089,7 +4093,10 @@ async function refusedstart(out) {
     ';dec[1]="confirmed";framesWithDngInLibrary.push(1);rescan.add(1);qSync()');
   out.todoWithARescan = await ev(afterQueueTableSync("queueTable.todo"));
   out.rescanWaiting = await clickRefused("add");
-  await ev("cancelStart();rescan.clear();tasksPosted.length=0;window.__heldAsk=new Promise(y=>window.__answerAsk=y);0");
+  await ev("cancelStart();rescan.clear();tasksPosted.length=0;for(const f of openScan.frames)Object.assign(f,{raw:null,decision:'pending'});" +
+    "for(const f of frames)dec[f.n]='pending';framesWithDngInLibrary.length=0;jobs()");
+  await until(AGAIN_OFFERED, "Retry preview offered", 20000);
+  await ev("window.__heldAsk=new Promise(y=>window.__answerAsk=y);0");
   await click("again");
   await until("window.__isAskHeld", "Preview again asks the server");
   await ev('__posts="count"');
@@ -4101,7 +4108,7 @@ async function refusedstart(out) {
   await ev('__posts="refuse";window.__libPlace=libPlace;libPlace=async()=>{throw new Error("the disk is gone")}');
   out.placeFailed = await clickRefused("add").catch((e) => ({ said: e.message }));
   await ev("libPlace=__libPlace");
-  await ev('openScan.frames.find(x=>x.n===2).decision="confirmed";tasksPosted.length=0;__posts="count";window.__redo=redo;' +
+  await ev('openScan.frames.find(x=>x.n===2).decision="confirmed";dec[2]="confirmed";tasksPosted.length=0;__posts="count";window.__redo=redo;' +
     'redo=()=>new Promise(y=>window.__redone=y);window.__recovered=0;recover(cur,openScan.job).catch(()=>{}).finally(()=>window.__recovered=1);0');
   await until("window.__redone", "the recovery asks the server", 20000);
   await ev("startingScan=true;__redone()");
@@ -6480,6 +6487,7 @@ async function scanlogstart(out) {
   await quiet();
   const dragged = await ev("frame(2)"),
     endedPreview = await ev('[...stripTasksById.values()].find((j) => j.kind === "preview").id');
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
   await click("again");
   await until('[...stripTasksById.values()].some((j) => j.kind === "preview" && j.id !== ' + endedPreview + ")", "previewed again", 30000);
   await previewEnd();
@@ -6787,6 +6795,58 @@ const theLogAndWhatItMustExplain = () => inPage(async () => {
   return { exported: await saved, file: new TextDecoder("latin1").decode(log), queue: await api("/api/tasks"),
            record: JSON.parse(await (await (await libFileAt(dir, "preview1.json")).getFile()).text()) };
 });
+async function scanlogagain(out) {
+  await scanLogTab([]);
+  await previewEnd();
+  await pick(2);
+  await dragSelectedRightEdgeLeft(40);
+  await quiet();
+  const kept = await ev("frameBoxes()");
+  await pressAgainUntilPreviewed();
+  await previewEnd();
+  await quiet();
+  out.again = { kept, lines: await scanLogNow() };
+  out.fullStrip = await inPage(async () => {
+    const real = ft.t, numbers = Array.from({ length: 64 }, (_, i) => i + 1),
+      box = (n) => ({ n, x: n + 0.123, y: 2.5, w: 30.25, h: 40.75 });
+    frames = numbers.map((n) => ({ ...box(n), x: n }));
+    jobBeforePreviewAgain = "a job";
+    ft.t = async (op, ...a) => op === "framesRedetect" ? { n: numbers, shift: [0.1, 0.2], text: "x".repeat(20000) }
+      : op === "jobJson" ? { frames: numbers.map(box) } : real(op, ...a);
+    const followed = { id: cur }, streamedBefore = streamedPreview;
+    streamedPreview = followed;
+    const latest = () => scanLogLatest(cur, "frames.matched"),
+      again = async () => {
+        streamedPreview = followed;
+        jobBeforePreviewAgain = "a job";
+        await redetectNow(followed);
+        return latest();
+      };
+    try {
+      framesDetectedSay({ frames, grid: true }, followed);
+      const { fields, causes } = await again(),
+        whole = { fields: JSON.parse(JSON.stringify(fields)), causes: causes.length };
+      followed.boxLines = new Map();
+      startingScan = true;
+      $("again").onclick();
+      startingScan = false;
+      const refusedPress = scanLogLatest(cur, "preview.again");
+      whole.isThePressRefused = refusedPress.fields.changed === false;
+      const after = await again();
+      whole.namesAPressThatDidNothing = after.causes.includes(refusedPress);
+      const answer = ft.t;
+      ft.t = (op, ...rest) => {
+        if (op === "jobJson") streamedPreview = { id: "another" };
+        return answer(op, ...rest);
+      };
+      whole.isLoggedAfterMovingOn = (await again()) !== after;
+      return whole;
+    } finally {
+      streamedPreview = streamedBefore;
+      ft.t = real;
+    }
+  });
+}
 async function scanlogscan(out) {
   await scanLogTab([]);
   await previewEnd();
@@ -6819,13 +6879,6 @@ async function scanlogscan(out) {
   await ev(WR_IDLE);
   await quiet();
   out.rescanned = await scanLogNow();
-  const kept = await ev("frameBoxes()"),
-    previews = await ev('[...stripTasksById.values()].filter((j)=>j.kind==="preview").length');
-  await click("again");
-  await until('[...stripTasksById.values()].filter((j)=>j.kind==="preview").length>' + previews, "previewed again", 30000);
-  await previewEnd();
-  await quiet();
-  out.again = { kept, lines: await scanLogNow() };
   out.whole = await theLogAndWhatItMustExplain();
 
   out.notStarted = await inPage(async () => {
@@ -7147,46 +7200,6 @@ async function scanlogscan(out) {
              other: lines.map((e) => ({ topic: e.topic, to: e.fields.to, task: e.fields.task, isCausedByTheRestart: e.causes.includes(lines[0]) })) };
   });
   out.afterRestart = await scanLogNow();
-  out.fullStrip = await inPage(async () => {
-    const real = ft.t, numbers = Array.from({ length: 64 }, (_, i) => i + 1),
-      box = (n) => ({ n, x: n + 0.123, y: 2.5, w: 30.25, h: 40.75 });
-    frames = numbers.map((n) => ({ ...box(n), x: n }));
-    jobBeforePreviewAgain = "a job";
-    ft.t = async (op, ...a) => op === "framesRedetect" ? { n: numbers, shift: [0.1, 0.2], text: "x".repeat(20000) }
-      : op === "jobJson" ? { frames: numbers.map(box) } : real(op, ...a);
-    const followed = { id: cur }, streamedBefore = streamedPreview;
-    streamedPreview = followed;
-    const latest = () => scanLogLatest(cur, "frames.matched"),
-      again = async () => {
-        streamedPreview = followed;
-        jobBeforePreviewAgain = "a job";
-        await redetectNow(followed);
-        return latest();
-      };
-    try {
-      framesDetectedSay({ frames, grid: true }, followed);
-      const { fields, causes } = await again(),
-        whole = { fields: JSON.parse(JSON.stringify(fields)), causes: causes.length };
-      followed.boxLines = new Map();
-      startingScan = true;
-      $("again").onclick();
-      startingScan = false;
-      const refusedPress = scanLogLatest(cur, "preview.again");
-      whole.isThePressRefused = refusedPress.fields.changed === false;
-      const after = await again();
-      whole.namesAPressThatDidNothing = after.causes.includes(refusedPress);
-      const answer = ft.t;
-      ft.t = (op, ...rest) => {
-        if (op === "jobJson") streamedPreview = { id: "another" };
-        return answer(op, ...rest);
-      };
-      whole.isLoggedAfterMovingOn = (await again()) !== after;
-      return whole;
-    } finally {
-      streamedPreview = streamedBefore;
-      ft.t = real;
-    }
-  });
   out.nothingOpen = await inPage(async () => {
     const opened = openScan, said = [], real = st;
     openScan = null;
@@ -7711,6 +7724,16 @@ async function scanlogcontrols(out) {
     await pick(n);
     await ev('decide("skipped")');
   }
+  await quiet();
+  await ev("dustSet(1,false)");
+  await until("!pvDusting.size&&!frames.some(f=>dustOf(f.n))", "the dust network at rest before the preview is repeated");
+  await ev("endCountdown()");
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
+  const previewId = await ev('Math.max(...[...stripTasksById.values()].filter(j=>j.kind==="preview").map(j=>j.id))');
+  await press("again");
+  await until('[...stripTasksById.values()].some(j=>j.kind==="preview"&&j.id>' + previewId + ")", "previewed again", 30000);
+  await previewEnd();
+  await quiet();
   await pick(1);
   await press("ok");
   await until("!!cancelCountdown", "the countdown");
@@ -7743,6 +7766,10 @@ async function scanlogcontrols(out) {
   await until("[...stripTasksById.values()].every(j=>j.closed)", "stopped", 60000);
   await ev(COUNTDOWN_NEVER_ENDS);
   await ev("endCountdown()");
+  await ev('dec[4]="confirmed";framesToRetry.add(4);jobs()');
+  await until(SHOWN("retryall") + '&&!document.getElementById("retryall").disabled', "retry all offered", 30000);
+  await press("retryall");
+  await ev('cancelStart();dec[4]="skipped";framesToRetry.delete(4);jobs()');
 
   await ev("framesWithDngInLibrary.push(3)");
   await until(afterQueueTableSync("started(frame(3))"), "frame 3 scanned");
@@ -7775,15 +7802,11 @@ async function scanlogcontrols(out) {
   await press("alw");
 
   await ev("dustSet(1,false)");
-  await until("!pvDusting.size&&!frames.some(f=>dustOf(f.n))", "the dust network at rest before the next previews");
-  const previewId = await ev('Math.max(...[...stripTasksById.values()].filter(j=>j.kind==="preview").map(j=>j.id))');
-  await press("again");
-  await until('[...stripTasksById.values()].some(j=>j.kind==="preview"&&j.id>' + previewId + ")", "previewed again", 30000);
-  await previewEnd();
-  await quiet();
+  await until("!pvDusting.size&&!frames.some(f=>dustOf(f.n))", "the dust network at rest before the next preview");
   await ev("endCountdown()");
   await use("add while a scan starts", () => ev("startingScan=true;addScanFromReview();startingScan=false"));
   await until(ADD_ENABLED, "add scan offered", 30000);
+  await keepAScanOfPreview1(folder);
   await press("add");
   await until("!startingScan&&openScanId.endsWith('.preview2')&&frames.length>0&&!pvOpen()&&scanHasPageJob", "the second preview", 90000);
   await quiet();
@@ -7855,6 +7878,14 @@ async function scanlogactions(out) {
     },
     cropOf = (n, change) => `(()=>{const f=frame(${n});return crop(f,{x:f.x,y:f.y,w:f.w,h:f.h,${change}},"whole")})()`,
     makeTheQueueStale = (n) => `framesToRetry.has(${n})?framesToRetry.delete(${n}):framesToRetry.add(${n})`;
+
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
+  await use("a refused preview again", async () => {
+    await ev('__refusedRequest="POST /api/tasks";document.getElementById("again").click()');
+    await until('/refused by the test/.test(document.getElementById("rst").textContent)', "preview again refused");
+    await ev('__refusedRequest="";jobBeforePreviewAgain=""');
+  });
+  await ev('st("")');
 
   await pick(1);
   out.others = await ev(`(()=>{const v=(id)=>[...document.getElementById(id).options].map(o=>o.value).filter(v=>v!==document.getElementById(id).value);
@@ -8002,13 +8033,9 @@ async function scanlogactions(out) {
     await dragLive(beside, Math.round(last.y + last.h + 8), beside + 150, Math.round(last.y + last.h + 78));
   });
   await ev("delete __answers.frameAdd;ft('framesSet',openScan.job).then(framesReadAfterAnEdit)");
-  await use("a refused preview again", async () => {
-    await ev('__refusedRequest="POST /api/tasks";document.getElementById("again").click()');
-    await until('/refused by the test/.test(document.getElementById("rst").textContent)', "preview again refused");
-    await ev('__refusedRequest="";jobBeforePreviewAgain=""');
-  });
 
   await quiet();
+  await keepAScanOfPreview1(decodeURIComponent(folder));
   await ev('location.hash=""');
   await until('!document.getElementById("scan").disabled&&!location.hash.slice(1)', "landing again", 30000);
   await ev('document.getElementById("scan").click()');
@@ -8145,7 +8172,251 @@ async function scanlogsliders(out) {
   });
 }
 
-const MODES = { librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const JOB_ROWS = `[...document.querySelectorAll("#jobs tr")].slice(1).map((r)=>{const b=r.cells[2].querySelector("button");
+  return {frame:+r.cells[0].textContent,state:r.cells[2].querySelector(".tag").textContent,button:b?b.textContent:"",off:!!b&&b.disabled,title:b?b.title:""}})`;
+const jobRow = async (n) => (await ev(afterQueueTableSync(JOB_ROWS))).find((r) => r.frame === n);
+const ROW_IS = (n, state, button) => `${JOB_ROWS}.some((r)=>r.frame===${n}&&r.state===${JSON.stringify(state)}&&r.button===${JSON.stringify(button)})`;
+const pressInRow = (n) => ev(`[...document.querySelectorAll("#jobs tr")].find((r)=>r.cells[0].textContent==="${n}").querySelector("button").click()`);
+const AGAIN_OFFERED = SHOWN("again") + '&&!document.getElementById("again").disabled';
+const againNow = async () => ({ ...(await ev(BUTTON("again"))), shown: await ev(SHOWN("again")) });
+const pressAgainUntilPreviewed = async () => {
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
+  const last = await ev('Math.max(0,...lastQ.tasks.filter((t)=>t.kind==="preview").map((t)=>t.id))');
+  await click("again");
+  await until('lastQ.tasks.some((t)=>t.kind==="preview"&&t.id>' + last + ")", "previewed again", 30000);
+};
+async function clearedFrames(out, numbers) {
+  await holdQueueHead(out);
+  for (const n of numbers) {
+    await confirmFrame(n);
+    await until(`jobOf(${n})&&jobOf(${n}).state==="queued"`, n + " queued", 20000);
+  }
+  await until(SHOWN("clr"), "clear queue shown", 20000);
+  await click("clr");
+  for (const n of numbers) await until(ROW_IS(n, "retry", "Retry"), n + " to retry", 20000);
+}
+async function retryframes(out) {
+  await previewEnd();
+  await ev("countdownMs=200");
+  await pick(5);
+  await key("x");
+  await until(ROW_IS(5, "skipped", ""), "5 skipped");
+  out.allBefore = await ev(SHOWN("retryall"));
+  await clearedFrames(out, [1]);
+  out.allWithOne = await ev(SHOWN("retryall"));
+  await releaseQueueHead(out);
+  await clearedFrames(out, [2, 3]);
+  await pick(6);
+  out.rows = await ev(JOB_ROWS);
+  out.all = { ...(await ev(BUTTON("retryall"))), shown: await ev(SHOWN("retryall")) };
+  await ev(COUNTDOWN_NEVER_ENDS + ";tasksPosted.length=0");
+
+  await pressInRow(2);
+  await until("!!cancelCountdown", "the countdown of one");
+  out.pressed = { row: await jobRow(2), todo: await ev(afterQueueTableSync("queueTable.todo")), sel: await ev("sel"),
+                  toast: await ev('document.getElementById("tt").textContent') };
+  await click("tc");
+  await until(ROW_IS(2, "retry", "Retry"), "2 to retry again");
+  await confirmFrame(4);
+  await until("!!cancelCountdown", "the countdown of 4");
+  out.confirmedAfterTheCancel = await ev(afterQueueTableSync("queueTable.todo"));
+  await click("tc");
+  await pick(4);
+  await key("Backspace");
+  await until(ROW_IS(4, "pending", ""), "4 pending again");
+
+  await ev("window.__countdowns=0;const clock=clockAfter;clockAfter=(ms,f)=>{if(ms===countdownMs)__countdowns++;return clock(ms,f)};countdownMs=1234;0");
+  await click("retryall");
+  await until("[1,2,3].every((n)=>jobOf(n)&&jobOf(n).state==='queued')", "all three queued", 30000);
+  out.countdowns = await ev("__countdowns");
+  out.posted = await ev("tasksPosted.flatMap((t)=>t.frames).sort()");
+  await releaseQueueHead(out);
+  await until("[1,2,3].every((n)=>framesWithDngInLibrary.includes(n))&&" + NOTHING_OPEN, "all three scanned", 180000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.scannedRows = await ev(afterQueueTableSync(JOB_ROWS));
+  out.decisions = (await scanNow()).frames.map((f) => [f.n, f.decision, !!f.raw]);
+}
+async function retryfailed(out) {
+  await previewEnd();
+  await ev(SHORT_DATA_STREAM_RETRIES);
+  await seedOffset(0);
+  await ev("countdownMs=200");
+  await confirmFrame(1);
+  await until(ROW_IS(1, "retry", "Retry") + "&&" + NOTHING_OPEN, "frame 1 failed", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.failed = !!(await scanNow()).frames.find((f) => f.n === 1).failed;
+  out.again = await againNow();
+  await ev("RETRY.waitsMs=undefined;tasksPosted.length=0");
+  await pressInRow(1);
+  await until("jobOf(1)", "frame 1 queued again", 20000);
+  out.posted = await ev("tasksPosted.map((t)=>t.frames)");
+}
+async function rescanframe(out) {
+  await previewEnd();
+  await ev("countdownMs=200");
+  await confirmFrame(2);
+  await until("framesWithDngInLibrary.includes(2)&&" + NOTHING_OPEN, "frame 2 scanned", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  const files = () => ev(SHA_OF_FOLDER_FILES(out.folder)),
+    recorded = async () => (await scanNow()).frames.find((f) => f.n === 2);
+  out.first = { row: await jobRow(2), files: await files(), record: await recorded() };
+
+  await ev(COUNTDOWN_NEVER_ENDS + ";tasksPosted.length=0");
+  await pressInRow(2);
+  await until("!!cancelCountdown", "the countdown");
+  out.pressed = await jobRow(2);
+  await click("tc");
+  await until(ROW_IS(2, "done", "Rescan"), "2 done again");
+  await confirmFrame(3);
+  await until("!!cancelCountdown", "the countdown of 3");
+  out.confirmedAfterTheCancel = await ev(afterQueueTableSync("queueTable.todo"));
+  await click("tc");
+  await pick(3);
+  await key("Backspace");
+  await until(ROW_IS(3, "pending", ""), "3 pending again");
+
+  await ev("countdownMs=200");
+  await pressInRow(2);
+  await until('task&&task.kind==="scan"&&task.state==="running"&&' + STOP_ENABLED, "the rescan runs", 60000);
+  await click("stop");
+  await until(ROW_IS(2, "retry", "Retry") + "&&" + NOTHING_OPEN, "the stopped rescan to retry", 60000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.stopped = { files: await files(), record: await recorded() };
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED + "&&stripWhoseReviewHandlesItsQueue===cur", "reloaded", 90000);
+  await until(ROW_IS(2, "done", "Rescan"), "done after a reload");
+  await quiet();
+  out.afterAReload = { row: await jobRow(2), started: await ev("!!cancelCountdown") };
+
+  await ev("countdownMs=200");
+  await pressInRow(2);
+  await until("jobOf(2)", "queued again", 30000);
+  await until("!rescan.size&&" + NOTHING_OPEN, "the rescan saved", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.rescanned = { row: await jobRow(2), files: await files(), record: await recorded() };
+}
+async function reloadmidrescan(out) {
+  await previewEnd();
+  releaseGatedStream();
+  await ev("countdownMs=200");
+  await confirmFrame(2);
+  await until("framesWithDngInLibrary.includes(2)&&" + NOTHING_OPEN, "frame 2 scanned", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  const files = () => ev(SHA_OF_FOLDER_FILES(out.folder)),
+    recorded = async () => (await scanNow()).frames.find((f) => f.n === 2);
+  out.before = { files: await files(), raw: (await recorded()).raw.file };
+  await pressInRow(2);
+  await until('task&&task.kind==="scan"&&task.state==="running"', "the rescan runs", 60000);
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED + "&&stripWhoseReviewHandlesItsQueue===cur", "reloaded", 90000);
+  await until(NOTHING_OPEN + '&&lastQ.tasks.every((t)=>ended(t.state))', "the scan server is done", 120000);
+  await ev(WR_IDLE);
+  await quiet();
+  out.after = { files: await files(), raw: (await recorded()).raw.file, row: await jobRow(2) };
+}
+async function previewretry(out) {
+  out.running = await againNow();
+  releaseGatedStream();
+  await previewEnd();
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
+  out.good = await againNow();
+  await pick(2);
+  await dragSelectedRightEdgeLeft(40);
+  await quiet();
+  const kept = await ev("frameBox(frame(2))");
+  await pressAgainUntilPreviewed();
+  out.repeating = await againNow();
+  await previewEnd();
+  await until(AGAIN_OFFERED, "Retry preview offered once more", 30000);
+  await quiet();
+  out.border = { kept, now: await ev("frameBox(frame(2))") };
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED, "reloaded", 90000);
+  await until(AGAIN_OFFERED, "offered after a reload", 30000);
+
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await confirmFrame(1);
+  await until("!!cancelCountdown", "the countdown");
+  out.confirmed = await againNow();
+  await click("tc");
+  await quiet();
+  out.cancelled = await againNow();
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED + "&&stripWhoseReviewHandlesItsQueue===cur", "reloaded again", 90000);
+  await quiet();
+  await ev(COUNTDOWN_NEVER_ENDS + ";endCountdown()");
+  out.confirmedThenReloaded = await againNow();
+  await pick(1);
+  await key("Backspace");
+  await until(AGAIN_OFFERED, "back once the only Confirm is taken back", 30000);
+  await ev("countdownMs=200");
+  await clearedFrames(out, [1]);
+  await releaseQueueHead(out);
+  await quiet();
+  out.cleared = await againNow();
+}
+async function previewretrystopped(out) {
+  await until(STOP_ENABLED, "stop offered", 30000);
+  await click("stop");
+  releaseGatedStream();
+  await until("!pvOpen()", "stopped", 60000);
+  await until(AGAIN_OFFERED, "offered after a stop", 60000);
+  out.stopped = await againNow();
+  await pressAgainUntilPreviewed();
+  await previewEnd();
+  out.frames = await ev("frames.length");
+}
+const greyedNow = async () => ({ again: await againNow(), rows: (await ev(JOB_ROWS)).filter((r) => r.button), all: await ev(BUTTON("retryall")) });
+async function retrygreyed(out) {
+  await previewEnd();
+  await until(AGAIN_OFFERED, "Retry preview offered", 30000);
+  await inPage(() => {
+    window.__real = lastQ;
+    window.__listIs = (tasks) => { lastQ = { ...__real, tasks }; addButtonShow(); };
+  });
+  const elsewhere = { id: 99999, strip: "elsewhere.preview1", kind: "preview", state: "done", frames: [] },
+    listIs = (tasks) => inPage((tasks) => __listIs(tasks), tasks);
+  await listIs([elsewhere]);
+  out.unconfirmedOtherStrip = await againNow();
+  await listIs([]);
+  out.unconfirmedNoPreview = await againNow();
+  await ev("waitForTheTaskList={};addButtonShow()");
+  out.unconfirmedUnread = await againNow();
+  await ev("waitForTheTaskList=null;lastQ=__real;addButtonShow()");
+  await ev("countdownMs=200");
+  await clearedFrames(out, [1, 2]);
+  await releaseQueueHead(out);
+  await quiet();
+  await ev("__real=lastQ");
+  out.usable = await greyedNow();
+  await listIs([...(await ev("lastQ.tasks")), elsewhere]);
+  out.otherStrip = await greyedNow();
+  await ev("tasksPosted.length=0");
+  await ev('scanFramesAgain([1],"retry")');
+  await quiet();
+  out.pressedWhileGreyed = { posted: await ev("tasksPosted.length"), said: await rst(), row: await jobRow(1) };
+  await listIs([]);
+  out.restartedServer = await greyedNow();
+  await ev("waitForTheTaskList={};lastQ=__real;addButtonShow()");
+  out.unread = await greyedNow();
+  await ev("waitForTheTaskList=null;window.__token=sessionToken;sessionToken='';addButtonShow()");
+  out.noControl = await greyedNow();
+  await ev("sessionToken=__token;addButtonShow()");
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }, R().sid);
+  await until("document.documentElement.scrollWidth<=innerWidth", "the strip and the print redrawn as wide as the phone", 20000);
+  out.phone = await inPage(() => [...document.querySelectorAll("#jobs button"), document.getElementById("retryall")].map((b) => {
+    const { left, right, height } = b.getBoundingClientRect();
+    return { isInside: left >= 0 && right <= innerWidth, height, isShown: b.checkVisibility() };
+  }));
+}
+
+const MODES = { retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
   if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);

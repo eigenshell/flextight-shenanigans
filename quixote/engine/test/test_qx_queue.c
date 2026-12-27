@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -78,7 +79,9 @@ static void test_table_of_the_page(void) {
                           "},\"5\":{\"next\":null,\"confirmed\":\"set\","
                           "\"skipped\":\"set\","
                           "\"pending\":\"set\"" AFTER_EACH_DECISION_ITSELF
-                          "}}}"));
+                          "}},\"button\":{\"1\":\"rescan\",\"2\":\"\","
+                          "\"3\":\"retry\",\"4\":\"\",\"5\":\"\"},"
+                          "\"retry\":[3],\"may_preview_again\":false}"));
 }
 
 static void test_table_next_pending_frame_wraps_and_running_task_needs_stop(
@@ -97,7 +100,70 @@ static void test_table_next_pending_frame_wraps_and_running_task_needs_stop(
     "},\"2\":{\"next\":3,\"confirmed\":\"set\",\"skipped\":\"frame 2 is "
     "in the job scanning now: Stop ends that job (its frames to retry)\","
     "\"pending\":\"frame 2 is in the job scanning now: Stop ends that job "
-    "(its frames to retry)\"" AFTER_EVERY_DECISION_STAYS("queued") "}}}"));
+    "(its frames to retry)\"" AFTER_EVERY_DECISION_STAYS(
+      "queued") "}},\"button\":{\"3\":\"\",\"1\":\"\",\"2\":\"\"},"
+                "\"retry\":[],\"may_preview_again\":false}"));
+}
+
+static void check_table_ends_with(const char* input, const char* want) {
+  ft_err error;
+  char* got = qx_queue("table", input, strlen(input), &error);
+  const char* end = got != NULL ? strstr(got, ",\"button\":") : NULL;
+  bool is_same = end != NULL && strcmp(end, want) == 0;
+  if(is_same == false) fprintf(stderr, "table ended %s\n", end ? end : "-");
+  CHECK(is_same);
+  free(got);
+}
+
+static void test_table_offers_retry_and_rescan_by_the_state_shown(void) {
+  check_table_ends_with(
+    "{\"frames\":[1,2,3,4,5,6,7,8],\"dec\":{\"1\":\"confirmed\","
+    "\"2\":\"confirmed\",\"3\":\"confirmed\",\"4\":\"skipped\","
+    "\"5\":\"confirmed\",\"6\":\"confirmed\",\"8\":\"confirmed\"},"
+    "\"landed\":[1,8],\"rescan\":[8],\"scanning\":[6],\"failed\":[2,4,8],"
+    "\"tasks\":[{\"id\":7,\"kind\":\"scan\",\"state\":\"queued\","
+    "\"frames\":[5]}]}",
+    ",\"button\":{\"1\":\"rescan\",\"2\":\"retry\",\"3\":\"\",\"4\":\"\","
+    "\"5\":\"\",\"6\":\"\",\"7\":\"\",\"8\":\"retry\"},"
+    "\"retry\":[2,8],\"may_preview_again\":false}");
+}
+
+static bool may_preview_again(const char* input) {
+  ft_err error;
+  char* got = qx_queue("table", input, strlen(input), &error);
+  bool may = got != NULL && strstr(got, "\"may_preview_again\":true}") != NULL;
+  CHECK(may ||
+        (got != NULL && strstr(got, "\"may_preview_again\":false}") != NULL));
+  free(got);
+  return may;
+}
+
+static void test_a_preview_may_be_repeated_until_the_first_confirm(void) {
+  CHECK(may_preview_again("{\"frames\":[]}"));
+  CHECK(may_preview_again(
+    "{\"frames\":[1,2],\"dec\":{\"1\":\"skipped\"},\"record\":["
+    "{\"n\":1,\"decision\":\"skipped\",\"raw\":false,\"failed\":false},"
+    "{\"n\":2,\"decision\":\"pending\",\"raw\":false,\"failed\":false}]}"));
+  CHECK(may_preview_again(
+          "{\"frames\":[],\"dec\":{},\"record\":[{\"n\":1,\"decision\":"
+          "\"confirmed\",\"raw\":false,\"failed\":false}]}") == false);
+  CHECK(may_preview_again("{\"frames\":[1],\"dec\":{\"1\":\"skipped\"},"
+                          "\"record\":[{\"n\":1,\"decision\":\"skipped\","
+                          "\"raw\":true,\"failed\":false}]}") == false);
+  CHECK(may_preview_again("{\"frames\":[1],\"dec\":{\"1\":\"pending\"},"
+                          "\"record\":[{\"n\":1,\"decision\":\"pending\","
+                          "\"raw\":false,\"failed\":true}]}") == false);
+}
+
+static void test_a_confirm_counts_before_it_is_saved_and_until_taken_back(
+  void) {
+  CHECK(may_preview_again("{\"frames\":[1],\"dec\":{\"1\":\"confirmed\"},"
+                          "\"record\":[{\"n\":1,\"decision\":\"pending\","
+                          "\"raw\":false,\"failed\":false}]}") == false);
+  CHECK(
+    may_preview_again("{\"frames\":[1],\"dec\":{\"1\":\"pending\"},"
+                      "\"record\":[{\"n\":1,\"decision\":\"confirmed\","
+                      "\"raw\":false,\"failed\":false}]}"));
 }
 
 static void test_step_on_a_stale_snapshot_does_nothing(void) {
@@ -572,6 +638,9 @@ int main(void) {
   test_post_sends_rescans_first_then_adds_in_todo_order();
   test_post_drops_a_frame_unconfirmed_or_in_an_open_window();
   test_table_next_pending_frame_wraps_and_running_task_needs_stop();
+  test_table_offers_retry_and_rescan_by_the_state_shown();
+  test_a_preview_may_be_repeated_until_the_first_confirm();
+  test_a_confirm_counts_before_it_is_saved_and_until_taken_back();
   test_step_on_a_stale_snapshot_does_nothing();
   test_step_of_another_run_off_the_review_only_sees();
   test_step_without_control_is_a_viewer();

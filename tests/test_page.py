@@ -1182,6 +1182,185 @@ def barcode_passes(out):
     return out["previewSetWindows"].count(BARCODE_PASS_WINDOW)
 
 
+retryframes = run_fixture("retryframes", "retryframes")
+retryfailed = run_fixture("retryfailed", "retryfailed",
+                          rule=cut_the_first_window_then_drop_every_resume)
+rescanframe = run_fixture("rescanframe", "rescanframe")
+reloadmidrescan = run_fixture("reloadmidrescan", "reloadmidrescan")
+previewretry = run_fixture("previewretry", "previewretry", gate="preview")
+previewretrystopped = run_fixture("previewretrystopped", "previewretrystopped",
+                                  gate="preview")
+retrygreyed = run_fixture("retrygreyed", "retrygreyed")
+OTHER_STRIP_MAY_BE_IN = (
+    "this strip may no longer be in the scanner: press Add scan")
+
+
+def row(frame, state, button="", off=False, title=""):
+    return {"frame": frame, "state": state, "button": button, "off": off,
+            "title": title}
+
+
+@needs_chrome
+def test_page_each_frame_to_retry_has_its_own_button(retryframes):
+    out, _, _ = retryframes
+    assert out["rows"] == [
+        row(1, "retry", "Retry"), row(2, "retry", "Retry"),
+        row(3, "retry", "Retry"), row(4, "pending"), row(5, "skipped"),
+        row(6, "pending")]
+
+
+@needs_chrome
+def test_page_retry_all_failed_is_there_from_two_frames(retryframes):
+    out, _, _ = retryframes
+    assert (out["allBefore"], out["allWithOne"]) == (False, False)
+    assert out["all"] == {"text": "Retry all failed", "off": False,
+                          "title": "", "shown": True}
+
+
+@needs_chrome
+def test_page_retry_confirms_its_frame_without_selecting_it(retryframes):
+    pressed = retryframes[0]["pressed"]
+    assert pressed["row"] == row(2, "confirmed")
+    assert pressed["todo"] == [2] and pressed["sel"] == 6
+    assert "1 frame" in pressed["toast"]
+
+
+@needs_chrome
+def test_page_cancel_takes_a_retry_back(retryframes):
+    assert retryframes[0]["confirmedAfterTheCancel"] == [4]
+
+
+@needs_chrome
+def test_page_retry_all_failed_scans_them_after_one_countdown(retryframes):
+    out, _, _ = retryframes
+    assert out["countdowns"] == 1 and out["posted"] == [1, 2, 3]
+    assert [r["state"] for r in out["scannedRows"]] == \
+        ["done", "done", "done", "pending", "skipped", "pending"]
+    assert [r["button"] for r in out["scannedRows"]] == \
+        ["Rescan", "Rescan", "Rescan", "", "", ""]
+    assert out["decisions"] == [
+        [1, "confirmed", True], [2, "confirmed", True],
+        [3, "confirmed", True], [4, "pending", False],
+        [5, "skipped", False], [6, "pending", False]]
+
+
+@needs_chrome
+def test_page_a_failed_frame_is_scanned_again_by_retry(retryfailed):
+    out, _, _ = retryfailed
+    assert out["failed"] is True and out["again"]["shown"] is False
+    assert out["posted"] == [[1]]
+
+
+def files_of_frame_2(files):
+    return {name: sha for name, sha in files.items() if "1_02" in name}
+
+
+@needs_chrome
+def test_page_cancel_takes_a_rescan_back(rescanframe):
+    out, _, _ = rescanframe
+    assert out["first"]["row"] == row(2, "done", "Rescan")
+    assert out["pressed"] == row(2, "confirmed")
+    assert out["confirmedAfterTheCancel"] == [3]
+
+
+@needs_chrome
+def test_page_a_stopped_rescan_leaves_the_first_scan(rescanframe):
+    out, _, _ = rescanframe
+    first, stopped = out["first"], out["stopped"]
+    assert set(files_of_frame_2(first["files"])) == {
+        "raw/1_02.dng", "out/1_02.jpg", "out/thumbs/1_02.jpg"}
+    assert files_of_frame_2(stopped["files"]) == \
+        files_of_frame_2(first["files"])
+    assert stopped["record"]["raw"] == first["record"]["raw"]
+    assert out["afterAReload"] == {"row": row(2, "done", "Rescan"),
+                                   "started": False}
+
+
+@needs_chrome
+def test_page_a_rescan_replaces_the_files_of_the_first_scan(rescanframe):
+    rescanned = rescanframe[0]["rescanned"]
+    assert rescanned["row"] == row(2, "done", "Rescan")
+    assert set(files_of_frame_2(rescanned["files"])) == {
+        "raw/1_02_2.dng", "out/1_02_2.jpg", "out/thumbs/1_02_2.jpg"}
+    assert rescanned["record"]["raw"]["file"] == "raw/1_02_2.dng"
+
+
+@needs_chrome
+def test_page_a_reload_in_a_rescan_leaves_one_whole_scan(reloadmidrescan):
+    before, after = (reloadmidrescan[0][k] for k in ("before", "after"))
+    assert after["raw"] in after["files"]
+    raws = [name for name in files_of_frame_2(after["files"])
+            if name.startswith("raw/")]
+    assert raws == [after["raw"]]
+    assert after["row"] == row(2, "done", "Rescan")
+    if after["raw"] == before["raw"]:
+        assert after["files"][after["raw"]] == before["files"][before["raw"]]
+
+
+@needs_chrome
+def test_page_retry_preview_until_the_first_confirm(previewretry):
+    out, _, _ = previewretry
+    assert out["running"]["shown"] is False
+    assert out["good"] == {"text": "Retry preview", "off": False,
+                           "title": "", "shown": True}
+    assert out["repeating"]["shown"] is False
+    for when in ("confirmed", "cancelled", "confirmedThenReloaded",
+                 "cleared"):
+        assert out[when]["shown"] is False, when
+
+
+@needs_chrome
+def test_page_retry_preview_keeps_a_border_set_by_hand(previewretry):
+    border = previewretry[0]["border"]
+    assert border["now"] == pytest.approx(border["kept"], abs=0.11)
+
+
+@needs_chrome
+def test_page_retry_preview_after_a_stopped_preview(previewretrystopped):
+    out, _, _ = previewretrystopped
+    assert out["stopped"]["shown"] and not out["stopped"]["off"]
+    assert out["frames"] == 6
+
+
+@needs_chrome
+def test_page_retry_preview_is_greyed_for_another_strip(retrygreyed):
+    out, _, _ = retrygreyed
+    for when in ("unconfirmedOtherStrip", "unconfirmedUnread"):
+        assert (out[when]["shown"], out[when]["off"], out[when]["title"]) == \
+            (True, True, OTHER_STRIP_MAY_BE_IN), when
+    assert (out["unconfirmedNoPreview"]["shown"],
+            out["unconfirmedNoPreview"]["off"]) == (True, False)
+
+
+@needs_chrome
+@pytest.mark.parametrize("when, why", [
+    ("usable", ""), ("otherStrip", OTHER_STRIP_MAY_BE_IN),
+    ("restartedServer", OTHER_STRIP_MAY_BE_IN),
+    ("unread", OTHER_STRIP_MAY_BE_IN),
+    ("noControl", "another device controls the scanner (Take over)")])
+def test_page_retry_is_greyed_with_its_reason(retrygreyed, when, why):
+    now = retrygreyed[0][when]
+    assert [r["frame"] for r in now["rows"]] == [1, 2]
+    for button in now["rows"] + [now["all"]]:
+        assert (button["off"], button["title"]) == (bool(why), why)
+
+
+@needs_chrome
+def test_page_a_greyed_retry_scans_nothing(retrygreyed):
+    assert retrygreyed[0]["pressedWhileGreyed"] == {
+        "posted": 0, "said": OTHER_STRIP_MAY_BE_IN,
+        "row": row(1, "retry", "Retry", True, OTHER_STRIP_MAY_BE_IN)}
+
+
+@needs_chrome
+def test_page_retry_buttons_can_be_pressed_on_a_phone(retrygreyed):
+    out, _, _ = retrygreyed
+    assert len(out["phone"]) == 3
+    for button in out["phone"]:
+        assert button["isShown"] and button["isInside"], button
+        assert button["height"] >= 44, button
+
+
 againpicked = run_fixture("againpicked", "again")
 againauto = run_fixture("againauto", "again", holder="auto")
 
@@ -6827,8 +7006,8 @@ def test_page_logs_the_posted_task(scanlogscan):
 
 
 @needs_chrome
-def test_page_preview_again_is_logged_before_and_after_matching(scanlogscan):
-    again = scanlogscan[0]["again"]
+def test_page_preview_again_is_logged_before_and_after_matching(scanlogagain):
+    again = scanlogagain[0]["again"]
     lines, kept = again["lines"], again["kept"]
     matched = lines_of(lines, "frames.matched")
     assert len(matched) == 1
@@ -6853,8 +7032,8 @@ def test_page_preview_again_is_logged_before_and_after_matching(scanlogscan):
 
 
 @needs_chrome
-def test_page_the_line_of_a_full_strip_is_whole(scanlogscan):
-    line = scanlogscan[0]["fullStrip"]
+def test_page_the_line_of_a_full_strip_is_whole(scanlogagain):
+    line = scanlogagain[0]["fullStrip"]
     assert line["causes"] == 64 + 1
     for boxes in ("before", "after"):
         assert sorted(map(int, line["fields"][boxes])) == list(range(1, 65))
@@ -7177,8 +7356,8 @@ def test_page_a_dropped_file_is_logged_after_its_removal(scanlogscan):
 
 @needs_chrome
 def test_page_matching_is_logged_only_for_the_preview_it_is_about(
-        scanlogscan):
-    out = scanlogscan[0]
+        scanlogagain):
+    out = scanlogagain[0]
     assert out["fullStrip"]["isThePressRefused"] is True
     assert out["fullStrip"]["namesAPressThatDidNothing"] is False
     assert out["fullStrip"]["isLoggedAfterMovingOn"] is False
@@ -7588,6 +7767,7 @@ def test_page_closing_the_editor_with_back_is_not_a_button(editoroverlaps):
     assert (line["topic"], line["by"]) == ("editor.closed", "page")
 
 
+scanlogagain = run_fixture("scanlogagain", "scanlogagain")
 scanlogcontrols = run_fixture("scanlogcontrols", "scanlogcontrols")
 TOPIC_BY_CONTROL = {
     **TOPIC_BY_COLOUR_SLIDER, **TOPIC_BY_TONE_SLIDER,
@@ -7604,6 +7784,7 @@ TOPIC_BY_CONTROL = {
     "kh": "keys.shown", "kx": "keys.shown", "kp": "keys.layout",
     "stop": "scan.stop", "tc": "scan.start_cancelled",
     "clr": "queue.cleared", "dsc": "retry.cancelled",
+    "retryall": "frame.decided",
     "again": "preview.again", "add": "preview.added",
     "alw": "folder.allow", "tko": "control.taken"}
 TOPIC_BY_KEY_ACTION = {
@@ -7630,7 +7811,8 @@ TOPICS_BESIDE_THE_CONTROLS_OWN = {
     **{name: ["frame.moved"] for name in
        ("dr", "dk", "dx", "answer by key k", "answer by key r")},
     **{name: ["frame.fastest"] for name in ("fppi", "key u")},
-    "stop": ["scan.start_cancelled"]}
+    "stop": ["scan.start_cancelled"],
+    "retryall": ["frame.decided"]}
 CONTROLS_USED_OFTEN = {"un": 5}
 
 

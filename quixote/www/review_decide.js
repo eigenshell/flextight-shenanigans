@@ -44,6 +44,7 @@ function decideNow(d, decision) {
     framesToRetry.delete(f.n);
     framesWhoseLastDngFailed.delete(f.n);
   }
+  scanAgainPressIsDecidedOver(f.n, d);
   dec[f.n] = d;
   showTheEnginesAfterStateUntilTheNextTable(f.n, o.after[d]);
   scanSave();
@@ -58,7 +59,10 @@ function decideNow(d, decision) {
   }
   maybeStart({ isAfterConfirm: d === "confirmed" });
 }
-const showTheEnginesAfterStateUntilTheNextTable = (n, after) => (queueTable.state[n] = after);
+function showTheEnginesAfterStateUntilTheNextTable(n, after) {
+  if (after !== queueTable.state[n]) queueTable.button[n] = "";
+  queueTable.state[n] = after;
+}
 const lastDecisionAsked = {};
 const unconfirm = (f, j, d, decision) => {
   const outcome = (fields) => [{ ...(decision.isOfTheOpenScan() && decisionNow(f.n)), ...fields }, [latestBoxLine(f.n, decision.scanId)]];

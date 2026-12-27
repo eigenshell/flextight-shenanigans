@@ -14,7 +14,7 @@ async function holderCheck() {
   try {
     d = await ft("holderDecideEnd", h.choice, (streamedPreview.td && streamedPreview.td.lastEndText) || "");
   } catch (e) {
-    return st("holder: " + textForUser(e, "it could not be worked out: press Preview again"), e);
+    return st("holder: " + textForUser(e, "it could not be worked out: " + pressToPreviewAgain()), e);
   }
   if (!d || s !== cur || !openScan) return;
   const sc = openScan,
@@ -23,7 +23,7 @@ async function holderCheck() {
   try {
     facts = await scanRule("facts", { scan: { ...sc, holder: decided } });
   } catch (e) {
-    return st("holder: " + textForUser(e, "it could not be worked out: press Preview again"), e);
+    return st("holder: " + textForUser(e, "it could not be worked out: " + pressToPreviewAgain()), e);
   }
   if (s !== cur || openScan !== sc) return;
   h.type = d.type;

@@ -38,7 +38,6 @@ function follow(j) {
 }
 function busy(b) {
   $("stop").disabled = !b;
-  $("again").hidden = true;
 }
 function onLine(t, id) {
   const j = stripTasksById.get(id);

@@ -51,7 +51,7 @@ async function streamGrow(p, b, grown) {
   } catch (e) {
     grown.dead = 1;
     if (left()) return;
-    st(plainAfterLog("preview", e, "the preview's frames could not be found: " + textForUser(e, "press Preview again")), 1);
+    st(plainAfterLog("preview", e, "the preview's frames could not be found: " + textForUser(e, pressToPreviewAgain())), 1);
   }
 }
 async function sealed(r, followed) {
@@ -117,7 +117,6 @@ async function previewDone(ok, j) {
     end();
     if (streamedPreview.keep) {
       pvSay("the scan's preview was not scanned again");
-      $("again").hidden = false;
       st("preview: not scanned again", 1);
       return false;
     }
@@ -129,7 +128,7 @@ async function previewDone(ok, j) {
   let areAllFramesFound = false;
   if (ok) {
     const last = await ft("streamEnd").catch(
-      (e) => (st("preview: " + textForUser(e, "its last frames could not be found: press Preview again"), e), null),
+      (e) => (st("preview: " + textForUser(e, "its last frames could not be found: " + pressToPreviewAgain()), e), null),
     );
     areAllFramesFound = !!last && isWhole;
     await sealed(last, followed);
@@ -184,10 +183,7 @@ async function previewDone(ok, j) {
   if (streamedPreview.td) SD.drop(streamedPreview.td);
   drawStrip();
   jobs();
-  if (!frames.length) {
-    $("again").hidden = false;
-    st(ok ? "no frame found" : "stopped: no frame found yet");
-  }
+  if (!frames.length) st(ok ? "no frame found" : "stopped: no frame found yet");
   return !frames.length && (areAllFramesFound || !!isLostForGood);
 }
 function framesMatchedSay(result, before, followed) {
@@ -215,7 +211,7 @@ async function redetectNow(followed) {
     undoClear();
     st(await ft("redetectSaid", r));
   } catch (e) {
-    st(plainAfterLog("redetect", e, "frames could not be found again: " + textForUser(e, "press Preview again")), 1);
+    st(plainAfterLog("redetect", e, "frames could not be found again: " + textForUser(e, pressToPreviewAgain())), 1);
   }
 }
 function pvFollow(td) {
