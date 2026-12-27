@@ -6806,6 +6806,7 @@ async function scanlogagain(out) {
   await previewEnd();
   await quiet();
   out.again = { kept, lines: await scanLogNow() };
+  out.whole = await theLogAndWhatItMustExplain();
   out.fullStrip = await inPage(async () => {
     const real = ft.t, numbers = Array.from({ length: 64 }, (_, i) => i + 1),
       box = (n) => ({ n, x: n + 0.123, y: 2.5, w: 30.25, h: 40.75 });
