@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "ft_emulsion.h"
+#include "ft_holder.h"
 #include "ft_paper.h"
 #include "ft_pm.h"
 #include "ft_text.h"
@@ -745,11 +746,16 @@ static const char* frame_state_words(frame_state state) {
   return "";
 }
 
+static bool is_trouble(frame_state state) {
+  return state == FRAME_RAW_MISSING || state == FRAME_RAW_CHANGED;
+}
+
 static void write_tile(heap_text* out, const qx_json* scan,
-                       const qx_json* frame, const qx_json* look,
-                       bool can_edit) {
+                       const qx_json* frame, const qx_json* look, bool can_edit,
+                       bool is_brief) {
   const qx_json* out_record = member(frame, "out");
-  const char* state = frame_state_words(classify_frame(frame, look));
+  frame_state classified = classify_frame(frame, look);
+  const char* state = frame_state_words(classified);
   heap_text label = {NULL, 0, 0, false};
   grow_padded_to_two_digits(&label, member(frame, "n"));
   const qx_json* name = member(frame, "name");
@@ -763,10 +769,16 @@ static void write_tile(heap_text* out, const qx_json* scan,
   grow_text(out, ",\"state\":\"");
   grow_text(out, state);
   grow_text(out, "\"");
-  heap_text size = {NULL, 0, 0, false};
-  grow_frame_size(&size, scan, frame);
-  grow_text_then_json_text(out, ",\"size\":", &size);
-  free_helper_text(out, &size);
+  if(is_brief) {
+    grow_text(out, ",\"trouble\":\"");
+    grow_text(out, is_trouble(classified) ? state : "");
+    grow_text(out, "\"");
+  } else {
+    heap_text size = {NULL, 0, 0, false};
+    grow_frame_size(&size, scan, frame);
+    grow_text_then_json_text(out, ",\"size\":", &size);
+    free_helper_text(out, &size);
+  }
   bool is_raw_ok = is_text(member(look, "raw"), "ok");
   grow_text_then_bool(out, ",\"edit\":", can_edit && is_raw_ok);
   grow_text(out, ",\"thumb\":");
@@ -845,7 +857,8 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
   } else {
     bool can_edit = qx_json_is_js_truthy(member(in, "read_only")) == false &&
                     qx_json_is_js_truthy(member(in, "writable"));
-    scan_note(&note, look, scan);
+    bool is_brief = qx_json_is_js_truthy(member(in, "is_brief"));
+    if(is_brief == false) scan_note(&note, look, scan);
     grow_text_then_json_text(&out, "{\"note\":", &note);
     grow_text(&out, ",\"bad\":false,\"tiles\":[");
     bool first = true;
@@ -853,9 +866,10 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
         f != NULL; f = f->next) {
       const qx_json* frame = find_frame(member(scan, "frames"), member(f, "n"));
       if(frame == NULL) continue;
+      if(is_brief && classify_frame(frame, f) == FRAME_NOT_SCANNED) continue;
       if(first == false) grow_text(&out, ",");
       first = false;
-      write_tile(&out, scan, frame, f, can_edit);
+      write_tile(&out, scan, frame, f, can_edit, is_brief);
     }
     grow_text(&out, "],\"unknown\":");
     const qx_json* first_unknown = first_item_or_null(member(look, "unknown"));
@@ -876,6 +890,82 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
     grow_text(&out, "}");
   }
   free_helper_text(&out, &note);
+  qx_json_free(in);
+  return grow_take(&out, error);
+}
+
+#define NARROWEST_MEDIUM_FORMAT_HOLDER_MM 40
+#define COVER_PICTURES_PER_ROW_35MM 4
+#define COVER_PICTURES_PER_ROW 3
+
+static int32_t cover_pictures_per_row(const qx_json* scan) {
+  const qx_json* type = member(member(scan, "holder"), "type");
+  if(type == NULL || type->type != QX_JSON_STRING)
+    return COVER_PICTURES_PER_ROW;
+  const ft_holder* holder = ft_find_holder(type->string);
+  bool is_35mm =
+    holder != NULL && holder->width_mm < NARROWEST_MEDIUM_FORMAT_HOLDER_MM;
+  return is_35mm ? COVER_PICTURES_PER_ROW_35MM : COVER_PICTURES_PER_ROW;
+}
+
+static bool write_cover_strip(heap_text* out, const qx_json* scan,
+                              bool is_first_strip) {
+  bool has_frame = false;
+  for(const qx_json* f = first_item_or_null(member(scan, "frames")); f != NULL;
+      f = f->next) {
+    if(qx_json_is_js_truthy(member(f, "raw")) == false) continue;
+    if(has_frame) {
+      grow_text(out, ",{\"n\":");
+    } else {
+      char start[48];
+      snprintf(start, sizeof start, "%s{\"per_row\":%d,\"frames\":[{\"n\":",
+               is_first_strip ? "" : ",", (int)cover_pictures_per_row(scan));
+      grow_text(out, start);
+    }
+    has_frame = true;
+    grow_json_or_null(out, member(f, "n"));
+    grow_text(out, ",\"thumb\":");
+    grow_json_or_null(out, member(member(f, "out"), "thumb"));
+    grow_text(out, "}");
+  }
+  if(has_frame) grow_text(out, "]}");
+  return has_frame;
+}
+
+static const char* words_of_a_cover_without_frames(const qx_json* previews) {
+  bool has_unreadable = first_item_or_null(previews) == NULL;
+  bool has_newer = false;
+  for(const qx_json* p = first_item_or_null(previews); p != NULL; p = p->next) {
+    const qx_json* state = member(p, "state");
+    if(is_text(state, "read-only")) {
+      has_newer = true;
+    } else if(is_text(state, "ok") == false) {
+      has_unreadable = true;
+    }
+  }
+  if(has_unreadable) return "cannot be read";
+  return has_newer ? "made by a newer version" : "nothing scanned";
+}
+
+char* qx_library_view_cover(const char* text, size_t length, ft_err* error) {
+  qx_json* in = qx_json_parse(text, length, error);
+  if(in == NULL) return NULL;
+  const qx_json* previews = member(in, "previews");
+  heap_text strips = {NULL, 0, 0, false};
+  bool has_strip = false;
+  for(const qx_json* p = first_item_or_null(previews); p != NULL; p = p->next) {
+    if(is_text(member(p, "state"), "ok") == false) continue;
+    if(write_cover_strip(&strips, member(p, "scan"), has_strip == false))
+      has_strip = true;
+  }
+  heap_text out = {NULL, 0, 0, false};
+  grow_text(&out, "{\"words\":\"");
+  if(has_strip == false)
+    grow_text(&out, words_of_a_cover_without_frames(previews));
+  grow_text(&out, "\",\"strips\":[");
+  grow_bytes(&out, strips.bytes, strips.length);
+  grow_text(&out, "]}");
+  free_helper_text(&out, &strips);
   qx_json_free(in);
   return grow_take(&out, error);
 }

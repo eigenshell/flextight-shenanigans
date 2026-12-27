@@ -51,7 +51,7 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `faulty put FILE` | `POST /api/session`, `PUT /api/faulty.txt`, `DELETE /api/session` | FILE stored in their place; an empty FILE clears them |
 | `log FILE` | none | a scan log (`scan.log` in a scan folder) read by the engine, one JSON line for each log line; a log cut off or malformed at its end is printed up to its last whole line, then `{"end":"cut_off"}` or `{"end":"malformed"}`, exit 0; a file that is no scan log is refused, exit 1 |
 | `develop SPOOL [--faulty FILE]` | none | a kept window spool's frames written into its scan again, on the holders in `holders.json` beside the spool (`scan` keeps the scan server's `GET /api/holders` there; for a spool kept before that, save it there by hand) |
-| `ls` | none | the library's scan folders, newest first, a line per preview, each frame as the page's Library tiles it |
+| `ls` | none | the library's scan folders, newest first, a line per preview, each frame with its state, ppi and pixels |
 | `render SCAN [--frame N]` | none | the JPEG and thumb of each frame that has none, or of frame N again |
 | `rm SCAN` | `GET /api/tasks` when a scanner is named | the scan's whole folder with all its previews, as the page's Delete scan removes it |
 | `print SCAN` | none | the print changed as the scan screen changes it, then the frame (or every scanned frame) rendered again |

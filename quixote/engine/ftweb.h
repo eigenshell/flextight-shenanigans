@@ -261,6 +261,7 @@ const char* ftw_fields(const ftw* w);
 int ftw_library_view_words(ftw* w, const char* text, size_t n);
 int ftw_library_view_look(ftw* w, const char* text, size_t n);
 int ftw_library_view_tiles(ftw* w, const char* text, size_t n);
+int ftw_library_view_cover(ftw* w, const char* text, size_t n);
 int ftw_library_view_frame(ftw* w, const char* text, size_t n);
 int ftw_library_view_editor(ftw* w, const char* text, size_t n);
 int ftw_library_view_fit(ftw* w, const char* text, size_t n);

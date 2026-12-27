@@ -19,6 +19,9 @@ char* qx_library_view_look(const char* page_json, size_t page_json_bytes,
 char* qx_library_view_tiles(const char* page_json, size_t page_json_bytes,
                             ft_err* error);
 
+char* qx_library_view_cover(const char* page_json, size_t page_json_bytes,
+                            ft_err* error);
+
 char* qx_library_view_frame(const char* page_json, size_t page_json_bytes,
                             ft_err* error);
 
