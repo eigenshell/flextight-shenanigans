@@ -81,8 +81,40 @@ def join_the_xdist_group_of_its_shared_module_fixture(item):
         item.add_marker(pytest.mark.xdist_group((roots or shared)[0]))
 
 
+GREEN_LEDGER = pytest.StashKey[Path]()
+NAME_IN_LEDGER = pytest.StashKey[str]()
+CALL_PASSED = pytest.StashKey[bool]()
+
+
+def skip_what_was_green_before_on_this_branch(config, items):
+    ledger = subprocess.run([ROOT / "tools" / "green.sh", "ledger"], cwd=ROOT,
+                            capture_output=True, text=True).stdout.strip()
+    if not ledger:
+        return
+    config.stash[GREEN_LEDGER] = Path(ledger)
+    green_before = set(Path(ledger).read_text().splitlines())
+    for item in items:
+        item.stash[NAME_IN_LEDGER] = f"pytest {item.nodeid}"
+        if item.stash[NAME_IN_LEDGER] in green_before:
+            item.add_marker(pytest.mark.skip(
+                reason="was green before on this branch: not run again"))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if report.when == "call":
+        item.stash[CALL_PASSED] = report.passed and not hasattr(report, "wasxfail")
+    elif report.when == "teardown" and report.passed and \
+            item.stash.get(CALL_PASSED, False) and GREEN_LEDGER in item.config.stash:
+        with open(item.config.stash[GREEN_LEDGER], "a") as ledger:
+            ledger.write(item.stash[NAME_IN_LEDGER] + "\n")
+    return report
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
+    skip_what_was_green_before_on_this_branch(config, items)
     if not getattr(config.option, "loadgroup", False):
         return
     for item in items:

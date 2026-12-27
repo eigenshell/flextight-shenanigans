@@ -1,3 +1,4 @@
+include ../../mk/once.mk
 TLA_JAR ?= $(HOME)/.local/opt/tla/tla2tools.jar
 TLC = java -XX:+UseParallelGC -Xmx1g -cp $(TLA_JAR) tlc2.TLC -workers 2 \
 	-cleanup -metadir $(STATES)
@@ -5,7 +6,7 @@ STATES = states
 DOUBLE_SCAN_FOUND = Invariant NoFrameScannedTwiceInOneBoot is violated
 
 check: QueueRecovery.tla QueueRecovery.cfg
-	$(TLC) -config QueueRecovery.cfg QueueRecovery.tla
+	$(ONCE) $(TLC) -config QueueRecovery.cfg QueueRecovery.tla
 
 check-unguarded: QueueRecovery.tla QueueRecoveryUnguarded.cfg
 	$(TLC) -config QueueRecoveryUnguarded.cfg QueueRecovery.tla

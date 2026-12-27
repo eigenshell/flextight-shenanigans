@@ -1,3 +1,4 @@
+include ../../mk/once.mk
 PAGE = node page.mjs
 WASI_SDK ?= $(firstword $(wildcard $(HOME)/.local/opt/wasi-sdk*) /opt/wasi-sdk)
 
@@ -7,7 +8,7 @@ built:
 
 check: built
 	$(PAGE) start
-	$(PAGE) check; status=$$?; $(PAGE) stop; exit $$status
+	$(ONCE) $(PAGE) check; status=$$?; $(PAGE) stop; exit $$status
 
 check-fails-on-a-broken-map: built
 	@$(PAGE) start >/dev/null

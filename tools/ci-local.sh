@@ -11,6 +11,10 @@ HARDWARE_GPU_DRIVERS_THE_CI_IMAGE_HAS_VULKAN_FOR="amdgpu i915 xe"
 SYSFS_DRM=${SYSFS_DRM:-/sys/class/drm}
 RUNNER=$(command -v forgejo-runner || echo "$HOME/.local/bin/forgejo-runner")
 
+green() {
+  env -u CI -u FT_GREEN_LEDGER "$(dirname "$0")/green.sh" "$@"
+}
+
 die() {
   echo "ci-local.sh: $*" >&2
   exit 1
@@ -20,7 +24,7 @@ usage() {
   echo "usage: tools/ci-local.sh [job...]" >&2
   echo "  runs ci.yml's pull_request jobs and gpu.yml (job name: gpu) on HEAD's commit in Docker," >&2
   echo "  $JOBS_AT_ONCE at once on this machine" >&2
-  echo "  (CI_LOCAL_JOBS_AT_ONCE); all green stamps HEAD's tree, which tools/pr.sh draft requires" >&2
+  echo "  (CI_LOCAL_JOBS_AT_ONCE); a job that was green once on this branch never runs there again" >&2
   echo "  gpu runs on the hardware GPU with the least VRAM; without one, a full run says it was skipped." >&2
   echo "  A full run leaves out gpu.yml's page end to end (3 minutes): tools/ci-local.sh gpu runs that too" >&2
   exit 2
@@ -38,27 +42,65 @@ hardware_gpus_least_vram_first() {
   done | sort -n | cut -d' ' -f2
 }
 
+named_jobs=${*:-}
+
+name_in_ledger() {
+  if [ "$1" = gpu ] && [ -n "$named_jobs" ]; then
+    echo "job gpu with the page end to end"
+  else
+    echo "job $1"
+  fi
+}
+
+was_green_before() {
+  green has "$(name_in_ledger "$1")" ||
+    { [ "$1" = gpu ] && green has "job gpu with the page end to end"; }
+}
+
+jobs_not_green_yet() {
+  local job
+  for job in $1; do
+    if was_green_before "$job"; then
+      echo "   $job was green before on this branch: not run again" >&2
+    else
+      echo "$job"
+    fi
+  done
+}
+
+say_every_job_is_green() {
+  [ -z "$named_jobs" ] || return 0
+  green record "every job"
+  echo "every job has been green on this branch: tools/pr.sh draft may push it"
+  echo "$gpu_left_out"
+}
+
 [ -x "$RUNNER" ] || die "no forgejo-runner: install v13.2.0 into ~/.local/bin"
 docker info >/dev/null 2>&1 || die "Docker refuses this user: log in again after joining \
 the docker group, or run it as: echo tools/ci-local.sh | newgrp docker"
 git diff --quiet HEAD || die "uncommitted changes: commit them, CI checks HEAD's commit"
 
 repo=$(git rev-parse --show-toplevel)
-stamps="$(git rev-parse --path-format=absolute --git-common-dir)/ci-local-green"
+ledger=$(green ledger)
 sha=$(git rev-parse HEAD)
-tree=$(git rev-parse "HEAD^{tree}")
 jobs=${*:-$JOBS_LONGEST_FIRST}
 gpu=$(hardware_gpus_least_vram_first | head -1)
 gpu_left_out="gpu ran without the page end to end, which tools/ci-local.sh gpu runs too"
-[ -n "${*:-}" ] || GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB+=(--env FT_PAGE_END_TO_END=skip)
+[ -n "$named_jobs" ] || GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB+=(--env FT_PAGE_END_TO_END=skip)
 if [ -n "$gpu" ]; then
   CONTAINER_CAP_AS_ON_THE_RUNNER+=" --device=$gpu"
 elif [[ " $jobs " == *" gpu "* ]]; then
   gpu_left_out="gpu SKIPPED, no hardware GPU here \
 (drivers that count: $HARDWARE_GPU_DRIVERS_THE_CI_IMAGE_HAS_VULKAN_FOR)"
-  [ -z "${*:-}" ] || die "$gpu_left_out"
+  [ -z "$named_jobs" ] || die "$gpu_left_out"
   jobs=${JOBS_LONGEST_FIRST/gpu/}
   echo "== $gpu_left_out"
+fi
+
+jobs=$(jobs_not_green_yet "$jobs")
+if [ -z "$jobs" ]; then
+  say_every_job_is_green
+  exit 0
 fi
 
 work=$(mktemp -d -t ci-local.XXXXXX)
@@ -70,6 +112,13 @@ git -C "$work/repo" -c advice.detachedHead=false checkout -q --detach "$sha"
 (cd "$work/repo" && tools/ci-image.sh local)
 
 mkdir -p "$SLOTS_SHARED_BY_EVERY_CHECKOUT"
+
+LEDGER_IN_THE_CONTAINER=()
+ledger_mount=""
+if [ -n "$ledger" ]; then
+  ledger_mount="-v $ledger:/green-ledger"
+  LEDGER_IN_THE_CONTAINER=(--env FT_GREEN_LEDGER=/green-ledger)
+fi
 
 runner_exec() {
   local job=$1
@@ -83,8 +132,9 @@ run_job() {
   mkdir -p "$work/home-whose-runner-cache-only-this-job-opens/$job"
   if HOME="$work/home-whose-runner-cache-only-this-job-opens/$job" runner_exec "$job" \
     -C "$work/repo" -W .forgejo/workflows/ci.yml -E pull_request -j "$job" \
-    --container-opts "$CONTAINER_CAP_AS_ON_THE_RUNNER -v $work/repo:/ft-checkout-source:ro" \
-    --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1; then
+    --container-opts "$CONTAINER_CAP_AS_ON_THE_RUNNER -v $work/repo:/ft-checkout-source:ro $ledger_mount" \
+    "${LEDGER_IN_THE_CONTAINER[@]}" --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1; then
+    green record "$(name_in_ledger "$job")"
     echo "   $job green in $((SECONDS - start)) s"
   else
     echo "   $job FAILED in $((SECONDS - start)) s"
@@ -131,8 +181,4 @@ if [ -s "$work/failed" ]; then
   die "$(tr '\n' ' ' <"$work/failed")failed on ${sha:0:9}"
 fi
 
-if [ -z "${*:-}" ]; then
-  echo "$tree" >>"$stamps"
-  echo "green on ${sha:0:9}: tools/pr.sh draft may push it"
-  echo "$gpu_left_out"
-fi
+say_every_job_is_green

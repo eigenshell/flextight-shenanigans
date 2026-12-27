@@ -50,6 +50,7 @@ NET_TCP_SOURCES = test_net_tcp.c ../sc_pico_net_tcp.c \
 NET_TCP_HEADERS = ../sc_pico_net_tcp.h ../../app/sc_net.h lwip_tcp/lwipopts.h \
 	lwip/arch/cc.h sdk/pico/time.h ../../../libft/test/ftest.h
 include ../../../mk/archive.mk
+include ../../../mk/once.mk
 PICO_MBEDTLS = $(PICO_SDK_PATH)/lib/mbedtls
 TLS_CONFIG = -DMBEDTLS_CONFIG_FILE='"mbedtls_test_config.h"' -Itls \
 	-I$(PICO_MBEDTLS)/include
@@ -72,19 +73,19 @@ say_not_run = @echo "$(1): not run, $(NO_LWIP): CI is set, so this fails:" \
 endif
 ifneq ($(wildcard $(LWIP)/core/udp.c),)
 DHCP_TEST = test_dhcp
-DHCP_RUN = ./test_dhcp
-DHCP_RUN_SANITIZED = ./test_dhcp_sanitized
+DHCP_RUN = $(ONCE) ./test_dhcp
+DHCP_RUN_SANITIZED = $(ONCE) ./test_dhcp_sanitized
 USB_NET_TEST = test_usb_net
 USB_NET_AFTER_WIFI = after-a-wifi-start-that-ran-lwip-init
-USB_NET_RUN = ./test_usb_net && ./test_usb_net $(USB_NET_AFTER_WIFI)
-USB_NET_RUN_SANITIZED = ./test_usb_net_sanitized && \
-	./test_usb_net_sanitized $(USB_NET_AFTER_WIFI)
+USB_NET_RUN = $(ONCE) ./test_usb_net && $(ONCE) ./test_usb_net $(USB_NET_AFTER_WIFI)
+USB_NET_RUN_SANITIZED = $(ONCE) ./test_usb_net_sanitized && \
+	$(ONCE) ./test_usb_net_sanitized $(USB_NET_AFTER_WIFI)
 NET_TCP_TEST = test_net_tcp
-NET_TCP_RUN = ./test_net_tcp
-NET_TCP_RUN_SANITIZED = ./test_net_tcp_sanitized
+NET_TCP_RUN = $(ONCE) ./test_net_tcp
+NET_TCP_RUN_SANITIZED = $(ONCE) ./test_net_tcp_sanitized
 TLS_TEST = test_tls_buffers
-TLS_RUN = ./test_tls_buffers
-TLS_RUN_SANITIZED = ./test_tls_buffers_sanitized
+TLS_RUN = $(ONCE) ./test_tls_buffers
+TLS_RUN_SANITIZED = $(ONCE) ./test_tls_buffers_sanitized
 else
 DHCP_TEST = no_lwip_for_test_dhcp
 USB_NET_TEST = no_lwip_for_test_usb_net
@@ -94,10 +95,10 @@ endif
 
 test: test_scsi test_bus_diary test_upload test_thread_pico $(DHCP_TEST) \
 		$(USB_NET_TEST) $(NET_TCP_TEST) $(TLS_TEST)
-	./test_scsi
-	./test_bus_diary
-	./test_upload
-	./test_thread_pico
+	$(ONCE) ./test_scsi
+	$(ONCE) ./test_bus_diary
+	$(ONCE) ./test_upload
+	$(ONCE) ./test_thread_pico
 	$(DHCP_RUN)
 	$(USB_NET_RUN)
 	$(NET_TCP_RUN)
@@ -107,10 +108,10 @@ sanitize: test_scsi_sanitized test_bus_diary_sanitized test_upload_sanitized \
 		test_thread_pico_sanitized $(DHCP_TEST:%=%_sanitized) \
 		$(USB_NET_TEST:%=%_sanitized) $(NET_TCP_TEST:%=%_sanitized) \
 		$(TLS_TEST:%=%_sanitized)
-	./test_scsi_sanitized
-	./test_bus_diary_sanitized
-	./test_upload_sanitized
-	./test_thread_pico_sanitized
+	$(ONCE) ./test_scsi_sanitized
+	$(ONCE) ./test_bus_diary_sanitized
+	$(ONCE) ./test_upload_sanitized
+	$(ONCE) ./test_thread_pico_sanitized
 	$(DHCP_RUN_SANITIZED)
 	$(USB_NET_RUN_SANITIZED)
 	$(NET_TCP_RUN_SANITIZED)

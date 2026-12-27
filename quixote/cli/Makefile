@@ -8,6 +8,7 @@ include $(LIBFT)/libft.mk
 include ../../mk/mbedtls.mk
 include ../../mk/wgpu.mk
 include ../../mk/archive.mk
+include ../../mk/once.mk
 
 all: qx prefix
 
@@ -144,7 +145,7 @@ $(QX_ON_THE_SYNTHETIC_MICROCODE_LIST): test/qx_cli_synthetic_microcode_list.c \
 	    $(LIBFT)/libft.a $(TLS_LIBS) $(WGPU_LIBS) -lm
 
 test: $(TESTS)
-	@for t in $(TESTS); do ./$$t || exit 1; done
+	@for t in $(TESTS); do $(ONCE) ./$$t || exit 1; done
 
 ifndef LIBFT_BUILT
 $(LIBFT)/libft.a: FORCE

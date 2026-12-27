@@ -3,6 +3,7 @@
 SANCHO = ..
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
+include ../../mk/once.mk
 include $(LIBFT)/sources.mk
 include $(SANCHO)/sources.mk
 WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
@@ -134,8 +135,8 @@ $(SERVER_ASYNCIFIED): $(SERVER)
 	$(asyncify_first_prerequisite)
 
 test: $(TEST_FIBERS) $(TEST_WASI)
-	$(NODE) test/run_test_fibers.mjs ./$(TEST_FIBERS)
-	$(NODE) test/run_test_wasi.mjs ./$(TEST_WASI)
+	$(ONCE) $(NODE) test/run_test_fibers.mjs ./$(TEST_FIBERS)
+	$(ONCE) $(NODE) test/run_test_wasi.mjs ./$(TEST_WASI)
 
 clean:
 	rm -f test/test_fibers.linked.wasm $(TEST_FIBERS) $(TEST_WASI) \

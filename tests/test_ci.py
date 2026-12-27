@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -355,6 +356,21 @@ def sysfs_drm_of(tmp_path, gpus):
     return drm
 
 
+GREEN = ROOT / "tools" / "green.sh"
+BRANCH = "topic/one"
+RED_COMMIT = "4" * 40
+
+
+def outside_ci():
+    return {k: v for k, v in os.environ.items()
+            if k not in ("CI", "FT_GREEN_LEDGER")}
+
+
+def green(cwd, *args, **env):
+    return subprocess.run([str(GREEN), *args], cwd=cwd, capture_output=True,
+                          text=True, env={**outside_ci(), **env})
+
+
 def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True):
     repo = tmp_path / "repo"
     for path in (p for reads in CI_LOCAL_READS for p in ROOT.glob(reads)):
@@ -365,10 +381,17 @@ def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True):
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "main")
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "checkout", "-qb", BRANCH)
+    sysfs_drm_of(tmp_path, gpus)
+    return ci_local_again(tmp_path, *jobs, gpu_tier_green=gpu_tier_green)
+
+
+def ci_local_again(tmp_path, *jobs, gpu_tier_green=True):
+    repo = tmp_path / "repo"
     stand_ins = tmp_path / "bin"
-    stand_ins.mkdir()
+    stand_ins.mkdir(exist_ok=True)
     ran = tmp_path / "ran"
-    ran.touch()
+    ran.write_text("")
     gpu_tier_exit = 0 if gpu_tier_green else 1
     for name, body in {
             "docker": "exit 0",
@@ -383,11 +406,12 @@ def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True):
         text=True, timeout=60,
         env={**os.environ, "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
              "XDG_RUNTIME_DIR": str(tmp_path),
-             "SYSFS_DRM": str(sysfs_drm_of(tmp_path, gpus)),
+             "SYSFS_DRM": str(tmp_path / "drm"),
              "PATH": f"{stand_ins}:{os.environ['PATH']}"})
-    done.stamped = (repo / ".git" / "ci-local-green").exists()
-    done.gpu_tier_runs = [line for line in ran.read_text().splitlines()
-                          if "gpu.yml" in line]
+    done.may_be_drafted = green(repo, "has", "every job").returncode == 0
+    runs = ran.read_text().splitlines()
+    done.gpu_tier_runs = [line for line in runs if "gpu.yml" in line]
+    done.jobs_run = {re.search(r" -j (\w+)", line).group(1) for line in runs}
     return done
 
 
@@ -408,7 +432,7 @@ def test_local_ci_runs_the_gpu_workflow_on_the_gpu_with_the_least_vram(
     assert "gpu green" in r.stdout and "SKIPPED" not in r.stdout
     assert "gpu ran without the page end to end" in \
         r.stdout.splitlines()[-1], r.stdout
-    assert r.stamped
+    assert r.may_be_drafted
 
 
 def test_asking_local_ci_for_the_gpu_tier_runs_its_page_step_too(
@@ -417,7 +441,7 @@ def test_asking_local_ci_for_the_gpu_tier_runs_its_page_step_too(
     assert r.returncode == 0, r.stdout + r.stderr
     [run] = r.gpu_tier_runs
     assert run.endswith("-W .forgejo/workflows/gpu.yml -j "), run
-    assert not r.stamped
+    assert not r.may_be_drafted
 
 
 def test_only_the_gpu_workflow_s_page_step_can_be_left_out():
@@ -428,12 +452,12 @@ def test_only_the_gpu_workflow_s_page_step_can_be_left_out():
     assert "if: ${{ env.FT_PAGE_END_TO_END != 'skip' }}" in can_be_left_out[0]
 
 
-def test_a_red_gpu_tier_leaves_the_tree_unstamped(tmp_path, git_identity):
+def test_a_red_gpu_tier_keeps_the_branch_from_being_drafted(tmp_path, git_identity):
     r = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD],
                                    gpu_tier_green=False)
     assert r.returncode == 1
     assert "gpu failed on" in r.stderr
-    assert not r.stamped
+    assert not r.may_be_drafted
 
 
 @pytest.mark.parametrize("gpus", [
@@ -445,7 +469,7 @@ def test_without_a_hardware_gpu_local_ci_says_the_gpu_tier_was_skipped(
     assert r.gpu_tier_runs == []
     last_line = r.stdout.splitlines()[-1]
     assert "gpu SKIPPED" in last_line, r.stdout
-    assert r.stamped
+    assert r.may_be_drafted
 
 
 def test_asking_for_the_gpu_tier_without_a_hardware_gpu_fails(
@@ -453,7 +477,152 @@ def test_asking_for_the_gpu_tier_without_a_hardware_gpu_fails(
     r = ci_local_on_a_machine_with(tmp_path, [SOFTWARE_ONLY], "gpu")
     assert r.returncode == 1
     assert "no hardware GPU" in r.stderr
-    assert not r.stamped
+    assert not r.may_be_drafted
+
+
+def commit_something_else(repo):
+    (repo / "changed.txt").write_text("changed\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--amend", "-m", "amended")
+
+
+def test_local_ci_never_runs_a_green_job_again_whatever_is_committed(
+        tmp_path, git_identity):
+    first = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD])
+    assert "pytest" in first.jobs_run and first.may_be_drafted
+    commit_something_else(tmp_path / "repo")
+    for named in ([], ["pytest"], ["sanitize", "lint"]):
+        again = ci_local_again(tmp_path, *named)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert again.jobs_run == set(), named
+        assert again.may_be_drafted
+
+
+def test_only_the_red_job_runs_again(tmp_path, git_identity):
+    red = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD],
+                                     gpu_tier_green=False)
+    assert red.returncode == 1
+    green_already = {job for job in red.jobs_run
+                     if f"{job} green in" in red.stdout}
+    fixed = ci_local_again(tmp_path)
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert len(fixed.gpu_tier_runs) == 1
+    assert not green_already & (fixed.jobs_run - {"gpu"})
+    assert fixed.may_be_drafted
+
+
+def test_a_job_red_on_forgejo_runs_again_once_and_no_other_does(
+        tmp_path, git_identity):
+    ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD])
+    repo = tmp_path / "repo"
+    assert green(repo, "went-red", "pytest", RED_COMMIT).returncode == 0
+    assert green(repo, "has", "every job").returncode == 1
+    assert ci_local_again(tmp_path).jobs_run == {"pytest"}
+    assert green(repo, "went-red", "pytest", RED_COMMIT).stdout == ""
+    assert ci_local_again(tmp_path).jobs_run == set()
+
+
+@pytest.fixture
+def branch(tmp_path, git_identity):
+    repo = repo_with_one_commit(tmp_path)
+    git(repo, "checkout", "-qb", BRANCH)
+    return repo
+
+
+def counting_test(repo, exit_code):
+    script = repo / "a_test.sh"
+    script.write_text(f"#!/bin/sh\necho ran >>ran\nexit {exit_code}\n")
+    script.chmod(0o755)
+
+
+def times_ran(repo):
+    ran = repo / "ran"
+    return len(ran.read_text().splitlines()) if ran.exists() else 0
+
+
+def test_a_red_test_runs_until_green_and_then_never_again(branch):
+    counting_test(branch, 3)
+    for _ in range(2):
+        assert green(branch, "once", "./a_test.sh").returncode == 3
+    counting_test(branch, 0)
+    assert green(branch, "once", "./a_test.sh").returncode == 0
+    commit_something_else(branch)
+    counting_test(branch, 1)
+    skipped = green(branch, "once", "./a_test.sh")
+    assert skipped.returncode == 0 and "not run again" in skipped.stdout
+    assert times_ran(branch) == 3
+
+
+def test_a_plain_green_does_not_stand_for_the_sanitized_build(branch):
+    counting_test(branch, 0)
+    for flags in ("-O2", "-O2", "-fsanitize=address", "-fsanitize=address"):
+        green(branch, "once", "./a_test.sh", FT_TEST_CFLAGS=flags)
+    assert times_ran(branch) == 2
+
+
+@pytest.mark.parametrize("where, env", [
+    ("another branch", {}), ("main", {}), (BRANCH, {"CI": "true"})])
+def test_a_green_on_one_branch_holds_there_alone(branch, where, env):
+    counting_test(branch, 0)
+    green(branch, "once", "./a_test.sh")
+    if where == "another branch":
+        git(branch, "checkout", "-qb", "topic/two")
+    elif where == "main":
+        git(branch, "checkout", "-q", "main")
+    green(branch, "once", "./a_test.sh", **env)
+    assert times_ran(branch) == 2
+
+
+@pytest.mark.parametrize("job, name, runs_again", [
+    ("pytest", "pytest tests/test_ci.py::test_a", True),
+    ("pytest", "pytest tests/test_page.py::test_a", False),
+    ("gpu", "pytest tests/test_page.py::test_a", True),
+    ("gpu", "job gpu with the page end to end", True),
+    ("sanitize", "make sanitized:libft ./test/test_ft", True),
+    ("sanitize", "make plain:sancho/pico/test ./test_scsi_sanitized", True),
+    ("sanitize", "make plain:libft ./test/test_ft", False),
+    ("pico", "make plain:sancho/pico/test ./test_scsi", True),
+    ("pico", "make plain:sancho/pico/test ./test_scsi_sanitized", False),
+    ("lint", "job pytest", False),
+])
+def test_a_red_job_frees_only_its_own_tests(branch, job, name, runs_again):
+    green(branch, "record", name)
+    green(branch, "went-red", job, RED_COMMIT)
+    assert (green(branch, "has", name).returncode != 0) == runs_again
+
+
+def test_pytest_skips_what_was_green_and_reruns_what_was_red(tmp_path):
+    ledger = tmp_path / "ledger"
+    ledger.touch()
+    runs = tmp_path / "runs"
+    test_file = tmp_path / "test_steady_and_flaky.py"
+    test_file.write_text(
+        "import os, pytest\n"
+        "@pytest.mark.parametrize('name', ['steady', 'flaky'])\n"
+        "def test_x(name):\n"
+        f"    open({str(runs)!r}, 'a').write(name + ' ')\n"
+        "    assert name == 'steady' or os.environ.get('FIXED')\n")
+    env = {**outside_ci(), "FT_GREEN_LEDGER": str(ledger)}
+    env.pop("PYTEST_XDIST_WORKER", None)
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+               "-p", "tests.conftest", str(test_file), "-n"]
+    for workers, fixed, exit_code in (("2", {}, 1), ("0", {"FIXED": "1"}, 0),
+                                      ("2", {"FIXED": "1"}, 0)):
+        r = subprocess.run([*command, workers], cwd=ROOT,
+                           env={**env, **fixed}, capture_output=True,
+                           text=True, timeout=100)
+        assert r.returncode == exit_code, r.stdout + r.stderr
+    assert sorted(runs.read_text().split()) == ["flaky", "flaky", "steady"]
+
+
+RUNS_A_TEST_PROGRAM = re.compile(
+    r"(?:^\t@?|&& |do |= |\t  )(?:\w+=\S+ |\$\(\w+_ENV\) )*\./\S*(?:test_|\$\$[tf]\b|\$<)", re.M)
+
+
+def test_every_test_a_makefile_runs_goes_through_once():
+    assert {str(p.relative_to(ROOT)): RUNS_A_TEST_PROGRAM.findall(p.read_text())
+            for p in makefiles()
+            if RUNS_A_TEST_PROGRAM.search(p.read_text())} == {}
 
 
 GPU_TIER_HARNESSES = sorted((ROOT / "tests/fixtures/gpu").glob("*.c"))

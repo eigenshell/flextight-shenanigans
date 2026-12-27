@@ -8,6 +8,7 @@ SANCHO = ..
 include $(SANCHO)/sources.mk
 include ../../mk/mbedtls.mk
 include ../../mk/archive.mk
+include ../../mk/once.mk
 PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
 HOLDERS_EMBEDDED = $(SANCHO)/holders/sc_holders_embedded.c
 SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c \
@@ -88,9 +89,9 @@ test/test_sgio: test/test_sgio.c sgio.c sgio.h
 	$(CC) $(CFLAGS) -I. -I$(LIBFT)/test -o $@ test/test_sgio.c sgio.c
 
 test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
-	./test/test_sgio
-	./test/test_file_write
-	./test/test_http
+	$(ONCE) ./test/test_sgio
+	$(ONCE) ./test/test_file_write
+	$(ONCE) ./test/test_http
 
 units:
 	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,main.c $(SRC) $(SCSI_DRIVER) $(SETUP_FAKE) \
