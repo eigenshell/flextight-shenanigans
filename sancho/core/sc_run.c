@@ -607,7 +607,13 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
     hold_ms = request->first_hold_ms;
   }
   uint16_t block_length = line_bytes_for_the_16_bit_read_length(pixels);
-  result->resolution_ppi_x10000 = resolution;
+  bool is_drum_slowed = request->resolution_before_the_drum_slowed_or_0 != 0;
+  result->resolution_ppi_x10000 =
+    is_drum_slowed ? request->resolution_before_the_drum_slowed_or_0
+                   : resolution;
+  result->first_line =
+    is_drum_slowed ? request->first_line_before_the_drum_slowed
+                   : ft_read_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET);
   result->pixels_per_line = pixels;
   result->window_lines = lines;
   result->line_bytes = block_length;

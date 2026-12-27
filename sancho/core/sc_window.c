@@ -536,11 +536,11 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   request.line_period_byte_or_0_to_leave_it =
     fields->line_period_byte_or_0_to_leave_it;
   request.hold_before_calibration_ms = scan->hold_ms;
-  int32_t answer =
-    sc_scan_unchecked_descriptor(scanner, &request, context, result);
-  if(fields->is_drum_slowed_to_the_line_period)
-    result->resolution_ppi_x10000 = fields->resolution;
-  return answer;
+  if(fields->is_drum_slowed_to_the_line_period) {
+    request.resolution_before_the_drum_slowed_or_0 = fields->resolution;
+    request.first_line_before_the_drum_slowed = fields->first_line;
+  }
+  return sc_scan_unchecked_descriptor(scanner, &request, context, result);
 }
 
 static const ft_holder* find_holder_saying_why_not(
