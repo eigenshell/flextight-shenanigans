@@ -22,17 +22,19 @@ typedef struct measured_setting {
   uint32_t pixels_min;
   uint32_t pixels_max;
   line_time time;
+  bool is_the_drum_bound_the_measured_stretch;
 } measured_setting;
 
 static const measured_setting PREVIEW_BIN_12_ANY_WIDTH = {
-  12, 1, UINT32_MAX, {77850000, 0, 584}};
+  12, 1, UINT32_MAX, {77850000, 0, 584}, false};
 
 static const measured_setting MEASURED[] = {
   PREVIEW_BIN_12_ANY_WIDTH,
   {1,
    FT_LINE_PERIOD_BIN_1_PIXELS_MIN,
    FT_LINE_PERIOD_BIN_1_PIXELS_MAX,
-   {960600000, 4700000, 0}},
+   {960600000, 4700000, 0},
+   true},
 };
 
 static const measured_setting* find_measured_or_null(
@@ -94,6 +96,9 @@ uint32_t ft_get_line_period_stretch_bound_x10000(
   uint8_t line_period_byte, ft_line_period_setting setting) {
   if(line_period_byte <= FT_LINE_PERIOD_BYTE_STOCK)
     return FT_LINE_PERIOD_STRETCH_ONE_X10000;
+  const measured_setting* measured = find_measured_or_null(setting);
+  if(measured != NULL && measured->is_the_drum_bound_the_measured_stretch)
+    return ft_get_line_period_stretch_x10000(line_period_byte, setting);
   uint32_t units_above_stock =
     (uint32_t)line_period_byte - FT_LINE_PERIOD_BYTE_STOCK;
   uint32_t floor_whatever_the_setting =

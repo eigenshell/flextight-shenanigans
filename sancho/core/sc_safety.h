@@ -36,7 +36,17 @@ typedef struct sc_drum_travel {
   uint32_t resolution_field_ppi_x10000;
   uint8_t line_period_byte;
   int64_t holder_end_lines;
+  int64_t lines_the_slowed_fields_may_round_past_the_end;
 } sc_drum_travel;
+
+typedef struct sc_unslowed_window {
+  uint32_t resolution_field_or_0_when_not_slowed;
+  uint32_t first_line;
+  uint32_t lines;
+} sc_unslowed_window;
+
+int64_t sc_get_lines_the_slowed_fields_may_round_past_the_end(
+  const sc_unslowed_window* window, const ft_holder* holder);
 
 int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,
                                 uint32_t* window_lines_capped_for_the_stretch,

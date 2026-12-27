@@ -12,6 +12,8 @@
 #include "ft_focus.h"
 #include "ft_geom.h"
 #include "ft_holder.h"
+#include "ft_line_period.h"
+#include "ft_plan.h"
 #include "ft_preview.h"
 #include "ft_upload.h"
 #include "sancho.h"
@@ -33,6 +35,7 @@
 #define PREVIEW_LINES_WITH_BARCODE_LEAD 5453
 #define EXACT_TIE_TOLERANCE 1e-6
 #define EDGE_WINDOW_UM 1000
+#define SLOWED_DRUM_PASSES_THE_HOLDER_END_BY_MM_MOST 0.01
 #define STANDARD_HOLDER "24x217"
 #define MEDIUM_HOLDER "3x6x6"
 #define MEDIUM_END_LINES_AT_525 3896
@@ -548,6 +551,7 @@ static sc_drum_travel preview_travel(uint8_t line_period_byte) {
   travel.resolution_field_ppi_x10000 = 5250000;
   travel.line_period_byte = line_period_byte;
   travel.holder_end_lines = STOCK_PREVIEW_LINES;
+  travel.lines_the_slowed_fields_may_round_past_the_end = 0;
   return travel;
 }
 
@@ -675,16 +679,16 @@ static void check_exposure_plans_a_slower_drum(void) {
   CHECK(longer.pixels == at_stock.pixels);
   expect_plan_refusal(with_exposure(stock, 99),
                       "window: exposure x0.99 is outside the measured line "
-                      "times (x1.00..x2.25 at bin 1, 1889..2179 px; this "
+                      "times (x1.00..x2.25 at bin 1, 1889..7992 px; this "
                       "window: bin 1, 1890 px)\n");
   expect_plan_refusal(with_exposure(stock, 223),
                       "window: exposure x2.23 is outside the measured line "
-                      "times (x1.00..x2.25 at bin 1, 1889..2179 px; this "
+                      "times (x1.00..x2.25 at bin 1, 1889..7992 px; this "
                       "window: bin 1, 1890 px)\n");
   expect_plan_refusal(
     with_exposure(make_window(5000, 60000, 24000, 36000, 2000, 3, 0), 150),
     "window: exposure x1.50 is outside the measured line times "
-    "(x1.00..x2.25 at bin 1, 1889..2179 px; this window: bin 3, 1890 px)\n");
+    "(x1.00..x2.25 at bin 1, 1889..7992 px; this window: bin 3, 1890 px)\n");
   sc_window fine = make_window(5000, 60000, 16000, 36000, 3150, DMAX_BIN, 0);
   expect_plan_refusal(with_exposure(fine, 222),
                       "window: a x2.2210 slower drum needs 6996 ppi in the "
@@ -692,21 +696,80 @@ static void check_exposure_plans_a_slower_drum(void) {
                       "ever given\n");
 }
 
-static void check_exposure_refuses_a_window_the_slower_drum_runs_past(void) {
-  sc_window at_the_holder_end =
-    make_window(5000, 191000, 24000, 40000, 2000, DMAX_BIN, 0);
-  sc_window mid_holder =
-    make_window(5000, 60000, 24000, 40000, 2000, DMAX_BIN, 0);
-  sc_window_fields stock = plan(at_the_holder_end);
-  sc_window_fields slowed_mid_holder = plan(with_exposure(mid_holder, 222));
-  CHECK(slowed_mid_holder.is_drum_slowed_to_the_line_period);
-  CHECK(stock.lines == slowed_mid_holder.lines);
-  sc_window_fields fields;
-  last_error[0] = 0;
-  sc_window slowed = with_exposure(at_the_holder_end, 222);
-  CHECK(sc_plan_window(&slowed, &ft_lens_default, standard_holder(), &fields,
-                       &KEEP_MESSAGE) == -1);
-  CHECK(strstr(last_error, "past the holder end") != NULL);
+static sc_window with_most_exposure_up_to(sc_window window,
+                                          int32_t exposure_x100) {
+  sc_window_fields stock = plan(window);
+  int32_t reach = (int32_t)ft_find_exposure_reach_x100(
+    (uint32_t)window.ppi, sc_get_window_line_period_setting(&stock));
+  return with_exposure(window, reach < exposure_x100 ? reach : exposure_x100);
+}
+
+static double get_mm_the_slowed_drum_passes_the_holder_end(
+  const ft_holder* holder, const sc_window_fields* fields) {
+  uint32_t stretch = sc_get_line_period_stretch_x10000(
+    fields->line_period_byte_or_0_to_leave_it,
+    sc_get_window_line_period_setting(fields));
+  double lines =
+    ft_get_stretched_drum_field(fields->first_line, stretch) +
+    fields->lines * (stretch / (double)SC_LINE_PERIOD_STRETCH_ONE_X10000);
+  double ppi = ft_get_stretched_drum_field(fields->resolution, stretch) /
+               (double)FT_RESOLUTION_FIELD_PER_PPI;
+  return lines / ppi * 25.4 - holder->end_mm;
+}
+
+static void check_a_slowed_box_at_the_holder_end_keeps_every_line(void) {
+  static const int32_t EXPOSURES[] = {120, 145, 170, 222};
+  const ft_holder* holder = standard_holder();
+  int32_t end_um = ft_get_holder_end_um(holder);
+  uint32_t slowed_count = 0;
+  double furthest_mm = 0;
+  for(int32_t ppi = 2000; ppi <= SC_WINDOW_PPI_MAX; ppi += 7) {
+    int64_t last_line = ft_get_holder_end_lines(
+      holder, (uint32_t)ppi * FT_RESOLUTION_FIELD_PER_PPI);
+    for(int32_t y_um = 0; y_um < end_um - 1000; y_um += 7919) {
+      for(uint32_t index = 0; index < sizeof EXPOSURES / sizeof EXPOSURES[0];
+          index++) {
+        sc_window_fields fields = plan(with_most_exposure_up_to(
+          make_window(4000, y_um, 24100, end_um - y_um, ppi, DMAX_BIN, 0),
+          EXPOSURES[index]));
+        CHECK((int64_t)fields.first_line + fields.lines == last_line);
+        if(fields.is_drum_slowed_to_the_line_period == false) continue;
+        slowed_count++;
+        double passed_mm =
+          get_mm_the_slowed_drum_passes_the_holder_end(holder, &fields);
+        if(passed_mm > furthest_mm) furthest_mm = passed_mm;
+      }
+    }
+  }
+  CHECK(slowed_count > 10000);
+  CHECK(furthest_mm < SLOWED_DRUM_PASSES_THE_HOLDER_END_BY_MM_MOST);
+}
+
+static void check_a_slowed_box_past_the_holder_end_is_refused(void) {
+  expect_plan_refusal_on(
+    ft_find_holder(MEDIUM_HOLDER),
+    with_exposure(make_window(460, 131493, 57130, 57008, 3461, DMAX_BIN, 0),
+                  170),
+    "window: lines 17917..25685 past the holder end (25684 lines at 3461 "
+    "ppi)\n");
+}
+
+static void check_a_longer_line_on_an_unslowed_drum_is_capped(void) {
+  ft_line_period_setting dmax = {DMAX_BIN, 7784};
+  uint32_t stretch = sc_get_line_period_stretch_x10000(254, dmax);
+  CHECK(is_within(stretch, 22200, 100));
+  sc_drum_travel travel = preview_travel(254);
+  travel.lines_the_drum_starts_before_line_0 = 0;
+  travel.line_period_setting = dmax;
+  travel.resolution_field_ppi_x10000 = 34610000;
+  travel.holder_end_lines = 25684;
+  travel.window_lines = 25684;
+  uint32_t lines = 0;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
+  CHECK(lines == 25684ull * 10000 / stretch);
+  travel.window_lines = lines + 1;
+  CHECK(sc_fit_window_in_holder(&travel, &lines, NULL) == 0);
+  CHECK(lines == travel.window_lines - 1);
 }
 
 static void test_pins(void) {
@@ -722,7 +785,9 @@ static void test_pins(void) {
   check_line_period_stretch_bound_covers_the_model();
   check_exposure_finds_the_line_period_byte_for_the_width();
   check_exposure_plans_a_slower_drum();
-  check_exposure_refuses_a_window_the_slower_drum_runs_past();
+  check_a_slowed_box_at_the_holder_end_keeps_every_line();
+  check_a_slowed_box_past_the_holder_end_is_refused();
+  check_a_longer_line_on_an_unslowed_drum_is_capped();
   check_holder_fit_caps_a_stretched_window();
   check_holder_fit_stops_at_the_3x6x6_end();
   check_window_past_the_3x6x6_end_is_refused();
@@ -1663,6 +1728,85 @@ static void test_exposure_slows_the_drum_in_the_descriptor(void) {
   free(log);
 }
 
+typedef struct frame_along {
+  int32_t start_um;
+  int32_t length_um;
+} frame_along;
+
+static const frame_along LAST_6X6_FRAMES_OF_KEPT_STRIPS[] = {
+  {123434, 57464}, {127145, 56611}, {125911, 57655}, {126482, 57343},
+  {124192, 57559}, {126001, 57369}, {124482, 57464}, {124477, 57655},
+  {119339, 57655}, {124482, 57941}, {121952, 48006}, {122668, 57845},
+  {125525, 57845}, {122668, 57750}, {133493, 55007},
+};
+
+static sc_window make_last_6x6_window(frame_along frame) {
+  int32_t holder_end_um = ft_get_holder_end_um(ft_find_holder(MEDIUM_HOLDER));
+  int32_t start_um = frame.start_um - 2000;
+  int32_t end_um = frame.start_um + frame.length_um + 2000;
+  if(end_um > holder_end_um) end_um = holder_end_um;
+  return make_window(460, start_um, 57130, end_um - start_um, 3461, DMAX_BIN,
+                     0);
+}
+
+static void test_the_last_6x6_frames_scan_whole_on_a_slowed_drum(void) {
+  open_scanner_in_a_fresh_session();
+  for(uint32_t index = 0; index < sizeof LAST_6X6_FRAMES_OF_KEPT_STRIPS /
+                                    sizeof LAST_6X6_FRAMES_OF_KEPT_STRIPS[0];
+      index++) {
+    sc_window window =
+      make_last_6x6_window(LAST_6X6_FRAMES_OF_KEPT_STRIPS[index]);
+    sc_window_fields stock;
+    CHECK(sc_plan_window(&window, &ft_lens_default,
+                         ft_find_holder(MEDIUM_HOLDER), &stock, NULL) == 0);
+    sc_task_context context = make_context(JOB_LAMP, 0);
+    context.holder_id = MEDIUM_HOLDER;
+    sc_scan_result result;
+    window = with_exposure(window, 170);
+    CHECK(sc_scan_window(g_scanner, &window, 3, 0, &context, &result) ==
+          SC_WINDOW_SCANNED);
+    CHECK(result.line_period_byte > SC_LINE_PERIOD_BYTE_STOCK);
+    CHECK(result.window_lines == stock.lines);
+  }
+}
+
+static sc_fields_scan dmax_scan_to_the_24x217_end(void) {
+  sc_fields_scan scan;
+  memset(&scan, 0, sizeof scan);
+  scan.name = "crop";
+  scan.what = "crop to the holder end";
+  scan.keep_lines = 3;
+  scan.fields = plan(with_exposure(
+    make_window(4000, 172225, 24100, 59775, 2057, DMAX_BIN, 0), 222));
+  return scan;
+}
+
+static void test_an_unslowed_drum_is_capped_by_the_full_stretch(void) {
+  open_scanner_in_a_fresh_session();
+  sc_fields_scan scan = dmax_scan_to_the_24x217_end();
+  scan.fields.is_drum_slowed_to_the_line_period = false;
+  scan.fields.line_period_byte_or_0_to_leave_it = 254;
+  uint32_t stretch = sc_get_line_period_stretch_x10000(
+    254, sc_get_window_line_period_setting(&scan.fields));
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == 0);
+  CHECK(result.window_lines == scan.fields.lines * 10000ull / stretch);
+}
+
+static void test_a_slowed_scan_one_line_too_long_is_capped(void) {
+  open_scanner_in_a_fresh_session();
+  sc_fields_scan scan = dmax_scan_to_the_24x217_end();
+  uint32_t lines_to_the_end = scan.fields.lines;
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  sc_scan_result result;
+  CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == 0);
+  CHECK(result.window_lines == lines_to_the_end);
+  scan.fields.lines = lines_to_the_end + 1;
+  CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == 0);
+  CHECK(result.window_lines <= lines_to_the_end);
+}
+
 static void test_preview_on_3x6x6_runs_its_ppi_and_length(void) {
   const char* log_path = getenv("FTIO_FAKE_LOG");
   CHECK(log_path != NULL);
@@ -1712,6 +1856,9 @@ int main(int argc, char** argv) {
       test_preview_on_3x6x6_runs_its_ppi_and_length();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       test_exposure_slows_the_drum_in_the_descriptor();
+      test_the_last_6x6_frames_scan_whole_on_a_slowed_drum();
+      test_an_unslowed_drum_is_capped_by_the_full_stretch();
+      test_a_slowed_scan_one_line_too_long_is_capped();
       test_a_faulty_table_is_read_at_the_length_its_counts_give();
       test_a_faulty_table_with_a_bad_header_is_no_table();
       test_a_failed_read_of_the_faulty_table_is_no_table();

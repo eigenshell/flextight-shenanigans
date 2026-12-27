@@ -21,6 +21,7 @@
 #define MIN_CROP_PPI 525
 #define MAX_CROP_PPI 6300
 #define MM_PER_INCH 25.4
+#define HOLDER_END_AND_FIRST_LINE_ROUND_BY_LESS_THAN_LINES 2
 
 bool sc_are_positions_ok(int64_t ccd, int64_t lens,
                          const sc_message_target* message) {
@@ -51,6 +52,26 @@ int32_t sc_find_line_period_byte_for_exposure(uint32_t exposure_x100,
                                                line_period_byte);
 }
 
+int64_t sc_get_lines_the_slowed_fields_may_round_past_the_end(
+  const sc_unslowed_window* window, const ft_holder* holder) {
+  uint32_t resolution_field = window->resolution_field_or_0_when_not_slowed;
+  if(resolution_field == 0) return 0;
+  int64_t end_line = (int64_t)window->first_line + window->lines;
+  bool did_it_end_inside_the_holder_unslowed =
+    end_line <= ft_get_holder_end_lines(holder, resolution_field);
+  return did_it_end_inside_the_holder_unslowed
+           ? HOLDER_END_AND_FIRST_LINE_ROUND_BY_LESS_THAN_LINES
+           : 0;
+}
+
+static bool does_the_window_end_in_the_holder_but_for_rounding(
+  const sc_drum_travel* travel, int64_t lines_left, uint32_t stretch) {
+  int64_t lines_left_unrounded =
+    lines_left + travel->lines_the_slowed_fields_may_round_past_the_end;
+  return (int64_t)travel->window_lines * stretch <=
+         lines_left_unrounded * SC_LINE_PERIOD_STRETCH_ONE_X10000;
+}
+
 int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,
                                 uint32_t* lines_out,
                                 const sc_message_target* message) {
@@ -78,6 +99,9 @@ int32_t sc_fit_window_in_holder(const sc_drum_travel* travel,
     return -1;
   }
   *lines_out = travel->window_lines;
+  if(does_the_window_end_in_the_holder_but_for_rounding(travel, lines_left,
+                                                        stretch))
+    return 0;
   if((int64_t)travel->window_lines > lines_the_stretch_allows) {
     *lines_out = (uint32_t)lines_the_stretch_allows;
     sc_say(message, SC_MESSAGE_OUT,

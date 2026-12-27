@@ -3785,7 +3785,7 @@ def sancho(tmp_path_factory):
     s.close()
 
 
-LAST_PPI_WITH_A_MEASURED_LINE_TIME = 1731
+PPI_WITH_A_MEASURED_LINE_TIME = 1731
 LINE_TIME_NOT_MEASURED = "line time not measured at this bin and width"
 
 
@@ -3799,22 +3799,23 @@ def hdr_spec_at(ppi, n):
 @needs_wasm
 def test_hdr_only_where_the_line_time_was_measured(wasm, hdr_preview, sancho):
     n = DENSE_ON_BOTH_SIDES
-    [(measured, tasks), (fine, fine_tasks)] = frame_estimates(
-        wasm, hdr_preview, n, hdr_spec_at(LAST_PPI_WITH_A_MEASURED_LINE_TIME, n),
-        hdr_spec_at(4000, n))
+    [(measured, tasks), (fast, fast_tasks)] = frame_estimates(
+        wasm, hdr_preview, n, hdr_spec_at(PPI_WITH_A_MEASURED_LINE_TIME, n),
+        dict(hdr_spec_at(PPI_WITH_A_MEASURED_LINE_TIME, n),
+             fastest={str(n): 1}))
     task = task_of_frame(tasks, n)
     assert measured["hdr"]["usable"] is True
     assert 150 <= task["exposure"] == measured["hdr"]["exposure"]
     code, said = sancho.req("POST", "/api/tasks", task)
     assert code == 202, said
-    assert fine["hdr"]["usable"] is False
-    assert fine["hdr"]["why"] == LINE_TIME_NOT_MEASURED
-    assert fine["seconds"] is None
-    fine_task = task_of_frame(fine_tasks, n)
-    assert "exposure" not in fine_task
-    code, said = sancho.req("POST", "/api/tasks", fine_task)
+    assert fast["hdr"]["usable"] is False
+    assert fast["hdr"]["why"] == LINE_TIME_NOT_MEASURED
+    assert fast["seconds"] is None
+    fast_task = task_of_frame(fast_tasks, n)
+    assert "exposure" not in fast_task
+    code, said = sancho.req("POST", "/api/tasks", fast_task)
     assert code == 202, said
-    past = dict(fine_task, name=fine_task["name"] + "x",
+    past = dict(fast_task, name=fast_task["name"] + "x",
                 exposure=task["exposure"])
     code, said = sancho.req("POST", "/api/tasks", past)
     assert code == 422 and "measured line times" in said["error"], said

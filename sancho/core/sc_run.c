@@ -589,6 +589,12 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   }
   travel.holder_end_lines =
     ft_get_holder_end_lines(request->holder, resolution);
+  sc_unslowed_window unslowed = {
+    request->resolution_before_the_drum_slowed_or_0,
+    request->first_line_before_the_drum_slowed, lines};
+  travel.lines_the_slowed_fields_may_round_past_the_end =
+    sc_get_lines_the_slowed_fields_may_round_past_the_end(&unslowed,
+                                                          request->holder);
   if(sc_fit_window_in_holder(&travel, &lines, message) != 0) return -1;
   ft_write_big_endian32(descriptor, LINES_BE32_OFFSET, lines);
   if(request->start_line_or_keep >= 0) {

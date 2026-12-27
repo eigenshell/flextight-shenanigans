@@ -223,6 +223,10 @@ static int32_t refuse_a_window_the_slower_drum_would_cap(
   travel.line_period_byte = fields->line_period_byte_or_0_to_leave_it;
   travel.holder_end_lines =
     ft_get_holder_end_lines(holder, placement->resolution_field);
+  sc_unslowed_window unslowed = {fields->resolution, fields->first_line,
+                                 fields->lines};
+  travel.lines_the_slowed_fields_may_round_past_the_end =
+    sc_get_lines_the_slowed_fields_may_round_past_the_end(&unslowed, holder);
   uint32_t lines_that_fit = 0;
   if(sc_fit_window_in_holder(&travel, &lines_that_fit, NULL) == 0 &&
      lines_that_fit == fields->lines) {
