@@ -89,7 +89,18 @@ const autoName = (n) => {
 };
 const stateOf = (f) => queueTable.state[f.n];
 const started = (f) => /queued|scanning|done/.test(stateOf(f));
-let queueTable = { key: "", state: {}, todo: [], started: [], job_left: "", clear: false, decide: {} },
+let queueTable = {
+    key: "",
+    state: {},
+    todo: [],
+    started: [],
+    job_left: "",
+    clear: false,
+    decide: {},
+    button: {},
+    retry: [],
+    may_preview_again: false,
+  },
   queueTableRun = null,
   staleDrawingBits = 0;
 const STALE_MARKS = 1,
@@ -106,7 +117,11 @@ const qPage = () => ({
                                           closed: !!j.closed, frames: j.frames,
                                           seenEnded: !!j.seenEnded })),
   }),
-  qFacts = () => JSON.stringify(qPage()),
+  recordedFramesBeyondTheDecisions = () =>
+    (openScan ? openScan.frames : [])
+      .filter((f) => f.raw || f.failed || dec[f.n] === undefined)
+      .map((f) => ({ n: f.n, decision: f.decision, raw: !!f.raw, failed: !!f.failed })),
+  qFacts = () => JSON.stringify({ ...qPage(), record: recordedFramesBeyondTheDecisions() }),
   qStale = () => qFacts() !== queueTable.key;
 function qSync() {
   return (queueTableRun =

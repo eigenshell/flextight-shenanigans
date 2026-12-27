@@ -51,11 +51,12 @@ dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 
 #rv.slim :is(#keys,#fdust,#fnr,#fgap),#rv.slim .row:has(#pfilm){display:none}
 #km{position:fixed;inset:4% 6% auto;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:12px;z-index:6;columns:2 300px}
 #km .row{column-span:all}#km table{display:contents}#km tr{display:block;break-inside:avoid}#km td{padding:1px 10px 1px 0;border:0}
-@media (min-width:701px){#rv :is(.pr,.sts) button{min-height:30px;padding:2px 12px}#rv aside :is(button,select){min-height:34px}#rv aside .row{margin-top:6px;gap:6px 10px}#rv .acts{gap:8px}#rv .acts button{padding:3px 2px}}
-@media (max-width:700px){#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}#bw{display:block;text-align:center;contain:none}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
+#jobs td button{margin-left:10px}.row:has(>#retryall[hidden]){display:none}
+@media (min-width:701px){#jobs button,#retryall{min-height:26px;padding:1px 10px}#rv :is(.pr,.sts) button{min-height:30px;padding:2px 12px}#rv aside :is(button,select){min-height:34px}#rv aside .row{margin-top:6px;gap:6px 10px}#rv .acts{gap:8px}#rv .acts button{padding:3px 2px}}
+@media (max-width:700px){#jobs td:nth-child(2){overflow-wrap:anywhere}#jobs td:nth-child(3){white-space:nowrap}#jobs button,#retryall{min-height:44px}#rv .work{display:block;height:auto;min-height:0}.work>*{margin-bottom:14px}#bw{display:block;text-align:center;contain:none}#bw.z{max-height:80vh;text-align:left}#toast{left:16px}}`;
 const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab"></div><div class="sw"><canvas id="live" width="1" height="1" aria-label="the strip"></canvas><canvas id="marks" width="1" height="1"></canvas></div></div>
 <div class="pr"><div class="prog"><div id="pb"></div></div><button id="stop" class="stop" disabled>Stop</button></div>
-<div class="sts"><div class="row"><span class="st" id="rst"></span><span class="note" id="jobLeft"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Preview again</button><span class="note" id="qsw" role="status" aria-live="polite"></span></div>
+<div class="sts"><div class="row"><span class="st" id="rst"></span><span class="note" id="jobLeft"></span><span class="note" id="dsr" role="status" hidden></span><button id="dsc" hidden>Cancel</button><button id="clr" hidden>Clear queue</button><button id="alw" hidden>Allow the folder and go on</button><button id="again" hidden>Retry preview</button><span class="note" id="qsw" role="status" aria-live="polite"></span></div>
 <canvas id="fz" hidden></canvas></div>
 <div id="bw"><canvas id="big" width="0" height="0"></canvas><p id="bigwhy" class="note err" role="status"></p></div>
 <aside><h2><em id="ftab">—</em>Frame</h2><div class="pan"><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
@@ -68,7 +69,7 @@ const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab">
 <div class="row acts step"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
 <p class="note"><a href="#" id="kh">keys (?)</a></p></div></aside></div>
-<section><h2>Jobs</h2><table id="jobs"></table></section><div id="fmw" class="note err" style="white-space:pre-line"></div>
+<section><h2>Jobs</h2><div class="row"><button id="retryall" hidden>Retry all failed</button></div><table id="jobs"></table></section><div id="fmw" class="note err" style="white-space:pre-line"></div>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
 <div id="km" hidden></div>`;

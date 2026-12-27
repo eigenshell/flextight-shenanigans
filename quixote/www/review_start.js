@@ -54,6 +54,7 @@ async function maybeStart({ isAfterConfirm = false } = {}) {
     }
     if (cancelCountdown !== thisCountdown) return;
     cancelCountdown = null;
+    pressesToTakeBack.clear();
     $("toast").hidden = true;
     untilDone(enqueue(todoFrames()), "frames are being queued");
   });
@@ -76,6 +77,7 @@ function cancelStart(by = actedBy(), causes = []) {
   }
   endCountdown();
   cancelling.done({}, causes);
+  takeBackTheScanAgainPresses();
   st("scan not started: confirm or skip a frame to start it");
 }
 const enqueue = (todo) =>

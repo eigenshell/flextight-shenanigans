@@ -29,9 +29,16 @@ function jobs() {
       name = nm[f.n] || autoName(f.n),
       s = stateOf(f);
     if (r.cells[1].textContent !== name) r.cells[1].textContent = name;
-    if (s !== undefined && r.cells[2].textContent !== s) r.cells[2].innerHTML = tag(s, s);
+    const kind = queueTable.button[f.n] || "",
+      shown = s + " " + kind;
+    if (s !== undefined && r.dataset.shown !== shown) {
+      r.cells[2].innerHTML = tag(s, s);
+      if (kind) r.cells[2].append(scanAgainButton(f.n, kind));
+      r.dataset.shown = shown;
+    }
   }
   showJobLeft();
+  retryButtonsShow();
   wakeHold();
 }
 function showJobLeft() {

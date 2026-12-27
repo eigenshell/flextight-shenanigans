@@ -113,6 +113,7 @@ function addButtonShow() {
   const why = whyAddScanIsOff();
   $("add").disabled = !!why;
   $("add").title = why;
+  retryButtonsShow();
   unfinishedWorkTell();
 }
 

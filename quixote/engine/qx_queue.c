@@ -26,6 +26,7 @@ typedef struct page_facts {
   const qx_json* rescan_frames;
   const qx_json* scanning_frames;
   const qx_json* retry_frames;
+  const qx_json* record_frames;
   const qx_json* task_map;
 } page_facts;
 
@@ -169,6 +170,7 @@ static void facts_read(const qx_json* in, page_facts* page) {
   page->rescan_frames = get(in, "rescan");
   page->scanning_frames = get(in, "scanning");
   page->retry_frames = get(in, "failed");
+  page->record_frames = get(in, "record");
   page->task_map = get(in, "tasks");
 }
 
@@ -284,6 +286,49 @@ static const qx_json* next_pending_frame_wrapping(const page_facts* page,
   return next;
 }
 
+static const char* button_of_state(const char* shown_state) {
+  if(strcmp(shown_state, "retry") == 0) return "retry";
+  if(strcmp(shown_state, "done") == 0) return "rescan";
+  return "";
+}
+
+static bool was_a_frame_ever_confirmed(const page_facts* page) {
+  FOR_EACH_MEMBER(f, page->frame_numbers_in_strip_order) {
+    if(is(decision_of_frame(page, f->number), "confirmed")) return true;
+  }
+  FOR_EACH_MEMBER(recorded, page->record_frames) {
+    if(qx_json_is_js_truthy(get(recorded, "raw")) ||
+       qx_json_is_js_truthy(get(recorded, "failed")))
+      return true;
+    const qx_json* decided_since =
+      decision_of_frame(page, number_or_nan(get(recorded, "n")));
+    if(decided_since == NULL && is(get(recorded, "decision"), "confirmed"))
+      return true;
+  }
+  return false;
+}
+
+static void write_buttons(const page_facts* page, ft_text_buffer* out) {
+  ft_append_text(out, ",\"button\":{");
+  bool is_first = true;
+  FOR_EACH_MEMBER(f, page->frame_numbers_in_strip_order) {
+    write_comma_unless_first(&is_first, out);
+    ft_append_text(out, "\"");
+    qx_json_write_js_number(f->number, out);
+    ft_append_format(out, "\":\"%s\"",
+                     button_of_state(shown_state_of_frame(page, f->number)));
+  }
+  ft_append_text(out, "},\"retry\":[");
+  is_first = true;
+  FOR_EACH_MEMBER(f, page->frame_numbers_in_strip_order) {
+    if(strcmp(shown_state_of_frame(page, f->number), "retry") != 0) continue;
+    write_comma_unless_first(&is_first, out);
+    qx_json_write_number(f->number, out);
+  }
+  ft_append_format(out, "],\"may_preview_again\":%s",
+                   was_a_frame_ever_confirmed(page) ? "false" : "true");
+}
+
 static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   page_facts page;
   facts_read(in, &page);
@@ -383,7 +428,9 @@ static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
     ft_append_text(out, "}}");
     index++;
   }
-  ft_append_text(out, "}}");
+  ft_append_text(out, "}");
+  write_buttons(&page, out);
+  ft_append_text(out, "}");
   return 0;
 }
 
