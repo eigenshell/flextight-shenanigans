@@ -5,13 +5,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ft_geom.h"
+
 #define FT_LINE_PERIOD_BYTE_STOCK 2
 #define FT_LINE_PERIOD_STRETCH_ONE_X10000 10000
 #define FT_LINE_PERIOD_STRETCH_FLOOR_PER_UNIT_X10000 51
 #define FT_FIRMWARE_PPI_MAX 6300
 #define FT_RESOLUTION_FIELD_PER_PPI 10000
 #define FT_LINE_PERIOD_BIN_1_PIXELS_MIN 1889
-#define FT_LINE_PERIOD_BIN_1_PIXELS_MAX 2179
+#define FT_LINE_PERIOD_BIN_1_PIXELS_MAX FT_CCD_PIXELS_READ
 
 typedef struct ft_line_period_setting {
   uint32_t bin;

@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ft_geom.h"
 #include "ft_line_period.h"
 #include "ft_plan.h"
 #include "test/ftest.h"
@@ -16,7 +17,8 @@
 #define FAST_BIN_AT_1730_PPI 3
 #define DMAX_1730_PPI_PIXELS 2179
 #define DMAX_1500_PPI_PIXELS 1889
-#define DMAX_2450_PPI_PIXELS 3085
+#define DMAX_3461_PPI_WHOLE_HOLDER_PIXELS 7783
+#define EVERY_CCD_PIXEL FT_CCD_PIXELS_READ
 #define DMAX_1730_PPI 1731
 
 static ft_line_period_setting at_bin(uint32_t bin, uint32_t pixels_per_line) {
@@ -137,7 +139,7 @@ static void test_dmax_reaches_x2_22_at_the_last_byte(void) {
 static void test_settings_never_measured_get_no_byte(void) {
   const ft_line_period_setting never[] = {
     at_bin(FAST_BIN_AT_1730_PPI, DMAX_1730_PPI_PIXELS),
-    at_bin(DMAX_BIN, DMAX_2450_PPI_PIXELS),
+    at_bin(DMAX_BIN, EVERY_CCD_PIXEL + 1),
     at_bin(DMAX_BIN, DMAX_1500_PPI_PIXELS - 1)};
   for(uint32_t index = 0; index < sizeof never / sizeof never[0]; index++) {
     uint8_t byte = 0;
@@ -150,11 +152,49 @@ static void test_settings_never_measured_get_no_byte(void) {
   }
 }
 
-static void test_dmax_bound_is_never_below_the_stretch(void) {
-  ft_line_period_setting dmax = at_bin(DMAX_BIN, DMAX_1730_PPI_PIXELS);
-  for(uint32_t byte = 0; byte <= 255; byte++) {
-    CHECK(ft_get_line_period_stretch_bound_x10000((uint8_t)byte, dmax) >=
-          ft_get_line_period_stretch_x10000((uint8_t)byte, dmax));
+static void test_dmax_is_measured_up_to_every_ccd_pixel(void) {
+  const uint32_t widths[] = {
+    DMAX_1500_PPI_PIXELS, DMAX_3461_PPI_WHOLE_HOLDER_PIXELS, EVERY_CCD_PIXEL};
+  CHECK(EVERY_CCD_PIXEL == 7992);
+  for(uint32_t index = 0; index < sizeof widths / sizeof widths[0]; index++) {
+    ft_line_period_setting dmax = at_bin(DMAX_BIN, widths[index]);
+    uint8_t byte = 0;
+    CHECK(ft_is_line_period_measured(dmax));
+    CHECK(ft_find_line_period_byte_for_exposure(170, dmax, &byte) == 0);
+    CHECK(is_within(ft_get_line_period_stretch_x10000(byte, dmax), 17000, 30));
+  }
+}
+
+static void test_dmax_bound_is_the_measured_stretch(void) {
+  const uint32_t widths[] = {DMAX_1500_PPI_PIXELS, DMAX_1730_PPI_PIXELS,
+                             EVERY_CCD_PIXEL};
+  for(uint32_t index = 0; index < sizeof widths / sizeof widths[0]; index++) {
+    ft_line_period_setting dmax = at_bin(DMAX_BIN, widths[index]);
+    for(uint32_t byte = 0; byte <= 255; byte++) {
+      CHECK(ft_get_line_period_stretch_bound_x10000((uint8_t)byte, dmax) ==
+            ft_get_line_period_stretch_x10000((uint8_t)byte, dmax));
+    }
+  }
+}
+
+static void test_other_settings_keep_the_margin_and_the_floor(void) {
+  const struct {
+    ft_line_period_setting setting;
+    uint8_t byte;
+    uint32_t bound_x10000;
+  } kept[] = {
+    {{PREVIEW_BIN, 1}, 3, 10051},
+    {{PREVIEW_BIN, 1}, 255, 22903},
+    {{PREVIEW_BIN, PREVIEW_PIXELS}, 64, 13522},
+    {{PREVIEW_BIN, PREVIEW_PIXELS}, 255, 24371},
+    {{PREVIEW_BIN, WIDEST_PIXELS}, 255, 87451},
+    {{FAST_BIN_AT_1730_PPI, DMAX_1730_PPI_PIXELS}, 128, 32828},
+    {{DMAX_BIN, DMAX_1500_PPI_PIXELS - 1}, 128, 29875},
+    {{DMAX_BIN, EVERY_CCD_PIXEL + 1}, 128, 86353},
+  };
+  for(uint32_t index = 0; index < sizeof kept / sizeof kept[0]; index++) {
+    CHECK(ft_get_line_period_stretch_bound_x10000(
+            kept[index].byte, kept[index].setting) == kept[index].bound_x10000);
   }
 }
 
@@ -177,7 +217,9 @@ int main(void) {
   test_dmax_stretch_is_the_measured_line_time_ratio();
   test_dmax_reaches_x2_22_at_the_last_byte();
   test_settings_never_measured_get_no_byte();
-  test_dmax_bound_is_never_below_the_stretch();
+  test_dmax_is_measured_up_to_every_ccd_pixel();
+  test_dmax_bound_is_the_measured_stretch();
+  test_other_settings_keep_the_margin_and_the_floor();
   test_drum_field_is_refused_past_the_firmware_ppi();
   return TEST_DONE();
 }
