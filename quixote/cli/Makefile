@@ -21,7 +21,7 @@ SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
 	qx_cli_preview qx_cli_library qx_cli_scan_file qx_cli_writer \
 	qx_cli_frames qx_cli_tasks qx_cli_develop qx_cli_scan \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
-	qx_cli_focusmap qx_cli_faulty qx_cli_dark qx_cli_dmax qx_cli_follow qx_cli_probe qx_cli_window \
+	qx_cli_focusmap qx_cli_faulty qx_cli_dark qx_cli_dmax qx_cli_white qx_cli_follow qx_cli_probe qx_cli_window \
 	qx_cli_dust qx_cli_dust_choice qx_cli_dust_frames qx_cli_orient qx_cli_log
 SETUP_UNITS = qx_cli_microcode qx_cli_setup qx_cli_untested
 CLI_UNITS = $(PARSER_UNITS) $(FRAME_UNITS_ON_TLS_HASHES) $(NETWORK_UNITS) \
@@ -89,8 +89,16 @@ FRAME_TESTS = test/test_qx_cli_websocket
 CLIENT_TESTS = test/test_qx_cli_client
 POSTING_TESTS = test/test_qx_cli_tasks
 CHOICE_TESTS = test/test_qx_cli_dust_choice
+WHITE_TESTS = test/test_qx_cli_white
 TESTS = $(PARSER_TESTS) $(FRAME_TESTS) $(CLIENT_TESTS) $(POSTING_TESTS) \
-	$(CHOICE_TESTS)
+	$(CHOICE_TESTS) $(WHITE_TESTS)
+WHITE_OBJ = $(addprefix $(BUILD)/,$(addsuffix .o,qx_cli_white qx_cli_engine \
+	qx_cli_part qx_cli_record))
+$(WHITE_TESTS): test/%: test/%.c $(WHITE_OBJ) $(GPU_OBJ) $(ENGINE_OBJ) \
+		$(LIBFT)/libft.a
+	$(CC) $(CFLAGS) $(INC) -I$(LIBFT) -o $@ $< $(WHITE_OBJ) $(GPU_OBJ) \
+	    $(ENGINE_OBJ) $(LIBFT)/libft.a $(WGPU_LIBS) -lm
+
 $(CHOICE_TESTS): test/%: test/%.c qx_cli_dust_choice.c qx_cli_dust_choice.h \
 		$(ENGINE)/qx_json.c $(ENGINE)/qx_text.c $(LIBFT)/libft.a
 	$(CC) $(CFLAGS) $(INC) -I$(LIBFT) -o $@ $< qx_cli_dust_choice.c \

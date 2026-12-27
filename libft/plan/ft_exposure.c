@@ -14,7 +14,6 @@
 
 typedef struct channel_light {
   double span_dn;
-  double sigma_dn;
   double dark_dn;
 } channel_light;
 
@@ -36,11 +35,9 @@ static bool estimate_channel_light(const ft_dmax_measure* row, int channel,
   double adc_top_above_dark = FT_ADC_RAW_MAX - row->mean_dark_dn[channel];
   if(span > adc_top_above_dark) span = adc_top_above_dark;
   light->span_dn = span;
-  light->sigma_dn = row->read_noise_sigma_dn[channel];
   light->dark_dn = row->mean_dark_dn[channel];
   return ft_is_positive_and_finite(light_relative_to_the_measured_scale) &&
-         span > 0 &&
-         light->sigma_dn > 0;
+         span > 0;
 }
 
 static double get_pooled_mean(const ft_preview_frame* frame, int channel,
@@ -61,29 +58,18 @@ static double get_pooled_mean(const ft_preview_frame* frame, int channel,
   return sum / samples;
 }
 
-typedef struct channel_blocks {
-  uint32_t count;
-  uint32_t below_wanted_snr;
-  double thinnest_transmittance;
-} channel_blocks;
-
-static channel_blocks count_channel_blocks(const ft_preview_frame* frame,
-                                           int channel,
-                                           const channel_light* light) {
-  channel_blocks blocks = {0, 0, 0};
+static double find_thinnest_transmittance(const ft_preview_frame* frame,
+                                          int channel) {
+  double thinnest = 0;
   for(uint32_t y = 0; y < frame->height;
       y += FT_EXPOSURE_PREVIEW_PIXELS_POOLED_PER_SIDE) {
     for(uint32_t x = 0; x < frame->width;
         x += FT_EXPOSURE_PREVIEW_PIXELS_POOLED_PER_SIDE) {
       double mean = get_pooled_mean(frame, channel, x, y);
-      blocks.count++;
-      double snr = mean * light->span_dn / light->sigma_dn;
-      if(snr < FT_EXPOSURE_SNR_WANTED) blocks.below_wanted_snr++;
-      if(mean > blocks.thinnest_transmittance)
-        blocks.thinnest_transmittance = mean;
+      if(mean > thinnest) thinnest = mean;
     }
   }
-  return blocks;
+  return thinnest;
 }
 
 static uint32_t get_clip_safe_exposure_x100(const channel_light* light,
@@ -123,7 +109,6 @@ int32_t ft_advise_exposure(const ft_preview_frame* frame,
   ft_exposure_advice found;
   found.clip_safe_exposure_x100 =
     CLIP_SAFE_EXPOSURE_X100_WHEN_NOTHING_PASSES_LIGHT;
-  bool is_worth_it = false;
   for(int channel = 0; channel < CHANNELS; channel++) {
     channel_light light;
     if(estimate_channel_light(
@@ -131,31 +116,12 @@ int32_t ft_advise_exposure(const ft_preview_frame* frame,
       return ft_fail(error, "exposure: no usable light at %g ppi optics",
                      planned_scale_ppi);
     }
-    channel_blocks blocks = count_channel_blocks(frame, channel, &light);
-    found.floor_density[channel] = log10(light.span_dn / light.sigma_dn);
-    found.share_below_wanted_snr[channel] =
-      (double)blocks.below_wanted_snr / blocks.count;
-    found.thinnest_transmittance[channel] = blocks.thinnest_transmittance;
-    if(found.share_below_wanted_snr[channel] >=
-       FT_EXPOSURE_SHARE_OF_FRAME_WORTH_IT) {
-      is_worth_it = true;
-    }
-    uint32_t channel_safe =
-      get_clip_safe_exposure_x100(&light, blocks.thinnest_transmittance);
+    double thinnest = find_thinnest_transmittance(frame, channel);
+    found.thinnest_transmittance[channel] = thinnest;
+    uint32_t channel_safe = get_clip_safe_exposure_x100(&light, thinnest);
     if(channel_safe < found.clip_safe_exposure_x100)
       found.clip_safe_exposure_x100 = channel_safe;
   }
-  uint32_t exposure = FT_EXPOSURE_STOCK_X100;
-  if(is_worth_it) {
-    exposure = FT_EXPOSURE_MAX_MEASURED_LINEAR_X100;
-    if(found.clip_safe_exposure_x100 < exposure) {
-      exposure = found.clip_safe_exposure_x100;
-    }
-    if(exposure < FT_EXPOSURE_LEAST_WORTH_THE_TIME_X100) {
-      exposure = FT_EXPOSURE_STOCK_X100;
-    }
-  }
-  found.exposure_x100 = exposure;
   *advice = found;
   return 0;
 }

@@ -505,7 +505,7 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
       rc |=
         set_copy_or_remove_when_missing(qx_json_get(read, KEPT[i]), key, value);
   }
-  static const char* const FLAGS[] = {"dust", "fastest", "hdr"};
+  static const char* const FLAGS[] = {"dust", "fastest"};
   for(size_t i = 0; i < sizeof FLAGS / sizeof *FLAGS; i++)
     if(qx_json_is_js_truthy(qx_json_get(entry, FLAGS[i])))
       rc |=
@@ -539,9 +539,8 @@ char* qx_scan_record_decode(const char* frames_json,
     read_frames_list(frames_json, frames_json_length_bytes, error);
   if(frames == NULL) return NULL;
   qx_json* read = parse_own_json_text(
-    "{\"dec\":{},\"ppi\":{},\"focus_probe\":{},\"fastest\":{},\"hdr\":{},"
-    "\"dust\":{},"
-    "\"detail\":{},"
+    "{\"dec\":{},\"ppi\":{},\"focus_probe\":{},\"fastest\":{},"
+    "\"dust\":{},\"detail\":{},"
     "\"ledger\":[],\"failed\":[],\"landed\":[]}");
   int rc = read == NULL ? -1 : 0;
   for(const qx_json* e = frames->first; rc == 0 && e != NULL; e = e->next)

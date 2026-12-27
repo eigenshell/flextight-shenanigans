@@ -1534,6 +1534,21 @@ def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, tmp_path):
     assert jpeg != jpeg_without
 
 
+def test_a_slowed_scan_says_nothing_of_dmax_or_its_unclipped_white(
+        tools, tmp_path):
+    s, scan, folder = one_frame_scan(tools, tmp_path,
+                                     {"FTIO_FAKE_DARK_NOISE": "1"},
+                                     "--ppi", "2450")
+    s.close()
+    assert scan.returncode == 0, scan.stderr
+    said = (scan.stderr + scan.stdout).lower()
+    assert "dmax" not in said and "white" not in said
+    only_the_previews = [line for line in (
+        s.cwd / "dmax.txt").read_text().splitlines() if line[:1].isdigit()]
+    assert len(only_the_previews) == 1, only_the_previews
+    assert list(folder.glob("scans/*/raw/1_01.dng"))
+
+
 def the_focus_map(tools, s, tmp_path):
     r = qx(tools, s, "focusmap", "get", config=tmp_path)
     assert r.returncode == 0, r.stderr

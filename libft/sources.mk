@@ -17,7 +17,7 @@ SCIENCE = science/ft_faulty_pixels.c science/ft_faulty_list.c science/ft_dark_hi
   science/ft_print.c science/ft_tone.c science/ft_pm_classic.c \
   science/ft_pm_stock.c science/ft_pm_frontier.c science/ft_pm_finish.c science/ft_paper.c science/ft_emulsion.c \
   science/ft_print_file.c science/ft_sharpness.c \
-  science/ft_dmax_cal.c science/ft_dmax_text.c science/ft_flatfield.c \
+  science/ft_dmax_cal.c science/ft_white_check.c science/ft_dmax_text.c science/ft_flatfield.c \
   science/ft_print_heap.c
 PLAN = plan/ft_dmax.c plan/ft_exposure.c plan/ft_scan_plan.c plan/ft_scan_cut.c \
   plan/ft_frame_print.c plan/ft_scan_request.c plan/ft_focus_probe.c \
@@ -32,7 +32,7 @@ PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
        science/ft_print.o science/ft_tone.o science/ft_pm_classic.o science/ft_pm_stock.o \
        science/ft_pm_frontier.o science/ft_pm_finish.o science/ft_paper.o science/ft_emulsion.o \
        science/ft_print_file.o core/ft_endian.o core/ft_text.o core/ft_stats.o \
-       science/ft_dmax_cal.o core/ft_companding.o core/ft_sha256.o \
+       science/ft_dmax_cal.o science/ft_white_check.o core/ft_companding.o core/ft_sha256.o \
        core/ft_microcode.o plan/ft_focus_probe.o core/ft_label.o \
        core/ft_bus_watchdog.o core/ft_line_period.o plan/ft_scan_time.o \
        core/ft_focus.o core/ft_holder.o

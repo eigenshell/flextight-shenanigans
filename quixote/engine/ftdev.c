@@ -845,16 +845,10 @@ static long meta_number_or_minus1(const char* meta, size_t n, const char* key) {
 }
 
 static int print_exposure_advice(const ft_exposure_advice* a) {
-  printf("floor_density=%.3f %.3f %.3f\n", a->floor_density[0],
-         a->floor_density[1], a->floor_density[2]);
-  printf("share_below_snr_%.0f=%.4f %.4f %.4f\n", FT_EXPOSURE_SNR_WANTED,
-         a->share_below_wanted_snr[0], a->share_below_wanted_snr[1],
-         a->share_below_wanted_snr[2]);
   printf("thinnest_transmittance=%.4f %.4f %.4f\n",
          a->thinnest_transmittance[0], a->thinnest_transmittance[1],
          a->thinnest_transmittance[2]);
-  printf("clip_safe_exposure=%u\nexposure=%u\n", a->clip_safe_exposure_x100,
-         a->exposure_x100);
+  printf("clip_safe_exposure=%u\n", a->clip_safe_exposure_x100);
   return 0;
 }
 

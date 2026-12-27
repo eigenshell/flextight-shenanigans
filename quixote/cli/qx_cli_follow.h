@@ -28,7 +28,7 @@ typedef struct qx_cli_follow {
   qx_cli_follow_facts facts;
   qx_cli_parts parts;
   bool is_broken;
-  bool is_dmax_measured;
+  bool is_first_image_taken;
   qx_json* edge;
   bool is_edge_begun;
   bool is_edge_bad;

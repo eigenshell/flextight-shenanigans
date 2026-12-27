@@ -37,6 +37,8 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
 int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
                    const char* part_head, size_t part_head_n, double preview_px,
                    const char* taken, size_t taken_n);
+int ftw_white_check(ftw* w, const unsigned char* cal, size_t cal_n,
+                    const char* part_head, size_t part_head_n);
 
 int ftw_job_load(ftw* w, const char* base_job_text, size_t text_bytes);
 int ftw_plan_load(ftw* w, const char* planned_job_text, size_t text_bytes);

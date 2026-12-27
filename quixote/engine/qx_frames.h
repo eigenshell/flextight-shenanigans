@@ -83,8 +83,7 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
 
 int32_t qx_frames_plan(qx_frames* frames, const ft_lens* lens,
                        const double* target_pixels, const int* probe,
-                       const int32_t* speed_over_dmax_or_null,
-                       const int32_t* hdr_or_null, int32_t count,
+                       const int32_t* speed_over_dmax_or_null, int32_t count,
                        ft_err* error_or_null);
 
 void qx_frames_forget_plan(qx_frames* frames);

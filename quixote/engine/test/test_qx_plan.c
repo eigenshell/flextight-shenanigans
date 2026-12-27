@@ -37,7 +37,7 @@ static const char SIZES_SPEC[] =
   "{\"planned\":[1,3],\"some\":1,"
   "\"ppi\":{\"3\":3200},\"scan_ppi\":1730,"
   "\"px\":[[1730,2450],[3200,4500]],\"focus_probe\":{\"2\":1,\"3\":null},"
-  "\"focus_probe_on\":0,\"fastest\":{\"3\":1,\"2\":0},\"hdr\":{\"1\":1}}";
+  "\"focus_probe_on\":0,\"fastest\":{\"3\":1,\"2\":0}}";
 
 static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
   qx_plan_sizes sizes;
@@ -57,16 +57,6 @@ static void test_a_frames_focus_probe_is_its_own_else_focus_probe_on(void) {
   CHECK(sizes.focus_probe_before_window[0] == 0 &&
         sizes.focus_probe_before_window[1] == 1 &&
         sizes.focus_probe_before_window[2] == 0);
-  qx_plan_sizes_free(&sizes);
-}
-
-static void test_a_frame_wants_hdr_only_when_its_own_says_so(void) {
-  qx_plan_sizes sizes;
-  CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES, 3,
-                           &sizes, NULL) == 0);
-  CHECK(sizes.wants_hdr[0] == 1 &&
-        sizes.wants_hdr[1] == 0 &&
-        sizes.wants_hdr[2] == 0);
   qx_plan_sizes_free(&sizes);
 }
 
@@ -508,7 +498,6 @@ int main(void) {
   test_a_frames_focus_probe_is_its_own_else_focus_probe_on();
   test_a_frame_is_fastest_only_when_its_own_says_so();
   test_a_1220_ppi_frame_is_fastest_whatever_its_switch_says();
-  test_a_frame_wants_hdr_only_when_its_own_says_so();
   test_sizes_follow_the_jobs_frame_numbers_in_any_order();
   test_a_skipped_frame_is_never_planned();
   test_some_asked_and_no_px_above_0_is_nothing_to_plan();
