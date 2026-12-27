@@ -59,8 +59,7 @@ typedef enum frame_key {
   FRAME_SCAN,
   FRAME_TARGET_PIXELS,
   FRAME_FOCUS_PROBE,
-  FRAME_FASTEST,
-  FRAME_HDR
+  FRAME_FASTEST
 } frame_key;
 static const char* const FRAME_KEYS[] = {"type",
                                          "include",
@@ -76,8 +75,9 @@ static const char* const FRAME_KEYS[] = {"type",
                                          "scan",
                                          FT_TARGET_PIXELS_KEY,
                                          "focus_probe",
-                                         "fastest",
-                                         "hdr"};
+                                         "fastest"};
+
+static const char HDR_FRAME_KEY_OF_OLDER_FILES_NOW_IGNORED[] = "hdr";
 
 typedef struct key_of_older_files {
   const char* word;
@@ -174,10 +174,6 @@ static void append_frame(ft_text_buffer* out, const ft_job* job,
   if(frame->prefers_speed_over_dmax) {
     ft_append_format(
       out, "fastest = yes   # planned for speed, not the most light\n");
-  }
-  if(frame->wants_hdr) {
-    ft_append_format(out,
-                     "hdr = yes   # the preview's advised longer exposure\n");
   }
 }
 
@@ -405,8 +401,6 @@ static bool parse_frame_value(ft_job_frame* frame, frame_key key,
       return parse_yes_no(value, &frame->has_focus_probe_before_window);
     case FRAME_FASTEST:
       return parse_yes_no(value, &frame->prefers_speed_over_dmax);
-    case FRAME_HDR:
-      return parse_yes_no(value, &frame->wants_hdr);
   }
   return false;
 }
@@ -553,6 +547,7 @@ int32_t ft_parse_job(ft_job* job, const char* text, size_t text_length,
         STRIP_KEYS, WORD_COUNT(STRIP_KEYS), STRIP_KEYS_OF_OLDER_FILES,
         WORD_COUNT(STRIP_KEYS_OF_OLDER_FILES), key);
     } else if(current_frame != NULL) {
+      if(strcmp(key, HDR_FRAME_KEY_OF_OLDER_FILES_NOW_IGNORED) == 0) continue;
       key_index = find_key_or_its_older_word(
         FRAME_KEYS, WORD_COUNT(FRAME_KEYS), FRAME_KEYS_OF_OLDER_FILES,
         WORD_COUNT(FRAME_KEYS_OF_OLDER_FILES), key);
@@ -675,10 +670,6 @@ static int32_t check_scans(const ft_job* job, ft_err* error) {
     if(frame->prefers_speed_over_dmax !=
        previous_included->prefers_speed_over_dmax) {
       return ft_fail(error, "%s: frames of scan %d differ in fastest", where,
-                     (int)frame->scan_or_0);
-    }
-    if(frame->wants_hdr != previous_included->wants_hdr) {
-      return ft_fail(error, "%s: frames of scan %d differ in hdr", where,
                      (int)frame->scan_or_0);
     }
     previous_included = frame;

@@ -48,9 +48,11 @@ void qx_cli_dmax_measure_fresh(qx_cli_client* client, const char* token,
   if(put != NULL && put->type == QX_JSON_STRING) {
     put_the_table(client, token, put);
   } else {
-    fprintf(stderr, "qx: Dmax not measured: %s\n",
-            fresh != NULL ? qx_cli_text_member_or_empty(fresh, "why")
-                          : error.message);
+    const char* why =
+      fresh != NULL ? qx_cli_text_member_or_empty(fresh, "why") : error.message;
+    bool has_nothing_to_measure = why[0] == 0;
+    if(has_nothing_to_measure == false)
+      fprintf(stderr, "qx: Dmax not measured: %s\n", why);
   }
   qx_json_free(fresh);
 }

@@ -31,7 +31,6 @@ typedef struct ft_job_frame {
   double target_long_side_pixels_or_0;
   bool has_focus_probe_before_window;
   bool prefers_speed_over_dmax;
-  bool wants_hdr;
 } ft_job_frame;
 
 typedef struct ft_job {

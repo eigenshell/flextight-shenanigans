@@ -4858,6 +4858,13 @@ def test_est_for_another_frame_keeps_the_selected_frames_answer(panel):
 
 
 @needs_chrome
+def test_page_says_nothing_of_dmax_after_a_slowed_scan(panel):
+    of_slowed, of_unmeasurable_at_1x = panel[0]["saidOfDmax"]
+    assert of_slowed == []
+    assert "dmax: not measured: " in of_unmeasurable_at_1x[0]
+
+
+@needs_chrome
 def test_est_is_redone_when_the_focus_map_or_dmax_change(panel):
     out, _, _ = panel
     assert out["estRedone"] == {"focusMap": True, "dmax": True}
@@ -5539,6 +5546,39 @@ def test_without_webgpu_only_the_dng_is_written(nogpu):
 def test_a_developed_scan_opened_without_webgpu_writes_no_jpeg(nogpu):
     out, _, _ = nogpu
     assert out["jpegOnForcedScan"] is False
+
+
+whiteclipped = run_fixture("whiteclipped", "whiteclipped")
+WHITE_CLIPPED = ("White clipped, colours may be off. "
+                 "Scan this frame again with Fast.")
+
+
+@needs_chrome
+def test_page_says_that_the_white_clipped_and_keeps_the_scan(whiteclipped):
+    out = whiteclipped[0]["clipped"]
+    [check] = out["checks"]
+    assert check["calBytes"] > 0 and "line_period=" in check["head"]
+    assert WHITE_CLIPPED in out["said"].split(" · ")
+    assert out["isBad"] is True
+    [said] = lines_of(out["log"], "scan.white_clipped")
+    assert said["frames"] == [1] and said["said"] == WHITE_CLIPPED
+    assert lines_of(out["log"], "file.closed", file="raw/1_01.dng")
+
+
+@needs_chrome
+def test_page_a_white_check_that_fails_or_is_late_stops_no_scan(whiteclipped):
+    def dngs_written(at):
+        return [line["file"] for line in lines_of(at["log"], "file.closed")
+                if line["file"].endswith(".dng")]
+    out = whiteclipped[0]
+    refused, unanswered = out["refused"], out["unanswered"]
+    assert refused["said"].count(WHITE_CLIPPED) == 1
+    assert len(dngs_written(refused)) == 2
+    assert [line for line in lines_of(refused["log"], "message")
+            if "refused by the test" in line["text"]]
+    assert WHITE_CLIPPED not in unanswered["said"]
+    assert len(unanswered["checks"]) == len(dngs_written(unanswered)) == 3
+    assert WHITE_CLIPPED in out["answeredLate"]["said"].split(" · ")
 
 
 softgpu = run_fixture("softgpu", "softgpu")

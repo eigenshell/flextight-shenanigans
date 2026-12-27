@@ -2,11 +2,26 @@
 "use strict";
 
 const writersByWindowTask = new Map(),
-  lastWordByFrame = new Map();
+  lastWordByFrame = new Map(),
+  whiteSaidByFrame = new Map();
 function wrSay(n, m, bad, scanIdOrUndefined) {
   scanLogMessage("writer", m, scanIdOrUndefined, bad);
   lastWordByFrame.set(n, [m, bad]);
   wrShow();
+}
+async function whiteOfFreshScan(q, cal, head) {
+  const frames = [...q.todo];
+  for (const n of frames) whiteSaidByFrame.delete(n);
+  try {
+    const said = await ft("whiteCheck", cal, head || "");
+    if (!said) return;
+    scanLog(q.s, "scan.white_clipped", { frames, said }, [scanLogTaskOf(q.boot, q.id).line]);
+    if (openScanId !== q.s) return;
+    for (const n of frames) whiteSaidByFrame.set(n, said);
+    wrShow();
+  } catch (e) {
+    logSay("white", "not checked: " + errText(e), q.s);
+  }
 }
 const wrLog = (q, text) => logSay("writer", text, NO_SCAN_LOG);
 const dngPath = (f) => "raw/" + f.base + ".dng",
@@ -18,7 +33,8 @@ const wrFileSay = (q, f, topic, fields) => {
 function wrShow() {
   const el = $("qsw");
   if (!el) return;
-  const all = [...lastWordByFrame.values()];
+  const all = [...lastWordByFrame].flatMap(([n, word]) =>
+    whiteSaidByFrame.has(n) ? [word, [whiteSaidByFrame.get(n), 1]] : [word]);
   for (const q of writersByWindowTask.values()) {
     const sp = q.td.spool,
       isFull = !!(sp && sp.full),
@@ -149,6 +165,7 @@ async function wrBegin(q, p) {
   const was = framesWrittenByTask.get(taskKey(q.boot, q.id)) || new Set();
   q.todo = await wrAsk("todo", { frames: q.todo, written: [...was] });
   q.n = q.todo.length;
+  whiteOfFreshScan(q, cal, p.head);
   const jpg = jpegOn();
   if (jpg) await pvHeld(q.s);
   for (const n of q.todo) {

@@ -5,6 +5,8 @@ async function dmaxFromFreshScan(cal, head) {
   if (!ctl()) return;
   try {
     const fresh = await ft("dmaxFresh", cal, head || "", liveBar.px, today());
+    const hasNothingToMeasure = fresh.put === null && !fresh.why;
+    if (hasNothingToMeasure) return;
     if (fresh.put === null) throw new Error(fresh.why);
     estRedo();
     await api("/api/dmax.txt", { method: "PUT", body: fresh.put });

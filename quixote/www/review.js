@@ -51,6 +51,7 @@ async function review(s) {
   invReset();
   stopWritersKeepingTheBrowsersCopies("another scan opened");
   lastWordByFrame.clear();
+  whiteSaidByFrame.clear();
   writerFinishedByKey.clear();
   if ($("qsw")) $("qsw").textContent = "";
   streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0, id: s };

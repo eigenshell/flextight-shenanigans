@@ -65,97 +65,68 @@ static ft_exposure_advice advise(ft_preview_frame frame, double scale_ppi) {
   return advice;
 }
 
-static void test_the_floor_is_the_planned_scans_dmax(void) {
+static uint32_t get_room_x100(double span, double transmittance) {
+  return (uint32_t)floor(
+    (FT_ADC_RAW_MAX * 0.9 - DARK) / (transmittance * span) * 100);
+}
+
+static void test_the_thinnest_film_sets_the_clip_safe_exposure(void) {
+  measure_one_row(SCALE, SPAN);
+  fill(DENSE);
+  paint(0, 0, WIDTH, 8, -1, CLEAR);
+  ft_exposure_advice advice = advise(whole_preview(), SCALE);
+  for(int channel = 0; channel < 3; channel++) {
+    CHECK_NEAR(advice.thinnest_transmittance[channel], CLEAR, 1e-6);
+  }
+  CHECK(advice.clip_safe_exposure_x100 == get_room_x100(SPAN, CLEAR));
+}
+
+static void test_a_thin_blue_channel_alone_sets_the_exposure(void) {
+  measure_one_row(SCALE, SPAN);
+  fill(DENSE);
+  paint(0, 0, WIDTH, 8, 2, CLEAR);
+  ft_exposure_advice advice = advise(whole_preview(), SCALE);
+  CHECK_NEAR(advice.thinnest_transmittance[0], DENSE, 1e-6);
+  CHECK_NEAR(advice.thinnest_transmittance[1], DENSE, 1e-6);
+  CHECK_NEAR(advice.thinnest_transmittance[2], CLEAR, 1e-6);
+  CHECK(advice.clip_safe_exposure_x100 == get_room_x100(SPAN, CLEAR));
+}
+
+static void test_a_brighter_scale_leaves_less_room(void) {
   measure_one_row(SCALE, SPAN);
   fill(CLEAR);
-  ft_exposure_advice at_the_measured_scale = advise(whole_preview(), SCALE);
-  for(int channel = 0; channel < 3; channel++) {
-    CHECK_NEAR(at_the_measured_scale.floor_density[channel],
-               log10(SPAN / SIGMA), 1e-9);
-  }
   double light_ratio = ft_estimate_relative_light(&ft_lens_default, 3000) /
                        ft_estimate_relative_light(&ft_lens_default, SCALE);
   CHECK(light_ratio > 1);
-  ft_exposure_advice at_lower_magnification = advise(whole_preview(), 3000);
-  CHECK_NEAR(at_lower_magnification.floor_density[1],
-             log10(SPAN * light_ratio / SIGMA), 1e-9);
+  CHECK(advise(whole_preview(), 3000).clip_safe_exposure_x100 ==
+        get_room_x100(SPAN * light_ratio, CLEAR));
 }
 
-static void test_a_thin_frame_keeps_the_stock_exposure(void) {
+static void test_a_frame_near_the_clip_has_no_room(void) {
+  measure_one_row(SCALE, 15000);
+  fill(1);
+  CHECK(advise(whole_preview(), SCALE).clip_safe_exposure_x100 <=
+        FT_EXPOSURE_STOCK_X100);
+}
+
+static void test_pooling_ignores_a_lone_thin_pixel_not_a_thin_patch(void) {
   measure_one_row(SCALE, SPAN);
-  fill(CLEAR);
-  ft_exposure_advice advice = advise(whole_preview(), SCALE);
-  for(int channel = 0; channel < 3; channel++) {
-    CHECK(advice.share_below_wanted_snr[channel] == 0);
-    CHECK_NEAR(advice.thinnest_transmittance[channel], CLEAR, 1e-6);
-  }
-  CHECK(advice.exposure_x100 == FT_EXPOSURE_STOCK_X100);
-  double room = (FT_ADC_RAW_MAX * 0.9 - DARK) / (CLEAR * SPAN);
-  CHECK(advice.clip_safe_exposure_x100 == (uint32_t)floor(room * 100));
-}
-
-static void test_a_dense_area_asks_for_the_longest_measured_exposure(void) {
-  measure_one_row(SCALE, SPAN);
-  fill(CLEAR);
-  paint(0, 0, WIDTH, 8, -1, DENSE);
-  ft_exposure_advice advice = advise(whole_preview(), SCALE);
-  for(int channel = 0; channel < 3; channel++) {
-    CHECK_NEAR(advice.share_below_wanted_snr[channel], 0.2, 1e-9);
-  }
-  CHECK(advice.exposure_x100 == FT_EXPOSURE_MAX_MEASURED_LINEAR_X100);
-}
-
-static void test_a_frame_near_the_clip_stays_at_stock(void) {
-  measure_one_row(SCALE, 14000);
-  fill(0.95f);
-  paint(0, 0, WIDTH, 8, -1, DENSE);
-  ft_exposure_advice advice = advise(whole_preview(), SCALE);
-  CHECK(advice.share_below_wanted_snr[0] > 0.1);
-  CHECK(advice.clip_safe_exposure_x100 < FT_EXPOSURE_LEAST_WORTH_THE_TIME_X100);
-  CHECK(advice.exposure_x100 == FT_EXPOSURE_STOCK_X100);
-}
-
-static void test_room_between_stock_and_the_maximum_is_used(void) {
-  measure_one_row(SCALE, 8000);
-  fill(0.9f);
-  paint(0, 0, WIDTH, 8, -1, DENSE);
-  ft_exposure_advice advice = advise(whole_preview(), SCALE);
-  CHECK(advice.clip_safe_exposure_x100 >=
-        FT_EXPOSURE_LEAST_WORTH_THE_TIME_X100);
-  CHECK(advice.clip_safe_exposure_x100 < FT_EXPOSURE_MAX_MEASURED_LINEAR_X100);
-  CHECK(advice.exposure_x100 == advice.clip_safe_exposure_x100);
-}
-
-static void test_a_dense_blue_channel_alone_is_enough(void) {
-  measure_one_row(SCALE, SPAN);
-  fill(CLEAR);
-  paint(0, 0, WIDTH, 8, 2, DENSE);
-  ft_exposure_advice advice = advise(whole_preview(), SCALE);
-  CHECK(advice.share_below_wanted_snr[0] == 0);
-  CHECK(advice.share_below_wanted_snr[1] == 0);
-  CHECK_NEAR(advice.share_below_wanted_snr[2], 0.2, 1e-9);
-  CHECK(advice.exposure_x100 == FT_EXPOSURE_MAX_MEASURED_LINEAR_X100);
-}
-
-static void test_pooling_ignores_a_lone_dense_pixel_not_a_dense_patch(void) {
-  measure_one_row(SCALE, SPAN);
-  fill(CLEAR);
-  paint(5, 5, 1, 1, -1, DENSE);
-  CHECK(advise(whole_preview(), SCALE).share_below_wanted_snr[0] == 0);
-  paint(16, 16, 4, 4, -1, DENSE);
-  CHECK_NEAR(advise(whole_preview(), SCALE).share_below_wanted_snr[0],
-             1.0 / 100, 1e-9);
+  fill(DENSE);
+  paint(5, 5, 1, 1, -1, CLEAR);
+  CHECK(advise(whole_preview(), SCALE).thinnest_transmittance[0] < CLEAR / 10);
+  paint(16, 16, 4, 4, -1, CLEAR);
+  CHECK_NEAR(advise(whole_preview(), SCALE).thinnest_transmittance[0], CLEAR,
+             1e-6);
 }
 
 static void test_only_the_frame_counts(void) {
   measure_one_row(SCALE, SPAN);
-  fill(CLEAR);
-  paint(0, 0, WIDTH, 8, -1, DENSE);
-  ft_preview_frame below_the_dense_band = {pixels, WIDTH, HEIGHT,    0,
-                                           8,      WIDTH, HEIGHT - 8};
-  ft_exposure_advice advice = advise(below_the_dense_band, SCALE);
-  CHECK(advice.share_below_wanted_snr[0] == 0);
-  CHECK(advice.exposure_x100 == FT_EXPOSURE_STOCK_X100);
+  fill(DENSE);
+  paint(0, 0, WIDTH, 8, -1, CLEAR);
+  ft_preview_frame below_the_thin_band = {pixels, WIDTH, HEIGHT,    0,
+                                          8,      WIDTH, HEIGHT - 8};
+  ft_exposure_advice advice = advise(below_the_thin_band, SCALE);
+  CHECK_NEAR(advice.thinnest_transmittance[0], DENSE, 1e-6);
 }
 
 static void expect_refused(ft_preview_frame frame, const ft_dmax_table* rows,
@@ -184,13 +155,11 @@ static void test_bad_inputs_are_refused(void) {
 }
 
 int main(void) {
-  test_the_floor_is_the_planned_scans_dmax();
-  test_a_thin_frame_keeps_the_stock_exposure();
-  test_a_dense_area_asks_for_the_longest_measured_exposure();
-  test_a_frame_near_the_clip_stays_at_stock();
-  test_room_between_stock_and_the_maximum_is_used();
-  test_a_dense_blue_channel_alone_is_enough();
-  test_pooling_ignores_a_lone_dense_pixel_not_a_dense_patch();
+  test_the_thinnest_film_sets_the_clip_safe_exposure();
+  test_a_thin_blue_channel_alone_sets_the_exposure();
+  test_a_brighter_scale_leaves_less_room();
+  test_a_frame_near_the_clip_has_no_room();
+  test_pooling_ignores_a_lone_thin_pixel_not_a_thin_patch();
   test_only_the_frame_counts();
   test_bad_inputs_are_refused();
   return TEST_DONE();

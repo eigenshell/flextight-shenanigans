@@ -137,7 +137,7 @@ static qx_json* parse(const char* text, size_t length, ft_err* error) {
 int qx_plan_sizes_read(const char* text, size_t length,
                        const int32_t* job_frame_numbers, size_t job_frame_count,
                        qx_plan_sizes* sizes, ft_err* error) {
-  *sizes = (qx_plan_sizes){NULL, NULL, NULL, NULL, 0, false};
+  *sizes = (qx_plan_sizes){NULL, NULL, NULL, 0, false};
   qx_json* spec = parse(text, length, error);
   if(spec == NULL) return -1;
   size_t slots = job_frame_count ? job_frame_count : 1;
@@ -146,11 +146,9 @@ int qx_plan_sizes_read(const char* text, size_t length,
   sizes->focus_probe_before_window =
     malloc(slots * sizeof *sizes->focus_probe_before_window);
   sizes->speed_over_dmax = malloc(slots * sizeof *sizes->speed_over_dmax);
-  sizes->wants_hdr = malloc(slots * sizeof *sizes->wants_hdr);
   if(sizes->target_long_side_px_or_0_unplanned == NULL ||
      sizes->focus_probe_before_window == NULL ||
-     sizes->speed_over_dmax == NULL ||
-     sizes->wants_hdr == NULL) {
+     sizes->speed_over_dmax == NULL) {
     qx_json_free(spec);
     qx_plan_sizes_free(sizes);
     return ft_fail(error, "out of memory");
@@ -192,8 +190,6 @@ int qx_plan_sizes_read(const char* text, size_t length,
       member_named_by_number(qx_json_get(spec, "fastest"), n));
     if(ppi != NULL && ppi->type == QX_JSON_NUMBER && ppi->number == 1220)
       sizes->speed_over_dmax[sizes->count] = true;
-    sizes->wants_hdr[sizes->count] =
-      qx_json_is_js_truthy(member_named_by_number(qx_json_get(spec, "hdr"), n));
     sizes->count++;
     is_any = is_any || px > 0;
   }
@@ -207,8 +203,7 @@ void qx_plan_sizes_free(qx_plan_sizes* sizes) {
   free(sizes->target_long_side_px_or_0_unplanned);
   free(sizes->focus_probe_before_window);
   free(sizes->speed_over_dmax);
-  free(sizes->wants_hdr);
-  *sizes = (qx_plan_sizes){NULL, NULL, NULL, NULL, 0, false};
+  *sizes = (qx_plan_sizes){NULL, NULL, NULL, 0, false};
 }
 
 static int32_t write_dofs(const void* context, ft_text_buffer* buffer,

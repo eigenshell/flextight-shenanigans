@@ -50,6 +50,7 @@
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
 #include "ft_version.h"
+#include "ft_white_check.h"
 #include "qx_box_average.h"
 #include "qx_dark.h"
 #include "qx_dust.h"
@@ -628,6 +629,11 @@ static bool is_cal_whole_lines_of_px_on_the_ccd(int64_t px, size_t cal_n) {
   return cal_n % line_bytes == 0 && cal_n / line_bytes <= UINT32_MAX;
 }
 
+static bool is_scan_slowed(const char* part_head, size_t part_head_n) {
+  return qx_meta_whole_number_or_minus1(part_head, part_head_n, "line_period") >
+         FT_LINE_PERIOD_BYTE_STOCK;
+}
+
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,
                      size_t taken_n) {
@@ -641,8 +647,7 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   size_t len;
   if(!is_cal_whole_lines_of_px_on_the_ccd(px, cal_n) || bin < 1 || !(ppi > 0))
     return fail(w, "dmax: the .txt's px, ppi and bin do not fit the .cal");
-  if(qx_meta_whole_number_or_minus1(meta, meta_n, "line_period") >
-     FT_LINE_PERIOD_BYTE_STOCK)
+  if(is_scan_slowed(meta, meta_n))
     return fail(w, "dmax: a slowed scan is not measured");
   if(taken_n == 0 || taken_n >= sizeof m.taken_text_or_empty)
     return fail(w, "dmax: taken must be one word");
@@ -662,6 +667,26 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   return outf(w, "%s", text);
 }
 
+static const char WHITE_CLIPPED_SAID[] =
+  "White clipped, colours may be off. Scan this frame again with Fast.";
+
+int ftw_white_check(ftw* w, const unsigned char* cal, size_t cal_n,
+                    const char* part_head, size_t part_head_n) {
+  qx_out_clear(&w->out);
+  if(is_scan_slowed(part_head, part_head_n) == false) return outf(w, "%s", "");
+  int64_t px = qx_meta_whole_number_or_minus1(part_head, part_head_n, "px");
+  if(is_cal_whole_lines_of_px_on_the_ccd(px, cal_n) == false)
+    return fail(w, "white check: the .txt's px does not fit the .cal");
+  bool is_clipped = false;
+  ft_err e;
+  if(ft_check_white_clipped(
+       u16_samples_of_little_endian_bytes(cal),
+       (uint32_t)(cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL)), (uint32_t)px,
+       &is_clipped, &e))
+    return fail_e(w, &e);
+  return outf(w, "%s", is_clipped ? WHITE_CLIPPED_SAID : "");
+}
+
 static char* copy_of_out_text_or_null(const ftw* w) {
   char* copy = malloc(w->out.length + 1);
   if(copy == NULL) return NULL;
@@ -673,6 +698,10 @@ static char* copy_of_out_text_or_null(const ftw* w) {
 int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
                    const char* part_head, size_t part_head_n, double preview_px,
                    const char* taken, size_t taken_n) {
+  if(is_scan_slowed(part_head, part_head_n)) {
+    qx_out_clear(&w->out);
+    return outf(w, "{\"put\":null,\"why\":\"\"}");
+  }
   char* header = qx_scan_rules_part_header(part_head, part_head_n, preview_px);
   if(header == NULL) return fail(w, "out of memory");
   int measured =
@@ -838,7 +867,7 @@ int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
 int ftw_plan(ftw* w, const double* px, const int* probe, int n) {
   ft_err error = {""};
   return status_or_fail(
-    w, qx_frames_plan(&w->frames, &w->lens, px, probe, NULL, NULL, n, &error),
+    w, qx_frames_plan(&w->frames, &w->lens, px, probe, NULL, n, &error),
     &error);
 }
 
@@ -1874,13 +1903,13 @@ typedef enum focus_source { SOURCE_OFFSET, SOURCE_PROBE } focus_source;
 
 static const char* SOURCES[] = {"offset", "probe"};
 
-static const ft_job_frame* find_scan_hdr_frame_or_null(const ft_job* j,
-                                                       int scan) {
+static bool does_scan_prefer_speed_over_dmax(const ft_job* j, int scan) {
   for(int i = 0; i < (int)j->frame_count; i++) {
     const ft_job_frame* f = &j->frames[i];
-    if(f->is_included && f->scan_or_0 == scan && f->wants_hdr) return f;
+    if(f->is_included && f->scan_or_0 == scan)
+      return f->prefers_speed_over_dmax;
   }
-  return NULL;
+  return false;
 }
 
 static bool has_a_bin(const ft_crop_request* q) {
@@ -1930,8 +1959,6 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   uint32_t hash = FNV1A32_OFFSET_BASIS;
   long ppi;
   int i, n = 0, rc, has_target_px = 0;
-  const ft_job_frame* hdr_frame;
-  qx_frame_exposure exposure = {QX_HDR_NOT_NEEDED, FT_EXPOSURE_STOCK_X100};
 
   if(ft_make_scan_request(j, h, scan, &q) != 0)
     return fail(w, "tasks: a scan without a frame");
@@ -1945,16 +1972,15 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   window[2] = mm_to_queue_um(q.w_mm);
   window[3] = mm_to_queue_um(q.h_mm);
   qx_strip_view strip_view = qx_stream_strip_view(&w->stream);
-  hdr_frame = find_scan_hdr_frame_or_null(j, scan);
-  if(hdr_frame != NULL)
-    exposure = qx_advise_frame_in_its_window(&strip_view, &w->measured_dmax,
-                                             &w->lens, hdr_frame, &q);
+  uint32_t exposure_x100 =
+    qx_get_window_exposure_x100(&q, does_scan_prefer_speed_over_dmax(j, scan));
+  bool is_slowed = exposure_x100 > FT_EXPOSURE_STOCK_X100;
   length = (size_t)snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d",
                             (long)window[0], (long)window[1], (long)window[2],
                             (long)window[3], ppi, q.bin_or_0_fastest);
-  if(exposure.verdict == QX_HDR_USABLE)
+  if(is_slowed)
     snprintf(numbers + length, sizeof numbers - length, ",%lu",
-             (unsigned long)exposure.exposure_x100);
+             (unsigned long)exposure_x100);
   for(i = 0; numbers[i] != 0; i++) {
     hash ^= (unsigned char)numbers[i];
     hash *= FNV1A32_PRIME;
@@ -2021,10 +2047,8 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   }
   rc = rc ? rc : outf(w, "],\"then\":\"wait\",\"holder\":");
   rc = rc ? rc : out_json_string(w, h->id);
-  if(exposure.verdict == QX_HDR_USABLE)
-    rc =
-      rc ? rc
-         : outf(w, ",\"exposure\":%lu", (unsigned long)exposure.exposure_x100);
+  if(is_slowed)
+    rc = rc ? rc : outf(w, ",\"exposure\":%lu", (unsigned long)exposure_x100);
   rc = rc ? rc : outf(w, "},");
   rc = rc ? rc : outf(w, "\"name\":\"%s\",\"keys\":", name);
   rc = rc ? rc : out_json_string(w, keys);
@@ -2100,27 +2124,17 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
      h == NULL ||
      ft_make_scan_request(j, h, f->scan_or_0, &q) != 0 ||
      has_a_bin(&q) == false)
-    return outf(w, "{\"seconds\":null,\"hdr\":null}") ? -1 : 0;
+    return outf(w, "{\"seconds\":null}") ? -1 : 0;
   qx_strip_view strip_view = qx_stream_strip_view(&w->stream);
   qx_focus_scan_verdict judged =
     qx_focus_judge_scan(&w->focus, &w->lens, &strip_view, j, f->scan_or_0, &q,
                         qx_get_window_ppi(&q));
-  qx_frame_estimate estimate =
-    qx_estimate_frame(&strip_view, &w->measured_dmax, &w->lens, f, &q, h,
-                      judged.is_probe ? (uint32_t)judged.probe.crop_count : 0);
-  int rc = estimate.is_seconds_known
-             ? outf(w, "{\"seconds\":%.3f", estimate.seconds)
-             : outf(w, "{\"seconds\":null");
-  const char* why =
-    qx_say_why_hdr_is_not_usable_or_null(estimate.exposure.verdict);
-  rc = rc ? rc
-          : outf(w, ",\"hdr\":{\"usable\":%s,\"why\":",
-                 why == NULL ? "true" : "false");
-  rc = rc ? rc : why != NULL ? out_json_string(w, why) : outf(w, "null");
-  rc = rc ? rc
-          : outf(w, ",\"exposure\":%lu}}",
-                 (unsigned long)estimate.exposure.exposure_x100);
-  return rc ? -1 : 0;
+  double seconds;
+  if(qx_estimate_frame_seconds(
+       f, &q, h, judged.is_probe ? (uint32_t)judged.probe.crop_count : 0,
+       &seconds, &error) != 0)
+    return outf(w, "{\"seconds\":null}") ? -1 : 0;
+  return outf(w, "{\"seconds\":%.3f}", seconds) ? -1 : 0;
 }
 
 int ftw_scan_keys(ftw* w, const int* frames, int n, double px) {
@@ -2828,8 +2842,8 @@ int ftw_plan_frames(ftw* w, const char* text, size_t n) {
       qx_frames_plan(
         &w->frames, &w->lens, sizes.target_long_side_px_or_0_unplanned,
         sizes.count ? (const int*)sizes.focus_probe_before_window : NULL,
-        sizes.count ? sizes.speed_over_dmax : NULL,
-        sizes.count ? sizes.wants_hdr : NULL, (int32_t)sizes.count, &error),
+        sizes.count ? sizes.speed_over_dmax : NULL, (int32_t)sizes.count,
+        &error),
       &error);
     if(rc >= 0 && ftw_job_text(w) != 0) rc = -1;
   } else {

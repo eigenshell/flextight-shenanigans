@@ -55,7 +55,7 @@ def advise(ftdev, *args):
 
 
 @needs_cc
-def test_a_dense_preview_asks_for_more_light_a_clear_frame_does_not(
+def test_the_thinnest_film_of_a_frame_sets_its_clip_safe_exposure(
         ftdev, tmp_path):
     table = tmp_path / "dmax.txt"
     table.write_text(DMAX_TXT)
@@ -64,20 +64,18 @@ def test_a_dense_preview_asks_for_more_light_a_clear_frame_does_not(
 
     r, whole = advise(ftdev, table, 6300, preview)
     assert r.returncode == 0, r.stderr
-    shares = [float(x) for x in whole["share_below_snr_10"].split()]
-    assert all(0.4 < share < 0.6 for share in shares)
-    assert whole["floor_density"].split() == ["3.000"] * 3
-    assert whole["exposure"] == "225"
-
-    r, dense = advise(ftdev, table, 6300, preview, 0, 4, PX, 24)
-    assert r.returncode == 0, r.stderr
-    assert dense["share_below_snr_10"].split() == ["1.0000"] * 3
-    assert dense["exposure"] == "225"
+    assert list(whole) == ["thinnest_transmittance", "clip_safe_exposure"]
+    assert all(0.49 < float(t) < 0.51
+               for t in whole["thinnest_transmittance"].split())
+    assert 940 < int(whole["clip_safe_exposure"]) < 980
 
     r, clear = advise(ftdev, table, 6300, preview, 0, 48, PX, 24)
     assert r.returncode == 0, r.stderr
-    assert clear["share_below_snr_10"].split() == ["0.0000"] * 3
-    assert clear["exposure"] == "100"
+    assert clear == whole
+
+    r, dense = advise(ftdev, table, 6300, preview, 0, 4, PX, 24)
+    assert r.returncode == 0, r.stderr
+    assert int(dense["clip_safe_exposure"]) == 100000
 
 
 @needs_cc

@@ -1272,6 +1272,7 @@ async function mapCheck(out, near = 0) {
   out.plot = await ev("!!plotted");
 }
 const START_THE_SCAN_LOG = (isNewScan) => "scanLogStart(cur," + isNewScan + ")";
+const WHITE_CLIPPED = "White clipped, colours may be off. Scan this frame again with Fast.";
 const NO_CROP_WAITS = "!focusCropsWaiting.length&&!focusCropUnderWay";
 const focusFilesOf = async (folder) =>
   Object.fromEntries(Object.entries(await ev(SHA_OF_FOLDER_FILES(folder))).filter(([name]) => name.startsWith("focus/")));
@@ -4445,6 +4446,14 @@ async function panel(out) {
   out.estRedone = {};
   const DMAX_CAL = "(()=>{const u=new Uint16Array(250*666*3);for(let i=0;i<u.length;i++)" +
     "u[i]=(i<200*666*3?400:14000)+(i*7919)%13;return new Uint8Array(u.buffer)})()";
+  out.saidOfDmax = await ev(`(async()=>{
+    const found=[];
+    for(const head of ["px=666\\nbin=1\\nppi=3460\\nline_period=146\\n","px=667\\nbin=1\\nppi=3460\\nline_period=2\\n"]){
+      const before=logLines.length;
+      await dmaxFromFreshScan(${DMAX_CAL},head);
+      found.push(logLines.slice(before).filter(l=>/dmax/i.test(l)));
+    }
+    return found})()`);
   for (const [what, act] of [["focusMap", "(fm.ok=0,mapBoot())"],
     ["dmax", "dmaxFromFreshScan(" + DMAX_CAL + "," + JSON.stringify("px=666\nx=2\nbin=12\nppi=525\n") + ")"]]) {
     const before = await ev("__estAsked");
@@ -4599,6 +4608,49 @@ async function nogpu(out) {
   await sleep(500);
   out.kAfterKey = JSON.stringify(await ev("kOf(sel)"));
   out.jpegOnForcedScan = await ev("(openScan.jpeg = true, jpegOn())");
+}
+async function whiteclipped(out) {
+  await scanLogTab([]);
+  await previewEnd();
+  await inPage((sentence) => {
+    const post = W.postMessage.bind(W);
+    window.__whiteChecks = [];
+    window.__answerWhiteCheck = (id) => W.onmessage({ data: { id, r: sentence } });
+    W.postMessage = (m, transferred) => {
+      if (m?.op !== "whiteCheck") return post(m, transferred);
+      window.__whiteChecks.push({ calBytes: m.a[0].length, head: m.a[1] });
+      setTimeout(() => window.__answerWhiteCheck(m.id));
+    };
+  }, WHITE_CLIPPED);
+  await ev("countdownMs=300");
+  const saved = async (n) => {
+    await until("framesWithDngInLibrary.includes(" + n + ")&&!rescan.has(" + n + ")&&[...stripTasksById.values()].every((j)=>j.closed)", "frame " + n + " scanned", 180000);
+    await ev(WR_IDLE);
+  };
+  const seen = async () => {
+    await scanLogWritten();
+    return { said: await ev('document.getElementById("qsw").textContent'), isBad: await ev('document.getElementById("qsw").classList.contains("err")'),
+             checks: await ev("window.__whiteChecks"), log: await scanLogNow() };
+  };
+  const scanLogWritten = () => inPage((id) => scanLogFlush(id), out.strip);
+  await pick(1);
+  await key("Enter");
+  await saved(1);
+  await quiet();
+  out.clipped = await seen();
+  await ev('window.__answerWhiteCheck=(id)=>W.onmessage({data:{id,err:"refused by the test"}})');
+  await pick(2);
+  await key("Enter");
+  await saved(2);
+  await quiet();
+  out.refused = await seen();
+  await ev("window.__answerWhiteCheck=(id)=>{window.__unanswered=id}");
+  await ev("rescan.add(1);maybeStart()");
+  await saved(1);
+  out.unanswered = await seen();
+  await inPage((sentence) => W.onmessage({ data: { id: window.__unanswered, r: sentence } }), WHITE_CLIPPED);
+  await quiet();
+  out.answeredLate = await seen();
 }
 async function softgpu(out) {
   await cdp("Page.navigate", { url: R().url }, R().sid);
@@ -8416,7 +8468,7 @@ async function retrygreyed(out) {
   }));
 }
 
-const MODES = { retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const MODES = { whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
   if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);

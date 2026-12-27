@@ -310,7 +310,6 @@ int32_t ft_plan_scans(ft_job* job,
   double targets[FT_MAX_FRAMES_PER_STRIP];
   bool probes[FT_MAX_FRAMES_PER_STRIP];
   bool speeds_over_dmax[FT_MAX_FRAMES_PER_STRIP];
-  bool hdrs[FT_MAX_FRAMES_PER_STRIP];
   double smallest_target = 0;
   uint32_t selected_count = 0;
   for(uint32_t index = 0; index < job->frame_count; index++) {
@@ -330,14 +329,12 @@ int32_t ft_plan_scans(ft_job* job,
       targets[position] = targets[position - 1];
       probes[position] = probes[position - 1];
       speeds_over_dmax[position] = speeds_over_dmax[position - 1];
-      hdrs[position] = hdrs[position - 1];
       position--;
     }
     selected_in_strip_order[position] = scan_frame;
     targets[position] = target;
     probes[position] = frame->has_focus_probe_before_window;
     speeds_over_dmax[position] = frame->prefers_speed_over_dmax;
-    hdrs[position] = frame->wants_hdr;
     selected_count++;
     if(smallest_target == 0 || target < smallest_target) {
       smallest_target = target;
@@ -356,13 +353,11 @@ int32_t ft_plan_scans(ft_job* job,
   for(uint32_t run_start = 0; run_start < selected_count;
       run_start = run_end + 1) {
     run_end = run_start;
-    bool is_run_of_its_own = probes[run_start] || hdrs[run_start];
-    while(is_run_of_its_own == false &&
+    while(probes[run_start] == false &&
           run_end + 1 < selected_count &&
           targets[run_end + 1] == targets[run_start] &&
           probes[run_end + 1] == probes[run_start] &&
-          speeds_over_dmax[run_end + 1] == speeds_over_dmax[run_start] &&
-          hdrs[run_end + 1] == false) {
+          speeds_over_dmax[run_end + 1] == speeds_over_dmax[run_start]) {
       run_end++;
     }
     ft_scan_options options;

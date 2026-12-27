@@ -11,6 +11,7 @@
 #include "qx_cli_engine.h"
 #include "qx_cli_focusmap.h"
 #include "qx_cli_preview.h"
+#include "qx_cli_white.h"
 #include "qx_text.h"
 
 #define PROBE_BAND_NUMBERS 8
@@ -406,8 +407,11 @@ static void end_the_band(qx_cli_follow* follow) {
 }
 
 static void take_first_image(qx_cli_follow* follow) {
-  if(follow->is_dmax_measured) return;
-  follow->is_dmax_measured = true;
+  if(follow->is_first_image_taken) return;
+  follow->is_first_image_taken = true;
+  qx_cli_white_say_if_clipped(what_of(follow), follow->facts.engine,
+                              &follow->parts,
+                              &follow->parts.parts[QX_CLI_PART_WINDOW_CROP]);
   qx_cli_dmax_measure_fresh(follow->facts.client, follow->facts.token,
                             follow->facts.engine, &follow->parts,
                             &follow->parts.parts[QX_CLI_PART_WINDOW_CROP]);

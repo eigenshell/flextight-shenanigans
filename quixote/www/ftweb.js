@@ -641,6 +641,8 @@ const ops = {
   dmaxFresh: (calBytes, partHead, previewPx, takenDate) =>
     withPut([calBytes, partHead, takenDate], (pc, nc, ph, nh, pt, nt) =>
       (ok(X.ftw_dmax_fresh(w, pc, nc, ph, nh, previewPx, pt, nt)), JSON.parse(text()))),
+  whiteCheck: (calBytes, partHead) =>
+    withPut([calBytes, partHead], (...p) => (ok(X.ftw_white_check(w, ...p)), text())),
   focusmapFound: (task, date) =>
     withPut([JSON.stringify(task)], (p, n) => (ok(X.ftw_focusmap_found(w, p, n, date)), text())),
   edgeJoinStrip: (strip) => withPut([strip], (p, n) => (ok(X.ftw_edge_join_strip(w, p, n)), text())),
