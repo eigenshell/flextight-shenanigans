@@ -137,7 +137,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_focusmap_boot ftw_holder_decide_end \
 	ftw_microcode_status ftw_microcode_sent \
 	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields \
-	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles \
+	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles ftw_library_view_cover \
 	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \
 	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name \
 	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_probe_band \

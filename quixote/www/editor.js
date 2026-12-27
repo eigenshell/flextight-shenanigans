@@ -28,6 +28,7 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 
 let ed = null,
   edLatestOpen = 0,
+  edOpenedAt = "",
   edIdWithLogStarted = "";
 
 function edLog({ id }, topic, by, fields) {
@@ -172,6 +173,7 @@ function edLogStart(id, scanEditedBefore) {
   scanLogStartBlock(id);
 }
 async function edOpen(id, n) {
+  edOpenedAt = location.hash;
   const by = actedBy();
   dragsOver();
   edBuild();
@@ -608,10 +610,10 @@ async function edClose() {
   $("lib").classList.remove("editing");
   document.body.classList.remove("rvon");
   await edKeptValuesSaved;
-  if (location.hash === "#lib") vwShow();
+  if (vwIsOnScreen()) vwShow();
 }
 function edKey(e) {
-  if (!ed || location.hash !== "#lib" || $("ed").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!ed || !vwIsOnScreen() || $("ed").hidden || e.ctrlKey || e.metaKey || e.altKey) return;
   if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
   const keys = KM ? KM.keys[preset()] : {},
     k = e.key.length === 1 ? e.key : e.key.toLowerCase(),

@@ -3009,9 +3009,9 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert out["open"] == {"state": "library", "why": "", "schema": 1}
     sc = out["scans"]
     by = {x["id"]: x for x in sc["scans"]}
-    assert list(by) == ["2026-11-25_010", "2026-11-26_001", "2026-11-26_002",
-                        "2026-11-26_003", "2026-11-26_004", "2026-11-26_006",
-                        "2026-11-26_008", "renamed by hand"], list(by)
+    assert list(by) == ["renamed by hand", "2026-11-26_008", "2026-11-26_006",
+                        "2026-11-26_004", "2026-11-26_003", "2026-11-26_002",
+                        "2026-11-26_001", "2026-11-25_010"], list(by)
     assert sc["unknown"] == ["scans/stray.txt"]
     a = by["2026-11-26_001"]
     assert a["state"] == "ok" and a["why"] == "" and a["proxy"] == "ok"
@@ -3252,6 +3252,9 @@ libviewer = run_fixture("libviewer", "libviewer",
                         make_library_in=viewer_library)
 
 
+librarygrid = run_fixture("librarygrid", "librarygrid",
+                          make_library_in=viewer_library)
+recentorder = run_fixture("recentorder", "recentorder")
 editorlog = run_fixture("editorlog", "editorlog", make_library_in=viewer_library)
 editoroverlaps = run_fixture("editoroverlaps", "editoroverlaps",
                              make_library_in=viewer_library)
@@ -3268,6 +3271,7 @@ def test_page_library_shows_every_preview_of_a_folder_once(mixedfolder):
                              ["2026-12-24_001.preview2", 7]]
     assert any("broken" in note for note in one["notes"])
     assert "\n".join(one["notes"] + one["unknown"]).count("notes.txt") == 1
+    assert len(one["notes"]) == 1
     assert "2_07.dng" not in " ".join(one["unknown"])
     assert out["sections"]["My film.preview2"]["frames"] == \
         [["My film.preview2", 1]]
@@ -3285,8 +3289,8 @@ def test_page_library_shows_every_preview_of_a_folder_once(mixedfolder):
 def test_page_library_names_the_broken_and_the_live_preview(mixedfolder):
     out, _, _ = mixedfolder
     notes = out["sections"]["2026-12-24_001"]["notes"]
-    assert len(notes) == 3
-    assert notes[2].startswith("broken: preview3.json is not JSON ("), notes
+    assert len(notes) == 1
+    assert notes[0].startswith("broken: preview3.json is not JSON ("), notes
     assert out["said"] == [["2026-12-24_001.preview2", 7]]
     assert out["deleteRefused"] == (
         "delete 2026-12-24_001: 2026-12-24_001 has a scan queued: "
@@ -3333,7 +3337,7 @@ def test_page_one_record_that_cannot_be_read_hides_nothing_else(
     assert sorted(out["sections"]) == ["A", "B", "C"]
     a = out["sections"]["A"]
     assert a["frames"] == [["A.preview1", 3]]
-    assert a["notes"][1].startswith("broken: preview2.json: "), a["notes"]
+    assert a["notes"][0].startswith("broken: preview2.json: "), a["notes"]
     assert out["permissionLost"].startswith("NotAllowedError: ")
 
 
@@ -4242,26 +4246,20 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     f1 = tiles_by_frame(bw["tiles"], "2026-11-26_001")
     assert {n: (f["state"], f["buttons"], bool(f["img"]))
             for n, f in f1.items()} == {
-        1: ("developed", ["Edit"], True),
-        2: ("not developed", ["Edit"], False),
-        4: ("developed", ["Edit"], True),
+        1: ("developed", ["View"], True),
+        2: ("not developed", ["View"], False),
+        4: ("developed", ["View"], True),
         5: ("raw missing", [], False),
-        6: ("raw changed", [], False),
-        7: ("not scanned", [], False)}
-    assert f1[1]["st"] == "developed"
-    assert {n: f["size"] for n, f in f1.items()} == {
-        1: "750 ppi", 2: "750 ppi", 4: "750 ppi", 5: "750 ppi",
-        6: "750 ppi", 7: ""}
-    w2, h2, _ = dng_pixels((libviewer[2].parent / "made" / "d" / "dng" /
-                            "dng_frame02.dng").read_bytes())
-    f2_size = tiles_by_frame(libviewer[0]["r2"]["tiles"],
-                             "2026-11-26_001")[2]["size"]
-    assert f2_size == "750 ppi \u00b7 %d \u00d7 %d px (%.1f MP)" % (
-        w2, h2, w2 * h2 / 1e6), f2_size
+        6: ("raw changed", [], False)}
+    assert {n: f["st"] for n, f in f1.items()} == {
+        1: "", 2: "", 4: "", 5: "raw missing", 6: "raw changed"}
     one = next(t for t in bw["tiles"] if t["id"] == "2026-11-26_001")
     assert "notes.txt" in one["unknown"]
+    assert one["note"] == ""
+    for gone in ("ppi", "MP", "developed", "2026-11-26T", "generic"):
+        assert gone not in one["text"], one["text"]
     f2 = tiles_by_frame(bw["tiles"], "2026-11-26_002")
-    assert (f2[1]["state"], f2[1]["buttons"]) == ("developed", ["Edit"])
+    assert (f2[1]["state"], f2[1]["buttons"]) == ("developed", ["View"])
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
@@ -4275,16 +4273,124 @@ def test_page_library_viewer_browses_thumbs_never_a_raw_or_jpeg(libviewer):
     for how, path, _, _ in bw["reads"]:
         assert path.endswith(("/library.json", "/scan.json")) or \
             (how == "url" and "/out/thumbs/" in path), (how, path)
-    assert sorted(r[1] for r in bw["reads"] if r[0] == "url") == [
+    assert sorted({r[1] for r in bw["reads"] if r[0] == "url"}) == [
         "lib/scans/2026-11-26_001/out/thumbs/01.jpg",
         "lib/scans/2026-11-26_001/out/thumbs/04.jpg",
         "lib/scans/2026-11-26_002/out/thumbs/01.jpg"]
 
 
 @needs_chrome
+def test_page_library_says_its_progress_under_the_frame(libviewer):
+    said = libviewer[0]["r2"]["said"]
+    assert len(said) > 2
+    assert all(re.fullmatch(r"developing \d+ %", word) for word in said), said
+
+
+def covers_by_folder(librarygrid):
+    return {c["id"]: c for c in librarygrid[0]["covers"]}
+
+
+@needs_chrome
+def test_page_the_library_grid_has_one_cover_per_folder_last_name_first(
+        librarygrid):
+    out, _, _ = librarygrid
+    names = [c["id"] for c in out["covers"]]
+    assert len(names) == 47
+    assert names == sorted(names, reverse=True)
+    assert [c["name"] for c in out["covers"]] == names
+    assert "47 scans" in out["say"]
+    assert out["say"].endswith(
+        "not scans (left as they are): scans/stray.txt")
+
+
+@needs_chrome
+def test_page_a_cover_starts_a_new_row_for_each_preview(librarygrid):
+    covers = covers_by_folder(librarygrid)
+    assert covers["2026-12-24_001"]["strips"] == [
+        {"perRow": 4, "columns": 4, "pictures": [True, True, False]},
+        {"perRow": 3, "columns": 3, "pictures": [True]}]
+    assert covers["2026-12-24_001"]["words"] == ""
+
+
+@needs_chrome
+def test_page_a_cover_without_pictures_says_why(librarygrid):
+    covers = covers_by_folder(librarygrid)
+    assert {folder: (covers[folder]["words"], covers[folder]["strips"])
+            for folder in ("2026-12-25_001", "2026-12-23_001",
+                           "2026-11-26_003")} == {
+        "2026-12-25_001": ("nothing scanned", []),
+        "2026-12-23_001": ("cannot be read", []),
+        "2026-11-26_003": ("made by a newer version", [])}
+
+
+@needs_chrome
+def test_page_the_grid_reads_records_and_near_thumbnails_only(librarygrid):
+    out, _, _ = librarygrid
+    for how, path, _, _ in out["reads"]:
+        assert path.endswith(".json") or (
+            how == "url" and "/out/thumbs/" in path), (how, path)
+    assert {path for path in out["listed"]
+            if re.search(r"/(raw|out|focus)(/|$)", path)} == set()
+    thumbs = {r[1].split("/")[2] for r in out["reads"] if r[0] == "url"}
+    assert "2026-12-24_001" in thumbs
+    assert not thumbs & {"2025-01-%02d far" % n for n in range(1, 21)}
+
+
+@needs_chrome
+def test_page_back_from_a_folder_returns_to_the_same_place(librarygrid):
+    out, _, _ = librarygrid
+    assert out["clicked"] == {"hash": "#lib=2025-01-21%20far", "scrollY": 0,
+                              "heading": "2025-01-21 far"}
+    assert out["back"]["hash"] == "#lib"
+    assert out["back"]["scrolledTo"] > 0 and out["back"]["off"] <= 2
+
+
+@needs_chrome
+def test_page_a_folders_address_survives_a_reload(librarygrid):
+    assert librarygrid[0]["reloaded"] == [
+        ["My film #1 100% done", [1, 2, 3]]]
+
+
+@needs_chrome
+def test_page_an_unknown_folder_links_to_the_library(librarygrid):
+    unknown = librarygrid[0]["unknown"]
+    assert unknown["said"].startswith("not here is not in this library")
+    assert (unknown["sections"], unknown["linkTo"]) == (0, "#lib")
+
+
+@needs_chrome
+@pytest.mark.parametrize("how, address", [
+    ("close", "#lib=2026-11-26_001"), ("esc", "#lib=2026-11-26_001"),
+    ("back", "#lib")])
+def test_page_leaving_the_editor_keeps_the_change(librarygrid, how, address):
+    assert librarygrid[0]["left"][how] == {
+        "hash": address, "editorHidden": True, "added": 1}
+
+
+@needs_chrome
+def test_page_a_deleted_folder_leaves_the_grid_and_no_address(librarygrid):
+    out, _, _ = librarygrid
+    assert out["refused"] == {"hash": "#lib=2026-12-24_001", "isShown": True}
+    assert out["deleted"]["hash"] == out["deleted"]["back"] == "#lib"
+    assert out["deleted"]["said"].endswith("deleted 2026-12-24_001")
+
+
+@needs_chrome
+def test_page_recent_scans_follow_when_a_folder_was_last_scanned(recentorder):
+    out, _, _ = recentorder
+    last = ["2024 Lisbon"] + ["2026-12-%02d_001" % n
+                              for n in range(10, 3, -1)]
+    assert out["recent"] == last
+    assert out["continues"] == "2024 Lisbon"
+    assert out["editedRecord"] == 4
+    assert out["recentAfterAnEdit"] == last
+    assert out["withTheUnreadable"] == ["2024 Lisbon", "zz unreadable"]
+
+
+@needs_chrome
 def test_page_library_viewer_fits_a_phone_and_a_desk(libviewer):
     out, _, dl = libviewer
-    for w in ("phone", "wide"):
+    for w in ("phone", "wide", "phoneFolder", "wideFolder"):
         m = out["look"][w]
         assert m["sw"] <= m["iw"] and m["btn"] >= 44, (w, m)
     assert (dl / "library-390.png").stat().st_size > 0
@@ -4308,8 +4414,8 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     r2 = out["r2"]
     assert r2["during"] == "2026-11-26_001/2"
     t2 = tiles_by_frame(r2["tiles"], "2026-11-26_001")[2]
-    assert (t2["state"], t2["buttons"]) == ("developed", ["Edit"])
-    assert t2["say"] == "developed", t2["say"]
+    assert (t2["state"], t2["buttons"]) == ("developed", ["View"])
+    assert t2["say"] == "", t2["say"]
     jpg = base64.b64decode(r2["jpg"])
     thumb = base64.b64decode(r2["thumb"])
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
@@ -4360,8 +4466,8 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
     made = dl.parent / "made"
     ed = out["edited"]
     t = tiles_by_frame(ed["tiles"], "2026-11-26_002")[1]
-    assert (t["state"], t["buttons"]) == ("developed", ["Edit"]), t
-    assert t["say"] == "developed", t["say"]
+    assert (t["state"], t["buttons"]) == ("developed", ["View"]), t
+    assert t["say"] == "", t["say"]
     assert offsets_and_sizes_read(
         ed["reads"], "scans/2026-11-26_002/raw/01.dng") == \
         header_then_bands_of_64_rows_twice(
@@ -4383,9 +4489,9 @@ def test_page_library_viewer_renders_a_deleted_jpeg_again(libviewer):
     made = dl.parent / "made"
     bk = out["back"]
     g = tiles_by_frame(bk["gone"], "2026-11-26_001")[1]
-    assert (g["state"], g["buttons"], g["img"]) == ("not developed", ["Edit"], "")
+    assert (g["state"], g["buttons"], g["img"]) == ("not developed", ["View"], "")
     t = tiles_by_frame(bk["tiles"], "2026-11-26_001")[1]
-    assert (t["state"], t["buttons"]) == ("developed", ["Edit"]) and t["img"]
+    assert (t["state"], t["buttons"]) == ("developed", ["View"]) and t["img"]
     assert by_frame(json.loads(bk["scan"]))[1]["out"] == {
         "file": "out/01.jpg", "thumb": "out/thumbs/01.jpg",
         "libft": LIBFT_VERSION_LITERAL,
@@ -4456,8 +4562,8 @@ def test_page_library_viewer_reads_raws_android_chrome_hides_via_the_older_picke
                                     "chosen (2 files): choose the library "
                                     "folder itself")
     f2 = tiles_by_frame(a["rendered"], "2026-11-26_001")[2]
-    assert (f2["state"], f2["buttons"]) == ("developed", ["Edit"])
-    assert f2["say"] == "developed", f2["say"]
+    assert (f2["state"], f2["buttons"]) == ("developed", ["View"])
+    assert f2["say"] == "", f2["say"]
 
 
 def check_live_jpeg(jpg):
@@ -5972,7 +6078,7 @@ def test_page_a_log_error_during_a_redraw_outlives_it(scanlog):
     assert redrawn["afterIt"] == [
         "2026-12-25_001: scan.log is not in the scan's folder", True]
     said, is_error = redrawn["afterTheNext"]
-    assert said.startswith("library: ") and is_error is False
+    assert said == "" and is_error is False
 
 
 scanlogstart = run_fixture("scanlogstart", "scanlogstart", gate="preview")

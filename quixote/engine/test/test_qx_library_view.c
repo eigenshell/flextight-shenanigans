@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_holder.h"
 #include "qx_json.h"
 #include "qx_library_view.h"
 #include "test/ftest.h"
@@ -224,6 +225,85 @@ static void test_tiles_of_a_read_only_library_offer_no_edit(void) {
   tiles_input(input, sizeof input, "ok", true);
   CHECK(view_output_contains(qx_library_view_tiles, input,
                              "px (12.0 MP)\",\"edit\":false"));
+}
+
+static void brief_tiles_input(char* input, size_t capacity) {
+  tiles_input(input, capacity, "missing", false);
+  size_t length = strlen(input) - 1;
+  snprintf(input + length, capacity - length, ",\"is_brief\":true}");
+}
+
+static void test_brief_tiles_hold_scanned_frames_and_only_troubles(void) {
+  char input[4096];
+  brief_tiles_input(input, sizeof input);
+  CHECK(view_gives_exactly(
+    qx_library_view_tiles, input,
+    "{\"note\":\"\",\"bad\":false,\"tiles\":["
+    "{\"n\":1,\"label\":\"01\",\"state\":\"developed\",\"trouble\":\"\","
+    "\"edit\":true,\"thumb\":\"out/thumbs/01.jpg\"},"
+    "{\"n\":2,\"label\":\"02 b\",\"state\":\"raw changed\","
+    "\"trouble\":\"raw changed\",\"edit\":false,\"thumb\":null}],"
+    "\"unknown\":\"files this scan does not name (left as they are, "
+    "never used): a, b\"}"));
+}
+
+static const char HOLDERS_35MM[] =
+  "{\"label\":\"35mm\",\"ppi\":525,\"end_mm\":232,\"width_mm\":32}";
+static const char HOLDERS_6X6[] =
+  "{\"label\":\"6x6\",\"ppi\":266.6667,\"end_mm\":188.5,"
+  "\"width_mm\":57.6}";
+
+static void load_both_holders(void) {
+  ft_holder_file files[] = {
+    {"24x217.json", (const uint8_t*)HOLDERS_35MM, strlen(HOLDERS_35MM)},
+    {"3x6x6.json", (const uint8_t*)HOLDERS_6X6, strlen(HOLDERS_6X6)}};
+  CHECK(ft_load_holders(files, 2) >= 0);
+}
+
+static int cover_has(const char* previews, const char* want) {
+  char input[2048];
+  snprintf(input, sizeof input, "{\"previews\":[%s]}", previews);
+  return view_gives_exactly(qx_library_view_cover, input, want);
+}
+
+#define COVER_PREVIEW(holder)                      \
+  "{\"state\":\"ok\",\"scan\":{\"holder\":" holder \
+  ",\"frames\":[{\"n\":1,\"raw\":{},\"out\":{\"thumb\":\"t\"}}]}}"
+#define COVER_ROW(per_row)                            \
+  "{\"words\":\"\",\"strips\":[{\"per_row\":" per_row \
+  ",\"frames\":[{\"n\":1,\"thumb\":\"t\"}]}]}"
+
+static void test_cover_has_four_35mm_pictures_per_row_else_three(void) {
+  load_both_holders();
+  CHECK(cover_has(COVER_PREVIEW("{\"type\":\"24x217\"}"), COVER_ROW("4")));
+  CHECK(cover_has(COVER_PREVIEW("{\"type\":\"3x6x6\"}"), COVER_ROW("3")));
+  CHECK(cover_has(COVER_PREVIEW("{\"type\":\"gone\"}"), COVER_ROW("3")));
+  CHECK(cover_has(COVER_PREVIEW("{\"type\":null}"), COVER_ROW("3")));
+  CHECK(cover_has(COVER_PREVIEW("null"), COVER_ROW("3")));
+}
+
+static void test_cover_leaves_out_unscanned_frames_and_strips(void) {
+  CHECK(cover_has(
+    "{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1,\"raw\":null}]}},"
+    "{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":2,\"raw\":null},"
+    "{\"n\":3,\"raw\":{},\"out\":null}]}},"
+    "{\"state\":\"broken\",\"scan\":null}",
+    "{\"words\":\"\",\"strips\":[{\"per_row\":3,\"frames\":["
+    "{\"n\":3,\"thumb\":null}]}]}"));
+}
+
+static void test_cover_words_tell_empty_from_unreadable_and_newer(void) {
+  static const char EMPTY[] = "{\"state\":\"ok\",\"scan\":{\"frames\":[]}}";
+  static const char BROKEN[] = "{\"state\":\"broken\",\"scan\":null}";
+  static const char NEWER[] = "{\"state\":\"read-only\",\"scan\":null}";
+  char both[256];
+  CHECK(cover_has(EMPTY, "{\"words\":\"nothing scanned\",\"strips\":[]}"));
+  CHECK(cover_has(BROKEN, "{\"words\":\"cannot be read\",\"strips\":[]}"));
+  CHECK(
+    cover_has(NEWER, "{\"words\":\"made by a newer version\",\"strips\":[]}"));
+  CHECK(cover_has("", "{\"words\":\"cannot be read\",\"strips\":[]}"));
+  snprintf(both, sizeof both, "%s,%s", EMPTY, BROKEN);
+  CHECK(cover_has(both, "{\"words\":\"cannot be read\",\"strips\":[]}"));
 }
 
 static void test_tiles_of_a_broken_scan_are_none(void) {
@@ -456,6 +536,10 @@ int main(void) {
   test_tiles_offer_edit_on_a_whole_raw();
   test_tiles_of_a_read_only_library_offer_no_edit();
   test_tiles_of_a_broken_scan_are_none();
+  test_brief_tiles_hold_scanned_frames_and_only_troubles();
+  test_cover_has_four_35mm_pictures_per_row_else_three();
+  test_cover_leaves_out_unscanned_frames_and_strips();
+  test_cover_words_tell_empty_from_unreadable_and_newer();
   test_tiles_say_each_scanned_frames_ppi_and_pixels();
   test_numbers_read_as_js_string_of_number();
   test_note_names_an_unknown_stock_by_its_id();

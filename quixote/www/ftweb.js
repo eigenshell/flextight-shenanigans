@@ -591,6 +591,7 @@ const ops = {
   libraryWords: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_words(w, ...a)), JSON.parse(text()))),
   libraryLook: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_look(w, ...a)), JSON.parse(text()))),
   libraryTiles: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_tiles(w, ...a)), JSON.parse(text()))),
+  libraryCover: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_cover(w, ...a)), JSON.parse(text()))),
   libraryFrame: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_frame(w, ...a)), JSON.parse(text()))),
   libraryName: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_name(w, ...a)), JSON.parse(text()))),
   editorView: o => withPut([JSON.stringify(o)], (...a) => (ok(X.ftw_library_view_editor(w, ...a)), JSON.parse(text()))),

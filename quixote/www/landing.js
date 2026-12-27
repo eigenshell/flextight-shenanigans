@@ -59,8 +59,13 @@ async function holdersShow() {
   }
 }
 const RECENT_SCANS_MAX = 8;
-function sortScanIdsNewestFirst(scanIdsStartingWithDate) {
-  return scanIdsStartingWithDate.sort().reverse();
+async function foldersLastScannedFirst() {
+  const folders = (await libFoldersLastNameFirst()).folders.map(({ name }) => ({ name, latest: null })),
+    startedAt = ({ latest }) => (latest.scan ? latest.scan.created : "");
+  await libEachFewAtATime(folders, async (folder) => {
+    folder.latest = await libLatest(folder.name).catch((e) => ({ state: "broken", why: libErr(e) }));
+  });
+  return folders.sort((a, b) => (startedAt(a) < startedAt(b) ? 1 : startedAt(a) > startedAt(b) ? -1 : 0));
 }
 async function recentShow() {
   const tb = $("recent"),
@@ -74,16 +79,10 @@ async function recentShow() {
     tb.innerHTML = '<tr><td colspan="3" class="note">no library open (the Library card)</td></tr>';
     return [];
   }
-  const s = (await libList(lib.dir)).get("scans"),
-    ids = s && s.kind === "directory"
-      ? [...(await libList(s))].filter(([, h]) => h.kind === "directory").map(([n]) => n)
-      : [];
-  sortScanIdsNewestFirst(ids);
-  tb.innerHTML = "";
-  if (!ids.length) tb.innerHTML = '<tr><td colspan="3" class="note">no scans yet</td></tr>';
-  for (const id of ids.slice(0, RECENT_SCANS_MAX)) {
+  const folders = await foldersLastScannedFirst();
+  tb.innerHTML = folders.length ? "" : '<tr><td colspan="3" class="note">no scans yet</td></tr>';
+  for (const { name: id, latest: r } of folders.slice(0, RECENT_SCANS_MAX)) {
     const a = document.createElement("a"),
-      r = await libLatest(id).catch((e) => ({ state: "broken", why: libErr(e) })),
       o = r.scan;
     a.href = "#s=" + encodeURIComponent(id);
     a.textContent = o ? o.created.replace("T", " ") : id;
@@ -94,7 +93,7 @@ async function recentShow() {
     const em = ems.find((e) => e.id === o.emulsion);
     row([a, o.holder.type || o.holder.choice, em ? em.name : o.emulsion]);
   }
-  return ids;
+  return folders.map(({ name }) => name);
 }
 const probeOn = () => ls("focusProbeBeforeScan") === "1",
   skipDevelopment = () => canDevelop === false || ls("skipDevelopment") === "1";

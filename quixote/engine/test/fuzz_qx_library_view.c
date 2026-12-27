@@ -13,6 +13,7 @@ static view_call* const VIEWS[] = {
   qx_library_view_words,  qx_library_view_look,   qx_library_view_tiles,
   qx_library_view_frame,  qx_library_view_editor, qx_library_view_fit,
   qx_library_view_canvas, qx_library_view_merge,  qx_library_view_name,
+  qx_library_view_cover,
 };
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {

@@ -2781,6 +2781,10 @@ int ftw_library_view_tiles(ftw* w, const char* text, size_t n) {
   return out_view(w, qx_library_view_tiles, text, n);
 }
 
+int ftw_library_view_cover(ftw* w, const char* text, size_t n) {
+  return out_view(w, qx_library_view_cover, text, n);
+}
+
 int ftw_library_view_frame(ftw* w, const char* text, size_t n) {
   return out_view(w, qx_library_view_frame, text, n);
 }

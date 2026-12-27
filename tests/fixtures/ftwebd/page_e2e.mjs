@@ -1562,7 +1562,7 @@ const stripsPlanted = () => inPage(async (ids) => {
 }, [...STRIPS_DELETED, ...STRIPS_OF_OTHERS]);
 const VIEWER_SAID = 'document.getElementById("vw-say").textContent';
 async function deleteInTheViewer(folder, button) {
-  await ev(DELETE_CLICK(folder));
+  await clickDeleteOf(folder);
   await until('document.getElementById("vw-dlg").open', "the question");
   await ev('document.getElementById("' + button + '").click()');
 }
@@ -1663,7 +1663,7 @@ async function deleteasks(out) {
   for (const folder of ["none", "new", "saved", "again", "told", "unread", "unlisted"]) {
     if (folder === "unlisted") await ev('window.__strips=SD.strips;SD.strips=async()=>{throw new DOMException("no list","NotReadableError")}');
     const before = await ev("__everything()");
-    await ev(DELETE_CLICK(folder));
+    await clickDeleteOf(folder);
     await until(QUESTION + "||/deleted " + folder + "$/.test(" + VIEWER_SAID + ")", folder + " asked or deleted", 20000);
     out.asked[folder] = await ev(QUESTION);
     if (!out.asked[folder]) continue;
@@ -1677,7 +1677,7 @@ async function deleteasks(out) {
   await until("/deleted new$/.test(" + VIEWER_SAID + ")", "deleted after yes", 20000);
   out.left = await ev('__kit.texts("strips").then(files=>Object.keys(files).filter(name=>name.startsWith("new")))');
   const STRIPS_THAT_GREW = 'SD.strips().then(strips=>strips.filter(strip=>strip.startsWith("grows")).sort())';
-  await ev(DELETE_CLICK("grows"));
+  await clickDeleteOf("grows");
   await until(QUESTION, "the first question");
   out.grows = [await ev(QUESTION)];
   await ev('__kit.put("strips/grows.preview1/w02_h00000002@1.8.rec",4)');
@@ -1698,12 +1698,12 @@ async function toldIsNotDeleted(out) {
     return ev(VIEWER_SAID);
   };
   await ev('untilDone(new Promise(y=>window.__developed=y),DEVELOPING,"told.preview1");0');
-  await ev(DELETE_CLICK("told"));
+  await clickDeleteOf("told");
   await until(QUESTION + "||/^delete told: /.test(" + VIEWER_SAID + ")", "refused or asked", 20000);
   out.whileDeveloping = await ev(VIEWER_SAID);
   if (await ev(QUESTION)) return;
   await ev('__developed();document.getElementById("vw-say").textContent=""');
-  await ev(DELETE_CLICK("told"));
+  await clickDeleteOf("told");
   await until(QUESTION, "the question about two crops");
   await ev('__kit.put("lib/scans/told/focus/01_009_5.dng",4)');
   await ev('document.getElementById("vw-dy").click()');
@@ -1824,7 +1824,7 @@ async function deletewhilestarting(out) {
   await deleteInTheViewer(out.folder, "vw-dn");
   await sleep(500);
   out.countdownAfterNo = await ev("!!cancelCountdown");
-  await ev(DELETE_CLICK(out.folder));
+  await clickDeleteOf(out.folder);
   await until(QUESTION, "the question");
   out.countdownWhileAsking = await ev("!!cancelCountdown");
   const isScanStarted = R().mode === "deletewhilestarted";
@@ -1856,7 +1856,7 @@ async function deletewhilesaving(out) {
   if (isRemovalFailing) await ev(START_THE_SCAN_LOG(true) + ';libRemoveFolder=async()=>{throw new DOMException("the disk says no","NoModificationAllowedError")}');
   await ev('location.hash="#lib"');
   await until(VW_DRAWN(1), "the library", 30000);
-  await ev(DELETE_CLICK(out.folder));
+  await clickDeleteOf(out.folder);
   await until(QUESTION, "the question");
   out.asked = await ev(QUESTION);
   await sleep(300);
@@ -2078,7 +2078,7 @@ async function deletedscan(out) {
   }, record);
   await ev('location.hash="#lib"');
   await until(VW_DRAWN(2), "the library", 30000);
-  await ev(DELETE_CLICK("A"));
+  await clickDeleteOf("A");
   await until('document.getElementById("vw-dlg").open', "the question");
   await inPage(() => {
     window.__events = [];
@@ -2629,8 +2629,9 @@ async function library(out) {
   out.before = await inPage(() => __kit.texts("t"));
   out.open = await inPage(async () => libOpen(await __kit.dirAt("t")));
   out.scans = await inPage(async () => {
-    const listing = await libScans(await __kit.dirAt("t"));
-    return { unknown: listing.unknown, scans: listing.scans.flatMap((s) => s.previews) };
+    const { folders, unknown } = await libFoldersLastNameFirst(await __kit.dirAt("t")), scans = [];
+    for (const { name, handle } of folders) scans.push(...(await folderLook(name, handle)).previews);
+    return { unknown, scans };
   });
   out.after = await inPage(() => __kit.texts("t"));
   out.calls = await ev("window.__calls");
@@ -2832,7 +2833,9 @@ async function libPut(dir, name) {
         for(let k=0;k<s.length;k++)u[k]=s.charCodeAt(k);await w.write(u);await w.close()})()`);
   }
 }
-const RECORD_FILE_READS = `(()=>{if(window.__reads)return;window.__reads=[];
+const RECORD_FILE_READS = `(()=>{if(window.__reads)return;window.__reads=[];window.__listed=[];
+  const D=FileSystemDirectoryHandle.prototype,en=D.entries;D.entries=async function*(){
+    __listed.push((await (await navigator.storage.getDirectory()).resolve(this)||[]).join("/"));yield* en.call(this)};
   const F=FileSystemFileHandle.prototype,gf=F.getFile,B=Blob.prototype,sl=B.slice;
   F.getFile=async function(){const p=await (await navigator.storage.getDirectory()).resolve(this),
     f=await gf.call(this);f.__path=p?p.join("/"):"?";f.__at=0;return f};
@@ -2843,12 +2846,36 @@ const RECORD_FILE_READS = `(()=>{if(window.__reads)return;window.__reads=[];
   const cu=URL.createObjectURL;URL.createObjectURL=function(b){
     if(b&&b.__path)__reads.push(["url",b.__path,0,b.size]);return cu.call(URL,b)}})()`;
 const TILES = `[...document.querySelectorAll("#lib .vw-scan")].map(s=>({id:s.dataset.id,state:s.dataset.state,
-  note:s.querySelector("p.note").textContent,unknown:(s.querySelector(".vw-unknown")||{}).textContent||"",
-  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img"),z=f.querySelector(".vw-size");
+  note:(s.querySelector("p.note:not(.vw-unknown)")||{}).textContent||"",unknown:(s.querySelector(".vw-unknown")||{}).textContent||"",text:s.textContent,
+  frames:[...s.querySelectorAll("figure")].map(f=>{const i=f.querySelector("img");
     return {n:+f.dataset.n,state:f.dataset.state,img:i?i.naturalWidth+"x"+i.naturalHeight:"",
-      buttons:[...f.querySelectorAll("button")].map(b=>b.textContent),st:f.querySelector(".vw-st").textContent,size:z?z.textContent:"",say:f.querySelector(".vw-say").textContent}})}))`;
-const VW_DRAWN = (n) => `vw.renderingFrameKey===""&&document.querySelectorAll("#lib .vw-scan").length===${n}` +
-  `&&[...document.querySelectorAll("#lib img")].every(i=>i.complete&&i.naturalWidth>0)`;
+      buttons:[...f.querySelectorAll("button")].map(b=>b.textContent),st:(f.querySelector(".vw-st")||{}).textContent||"",say:f.querySelector(".vw-say").textContent}})}))`;
+const VW_PICTURES_SHOWN = 'vw.renderingFrameKey===""&&[...document.querySelectorAll("#lib img")].every(i=>i.complete&&i.naturalWidth>0)';
+const VW_DRAWN = (n) => VW_PICTURES_SHOWN + `&&document.querySelectorAll("#lib .vw-cover").length===${n}` +
+  `&&[...document.querySelectorAll("#lib .vw-sheet")].every(s=>s.childElementCount)`;
+const VW_FOLDER_DRAWN = (folder) => VW_PICTURES_SHOWN +
+  `&&vwFolderInTheAddress()===${JSON.stringify(folder)}&&!!document.querySelector(${JSON.stringify(`#lib .vw-scan[data-id="${folder}"]`)})`;
+const HASH_OF = (folder) => "#lib=" + encodeURIComponent(folder);
+async function openTheFolder(folder) {
+  await ev("location.hash=" + JSON.stringify(HASH_OF(folder)));
+  await until(VW_FOLDER_DRAWN(folder), "the folder " + folder, 60000);
+}
+async function openTheGrid(folderCount) {
+  await ev('location.hash="#lib"');
+  await until(VW_DRAWN(folderCount), "the library", 60000);
+}
+async function tilesOf(...folders) {
+  const tiles = [];
+  for (const folder of folders) {
+    await openTheFolder(folder);
+    tiles.push(...(await ev(TILES)));
+  }
+  return tiles;
+}
+async function clickDeleteOf(folder) {
+  await openTheFolder(folder);
+  await ev('document.querySelector("#lib .vw-scan .vw-del").click()');
+}
 async function vwRenderFrame(id, n) {
   const during = await ev(`(()=>{vwRender(${JSON.stringify(id)},${n});return vw.renderingFrameKey})()`);
   await until('vw.renderingFrameKey===""', "render " + id + "/" + n, 120000);
@@ -2866,31 +2893,37 @@ async function libviewer(out) {
   await ev("window.__calls={}");
   await ev('location.hash="#lib"');
   await until(VW_DRAWN(3), "the viewer", 60000);
-  out.browse = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent'),
-                 reads: await ev("__reads"), crumb: await ev('document.getElementById("crumb").textContent'),
-                 nav: await ev('document.querySelector("nav [aria-current=page]").textContent') };
   out.look = { phone: await look1("library-390", 390, 844), wide: await look1("library-1280", 1280, 800) };
   await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
+  out.browse = { tiles: await tilesOf("2026-11-26_003", "2026-11-26_002", "2026-11-26_001"),
+                 reads: await ev("__reads"), crumb: await ev('document.getElementById("crumb").textContent'),
+                 nav: await ev('document.querySelector("nav [aria-current=page]").textContent') };
+  out.look.phoneFolder = await look1("library-folder-390", 390, 844);
+  out.look.wideFolder = await look1("library-folder-1280", 1280, 800);
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
   await ev("__reads.length=0");
+  await ev(`(()=>{const said=window.__saidUnderFrame2=[];new MutationObserver(()=>{
+    const word=document.querySelector('#lib figure[data-n="2"] .vw-say');
+    if(word&&word.textContent&&word.textContent!==said.at(-1))said.push(word.textContent)}).observe(document.getElementById("vw-scans"),{subtree:true,childList:true,characterData:true})})()`);
   const during = await vwRenderFrame("2026-11-26_001", 2);
-  await until(VW_DRAWN(3), "drawn after render", 30000);
-  out.r2 = { during, tiles: await ev(TILES), reads: await ev("__reads"),
+  await until(VW_FOLDER_DRAWN("2026-11-26_001"), "drawn after render", 30000);
+  out.r2 = { during, said: await ev("__saidUnderFrame2"), tiles: await ev(TILES), reads: await ev("__reads"),
              scan: await ev(scanText("2026-11-26_001")) };
   out.r2.jpg = await fileB64("scans/2026-11-26_001/out/02.jpg");
   out.r2.thumb = await fileB64("scans/2026-11-26_001/out/thumbs/02.jpg");
   await ev("__reads.length=0");
+  await openTheFolder("2026-11-26_002");
   await vwRenderFrame("2026-11-26_002", 1);
-  await until(VW_DRAWN(3), "drawn after the edited raw's render", 30000);
+  await until(VW_FOLDER_DRAWN("2026-11-26_002"), "drawn after the edited raw's render", 30000);
   out.edited = { tiles: await ev(TILES), calls: await ev("window.__calls"), reads: await ev("__reads"),
                  scan: await ev(scanText("2026-11-26_002")) };
   await ev('__kit.rm("lib/scans/2026-11-26_001/out/01.jpg")');
-  await ev('document.getElementById("vw-again").click()');
-  await until(VW_DRAWN(3) + '&&document.querySelector(\'#lib .vw-scan[data-id="2026-11-26_001"] figure[data-n="1"]\').dataset.state==="not developed"',
-              "not developed", 30000);
+  await openTheFolder("2026-11-26_001");
+  await until(VW_FRAME_STATE_IS("2026-11-26_001", 1, "not developed"), "not developed", 30000);
   out.back = { gone: await ev(TILES) };
   await ev("__reads.length=0");
   await vwRenderFrame("2026-11-26_001", 1);
-  await until(VW_DRAWN(3), "drawn after the render", 30000);
+  await until(VW_FOLDER_DRAWN("2026-11-26_001"), "drawn after the render", 30000);
   out.back.tiles = await ev(TILES);
   out.back.reads = await ev("__reads");
   out.back.jpg = await fileB64("scans/2026-11-26_001/out/01.jpg");
@@ -2932,7 +2965,143 @@ async function editorBaseAndReset(out) {
   out.log = await inPage(() => __log.lines("2026-11-26_001"));
   out.otherNames = await inPage(() => __log.names("2026-11-26_002"));
   await ev("edClose()");
-  await until(VW_DRAWN(3), "the viewer after the editor", 30000);
+  await until(VW_FOLDER_DRAWN("2026-11-26_001"), "the folder after the editor", 30000);
+}
+const FOLDERS_FAR_DOWN = Array.from({ length: 40 }, (_, i) => "2025-01-" + NN2(i + 1) + " far"),
+  SPACED = "My film #1 100% done";
+const COVERS = `[...document.querySelectorAll("#lib .vw-cover")].map(c=>({id:c.dataset.id,name:c.querySelector("h3").textContent,href:c.getAttribute("href"),
+  words:(c.querySelector("p")||{}).textContent||"",strips:[...c.querySelectorAll(".vw-strip")].map(s=>({perRow:+s.dataset.perRow,
+  columns:getComputedStyle(s).gridTemplateColumns.split(" ").length,pictures:[...s.children].map(e=>e.tagName==="IMG")}))}))`;
+const CYAN_OF = (folder, n) => `__kit.texts(${JSON.stringify("lib/scans/" + folder)}).then(t=>JSON.parse(t["scan.json"]).frames.find(f=>f.n===${n}).cmyd[0])`;
+async function plantTheGrid() {
+  const scanned = (n, name) => V10_FRAME(n, { raw: { ...V10_RAW(n, 4), file: "raw/" + name + ".dng" }, out: { ...V10_OUT(n), file: "out/" + name + ".jpg", thumb: "out/thumbs/" + name + ".jpg" } }),
+    medium = { holder: { choice: "3x6x6", type: "3x6x6", code: null, note: "" } };
+  await inPage(async (far, spaced, small, second, unscanned) => {
+    const J = JSON.stringify, at = "lib/scans/",
+      thumb = await (await (await __kit.dirAt(at + "2026-11-26_001/out/thumbs")).getFileHandle("01.jpg")).getFile();
+    await __kit.put(at + "stray.txt", "mine");
+    await __kit.put(at + "2026-12-24_001/preview1.json", J(small));
+    await __kit.put(at + "2026-12-24_001/preview2.json", J(second));
+    await __kit.put(at + "2026-12-24_001/preview3.json", J(unscanned));
+    for (const name of ["1_01", "1_02", "2_06"]) await __kit.put(at + "2026-12-24_001/out/thumbs/" + name + ".jpg", thumb);
+    await __kit.put(at + "2026-12-25_001/preview1.json", J(unscanned));
+    await __kit.put(at + "2026-12-23_001/preview1.json", "{broken");
+    for (const folder of [spaced, ...far]) {
+      await __kit.put(at + folder + "/preview1.json", J(small));
+      for (const name of ["1_01", "1_02", "1_03"]) await __kit.put(at + folder + "/out/thumbs/" + name + ".jpg", thumb);
+    }
+  }, FOLDERS_FAR_DOWN, SPACED,
+  V10_SCAN([scanned(1, "1_01"), scanned(2, "1_02"), scanned(3, "1_03"), V10_FRAME(4, { decision: "pending" })]),
+  V10_SCAN([scanned(6, "2_06")], medium), V10_SCAN([V10_FRAME(7, { decision: "pending" })]));
+}
+async function librarygrid(out) {
+  await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, R().sid);
+  await openLandingAndOutputRows();
+  await ev(KIT);
+  await libPut(R().lib, "lib");
+  await plantTheGrid();
+  await ev('window.__pick="lib";libPick().then(()=>lib.state)');
+  await ev(RECORD_FILE_READS);
+  await ev("__reads.length=0;__listed.length=0");
+  const folderCount = FOLDERS_FAR_DOWN.length + 7;
+  await openTheGrid(folderCount);
+  await quiet(300);
+  out.covers = await ev(COVERS);
+  out.say = await ev(VIEWER_SAID);
+  out.reads = await ev("__reads");
+  out.listed = await ev("__listed");
+
+  const middle = FOLDERS_FAR_DOWN[20], coverOf = (folder) => `[...document.querySelectorAll("#lib .vw-cover")].find(c=>c.dataset.id===${JSON.stringify(folder)})`;
+  await ev(coverOf(middle) + '.scrollIntoView({block:"center"})');
+  await until(coverOf(middle) + '.querySelectorAll("img").length===3', "thumbs once near the screen", 20000);
+  const scrolledTo = await ev("scrollY");
+  await ev(coverOf(middle) + ".click()");
+  await until(VW_FOLDER_DRAWN(middle), "the folder clicked", 30000);
+  out.clicked = { hash: await ev("location.hash"), scrollY: await ev("scrollY"), heading: await ev('document.querySelector("#lib .vw-scan h2").textContent') };
+  await ev("history.back()");
+  await until(VW_DRAWN(folderCount) + "&&scrollY>0", "the grid scrolled back", 30000).catch(() => {});
+  out.back = { hash: await ev("location.hash"), off: Math.abs((await ev("scrollY")) - scrolledTo), scrolledTo };
+
+  await ev(coverOf(SPACED) + ".click()");
+  await until(VW_FOLDER_DRAWN(SPACED), "the folder with spaces", 30000);
+  await reload();
+  await until("lib.state==='library'&&" + VW_FOLDER_DRAWN(SPACED), "the folder after a reload", 30000);
+  await ev(KIT);
+  out.reloaded = (await ev(TILES)).map((t) => [t.id, t.frames.map((f) => f.n)]);
+  await ev('location.hash="#lib=not%20here"');
+  await until('!!document.querySelector("#lib .vw-not-here")', "an unknown folder", 20000);
+  out.unknown = { said: await ev('document.querySelector("#lib .vw-not-here").textContent'), sections: await ev('document.querySelectorAll("#lib .vw-scan").length') };
+  await ev('document.querySelector("#lib .vw-not-here a").click()');
+  await until(VW_DRAWN(folderCount), "the grid by the link", 30000);
+  out.unknown.linkTo = await ev("location.hash");
+
+  const edited = "2026-11-26_001", viewFrame2 = '[...document.querySelectorAll(\'#lib figure[data-n="2"] button\')].find(b=>b.textContent==="View").click()',
+    whatShows = async () => ({ hash: await ev("location.hash"), editorHidden: await ev('document.getElementById("ed").hidden') });
+  out.left = {};
+  for (const [how, leave, there] of [
+    ["close", () => ev('document.getElementById("ed-close").click()'), VW_FOLDER_DRAWN(edited)],
+    ["esc", async () => key(await ev('keyFor("esc")')), VW_FOLDER_DRAWN(edited)],
+    ["back", () => ev("history.back()"), VW_DRAWN(folderCount)]]) {
+    await openTheGrid(folderCount);
+    await openTheFolder(edited);
+    await ev(viewFrame2);
+    await editorReady(2);
+    const before = await ev(CYAN_OF(edited, 2));
+    await slideOneStep("ed-keys", "Cyan");
+    await until("ed.lastSavedOrNull", "the engine took the change", 20000);
+    await leave();
+    await until('document.getElementById("ed").hidden&&' + there, "the page after " + how, 30000);
+    await until(CYAN_OF(edited, 2) + ".then(c=>c!==" + before + ")", "the change saved", 10000).catch(() => {});
+    out.left[how] = { ...(await whatShows()), added: (await ev(CYAN_OF(edited, 2))) - before };
+  }
+
+  const deleted = "2026-12-24_001";
+  await openTheGrid(folderCount);
+  await openTheFolder(deleted);
+  await ev(`window.__api=api;api=async()=>({tasks:[{strip:"${deleted}",kind:"scan",state:"running"}]})`);
+  await clickDeleteOf(deleted);
+  await until("/stop it first/.test(" + VIEWER_SAID + ")", "the delete refused", 20000);
+  out.refused = { hash: await ev("location.hash"), isShown: await ev(VW_FOLDER_DRAWN(deleted)) };
+  await ev("api=__api");
+  await deleteInTheViewer(deleted, "vw-dy");
+  await until(VW_DRAWN(folderCount - 1) + "&&/deleted/.test(" + VIEWER_SAID + ")", "the grid after the delete", 30000);
+  out.deleted = { hash: await ev("location.hash"), said: await ev(VIEWER_SAID) };
+  await ev("history.back()");
+  await sleep(1000);
+  out.deleted.back = await ev("location.hash");
+  await cdp("Emulation.clearDeviceMetricsOverride", {}, R().sid);
+}
+async function recentorder(out) {
+  await openScanLogLibrary([]);
+  const RECENT = 'recentShow().then(()=>[...document.querySelectorAll("#recent a")].map(a=>decodeURIComponent(a.hash.slice(3))))';
+  await inPage(async (scan) => {
+    const put = (folder, record, created) => __kit.put("lib/scans/" + folder + "/" + record, JSON.stringify({ ...scan, created }));
+    for (let day = 1; day <= 10; day++) {
+      const date = "2026-12-" + String(day).padStart(2, "0");
+      await put(date + "_001", "preview1.json", date + "T10:00:00");
+    }
+    await put("2024 Lisbon", "preview1.json", "2024-05-01T10:00:00");
+    await put("2024 Lisbon", "preview2.json", "2026-12-26T10:00:00");
+    await __kit.put("lib/scans/zz unreadable/preview1.json", "{broken");
+  }, V10_SCAN([V10_FRAME(1, { decision: "pending" })]));
+  out.recent = await ev(RECENT);
+  await ev('ls("last","");location.hash="#settings"');
+  await sleep(300);
+  await ev('location.hash=""');
+  await until('!!document.querySelector("#cont a")', "continue", 20000);
+  out.continues = await ev('document.querySelector("#cont a").textContent');
+  await inPage(async () => {
+    const { id, scan } = await libLatest("2026-12-01_001");
+    scan.frames[0].cmyd = [4, 0, 0, 0];
+    await scanWrite(id, scan, false);
+  });
+  out.editedRecord = await ev('libLatest("2026-12-01_001").then(r=>r.scan.frames[0].cmyd[0])');
+  out.recentAfterAnEdit = await ev(RECENT);
+  await inPage(async () => {
+    for (let n = 1; n <= 10; n++) await __kit.rm("lib/scans/2026-12-" + String(n).padStart(2, "0") + "_001");
+  });
+  out.withTheUnreadable = await ev(RECENT);
 }
 const HIDE_DNGS_AS_ANDROID_CHROME_DOES = `(()=>{const D=FileSystemDirectoryHandle.prototype,en=D.entries,gf=D.getFileHandle;
   window.__entriesAsListed=en;D.entries=async function*(){for await(const e of en.call(this))if(!e[0].endsWith(".dng"))yield e};
@@ -2953,26 +3122,26 @@ const VW_FRAME_STATE_IS = (id, n, state) =>
 const VW_RAWS_SHOWN = 'document.getElementById("vw-again").textContent==="Read the folder"';
 async function androidHidesDngs(out) {
   await ev('__kit.rm("lib/scans/2026-11-26_001/out/02-2.jpg")');
-  await ev('document.getElementById("vw-again").click()');
-  await until(VW_DRAWN(3) + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 2, "not developed"), "frame 2 not developed", 30000);
+  await ev("vwShow()");
+  await until(VW_FOLDER_DRAWN("2026-11-26_001") + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 2, "not developed"), "frame 2 not developed", 30000);
   out.before = await ev(TILES);
   out.beforeRawsShown = await ev(VW_RAWS_SHOWN);
   out.beforeSay = await ev('document.getElementById("vw-say").textContent');
   await ev(HIDE_DNGS_AS_ANDROID_CHROME_DOES);
-  await ev('document.getElementById("vw-again").click()');
-  await until(VW_DRAWN(3) + "&&" + VW_RAWS_SHOWN + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "raw missing"),
+  await ev("vwShow()");
+  await until(VW_FOLDER_DRAWN("2026-11-26_001") + "&&" + VW_RAWS_SHOWN + "&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "raw missing"),
               "the raws hidden", 30000);
   out.hidden = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
   await ev(PICK_THE_LIBRARY_WITH_THE_OLDER_PICKER);
-  await until(VW_DRAWN(3) + "&&!(" + VW_RAWS_SHOWN + ")&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "developed"),
+  await until(VW_FOLDER_DRAWN("2026-11-26_001") + "&&!(" + VW_RAWS_SHOWN + ")&&" + VW_FRAME_STATE_IS("2026-11-26_001", 1, "developed"),
               "the raws read from the older picker", 30000);
   out.picked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
   await ev(PICK_FILES_WITHOUT_THEIR_FOLDERS);
-  await until(VW_DRAWN(3) + '&&document.getElementById("vw-say").textContent.startsWith("nothing from this library")',
+  await until(VW_FOLDER_DRAWN("2026-11-26_001") + '&&document.getElementById("vw-say").textContent.startsWith("nothing from this library")',
               "the second pick refused", 30000);
   out.repicked = { tiles: await ev(TILES), say: await ev('document.getElementById("vw-say").textContent') };
   await vwRenderFrame("2026-11-26_001", 2);
-  await until(VW_DRAWN(3), "drawn after the render from picked raws", 30000);
+  await until(VW_FOLDER_DRAWN("2026-11-26_001"), "drawn after the render from picked raws", 30000);
   out.rendered = await ev(TILES);
 }
 
@@ -2980,6 +3149,14 @@ const SECTIONS = `Object.fromEntries([...document.querySelectorAll("#lib .vw-sca
   frames:[...s.querySelectorAll("figure")].map(f=>[f.dataset.scan,+f.dataset.n]),
   notes:[...s.querySelectorAll("p.note:not(.vw-unknown)")].map(p=>p.textContent),
   unknown:[...s.querySelectorAll(".vw-unknown")].map(p=>p.textContent)}]))`;
+async function sectionsOf(...folders) {
+  const sections = {};
+  for (const folder of folders) {
+    await openTheFolder(folder);
+    Object.assign(sections, await ev(SECTIONS));
+  }
+  return sections;
+}
 const openedBy = async (name) => {
   await ev("location.hash=" + JSON.stringify("s=" + encodeURIComponent(name)));
   await until("cur!==" + JSON.stringify(R().openedLast || "") + "&&openScanId===cur", name + " opened", 30000);
@@ -3048,16 +3225,15 @@ async function mixedfolder(out) {
   out.filesUntouched = JSON.stringify(Object.entries(before).sort()) === JSON.stringify(Object.entries(after).sort());
   await ev('location.hash="#lib"');
   await until(VW_DRAWN(2), "the library", 30000);
-  out.sections = await ev(SECTIONS);
+  out.sections = await sectionsOf("My film.preview2", "2026-12-24_001");
   await ev('vwSay("2026-12-24_001.preview2/7","said to preview 2")');
   out.said = await ev('[...document.querySelectorAll("#lib figure")].filter(f=>f.querySelector(".vw-say").textContent).map(f=>[f.dataset.scan,+f.dataset.n])');
-  const DELETE_FIRST = `[...document.querySelectorAll("#lib .vw-scan")].find(s=>s.dataset.id==="2026-12-24_001").querySelector(".vw-del").click()`;
   await ev('window.__api=api;api=async()=>({tasks:[{strip:"2026-12-24_001.preview2",kind:"scan",state:"queued"}]})');
-  await ev(DELETE_FIRST);
+  await clickDeleteOf("2026-12-24_001");
   await until('/stop it first/.test(document.getElementById("vw-say").textContent)', "delete refused");
   out.deleteRefused = await ev('document.getElementById("vw-say").textContent');
   await ev("api=window.__api");
-  await ev(DELETE_FIRST);
+  await clickDeleteOf("2026-12-24_001");
   await until('document.getElementById("vw-dlg").open', "the question");
   out.deleteAsks = await ev('document.getElementById("vw-dq").textContent');
   await ev('document.getElementById("vw-dy").click()');
@@ -3067,7 +3243,6 @@ async function mixedfolder(out) {
 const FAIL_READS_OF = (path, errorName) => `(()=>{const F=FileSystemFileHandle.prototype,gf=window.__getFile||(window.__getFile=F.getFile);
   F.getFile=async function(){const p=await (await navigator.storage.getDirectory()).resolve(this);
     if(p&&p.join("/")===${JSON.stringify(path)})throw new DOMException("no read",${JSON.stringify(errorName)});return gf.call(this)}})()`;
-const DELETE_CLICK = (folder) => `[...document.querySelectorAll("#lib .vw-scan")].find(s=>s.dataset.id===${JSON.stringify(folder)}).querySelector(".vw-del").click()`;
 async function unreadablerecord(out) {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await openLandingAndOutputRows();
@@ -3135,22 +3310,22 @@ async function unreadablerecord(out) {
   out.opened = await ev("[cur,openScanId]");
   await ev('location.hash="#lib"');
   await until(VW_DRAWN(3), "the library", 5000).catch(() => {});
-  out.sections = await ev(SECTIONS);
+  out.sections = await sectionsOf("A", "B", "C");
   await ev(FAIL_READS_OF("lib/scans/A/preview2.json", "NotAllowedError"));
   out.permissionLost = await ev(said('libLatest("A").then(r=>r.id)'));
   await ev("FileSystemFileHandle.prototype.getFile=window.__getFile");
   await ev("vwShow()");
   await ev('window.__api=api;api=async()=>({tasks:[{strip:"B",kind:"scan",state:"running"},{strip:"C.preview2",kind:"scan",state:"queued"}]})');
   const answered = 'document.getElementById("vw-dlg").open||/^delete C|deleted C/.test(document.getElementById("vw-say").textContent)';
-  await ev(DELETE_CLICK("C"));
+  await clickDeleteOf("C");
   await until(answered, "the live task's answer");
   out.refused = await ev('document.getElementById("vw-say").textContent');
   if (await ev('document.getElementById("vw-dlg").open')) await ev('document.getElementById("vw-dn").click()');
   await ev("api=window.__api;vwShow()");
-  await until(VW_DRAWN(3), "redrawn", 5000).catch(() => {});
+  await quiet(300);
   out.asked = "deleted before";
   if (!(await ev('[...document.querySelectorAll("#lib .vw-scan")].some(s=>s.dataset.id==="C")'))) return;
-  await ev(DELETE_CLICK("C"));
+  await clickDeleteOf("C");
   await until(answered, "the question");
   const question = 'document.getElementById("vw-dlg").open&&document.getElementById("vw-dq").textContent';
   out.asked = await ev(question);
@@ -3161,9 +3336,8 @@ async function unreadablerecord(out) {
   }, withRaw(1, "1_01"));
   await ev("window.__getFileHandleOfAll=FileSystemDirectoryHandle.prototype.getFileHandle;0");
   await ev(HIDE_DNGS_AS_ANDROID_CHROME_DOES);
-  await ev("vwShow()");
-  out.hiddenShown = (await ev(TILES)).find((s) => s.id === "D").frames.map((f) => f.state);
-  await ev(DELETE_CLICK("D"));
+  out.hiddenShown = (await tilesOf("D"))[0].frames.map((f) => f.state);
+  await clickDeleteOf("D");
   await until('document.getElementById("vw-dlg").open||/deleted D/.test(document.getElementById("vw-say").textContent)', "the hidden raw's question");
   out.askedWithTheRawHidden = await ev(question);
   if (out.askedWithTheRawHidden) await ev('document.getElementById("vw-dn").click()');
@@ -3174,8 +3348,7 @@ async function unreadablerecord(out) {
     await __kit.put("lib/scans/E/raw/1_01.dng", 4);
     FileSystemDirectoryHandle.prototype.getFileHandle = hidden;
   });
-  await ev("vwShow()");
-  await ev(DELETE_CLICK("E"));
+  await clickDeleteOf("E");
   await until('document.getElementById("vw-dlg").open||/deleted E/.test(document.getElementById("vw-say").textContent)', "the unreadable record's question");
   out.askedWithNoReadableRecord = await ev(question);
 }
@@ -5849,6 +6022,7 @@ const LG_OPTIONS = (id) => `[...document.getElementById("${id}").options].map(o=
 const LG_SHOWN = 'document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open&&document.querySelectorAll("#lg-rows tr").length>0';
 const LG_BUTTON = (id, cls) => `document.querySelector('#lib .vw-scan[data-id="${id}"] .${cls}')`;
 async function logOpened(id) {
+  await openTheFolder(id);
   await ev(LG_BUTTON(id, "vw-log-open") + ".click()");
   await until(LG_SHOWN, "the log of " + id, 30000);
 }
@@ -5863,14 +6037,20 @@ async function scanlog(out) {
   await libPut(R().lib, "lib");
   await ev('window.__pick="lib";libPick().then(()=>lib.state)');
   await ev('location.hash="#lib"');
-  await until('document.querySelectorAll("#lib .vw-scan").length===6', "six scans", 60000);
-  out.buttons = await ev(`(()=>{const r={};for(const s of document.querySelectorAll("#lib .vw-scan"))
-    r[s.dataset.id]=[...s.querySelectorAll(".vw-log-open,.vw-log-export")].map(b=>({text:b.textContent,disabled:b.disabled,title:b.getAttribute("title")}));
-    const f=document.getElementById("vw-log-file");
-    r.fileButton=f.textContent;r.besideAgain=f.nextElementSibling===document.getElementById("vw-again")||f.previousElementSibling===document.getElementById("vw-again");
-    r.notes=[...document.querySelectorAll("#lib .vw-scan p")].map(p=>p.textContent).join(" ");
-    return r})()`);
-  out.buttons.logFiles = await ev("libScans().then(l=>Object.fromEntries(l.scans.map(s=>[s.id,s.logFile])))");
+  await until(VW_DRAWN(6), "six scans", 60000);
+  out.buttons = await ev(`(()=>{const f=document.getElementById("vw-log-file"),again=document.getElementById("vw-again");
+    return {fileButton:f.textContent,besideAgain:f.nextElementSibling===again||f.previousElementSibling===again,notes:""}})()`);
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    const folder = "2026-12-25_00" + n;
+    await openTheFolder(folder);
+    out.buttons[folder] = await ev(`[...document.querySelectorAll("#lib .vw-log-open,#lib .vw-log-export")].map(b=>({text:b.textContent,disabled:b.disabled,title:b.getAttribute("title")}))`);
+    out.buttons.notes += await ev(`[...document.querySelectorAll("#lib .vw-scan p")].map(p=>p.textContent).join(" ")`);
+  }
+  out.buttons.logFiles = await inPage(async () => {
+    const files = {};
+    for (const { name, handle } of (await libFoldersLastNameFirst()).folders) files[name] = (await folderLook(name, handle)).logFile;
+    return files;
+  });
   await logOpened("2026-12-25_001");
   const g = out.golden = { title: await ev('document.getElementById("lg-title").textContent'), rows: await ev(LG_ROWS) };
   g.localTime = await ev(`(()=>{const d=new Date(1798103137100),p=(n,w=2)=>String(n).padStart(w,"0");
@@ -5903,9 +6083,11 @@ async function scanlog(out) {
   g.released = await until("lgView.entries.length===0&&document.querySelectorAll('#lg-rows tr').length===0", "the log let go", 10000);
   await ev(`(()=>{window.__saved=null;HTMLAnchorElement.prototype.click=function(){const a=this;
     fetch(a.href).then(r=>r.text()).then(text=>{window.__saved={name:a.download,text}})}})()`);
+  await openTheFolder("2026-12-25_001");
   await ev(LG_BUTTON("2026-12-25_001", "vw-log-export") + ".click()");
   const e = out.exported = await until("window.__saved", "export saved", 20000);
   await ev("window.__saved=null");
+  await openTheFolder("2026-12-25_003");
   await ev(LG_BUTTON("2026-12-25_003", "vw-log-export") + ".click()");
   const later = await until("window.__saved", "later export saved", 20000);
   e.laterName = later.name;
@@ -5945,11 +6127,13 @@ async function scanlog(out) {
   l.msSpent = Date.now() - t1;
   await logClosed();
   const r = out.refused = {};
+  await openTheFolder("2026-12-25_005");
   await ev(LG_BUTTON("2026-12-25_005", "vw-log-open") + ".click()");
   await until('document.getElementById("vw-say").textContent.includes("not a scan log")', "the refusal", 30000);
   r.say = await ev('document.getElementById("vw-say").textContent');
   r.err = await ev('document.getElementById("vw-say").classList.contains("err")');
   r.dialogOpen = await ev('!!document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open');
+  await openTheGrid(6);
   await ev(`(()=>{const i=document.getElementById("vw-log-input");
     Object.defineProperty(i,"files",{value:[new File(["not a log at all"],"sent.log")],configurable:true});
     i.dispatchEvent(new Event("change"))})()`);
@@ -5986,6 +6170,7 @@ async function scanlog(out) {
     await inPage((bytes) => logExport("any", new Uint8Array(bytes)), bytes);
     seen.exported = (await until("window.__saved", "the export of " + name, 20000)).text;
   }
+  await openTheFolder("2026-12-25_006");
   await ev(LG_BUTTON("2026-12-25_006", "vw-log-open") + ".click()");
   await until(LG_SHOWN, "the long cell", 30000);
   const c = out.capped = { cell: await ev('document.querySelector("#lg-rows tr").cells[2].textContent.length'), end: await ev('document.querySelector("#lg-rows tr").cells[2].textContent.slice(-1)') };
@@ -5997,33 +6182,39 @@ async function scanlog(out) {
   c.listsShown = await ev(`(()=>{const d=document.getElementById("lg-dlg").getBoundingClientRect();
     return [...document.querySelectorAll(".lg-pair b")].every(b=>{const r=b.getBoundingClientRect();return r.height>0&&r.top>=d.top&&r.bottom<=d.bottom&&r.bottom<=innerHeight})})()`);
   await logClosed();
-  await ev(LG_BUTTON("2026-12-25_004", "vw-log-open") + ".click();" + LG_BUTTON("2026-12-25_001", "vw-log-open") + ".click()");
+  await openTheFolder("2026-12-25_004");
+  await ev(LG_BUTTON("2026-12-25_004", "vw-log-open") + ".click()");
+  await openTheFolder("2026-12-25_001");
+  await ev(LG_BUTTON("2026-12-25_001", "vw-log-open") + ".click()");
   await sleep(2500);
   const q = out.newest = { title: await ev('document.getElementById("lg-title").textContent'), rows: (await ev(LG_ROWS)).length };
   await logClosed();
+  await openTheFolder("2026-12-25_004");
   await ev(LG_BUTTON("2026-12-25_004", "vw-log-open") + ".click()");
   await ev('location.hash=""');
   await sleep(2500);
   q.leftOpen = await ev('!!document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open');
-  await ev('document.querySelectorAll("#lib .vw-scan").forEach((s)=>{s.dataset.old=1})');
-  await ev('location.hash="#lib"');
-  await until('document.querySelectorAll("#lib .vw-scan:not([data-old])").length===6', "the library read again", 60000);
+  await openTheFolder("2026-12-25_001");
   await ev('__kit.rm("lib/scans/2026-12-25_001/scan.log")');
   await ev(LG_BUTTON("2026-12-25_001", "vw-log-open") + ".click()");
   await until('document.getElementById("vw-say").classList.contains("err")', "the removed log", 30000);
   const m = out.removed = { say: await ev('document.getElementById("vw-say").textContent'), open: await ev('!!document.getElementById("lg-dlg")&&document.getElementById("lg-dlg").open') };
+  await openTheFolder("2026-12-25_003");
   await ev(LG_BUTTON("2026-12-25_003", "vw-log-open") + ".click()");
   await until(LG_SHOWN, "a log after the error", 30000);
   m.errAfter = await ev('document.getElementById("vw-say").classList.contains("err")');
   m.sayAfter = await ev('document.getElementById("vw-say").textContent');
   await logClosed();
+  await inPage((bytes) => __kit.put("lib/scans/2026-12-25_001/scan.log", new Uint8Array(bytes)), golden);
+  await openTheFolder("2026-12-25_001");
+  await ev('__kit.rm("lib/scans/2026-12-25_001/scan.log")');
   m.redrawn = await inPage(async () => {
-    const real = libScans, say = document.getElementById("vw-say"),
+    const real = folderLook, say = document.getElementById("vw-say"),
       openLog = document.querySelector('#lib .vw-scan[data-id="2026-12-25_001"] .vw-log-open'),
       saidNow = () => [say.textContent, say.classList.contains("err")];
     let goOn;
     const held = new Promise((resolve) => (goOn = resolve));
-    libScans = async (...of) => {
+    folderLook = async (...of) => {
       await held;
       return real(...of);
     };
@@ -6037,13 +6228,13 @@ async function scanlog(out) {
       await vwShow();
       return { afterIt, afterTheNext: saidNow() };
     } finally {
-      libScans = real;
+      folderLook = real;
     }
   });
   const f = out.flushed = {};
   for (const mode of ["works", "fails"]) {
     await inPage(async (mode) => {
-      const { id } = (await libScans()).scans.find((s) => s.id === "2026-12-25_003").previews[0];
+      const { id } = await libLatest("2026-12-25_003");
       await scanLogStart(id, false);
       if (mode === "fails") FileSystemFileHandle.prototype.createWritable = async () => { throw new DOMException("no writing", "NotAllowedError"); };
       scanLog(id, "x.waiting", { mode });
@@ -7850,9 +8041,9 @@ async function scanlogsliders(out) {
   });
 }
 
-const MODES = { scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const MODES = { librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
-  if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
+  if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

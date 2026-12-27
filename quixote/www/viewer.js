@@ -1,17 +1,47 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), thumbObjectUrls: [], latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false, scanFolders: [] };
-const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0}
+const vw = { renderingFrameKey: "", lastWordByFrameKey: new Map(), latestRedraw: 0, libftVersion: "", rawsOnlyThroughTheFileChooser: false, scanFolders: [], folderShown: "", gridScrollY: 0, isGridScrollWanted: false, thumbsNearTheScreen: null };
+const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin:12px 0 0}
 #lib figure{margin:0;border:var(--b);background:var(--paper);display:flex;flex-direction:column;min-width:0}
 #lib figure img,#lib .vw-none{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:var(--bed)}
 #lib .vw-none{display:grid;place-items:center;color:var(--paper);font-size:11px}
 #lib figcaption{padding:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-#lib figcaption button{flex:1 1 100%}#lib .vw-st{font-weight:700;text-transform:uppercase;font-size:11px}
-#lib .vw-size{flex:1 1 100%;font-size:11px}#lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say.err{color:var(--red)}
-#lib .vw-st[data-state="developed"]{color:#1a7f3c}#lib .vw-st[data-state^="raw"]{color:var(--red)}
-#lib .vw-head{justify-content:space-between}#lib .vw-path{overflow-wrap:anywhere}#lib .vw-del{background:var(--red);color:#fff}
+#lib figcaption button{flex:1 1 100%}#lib .vw-st{font-weight:700;text-transform:uppercase;font-size:11px;color:var(--red)}
+#lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say:empty{display:none}#lib .vw-say.err{color:var(--red)}
+#lib .vw-head{justify-content:flex-end}#lib h2{max-width:100%;overflow-wrap:anywhere}#lib .vw-del{background:var(--red);color:#fff}
+#lib.vw-in-folder #vw-top:not(:has(#vw-say:not(:empty),button:not([hidden]))){display:none}
+#lib .vw-covers{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:30px 26px;align-items:start;margin-bottom:26px}
+#lib .vw-cover{display:block;min-width:0;border:var(--b);box-shadow:var(--s);background:var(--plate);text-decoration:none}
+#lib .vw-cover h3{margin:0;padding:8px 12px;border-top:var(--b);font:900 20px var(--d);letter-spacing:.03em;overflow-wrap:anywhere}
+#lib .vw-sheet{min-height:120px;padding:10px;background:var(--bed);color:var(--paper)}#lib .vw-sheet p{margin:0;padding:38px 0;text-align:center}
+#lib .vw-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}#lib .vw-strip+.vw-strip{margin-top:8px;padding-top:8px;border-top:1px solid #6b6b6b}
+#lib .vw-strip>*{display:block;width:100%;aspect-ratio:1;object-fit:contain}#lib .vw-strip>i{background:var(--bed2)}
+#lib .vw-strip[data-per-row="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}#lib .vw-strip[data-per-row="4"]>*{aspect-ratio:4/3}
 #lib dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,460px)}#lib dialog::backdrop{background:#0006}`;
+const vwIsOnScreen = () => isLibraryAddress(location.hash.slice(1));
+const vwAddressOf = (folder) => "#lib=" + encodeURIComponent(folder);
+function vwFolderInTheAddress() {
+  const [, folder] = /^#lib=(.*)$/.exec(location.hash) || ["", ""];
+  try {
+    return decodeURIComponent(folder);
+  } catch (notEncoded) {
+    return folder;
+  }
+}
+function vwFreeThumbs(host) {
+  for (const image of host.querySelectorAll("img")) URL.revokeObjectURL(image.src);
+}
+function vwReplaceDrawing(...children) {
+  if (vw.thumbsNearTheScreen) vw.thumbsNearTheScreen.disconnect();
+  vwFreeThumbs($("vw-scans"));
+  $("vw-scans").replaceChildren(...children);
+}
+addEventListener("hashchange", () => {
+  if (vwIsOnScreen() || !$("vw-scans")) return;
+  vw.latestRedraw++;
+  vwReplaceDrawing();
+});
 
 async function libView() {
   const m = $("lib");
@@ -20,7 +50,7 @@ async function libView() {
     s.textContent = VW_CSS;
     document.head.append(s);
     m.innerHTML =
-      '<section><h2>Library</h2><div class="row"><span id="vw-say" class="note"></span>' +
+      '<section id="vw-top"><h2>Library</h2><div class="row"><span id="vw-say" class="note"></span>' +
       '<button id="vw-allow" hidden>Allow access</button>' +
       '<input id="vw-raws-picker" type="file" webkitdirectory multiple hidden>' +
       '<input id="vw-log-input" type="file" hidden><button id="vw-log-file">Open a log file</button>' +
@@ -46,6 +76,13 @@ async function libView() {
       }
     };
   }
+  const folder = vwFolderInTheAddress();
+  if (folder !== vw.folderShown) {
+    lgView.request++;
+    vw.isGridScrollWanted = !folder;
+    if (folder) scrollTo(0, 0);
+  }
+  vw.folderShown = folder;
   await vwShow();
 }
 
@@ -54,98 +91,179 @@ async function vwScanDir(id) {
 }
 async function vwShow() {
   const thisRedraw = ++vw.latestRedraw,
+    isOvertaken = () => thisRedraw !== vw.latestRedraw,
     logErrorBefore = lgView.error,
-    say = $("vw-say"),
-    host = $("vw-scans");
+    folder = vwFolderInTheAddress(),
+    say = $("vw-say");
   await libBooted;
   if (lib.dir) await libRefresh();
-  if (thisRedraw !== vw.latestRedraw) return;
-  const v = (await outWords()).viewer,
-    words = v.words;
-  if (thisRedraw !== vw.latestRedraw) return;
-  $("vw-allow").hidden = !v.allow;
-  let listing = null;
-  if (!words)
+  if (isOvertaken()) return;
+  const v = (await outWords()).viewer;
+  let drawing = null,
+    said = v.words;
+  if (!said)
     try {
-      listing = await libScans();
-      listing.dngNamesRefused = await libFolderAccessRefusesDngNames(lib.dir);
+      drawing = await (folder ? vwFolderDrawing(folder) : vwGridDrawing(isOvertaken));
+      said = drawing.said;
     } catch (e) {
-      listing = null;
-      say.textContent = "library: " + libErr(e);
-      say.classList.add("err");
+      said = { text: "library: " + libErr(e), bad: true };
     }
-  if (thisRedraw !== vw.latestRedraw) return;
-  for (const u of vw.thumbObjectUrls) URL.revokeObjectURL(u);
-  vw.thumbObjectUrls = [];
-  host.innerHTML = "";
-  if (!listing) {
-    if (words) {
-      say.textContent = words.text;
-      say.classList.toggle("err", words.bad);
-    }
+  if (isOvertaken()) {
+    if (drawing) drawing.children.forEach(vwFreeThumbs);
     return;
   }
-  const readOnly = lib.state === "newer",
-    someNamedFilesHidden = !libFilesPickedWithoutFolderAccess.size && listing.dngNamesRefused &&
-      listing.scans.some((s) => s.namedFilesNotListed);
-  vw.rawsOnlyThroughTheFileChooser = listing.dngNamesRefused;
-  vw.scanFolders = listing.scans.map((s) => s.id);
-  $("vw-again").textContent = someNamedFilesHidden ? "Read the folder" : "Read the folder again";
-  say.textContent = "library: " + lib.dir.name + " · " + listing.scans.length + " scans" +
-    (someNamedFilesHidden
-      ? " · Read the folder and choose this library folder to see the raws"
-      : "") +
-    (readOnly ? " · " + lib.why + ": read only, nothing is developed or written" : "") +
-    (listing.unknown.length ? " · not scans (left as they are): " + listing.unknown.join(", ") : "");
-  say.classList.toggle("err", readOnly);
+  $("lib").classList.toggle("vw-in-folder", !!folder);
+  $("vw-allow").hidden = !v.allow;
+  $("vw-log-file").hidden = !!folder;
+  vw.rawsOnlyThroughTheFileChooser = !!drawing && !!drawing.areRawsHidden;
+  $("vw-again").hidden = !!folder && !vw.rawsOnlyThroughTheFileChooser;
+  $("vw-again").textContent = drawing && drawing.areSomeRawsNotPicked ? "Read the folder" : "Read the folder again";
+  say.textContent = said.text;
+  say.classList.toggle("err", said.bad);
+  vwReplaceDrawing(...(drawing ? drawing.children : []));
+  if (!drawing) return;
   if (lgView.error && lgView.error !== logErrorBefore) logViewSay(lgView.error.text);
-  for (const s of listing.scans.slice().reverse()) {
-    const sec = await vwScan(s, readOnly);
-    if (thisRedraw !== vw.latestRedraw) return;
-    host.append(sec);
+  if (drawing.fill) await drawing.fill();
+}
+const vwReadOnlySaid = () => lib.why + ": read only, nothing is developed or written";
+
+async function vwGridDrawing(isOvertaken) {
+  const { folders, unknown } = await libFoldersLastNameFirst(),
+    isReadOnly = lib.state === "newer",
+    covers = document.createElement("div");
+  covers.className = "vw-covers";
+  for (const folder of folders) covers.append((folder.cover = vwCover(folder.name)));
+  return {
+    said: {
+      text: "library: " + lib.dir.name + " · " + folders.length + " scans" + (isReadOnly ? " · " + vwReadOnlySaid() : "") +
+        (unknown.length ? " · not scans (left as they are): " + unknown.join(", ") : ""),
+      bad: isReadOnly,
+    },
+    children: [covers],
+    async fill() {
+      const scrollYBefore = scrollY;
+      vw.thumbsNearTheScreen = new IntersectionObserver(vwLoadThumbsOfCoversNearTheScreen, { rootMargin: "600px" });
+      await libEachFewAtATime(folders, async ({ handle, cover }) => {
+        if (!isOvertaken()) await vwCoverFill(cover, handle, isOvertaken);
+      });
+      if (isOvertaken() || !vw.isGridScrollWanted) return;
+      vw.isGridScrollWanted = false;
+      const hasTheUserScrolled = scrollY !== scrollYBefore;
+      if (!hasTheUserScrolled) scrollTo(0, vw.gridScrollY);
+    },
+  };
+}
+function vwCover(folder) {
+  const cover = document.createElement("a"),
+    sheet = document.createElement("div"),
+    name = document.createElement("h3");
+  cover.className = "vw-cover";
+  cover.dataset.id = folder;
+  cover.href = vwAddressOf(folder);
+  cover.onclick = () => (vw.gridScrollY = scrollY);
+  sheet.className = "vw-sheet";
+  name.textContent = folder;
+  cover.append(sheet, name);
+  return cover;
+}
+async function vwCoverFill(cover, dir, isOvertaken) {
+  const names = [...(await libList(dir).catch(() => new Map())).keys()],
+    previews = await libPreviewsIn(cover.dataset.id, dir, names).then((read) => read.previews, () => []),
+    { words, strips } = await ft("libraryCover", { previews });
+  if (isOvertaken()) return;
+  const sheet = cover.querySelector(".vw-sheet");
+  vwFreeThumbs(sheet);
+  sheet.replaceChildren(...strips.map(({ per_row: perRow, frames }) => {
+    const strip = document.createElement("div");
+    strip.className = "vw-strip";
+    strip.dataset.perRow = perRow;
+    for (const { thumb } of frames) {
+      const blank = document.createElement("i");
+      if (thumb) blank.dataset.thumb = thumb;
+      strip.append(blank);
+    }
+    return strip;
+  }));
+  if (words) sheet.append(Object.assign(document.createElement("p"), { textContent: words }));
+  vw.thumbsNearTheScreen.unobserve(cover);
+  vw.thumbsNearTheScreen.observe(cover);
+}
+function vwLoadThumbsOfCoversNearTheScreen(changes, observer) {
+  for (const { isIntersecting, target: cover } of changes) {
+    if (!isIntersecting) continue;
+    observer.unobserve(cover);
+    for (const blank of cover.querySelectorAll("i[data-thumb]")) vwThumbInPlaceOf(blank, cover.dataset.id);
   }
 }
+async function vwThumbInPlaceOf(blank, folder) {
+  const file = await libFolder(folder).then((dir) => libFileAt(dir, blank.dataset.thumb)).then((f) => f.getFile()).catch(() => null);
+  if (!file || !blank.isConnected) return;
+  const image = document.createElement("img");
+  image.alt = "";
+  image.src = URL.createObjectURL(file);
+  blank.replaceWith(image);
+}
 
-async function vwScan(s, readOnly) {
+async function vwFolderDrawing(folder) {
+  const dir = await libFolder(folder).catch((e) => {
+    if (/^(NotFound|TypeMismatch|Type)Error$/.test(e.name)) return null;
+    throw e;
+  });
+  if (!dir) return { said: { text: "", bad: false }, children: [vwNotInThisLibrary(folder)] };
+  const look = await folderLook(folder, dir),
+    areRawsHidden = await libFolderAccessRefusesDngNames(lib.dir),
+    areSomeRawsNotPicked = !libFilesPickedWithoutFolderAccess.size && areRawsHidden && look.namedFilesNotListed,
+    isReadOnly = lib.state === "newer",
+    said = [isReadOnly && vwReadOnlySaid(),
+            areSomeRawsNotPicked && "Read the folder and choose this library folder to see the raws"].filter(Boolean);
+  vw.scanFolders = [folder];
+  return { said: { text: said.join(" · "), bad: isReadOnly }, areRawsHidden, areSomeRawsNotPicked,
+           children: [await vwScan(look, dir, isReadOnly)] };
+}
+function vwNotInThisLibrary(folder) {
+  const section = document.createElement("section"),
+    back = document.createElement("a"),
+    said = document.createElement("p");
+  said.className = "vw-not-here";
+  said.textContent = folder + " is not in this library. ";
+  back.href = "#lib";
+  back.textContent = "Every scan in the library";
+  said.append(back);
+  section.append(said);
+  return section;
+}
+
+async function vwScan(s, dir, readOnly) {
   const sec = document.createElement("section"),
-    h = document.createElement("h2");
+    h = document.createElement("h2"),
+    head = document.createElement("div"),
+    del = document.createElement("button"),
+    grid = document.createElement("div");
   sec.className = "vw-scan";
   sec.dataset.id = s.id;
   sec.dataset.state = (s.previews.find((p) => p.scan) || s.previews[0]).state;
   h.textContent = s.id;
-  const head = document.createElement("div"),
-    path = document.createElement("span"),
-    del = document.createElement("button");
   head.className = "row vw-head";
-  path.className = "note vw-path";
-  path.textContent = lib.dir.name + "/scans/" + s.id;
   del.className = "vw-del";
   del.textContent = "Delete scan";
   del.disabled = readOnly || !libWritable();
   del.onclick = () => vwDelete(s);
-  const dir = await libFolder(s.id).catch(() => null);
-  const actions = document.createElement("span");
-  actions.className = "row";
-  actions.append(...logViewButtons(s, dir), del);
-  head.append(path, actions);
+  head.append(...logViewButtons(s, dir), del);
   sec.append(h, head);
-  const grid = document.createElement("div"),
-    paragraph = (className, text) => {
-      const p = document.createElement("p");
-      p.className = className;
-      p.textContent = text;
-      sec.append(p);
-    };
+  const paragraph = (className, text) => {
+    if (text) sec.append(Object.assign(document.createElement("p"), { className, textContent: text }));
+  };
   grid.className = "vw-grid";
   let unknown = "";
   for (const look of s.previews) {
-    const v = await ft("libraryTiles", { look, read_only: readOnly, writable: libWritable() });
+    const v = await ft("libraryTiles", { look, read_only: readOnly, writable: libWritable(), is_brief: true });
     paragraph(v.bad ? "note err" : "note", v.note);
     for (const t of v.tiles || []) grid.append(await vwFrame(look.id, t, dir));
     unknown = unknown || v.unknown;
   }
-  if (s.previews.some((p) => p.scan)) sec.append(grid);
-  if (unknown) paragraph("note vw-unknown", unknown);
+  if (grid.childElementCount) sec.append(grid);
+  else if (s.previews.every((p) => p.scan)) paragraph("note vw-empty", "nothing scanned");
+  paragraph("note vw-unknown", unknown);
   return sec;
 }
 
@@ -262,8 +380,12 @@ async function vwDelete(drawn) {
     isGone = true;
     for (const strip of strips) await SD.removeStrip(strip).catch(vwBrowserFilesLeft(s));
     if (ls("last") === s.id) ls("last", "");
-    await vwShow();
-    say.textContent += " · deleted " + s.id;
+    if (vwFolderInTheAddress() === s.id) {
+      history.replaceState(null, "", "#lib");
+      vw.folderShown = "";
+    }
+    if (vwIsOnScreen()) await vwShow();
+    say.textContent = [say.textContent, "deleted " + s.id].filter(Boolean).join(" · ");
   } catch (e) {
     if (!isGone && lib.dir === dir) scanNotDeletedSay(drawn.previews.at(-1).id, e, dir);
     say.textContent = "delete " + drawn.id + ": " + libErr(e);
@@ -273,19 +395,17 @@ async function vwDelete(drawn) {
 async function vwFrame(id, tile, dir) {
   const fig = document.createElement("figure"),
     cap = document.createElement("figcaption"),
-    state = tile.state,
     key = id + "/" + tile.n,
     label = tile.label;
   fig.dataset.scan = id;
   fig.dataset.n = tile.n;
-  fig.dataset.state = state;
+  fig.dataset.state = tile.state;
   let pic = null;
   if (tile.thumb && dir)
     try {
-      const u = URL.createObjectURL(await (await libFileAt(dir, tile.thumb)).getFile());
-      vw.thumbObjectUrls.push(u);
+      const file = await (await libFileAt(dir, tile.thumb)).getFile();
       pic = document.createElement("img");
-      pic.src = u;
+      pic.src = URL.createObjectURL(file);
       pic.alt = "frame " + label;
     } catch (noThumbnail) {
       pic = null;
@@ -296,44 +416,37 @@ async function vwFrame(id, tile, dir) {
     pic.textContent = "no picture";
   }
   const b = document.createElement("b"),
-    stateSpan = document.createElement("span"),
     said = document.createElement("span"),
     lastWord = vw.lastWordByFrameKey.get(key);
   b.textContent = label;
-  stateSpan.className = "vw-st";
-  stateSpan.dataset.state = state;
-  stateSpan.textContent = tile.state;
   said.className = "vw-say";
   if (lastWord) {
     said.textContent = lastWord[0];
     said.classList.toggle("err", lastWord[1]);
   }
-  cap.append(b, stateSpan);
-  if (tile.size) {
-    const sizeSpan = document.createElement("span");
-    sizeSpan.className = "vw-size";
-    sizeSpan.textContent = tile.size;
-    cap.append(sizeSpan);
-  }
+  cap.append(b);
+  if (tile.trouble) cap.append(Object.assign(document.createElement("span"), { className: "vw-st", textContent: tile.trouble }));
   if (tile.edit) {
-    const editButton = document.createElement("button");
-    editButton.textContent = "Edit";
-    editButton.onclick = () => edOpen(id, tile.n);
-    cap.append(editButton);
+    const viewButton = document.createElement("button");
+    viewButton.textContent = "View";
+    viewButton.onclick = () => edOpen(id, tile.n);
+    cap.append(viewButton);
   }
   cap.append(said);
   fig.append(pic, cap);
   return fig;
 }
 
+const VW_DEVELOPED = "developed";
 function vwSay(key, text, bad) {
-  vw.lastWordByFrameKey.set(key, [text, !!bad]);
+  const shown = text === VW_DEVELOPED ? "" : text;
+  vw.lastWordByFrameKey.set(key, [shown, !!bad]);
   const [id, n] = key.split("/"),
     figure = [...document.querySelectorAll("#lib figure")].find((x) => x.dataset.scan === id && x.dataset.n === n),
     wordElement = figure && figure.querySelector(".vw-say");
   scanLogMessage("library", text, id, bad);
   if (!wordElement) return;
-  wordElement.textContent = text;
+  wordElement.textContent = shown;
   wordElement.classList.toggle("err", !!bad);
 }
 function vwButtons() {
@@ -350,7 +463,7 @@ function vwRender(id, n, tell, stillWantedOrNull, askedLineOrNull = null) {
   const renderUnlessMadeMeanwhile = () => {
     if (!stillWantedOrNull || stillWantedOrNull()) return vwRenderNow(id, n, tell, dir, askedLineOrNull);
     if (tell) tell("its JPEG is already made this way: not developed again");
-    return vwRedrawThenEndTheRender();
+    return vwRedrawThenEndTheRender(id);
   };
   vwRenderQueue = vwRenderQueue.then(renderUnlessMadeMeanwhile).catch(() => {});
   return untilDone(vwRenderQueue, DEVELOPING, id);
@@ -473,7 +586,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
     log("frame " + n + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
       " in " + Math.round(performance.now() - renderStartedAt) + " ms");
     develop("develop.done", { file: jpgPath, ms: Math.round(performance.now() - renderStartedAt) });
-    say("developed");
+    say(VW_DEVELOPED);
   } catch (e) {
     if (rendering) await ft("renderAbort").catch(() => {});
     for (const stagedFile of open) await stagedFile.abort();
@@ -484,11 +597,20 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
       textForUser(e, "open the frame in the Library and press Develop"), e);
   } finally {
     if (cleaner) cleaner.free();
-    await vwRedrawThenEndTheRender();
+    await vwRedrawThenEndTheRender(id);
   }
 }
-async function vwRedrawThenEndTheRender() {
-  if ($("vw-say")) await vwShow();
+async function vwRedrawWhatShows(id) {
+  if (!$("vw-say") || !vwIsOnScreen()) return;
+  const { folder } = await libPlace(id),
+    shown = vwFolderInTheAddress();
+  if (shown === folder) return vwShow();
+  const redraw = vw.latestRedraw,
+    cover = [...document.querySelectorAll("#lib .vw-cover")].find((c) => c.dataset.id === folder);
+  if (cover) await vwCoverFill(cover, await libFolder(folder), () => redraw !== vw.latestRedraw);
+}
+async function vwRedrawThenEndTheRender(id) {
+  await vwRedrawWhatShows(id).catch(() => {});
   vw.renderingFrameKey = "";
   vwButtons();
 }

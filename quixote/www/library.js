@@ -393,17 +393,34 @@ async function libOpenLatest(name) {
   return opened;
 }
 
-async function libScans(dir = lib.dir) {
-  const listing = { scans: [], unknown: [] },
+async function libFoldersLastNameFirst(dir = lib.dir) {
+  const listing = { folders: [], unknown: [] },
     scansEntry = (await libList(dir)).get("scans");
   if (!scansEntry) return listing;
   if (scansEntry.kind !== "directory") throw new Error("scans is a file, not a folder");
-  for (const [folder, handle] of await libList(scansEntry))
-    if (handle.kind === "directory") listing.scans.push(await folderLook(folder, handle));
-    else listing.unknown.push("scans/" + folder);
-  listing.scans.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const [name, handle] of await libList(scansEntry))
+    if (handle.kind === "directory") listing.folders.push({ name, handle });
+    else listing.unknown.push("scans/" + name);
+  listing.folders.sort((a, b) => (a.name < b.name ? 1 : -1));
   listing.unknown.sort();
   return listing;
+}
+const FOLDERS_READ_AT_ONCE = 4;
+async function libEachFewAtATime(items, visit) {
+  const left = [...items],
+    visitUntilNoneIsLeft = async () => {
+      while (left.length) await visit(left.shift());
+    };
+  await Promise.all(Array.from({ length: FOLDERS_READ_AT_ONCE }, visitUntilNoneIsLeft));
+}
+async function libPreviewsIn(folder, dir, names) {
+  const places = (await libRule("previews", { folder, names })).previews,
+    previews = [];
+  for (const place of places.length ? places : [await libRule("place", { id: folder, is_folder: true })]) {
+    const { state, why, scan } = await libReadRecord(dir, place);
+    previews.push({ id: place.id, record: place.record, state, why, scan: state === "ok" ? scan : null });
+  }
+  return { previews, recordCount: places.length };
 }
 const isFrameFile = (path) => /^(raw\/(?!(preview\d*(_\d{3,})?|strip)\.dng$)|out\/)/.test(path);
 function libLogNumber(name) {
@@ -417,25 +434,22 @@ function libLogName(paths) {
 }
 async function folderLook(folder, dir) {
   const files = await libTree(dir),
-    places = (await libRule("previews", { folder, names: [...files.keys()] })).previews,
+    { previews, recordCount } = await libPreviewsIn(folder, dir, [...files.keys()]),
     look = { id: folder, previews: [], namedFilesNotListed: false };
-  for (const place of places.length ? places : [await libRule("place", { id: folder, is_folder: true })]) {
-    const { state, why, scan } = await libReadRecord(dir, place);
-    look.previews.push({ id: place.id, state, why, scan: state === "ok" ? scan : null,
-                         frames: [], proxy: "none", unknown: [] });
-  }
+  for (const { id, state, why, scan } of previews)
+    look.previews.push({ id, state, why, scan, frames: [], proxy: "none", unknown: [] });
   const readable = look.previews.filter((p) => p.scan);
   for (const p of readable)
     if (addNamedFilesTheListingHidesFromThePickedOnes(folder, p.scan, files)) look.namedFilesNotListed = true;
   const named = new Set(readable.flatMap((p) => pathsScanJsonNames(p.scan))),
-    unnamed = [...files.keys()].filter((path) => !named.has(path) && !places.some((place) => place.record === path));
+    unnamed = [...files.keys()].filter((path) => !named.has(path) && !previews.some((p) => p.record === path));
   look.namedFiles = [...named];
   look.logFile = libLogName([...files.keys()]);
   look.logs = [...files.keys()].filter(libLogNumber).length;
   look.focusCrops = [...files.keys()].filter((path) => path.startsWith("focus/")).length;
   look.frameFilesOnDisk = readable.length
     ? new Set([...files.keys(), ...look.namedFiles.filter((path) => path.startsWith("raw/"))].filter(isFrameFile)).size
-    : files.size - places.length - look.logs - look.focusCrops;
+    : files.size - recordCount - look.logs - look.focusCrops;
   for (const p of readable) {
     const sizes = new Map([...new Set(pathsScanJsonNames(p.scan)), ...(p === readable[0] ? unnamed : [])]
       .filter((path) => files.has(path)).map((path) => [path, null]));

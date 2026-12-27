@@ -4,7 +4,8 @@ A map of features. Kinda self explanatory.
 Element ids (`#scan`) are where a page driver clicks.
 
 The client has four screens on the left rail, chosen by the URL hash:
-Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
+Scan `#`, Review `#s=<scan id>`, Library `#lib` and one folder of it
+`#lib=<folder>`, Setup `#settings`.
 
 ## Before any screen
 
@@ -22,7 +23,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 | Film | Holder (`#holder`, "Autodetect" reads the holder's barcode) and emulsion (`#em`) | both remembered on the next visit |
 | Library | "Choose…" a folder, "Create library here", "Allow access" | the card names the library folder; SCAN can be pressed |
 | SCAN | `#scan` | a new scan folder in the library, its preview starts, the Review screen opens |
-| Recent scans | Table under SCAN, one row per folder; "continue <scan>" link above it | a row or the link opens that folder's review, on its latest preview |
+| Recent scans | Table under SCAN, one row per folder, the eight last scanned, by when each one's latest preview was started; "continue <scan>" link above it | a row or the link opens that folder's review, on its latest preview |
 
 ## Review (`#s=<scan id>`)
 
@@ -52,9 +53,10 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib`, Setup `#settings`.
 
 | Feature | How to reach it | Works when |
 |---|---|---|
-| Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | every scan folder shows, in scan-id (date) order, with the frames of all its previews |
-| Editor | "Edit" on a frame: Film/Paper for the whole scan, the colour and tone sliders (`#ed-keys`), turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`) | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D, no tone sliders, no dust removal |
-| Scan log | "Open log" / "Export log" beside "Delete scan"; "Open a log file" (`#vw-log-file`) for one from elsewhere | Open log lists every action, decision, measurement and error of the scan by time, filtered by topic and frame; a picked line shows what led to it and what followed. Export log saves the same as JSON. Both say when the end of the file is cut off or damaged. The file is `scans/<folder>/scan.log`, one for all previews of the folder, and is always written; both buttons are greyed for a scan without one |
+| Library viewer | Rail "Library", or "Every scan in the library"; "Allow access" (`#vw-allow`), "Read the folder again" (`#vw-again`) | the grid shows one cover per scan folder, last name first: the scanned frames' saved thumbnails, four in a row for a 35mm holder and three for any other, each preview on a new row. A cover without pictures says "nothing scanned", "cannot be read" or "made by a newer version" |
+| Folder page (`#lib=<folder>`) | Click a cover; Back, or "Library" on the rail, returns to the grid | the scanned frames of all its previews, each with View; "raw missing" or "raw changed" under a frame that has none; files no record names. "Delete scan" goes to the grid, which says "deleted <folder>" |
+| Editor | "View" on a frame of the folder page: Film/Paper for the whole scan, the colour and tone sliders (`#ed-keys`), turn, Develop (`#ed-render`), Base / current (`#ed-cmp`), Close (`#ed-close`), which returns to the folder page | Develop writes a new JPEG from the frame's DNG; Base / current shows the frame beside its base: no C/M/Y/D, no tone sliders, no dust removal |
+| Scan log | "Open log" / "Export log" beside "Delete scan" on the folder's page; "Open a log file" (`#vw-log-file`) on the grid for one from elsewhere | Open log lists every action, decision, measurement and error of the scan by time, filtered by topic and frame; a picked line shows what led to it and what followed. Export log saves the same as JSON. Both say when the end of the file is cut off or damaged. The file is `scans/<folder>/scan.log`, one for all previews of the folder, and is always written; both buttons are greyed for a scan without one |
 
 ## Setup (`#settings`)
 
