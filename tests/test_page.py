@@ -6850,20 +6850,11 @@ def direct_cause(lines, line, topic):
     return one
 
 
-@needs_chrome
-def test_page_from_the_log_alone_each_frame_can_be_explained(
-        scanlogscan, tmp_path):
-    whole = scanlogscan[0]["whole"]
-    log, record = json.loads(whole["exported"]), whole["record"]
-    listed = {task["id"]: task for task in whole["queue"]["tasks"]}
-    boot = whole["queue"]["boot"]
-    matched, = lines_of(log, "frames.matched")
-    assert matched["result"]["text"] == record["detected"]
-    detected_boxes = boxes_in_job(tmp_path, record["detected"])
+def changes_of_each_box(tmp_path, log, record):
     boxes = boxes_in_job(tmp_path, record["job"])
     changes = {}
-    for f in record["frames"]:
-        n, box, topics = f["n"], None, []
+    for n in boxes:
+        box, topics = None, []
         for line in log:
             change = box_before_and_after(line, n)
             if change is None:
@@ -6877,11 +6868,42 @@ def test_page_from_the_log_alone_each_frame_can_be_explained(
             topics.append(line["topic"])
         changes[n] = topics
         assert box == pytest.approx(boxes[n], abs=0.11), n
+    return changes
+
+
+@needs_chrome
+def test_page_from_the_log_alone_a_repeated_preview_can_be_explained(
+        scanlogagain, tmp_path):
+    whole = scanlogagain[0]["whole"]
+    log, record = json.loads(whole["exported"]), whole["record"]
+    matched, = lines_of(log, "frames.matched")
+    assert matched["result"]["text"] == record["detected"]
+    detected_boxes = boxes_in_job(tmp_path, record["detected"])
+    assert sorted(detected_boxes) == [1, 2, 3, 4, 5, 6]
+    for n, detected_box in detected_boxes.items():
         detected = lines_of(log, "frame.detected", frame=n)[-1]
         assert detected["box"] == pytest.approx(
             matched["before"][str(n)], abs=0.11)
         assert matched["after"][str(n)] == pytest.approx(
-            detected_boxes[n], abs=0.11)
+            detected_box, abs=0.11)
+    assert changes_of_each_box(tmp_path, log, record) == {
+        **{n: ["frame.detected"] * 2 for n in (1, 3, 4, 5, 6)},
+        2: ["frame.detected", "frame.moved", "frame.detected",
+            "frame.changed"]}
+
+
+@needs_chrome
+def test_page_from_the_log_alone_each_frame_can_be_explained(
+        scanlogscan, tmp_path):
+    whole = scanlogscan[0]["whole"]
+    log, record = json.loads(whole["exported"]), whole["record"]
+    listed = {task["id"]: task for task in whole["queue"]["tasks"]}
+    boot = whole["queue"]["boot"]
+    detected_boxes = boxes_in_job(tmp_path, record["detected"])
+    for f in record["frames"]:
+        n = f["n"]
+        detected, = lines_of(log, "frame.detected", frame=n)
+        assert detected["box"] == pytest.approx(detected_boxes[n], abs=0.11)
 
         decided = [line["to"] for line in
                    lines_of(log, "frame.decided", frame=n)
@@ -6916,16 +6938,13 @@ def test_page_from_the_log_alone_each_frame_can_be_explained(
             assert crop["topic"] == "focus.crop"
             start = direct_cause(log, crop, "focus.start")
             assert direct_cause(log, start, "scan.queued") == queued
-    assert changes == {
-        1: ["frame.detected"] * 2,
-        2: ["frame.detected", "frame.moved", "frame.detected",
-            "frame.changed"],
-        3: ["frame.detected"] * 2,
-        4: ["frame.detected", "frame.moved", "edit.undone",
-            "frame.detected"],
-        5: ["frame.detected", "frame.moved", "frame.moved",
-            "frame.detected", "frame.changed"],
-        6: ["frame.detected"] * 2}
+    assert changes_of_each_box(tmp_path, log, record) == {
+        1: ["frame.detected"],
+        2: ["frame.detected", "frame.moved"],
+        3: ["frame.detected"],
+        4: ["frame.detected", "frame.moved", "edit.undone"],
+        5: ["frame.detected", "frame.moved", "frame.moved"],
+        6: ["frame.detected"]}
 
 
 @needs_chrome
@@ -7165,7 +7184,8 @@ def test_page_only_what_was_used_is_a_cause(scanlogscan):
     assert [line["to"] for line in decided[4]] == [
         "confirmed", "skipped", "pending"]
     assert "refused" in decided[3][1] and decided[5][1]["changed"] is False
-    assert planned["cause"] == [decided[4][0]["id"]]
+    in_use = [decided[n][0]["id"] for n in (1, 2, 4)]
+    assert planned["cause"] == in_use
     chosen = lines_of(lines, "focus.chosen", frame=1)[-1]["id"]
     used = [planned["id"], decided[4][0]["id"]]
     by_task = {line["task"]: line["cause"] for line in
