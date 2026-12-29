@@ -210,13 +210,12 @@ function showTheFramesOfTheReview() {
   jobs();
   if (frame(sel)) stateCtrls(sel);
 }
-async function recordReplace({ id, folder, record }, scan, dir) {
-  const old = await scanReadAfterItsWrites(id),
-    text = await libText(await (await libFolder(folder, dir)).getFileHandle(record));
+async function recordReplace({ id }, scan, dir) {
+  const old = await scanReadAfterItsWrites(id);
   if (old.state !== "ok") throw new Error(old.why);
   stripWhoseReviewHandlesItsQueue = "";
   await scanWrite(id, scan, false, dir, { created: old.scan.created, text: scanAsText(scan) });
-  return { undo: () => scanWrite(id, old.scan, false, dir, { created: scan.created, text }) };
+  return { undo: () => scanWrite(id, old.scan, false, dir, { created: scan.created, text: scanAsText(old.scan) }) };
 }
 async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", emulsion, paper, jpeg }) {
   const adding = addToOrNull && actionTaken("preview.added", { holder, film: emulsion, paper, jpeg });

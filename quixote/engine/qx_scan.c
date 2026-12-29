@@ -759,6 +759,26 @@ static int bring_up_v9_to_v10(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(10));
 }
 
+static void split_v10_clicks_in_thirds(qx_json* object) {
+  static const double V11_CLICKS_PER_V10_CLICK = 3;
+  qx_json* cmyd = qx_json_get(object, "cmyd");
+  if(cmyd == NULL || cmyd->type != QX_JSON_ARRAY) return;
+  for(qx_json* click = cmyd->first; click != NULL; click = click->next) {
+    if(click->type == QX_JSON_NUMBER) click->number *= V11_CLICKS_PER_V10_CLICK;
+  }
+}
+
+static int bring_up_v10_to_v11(qx_json* record) {
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    split_v10_clicks_in_thirds(frame);
+    qx_json* out = qx_json_get(frame, "out");
+    if(qx_json_is_object(out)) split_v10_clicks_in_thirds(out);
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(11));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -847,6 +867,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 7) rc = bring_up_v7_to_v8(record);
   if(rc == 0 && number <= 8) rc = bring_up_v8_to_v9(record);
   if(rc == 0 && number <= 9) rc = bring_up_v9_to_v10(record);
+  if(rc == 0 && number <= 10) rc = bring_up_v10_to_v11(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

@@ -192,7 +192,7 @@ _Avoid_: preset, LUT
 The photographic paper a print is made on.
 
 **Clicks**:
-The Cyan, Magenta, Yellow, and Density filter adjustments (C, M, Y, D) that set a print's colour.
+The Cyan, Magenta, Yellow, and Density filter adjustments (C, M, Y, D) that set a print's colour. One click is a third of 2.5 cc.
 _Avoid_: filter values, steps
 
 **Tone**:

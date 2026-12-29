@@ -12,8 +12,8 @@
 #include "ft_render_auto.h"
 #include "ft_tone.h"
 
-#define FT_PRINT_CLICK_DENSITY 0.025
-#define FT_PRINT_CLICKS_MAX 99
+#define FT_PRINT_CLICK_DENSITY (0.025 / 3)
+#define FT_PRINT_CLICKS_MAX 297
 #define FT_PRINT_STATS_PROXY_LONG_SIDE_PIXELS 512
 
 typedef struct ft_cmyd {

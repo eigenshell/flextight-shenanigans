@@ -1974,9 +1974,25 @@ def test_page_sliders_move_the_print_and_let_the_keys_go(sliders):
 
 @needs_chrome
 def test_page_sliders_show_a_value_past_their_end_until_moved(sliders):
-    assert sliders["beyond"]["Cyan"] == ["+34", 30]
+    assert sliders["beyond"]["Cyan"] == ["+34", 15]
+    assert sliders["steppedBeyond"]["Cyan"] == ["+35", 15]
+    assert sliders["focusedBeyond"]["Cyan"] == ["+33", 15]
     text, thumb = sliders["movedFromBeyond"]["Cyan"]
-    assert 10 <= thumb <= 20 and text == "+%d" % thumb
+    assert 5 <= thumb <= 10 and text == "+%d" % thumb
+
+
+@needs_chrome
+def test_page_slider_buttons_and_up_down_after_a_drag_move_one_step(sliders):
+    assert sliders["stepped"]["Magenta"] == ["+2", 2]
+    assert sliders["stepped"]["Blacks"] == ["-1", -1]
+    text, dragged = sliders["yellowDragged"]["Yellow"]
+    assert sliders["yellowUp"]["Yellow"][1] == dragged + 2
+    assert sliders["yellowDown"]["Yellow"][1] == dragged + 1
+    assert sliders["frameAfterUpAndDown"] == 1
+    assert sliders["afterAPressElsewhere"] == sliders["yellowDown"]
+    assert sliders["upAfterAButton"]["Magenta"] == ["+4", 4]
+    assert sliders["upOnTheNextFrame"] == sliders["atRest"]
+    assert sliders["toneEnd"]["Shadows"] == ["+100", 100]
 
 
 @needs_chrome
@@ -3211,8 +3227,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
         assert by[i]["state"] == "broken" and by[i]["frames"] == [], by[i]
     assert by["2026-11-26_006"]["state"] == "read-only"
     assert by["2026-11-26_006"]["why"] == (
-        "made by a newer version of this page (scan schema 11, this page "
-        "knows 10)")
+        "made by a newer version of this page (scan schema 12, this page "
+        "knows 11)")
     assert out["calls"] == {}
     assert out["after"] == out["before"]
     assert out["after"]["scans/2026-11-26_001/out/06.jpg"] == "edited by hand"
@@ -3249,11 +3265,11 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert ck["valid"] == "" and ck["focus"] == "" and ck["codeNone"] == ""
     plain = [[False, False if n in (1, 4, 5, 6) else None]
              for n in range(1, 8)]
-    assert json.loads(ck["fromV2"]) == [10, None, False, plain]
-    assert json.loads(ck["fromDustV2"]) == [10, None, False,
+    assert json.loads(ck["fromV2"]) == [11, None, False, plain]
+    assert json.loads(ck["fromDustV2"]) == [11, None, False,
                                             [[True, False]] + plain[1:]]
     off = {"nr_sensor": 0, "nr_chroma": 0}
-    assert json.loads(ck["fromV3"]) == [10, [off if n in (1, 4, 5, 6) else
+    assert json.loads(ck["fromV3"]) == [11, [off if n in (1, 4, 5, 6) else
                                             None for n in range(1, 8)]]
     assert ck["detail"] == "frames[0].out.detail.nr_chroma is missing"
     for k, v in {
@@ -3284,8 +3300,8 @@ def test_page_library_table_reports_altered_folders_never_repairs(
     assert w["broken"].startswith("scan 2026-11-26_002: not written: broken: "
                                   "scan.json is not JSON (")
     assert w["newer"] == ("scan 2026-11-26_006: not written: read only: made "
-                          "by a newer version of this page (scan schema 11, "
-                          "this page knows 10)")
+                          "by a newer version of this page (scan schema 12, "
+                          "this page knows 11)")
     assert w["noJson"] == "scan 2026-11-25_010: not written: broken: no " \
                           "scan.json"
     assert w["unfit"] == "scan 2026-11-26_001: not written: ppi is not a " \
@@ -3319,7 +3335,7 @@ def as_written_by_v1(scan):
     return s
 
 
-def as_brought_up_from_v3_to_v10(scan):
+def as_brought_up_from_v3_to_v11(scan):
     renamed = {"stock": "emulsion", "look": "paper"}
 
     def print_keys_renamed(o):
@@ -3329,13 +3345,15 @@ def as_brought_up_from_v3_to_v10(scan):
         return {k: v for k, v in detail.items()
                 if k not in ("nr_grain", "sharpen")}
     s = print_keys_renamed(scan)
-    s["schema"] = 10
+    s["schema"] = 11
     for f in s["frames"]:
         del f["emulsion"]
         f["tone"] = [0, 0, 0, 0]
+        f["cmyd"] = [3 * clicks for clicks in f["cmyd"]]
         f["detail"] = without_always_0(f["detail"])
         if f["out"] is not None:
-            f["out"] = dict(print_keys_renamed(f["out"]), tone=[0, 0, 0, 0])
+            f["out"] = dict(print_keys_renamed(f["out"]), tone=[0, 0, 0, 0],
+                            cmyd=[3 * clicks for clicks in f["out"]["cmyd"]])
     return s
 
 
@@ -3418,7 +3436,7 @@ def viewer_library(tmp):
                 b + "raw/01.dng": bytes(changed), b + "out/01.jpg": q1,
                 b + "out/thumbs/01.jpg": t1})
     c = "scans/2026-11-26_003/"
-    put[c + "scan.json"] = json.dumps({"schema": 11, "anything": [1]})
+    put[c + "scan.json"] = json.dumps({"schema": 12, "anything": [1]})
     put[c + "out/thumbs/01.jpg"] = t1
     for path, data in put.items():
         f = lib / path
@@ -3778,6 +3796,12 @@ def test_page_add_scan_replaces_an_empty_preview(emptypreview):
 def test_page_a_replaced_preview_is_never_written_again(emptypreview):
     refused = emptypreview[0]["oldRecordRefused"]
     assert "this preview was replaced: open the scan again" in refused
+
+
+@needs_chrome
+def test_page_a_failed_replacement_puts_an_older_record_back(emptypreview):
+    assert emptypreview[0]["oldRecordPutBack"] == {
+        "schema": 11, "isTheOldOne": True, "cmyd": [6, 0, -3, 12]}
 
 
 @needs_chrome
@@ -4490,7 +4514,7 @@ def test_page_library_viewer_shows_each_frames_state_newest_scan_first(
     newer = bw["tiles"][0]
     assert (newer["state"], newer["frames"]) == ("read-only", [])
     assert newer["note"] == ("read only: made by a newer version of this "
-                             "page (scan schema 11, this page knows 10): "
+                             "page (scan schema 12, this page knows 11): "
                              "nothing is developed or written here")
 
 
@@ -4648,7 +4672,7 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
     assert t2["img"] == "%dx%d" % jpeg_size(thumb)
     want = json.loads((dl.parent / "lib" / "scans" / "2026-11-26_001" /
                        "scan.json").read_text())
-    want = as_brought_up_from_v3_to_v10(want)
+    want = as_brought_up_from_v3_to_v11(want)
     for f in want["frames"]:
         f["focus_probe"] = f.pop("peek")
         f["earlier"] = []
@@ -4665,13 +4689,13 @@ def test_page_library_viewer_renders_ftdev_renders_picture(libviewer):
                                 "thumb": "out/thumbs/02.jpg",
                                 "libft": LIBFT_VERSION_LITERAL,
                                 "emulsion": "generic-neg",
-                                "paper": "", "cmyd": [3, -2, 0, 1],
+                                "paper": "", "cmyd": [9, -6, 0, 3],
                                 "tone": [0, 0, 0, 0], "rotate": 90, "dust": False,
                                 "detail": dict(
                                     SHARE_DETAIL_NOISE_REDUCTION_ON)}
     assert json.loads(r2["scan"]) == want
     pr = made / "viewer.print"
-    pr.write_text("emulsion = generic-neg\n\n[frame 2]\ncmyd = 3 -2 0 1\n"
+    pr.write_text("emulsion = generic-neg\n\n[frame 2]\ncmyd = 9 -6 0 3\n"
                   "rotate = 90\n")
     dng2 = made / "d" / "dng" / "dng_frame02.dng"
     ref, r = render_run(FTWEB / "ftdev", dng2, pr, 2, made / "ref", "--job",
@@ -4700,7 +4724,7 @@ def test_page_library_viewer_renders_an_edited_raw_as_it_is(libviewer):
         header_then_bands_of_64_rows_twice(
             (made / "d" / "dng" / "dng_frame01.dng").read_bytes())
     sc2 = json.loads(ed["scan"])
-    assert sc2["schema"] == 10 and by_frame(sc2)[1]["dust"] is False
+    assert sc2["schema"] == 11 and by_frame(sc2)[1]["dust"] is False
     assert by_frame(sc2)[1]["earlier"] == ["out/01.jpg"]
     assert by_frame(sc2)[1]["out"]["file"] == "out/01-2.jpg"
     assert by_frame(sc2)[1]["out"]["dust"] is False
@@ -4757,7 +4781,7 @@ def test_page_library_editor_shows_base_beside_current_and_resets_to_it(
                             "captions": ["base", "current"],
                             "differ": True}, e["compare"]
     assert e["toned"]["sliders"]["Highlights"] == ["-100", -100], e["toned"]
-    assert e["toned"]["sliders"]["Cyan"] == ["+4", 4], e["toned"]
+    assert e["toned"]["sliders"]["Cyan"] == ["+10", 10], e["toned"]
     assert e["toned"]["focus"] == "BODY", e["toned"]
     assert e["afterOverlappingRefusals"] == {
         "refused": [0, 0, -100, 0], "next": [0, 0, -100, 7]}, e
@@ -4984,7 +5008,7 @@ def test_page_folder_writer_writes_while_the_window_scans(folder, pages):
     assert list(sc) == ["schema", "created", "versions", "holder", "ppi",
                         "jpeg", "emulsion", "paper", "proxy", "detected", "job",
                         "focus", "frames"], list(sc)
-    assert sc["schema"] == 10
+    assert sc["schema"] == 11
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", sc["created"])
     assert sc["created"][:10] == s[:10]
     assert sc["versions"] == out["versions"]
@@ -7438,6 +7462,11 @@ TOPIC_BY_COLOUR_SLIDER = dict.fromkeys(
     ("Cyan", "Magenta", "Yellow", "Density"), "frame.colour")
 TOPIC_BY_TONE_SLIDER = dict.fromkeys(
     ("Blacks", "Shadows", "Highlights", "Whites"), "frame.tone")
+TOPIC_BY_SLIDER_CONTROL = {
+    name + part: topic
+    for name, topic in {**TOPIC_BY_COLOUR_SLIDER,
+                        **TOPIC_BY_TONE_SLIDER}.items()
+    for part in ("", " up", " down")}
 TOPIC_BY_EDITOR_CONTROL = {
     "ed-film": "film.chosen", "ed-paper": "paper.chosen",
     "ed-tl": "frame.turned", "ed-tr": "frame.turned",
@@ -7445,7 +7474,7 @@ TOPIC_BY_EDITOR_CONTROL = {
     "ed-dust": "frame.dust", "ed-nr": "frame.noise_reduction",
     "ed-prev": "frame.picked", "ed-next": "frame.picked",
     "ed-close": "editor.closed", "ed-render": "develop.asked",
-    **TOPIC_BY_COLOUR_SLIDER, **TOPIC_BY_TONE_SLIDER}
+    **TOPIC_BY_SLIDER_CONTROL}
 TOPIC_BY_EDITOR_KEY = {
     "left": "frame.turned", "right": "frame.turned", "prev": "frame.picked",
     "next": "frame.picked", "esc": "editor.closed", "reset": "frame.colour",
@@ -7563,7 +7592,7 @@ def test_page_overlapping_edits_each_log_what_they_changed(editoroverlaps):
 @needs_chrome
 def test_page_a_refused_edit_logs_what_was_asked_and_why(editoroverlaps):
     out = editoroverlaps[0]
-    most, over = [99, 0, 0, 0], [100, 0, 0, 0]
+    most, over = [297, 0, 0, 0], [298, 0, 0, 0]
     refused = out["refused"]
     assert edits_of(refused) == [("frame.colour", most, over, False)]
     assert "nothing changed" in refused["lines"][0]["refused"]
@@ -7577,7 +7606,7 @@ def test_page_a_refused_edit_logs_what_was_asked_and_why(editoroverlaps):
 @needs_chrome
 def test_page_a_refused_value_never_stays_in_the_record(editoroverlaps):
     out = editoroverlaps[0]
-    begin, most, over = [98, 0, 0, 0], [99, 0, 0, 0], [100, 0, 0, 0]
+    begin, most, over = [296, 0, 0, 0], [297, 0, 0, 0], [298, 0, 0, 0]
     made = ("frame.colour", begin, most, None)
     refused = ("frame.colour", most, over, False)
     assert out["secondRefusedBetween"]["cmyd"] == over
@@ -7830,7 +7859,7 @@ def test_page_closing_the_editor_with_back_is_not_a_button(editoroverlaps):
 scanlogagain = run_fixture("scanlogagain", "scanlogagain")
 scanlogcontrols = run_fixture("scanlogcontrols", "scanlogcontrols")
 TOPIC_BY_CONTROL = {
-    **TOPIC_BY_COLOUR_SLIDER, **TOPIC_BY_TONE_SLIDER,
+    **TOPIC_BY_SLIDER_CONTROL,
     "dr": "rescan.answered", "dk": "rescan.answered", "dx": "rescan.answered",
     "sp": "frame.split", "mg": "frame.merged",
     "un": "edit.undone", "rd": "edit.redone",

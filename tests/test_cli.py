@@ -732,6 +732,27 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
          for f in scan_record(at)["frames"]]
 
 
+def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
+                                                            tmp_path):
+    _, _, _, spools, _ = scanned
+    folder, again = library_copy_without_its_frames(scanned, tmp_path)
+    record = again / FIRST_RECORD
+    scan = json.loads(record.read_text())
+    scan["schema"] = 10
+    for f in scan["frames"]:
+        f["cmyd"] = [2, 0, -1, 4]
+    record.write_text(json.dumps(scan))
+    [window] = spools.glob("w*@*.rec")
+    r = qx_offline(tools, folder, "--keep-spool", "develop", str(window),
+                   config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    after = scan_record(again)
+    assert after["schema"] == 11
+    assert {tuple(f["cmyd"]) for f in after["frames"]} == {(6, 0, -3, 12)}
+    made = [f["out"]["cmyd"] for f in after["frames"] if f["out"]]
+    assert made and all(cmyd == [6, 0, -3, 12] for cmyd in made), made
+
+
 RGB_ROW_BYTES = 6
 FAULTY_TABLE_PIXEL_AT_WINDOW_X_0 = 143
 STUCK_GREEN_DN = 25

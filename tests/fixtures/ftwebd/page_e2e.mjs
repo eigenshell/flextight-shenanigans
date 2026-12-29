@@ -139,10 +139,16 @@ const mouse = (type, x, y, clickCount = 1) => cdp("Input.dispatchMouseEvent", { 
 const pressRealKey = async (name) => {
   for (const type of ["keyDown", "keyUp"])
     await cdp("Input.dispatchKeyEvent", { type, key: name, code: name,
-      windowsVirtualKeyCode: { ArrowLeft: 37, ArrowRight: 39 }[name] }, R().sid);
+      windowsVirtualKeyCode: { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[name] }, R().sid);
 };
 const sliderAt = (box, name, share) => ev(`(()=>{const i=document.querySelector('#${box} input[aria-label="${name}"]');
   i.scrollIntoView({block:"nearest"});const r=i.getBoundingClientRect();return [r.left+r.width*${share},r.top+r.height/2]})()`);
+async function pressStep(box, label) {
+  const [x, y] = await ev(`(()=>{const b=document.querySelector('#${box} button[aria-label="${label}"]');
+    b.scrollIntoView({block:"nearest"});const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()`);
+  await mouse("mousePressed", x, y);
+  await mouse("mouseReleased", x, y);
+}
 async function dragSlider(box, name, fromShare, ...toShares) {
   const [x0, y] = await sliderAt(box, name, fromShare);
   let from = x0;
@@ -166,6 +172,8 @@ async function doubleClickSlider(box, name, share = 0.5) {
   }
 }
 const COLOUR_SLIDERS = ["Cyan", "Magenta", "Yellow", "Density"], TONE_SLIDERS = ["Blacks", "Shadows", "Highlights", "Whites"];
+const SLIDER_BUTTONS = [...COLOUR_SLIDERS, ...TONE_SLIDERS].flatMap((name) => [name + " up", name + " down"]);
+const clickSliderButton = (box, name) => ev(`document.querySelector('#${box} button[aria-label="${name}"]').click()`);
 const slideOneStep = (box, name) => ev(`(()=>{const i=document.querySelector('#${box} input[aria-label="${name}"]');
   i.value=+i.value+1;i.dispatchEvent(new Event("input",{bubbles:true}))})()`);
 const slidersIn = (box) => ev(`Object.fromEntries([...document.querySelectorAll("#${box} .sl")]
@@ -822,9 +830,49 @@ async function sliders(out) {
   await until(IDLE, "back at 0");
   out.doubleClicked = await slidersIn("keys");
   out.bigDoubleClicked = await ev(bigSum);
+  await pressStep("keys", "Magenta up");
+  await pressStep("keys", "Magenta up");
+  await pressStep("keys", "Blacks down");
+  await until(scanHas('F(1).cmyd.join(" ")==="0 2 0 0"&&F(1).tone.join(" ")==="-1 0 0 0"'), "the steps saved");
+  out.stepped = await slidersIn("keys");
+  await dragSlider("keys", "Yellow", 0.5, 0.7);
+  out.yellowDragged = await slidersIn("keys");
+  await pressRealKey("ArrowUp");
+  await pressRealKey("ArrowUp");
+  out.yellowUp = await slidersIn("keys");
+  await pressRealKey("ArrowDown");
+  out.yellowDown = await slidersIn("keys");
+  out.frameAfterUpAndDown = await ev("sel");
+  await ev('document.getElementById("fno").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
+  await pressRealKey("ArrowUp");
+  out.afterAPressElsewhere = await slidersIn("keys");
+  await dragSlider("keys", "Yellow", 0.5, 0.7);
+  await pressStep("keys", "Magenta up");
+  await pressRealKey("ArrowUp");
+  out.upAfterAButton = await slidersIn("keys");
+  await pressRealKey("ArrowRight");
+  await until("sel===2", "the next frame");
+  await pressRealKey("ArrowUp");
+  out.upOnTheNextFrame = await slidersIn("keys");
+  await pick(1);
+  await dragSlider("keys", "Shadows", 0.5, 1);
+  await pressStep("keys", "Shadows up");
+  out.toneEnd = await slidersIn("keys");
+  await ev("reset()");
+  await until(IDLE, "steps reset");
   await ev("(()=>{for(let i=0;i<34;i++)click(0,1)})()");
   await until(IDLE, "clicks past the end");
   out.beyond = await slidersIn("keys");
+  await pressStep("keys", "Cyan up");
+  out.steppedBeyond = await slidersIn("keys");
+  await ev(`document.querySelector('#keys input[aria-label="Cyan"]').focus()`);
+  await pressRealKey("ArrowRight");
+  await pressRealKey("ArrowLeft");
+  await pressRealKey("ArrowLeft");
+  for (const type of ["keyDown", "keyUp"])
+    await cdp("Input.dispatchKeyEvent", { type, key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 2 }, R().sid);
+  out.focusedBeyond = await slidersIn("keys");
+  await ev("document.activeElement.blur()");
   await dragSlider("keys", "Cyan", 0.98, 0.75);
   await until(IDLE, "cyan moved");
   out.movedFromBeyond = await slidersIn("keys");
@@ -2173,7 +2221,7 @@ async function edge(out) {
 }
 
 const LOOK = `(()=>{const q=s=>document.querySelector(s),bg=e=>e&&getComputedStyle(e).backgroundColor,
-  hs=[...document.querySelectorAll("button")].filter(b=>b.offsetParent).map(b=>b.getBoundingClientRect().height);
+  hs=[...document.querySelectorAll("button:not(.sl button)")].filter(b=>b.offsetParent).map(b=>b.getBoundingClientRect().height);
   return {sw:document.documentElement.scrollWidth,iw:innerWidth,nav:q("nav").getBoundingClientRect().height,
   btn:Math.min(...hs),body:bg(document.body),bw:bg(q("#bw")),fst:bg(q("#fst")),
   state:q("#fst")&&q("#fst").textContent,sc:typeof FRAME_STATE_COLOURS==="object"?FRAME_STATE_COLOURS:null,
@@ -2562,7 +2610,7 @@ const V10_OUT = (n) => ({ file: "out/" + NN2(n) + ".jpg", thumb: "out/thumbs/" +
                          rotate: 0, dust: false,
                          detail: { nr_sensor: 1, nr_chroma: 2 } });
 const V10_SCAN = (frames, o = {}) => Object.assign({
-  schema: 10, created: "2026-11-26T10:00:00",
+  schema: 11, created: "2026-11-26T10:00:00",
   versions: { libft: "1.0.0-alpha1", sancho: "1.0.0-alpha1" },
   holder: { choice: "auto", type: "24x217", code: "0A1F", note: "" }, ppi: 1730, jpeg: true,
   emulsion: "portra400", paper: "", proxy: null, detected: null, job: null, focus: null,
@@ -2627,7 +2675,7 @@ async function library(out) {
     await P("t/scans/2026-11-26_002/scan.json", "{not json");
     await P("t/scans/2026-11-26_003/scan.json", J(Object.assign({}, one, { rating: 5 })));
     await P("t/scans/2026-11-26_004/scan.json", J(Object.assign({}, one, { ppi: "high" })));
-    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 11, anything: [1] }));
+    await P("t/scans/2026-11-26_006/scan.json", J({ schema: 12, anything: [1] }));
     await P("t/scans/2026-11-26_008/scan.json", J(Object.assign({}, one, { schema: 0 })));
     window.__calls = {};
   }, s1, one, lib1);
@@ -2944,10 +2992,14 @@ async function editorBaseAndReset(out) {
   await until("ed&&ed.ready", "the editor ready", 60000);
   out.title = await ev('document.getElementById("ed-title").textContent');
   await key(await ev('keyFor("c+")'));
-  await until(`${FRAME_2_OF_001}.then(f=>f.cmyd[0]===4)`, "C+ kept", 30000);
+  await until(`${FRAME_2_OF_001}.then(f=>f.cmyd[0]===10)`, "C+ kept", 30000);
   await dragSlider("ed-keys", "Highlights", 0.5, 0);
   await until(`${FRAME_2_OF_001}.then(f=>f.tone[2]===-100)`, "the highlights kept", 30000);
   out.toned = { sliders: await slidersIn("ed-keys"), focus: await ev("document.activeElement.tagName") };
+  await pressRealKey("ArrowUp");
+  await until(`${FRAME_2_OF_001}.then(f=>f.tone[2]===-99)`, "up after a drag in the editor", 30000);
+  await pressStep("ed-keys", "Highlights down");
+  await until(`${FRAME_2_OF_001}.then(f=>f.tone[2]===-100)`, "a button in the editor", 30000);
   out.afterOverlappingRefusals = await ev(`(async()=>{
     await Promise.all([edSlide("tone",1,500),edSlide("tone",0,10)]);
     const refused=ed.frame.tone.slice();
@@ -3052,7 +3104,7 @@ async function librarygrid(out) {
     await openTheFolder(edited);
     await ev(viewFrame2);
     await editorReady(2);
-    const before = await ev(CYAN_OF(edited, 2));
+    const before = await ev("ed.frame.cmyd[0]");
     await slideOneStep("ed-keys", "Cyan");
     await until("ed.lastSavedOrNull", "the engine took the change", 20000);
     await leave();
@@ -3690,6 +3742,15 @@ async function emptypreview(out) {
   await until("cur&&openScanId===cur&&!cur.startsWith(" + JSON.stringify(out.third) + ")", "a fourth folder", 30000);
   await previewEnd();
   out.foldersAtTheEnd = await folders();
+  out.oldRecordPutBack = await ev(`(async()=>{
+    const id=${JSON.stringify(first + ".preview1")},place=await libPlace(id),dir=await libFolder(place.folder),
+      old=JSON.parse(await libText(await dir.getFileHandle(place.record)));
+    old.schema=10;for(const f of old.frames)f.cmyd=[2,0,-1,4];
+    await libWrite(dir,place.record,JSON.stringify(old));
+    const {undo}=await recordReplace({...place,id},{...old,schema:11,created:"2026-01-02T03:04:05"},lib.dir);
+    await undo();
+    const now=JSON.parse(await libText(await dir.getFileHandle(place.record)));
+    return {schema:now.schema,isTheOldOne:now.created===old.created,cmyd:now.frames[0].cmyd}})()`);
 }
 async function stoppreview(out) {
   out.scanScreenLine = await ev(SCAN_SCREEN_LINE);
@@ -7333,7 +7394,7 @@ async function editorlog(out) {
   for (const id of filmAndPaper) await use(id, () => choose(id));
   await editorReady(2);
   const sliders = [...COLOUR_SLIDERS, ...TONE_SLIDERS];
-  for (const name of ["ed-tl", "ed-tr", "ed-cmp", ...sliders, "ed-reset", "ed-nr"]) {
+  for (const name of ["ed-tl", "ed-tr", "ed-cmp", ...sliders, ...SLIDER_BUTTONS, "ed-reset", "ed-nr"]) {
     await use(name, () => (sliders.includes(name) ? slideOneStep("ed-keys", name) : click(name)));
     await editorReady(2);
   }
@@ -7432,9 +7493,9 @@ async function editoroverlaps(out) {
     await release("printRules");
   });
   const toTheMostClicks = async () => {
-    await ev("ed.frame.cmyd=[98,0,0,0]");
+    await ev("ed.frame.cmyd=[296,0,0,0]");
     await ev(press("c+"));
-    await until("ed.kept?ed.kept['frame.colour'][0]===99:ed.frame.cmyd[0]===99", "the most clicks", 20000);
+    await until("ed.kept?ed.kept['frame.colour'][0]===297:ed.frame.cmyd[0]===297", "the most clicks", 20000);
     await sleep(500);
   };
   await toTheMostClicks();
@@ -7466,22 +7527,22 @@ async function editoroverlaps(out) {
       await between();
       await ev("__second.release()");
     });
-  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await ev("ed.frame.cmyd=[296,0,0,0]");
   await secondRefused("secondRefused", 2, press("c+"), async () => {});
   out.secondRefused.record = await record();
-  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await ev("ed.frame.cmyd=[296,0,0,0]");
   await secondRefused("secondRefusedAndNotSaved", 2, press("c+"), () =>
     ev('window.__write=scanWrite;scanWrite=()=>Promise.reject(new Error("the disk is full"))'));
   out.secondRefusedAndNotSaved.said = await ev('document.getElementById("ed-say").textContent');
   await ev("scanWrite=window.__write");
-  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await ev("ed.frame.cmyd=[296,0,0,0]");
   await secondRefused("closedBeforeTheRefusal", 3, press("c+"), async () => {
     await ev(click("ed-close"));
     await until("ed===null", "closed", 20000);
   });
   out.closedBeforeTheRefusal.record = await record();
   await open(2);
-  await ev("ed.frame.cmyd=[98,0,0,0]");
+  await ev("ed.frame.cmyd=[296,0,0,0]");
   const chooseAFilmTheEngineRefuses = `document.getElementById("ed-film").add(new Option(${JSON.stringify(blackAndWhite)}));` +
     choose("ed-film", blackAndWhite);
   await secondRefused("filmRefusedOnAnotherFrame", 4, chooseAFilmTheEngineRefuses, async () => {
@@ -7724,6 +7785,7 @@ async function scanlogcontrols(out) {
   await use("crop refused", () => ev("(()=>{const f=frame(sel);return crop(f,{x:f.x,y:f.y,w:-5,h:f.h},\"whole\")})()"));
 
   for (const name of [...COLOUR_SLIDERS, ...TONE_SLIDERS]) await use(name, () => slideOneStep("keys", name));
+  for (const name of SLIDER_BUTTONS) await use(name, () => clickSliderButton("keys", name));
   await use("w", () => key("w"));
   for (const id of ["tl", "tr", "zm", "ffast", "fdmax", "fprobe", "fdust", "fnr"]) await press(id);
   await ev("toggleZoom()");

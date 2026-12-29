@@ -25,7 +25,7 @@ QX_UNTESTED=probe-focus QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3
 qx focusmap get > map.txt      # the scanner's focus map
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001.preview1/w01.02_h1a2b3c4d@7.3.rec
 QX_LIBRARY=~/Film qx ls
-QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 1,0,-1,0 --rotate 90
+QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 3,0,-3,0 --rotate 90
 QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --tone 15,30,0,0
 QX_LIBRARY=~/Film qx look 2026-12-09_001 --frame 3 --compare /tmp/look
 QX_LIBRARY=~/Film qx dust 2026-12-09_001 --frame 3
@@ -117,7 +117,8 @@ refuses a folder while a task still scans any of its previews. `print`
 takes the scan screen's print rules (`--emulsion` drops the clicks a
 film cannot take, `--paper own` prints on no paper, `--name ""` the
 automatic name) and keeps them in the scan record as the scan screen
-does, then renders. `--tone` takes the four tone sliders, blacks,
+does, then renders. A click of `--clicks` is a third of 2.5 cc, -297 to
+297 each. `--tone` takes the four tone sliders, blacks,
 shadows, highlights and whites, -100 to 100 each. `look` shows the
 editor's film, paper, clicks, tone, turn and state for a frame;
 `--emulsion`, `--paper`, `--clicks`, `--tone`, `--rotate`,
