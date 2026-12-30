@@ -65,6 +65,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib` and one folder of it
 | Feature | How to reach it | Works when |
 |---|---|---|
 | Settings & maintenance | Rail "Setup" | under construction |
+| Single-pass multi-frame scanning (experimental) | "Experimental features": tick "Single-pass multi-frame scanning" (`#single-pass`), off by default | scans the full job queue in a single pass, without restarting from the parking position and calibrating again for each frame; a frame with another resolution, width, sideways position or exposure than the one before it starts a new pass, and one at the very end of the holder gets its own. A change applies to frames queued after it |
 | Faulty CCD pixels | "Added by you": type a CCD pixel's number, pick red, green, blue, Add; Remove beside each (`#fp-set`); below it, the scanner's own table, read-only | the page controls the scanner and no scan runs (else the buttons are off and the line beside them says why); a change applies from the next scan. With another scanner connected the list is not used and Setup says so |
 | Suggested faulty pixels | A red dot on "Setup", and there a line for each pixel with Add and Ignore | the pixel flickered, or its dark level changed by more than 10 units, in the dark calibration lines of two scans (binned scans are not checked); nothing is repaired until it is added, and an ignored pixel is not suggested again |
 

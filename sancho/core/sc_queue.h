@@ -50,6 +50,8 @@ typedef struct sc_task {
   char frames[SC_TASK_FRAMES_TEXT_BYTES];
   char holder[FT_HOLDER_ID_MAX];
   sc_task_then then;
+  bool is_single_pass;
+  uint32_t client_keeps_calibrations_from_task_or_0;
 } sc_task;
 
 typedef struct sc_task_status {
@@ -111,11 +113,17 @@ typedef sc_window_outcome sc_preview_scanner(void* context, int64_t keep_lines,
                                              uint32_t hold_ms,
                                              const sc_task_context* task,
                                              sc_scan_result* result);
+typedef sc_window_outcome sc_focus_reader(void* context,
+                                          const sc_window* window,
+                                          int32_t focus_y_um, uint32_t hold_ms,
+                                          const sc_task_context* task,
+                                          sc_scan_result* result);
 typedef int32_t sc_parker(void* context, const sc_message_target* message);
 typedef struct sc_queue_scanner {
   void* context;
   sc_window_scanner* scan_window;
   sc_preview_scanner* scan_preview;
+  sc_focus_reader* read_focus_and_hold;
   sc_parker* park;
 } sc_queue_scanner;
 
@@ -194,6 +202,7 @@ typedef struct sc_queue {
   uint32_t next_job_first_id;
   sc_queue_strip strips[SC_QUEUE_STRIPS];
   bool is_holding;
+  bool is_holding_for_a_single_pass;
   uint32_t hold_since_ms;
   bool needs_park;
   bool is_park_failed;

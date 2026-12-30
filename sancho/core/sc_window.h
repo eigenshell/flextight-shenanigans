@@ -40,6 +40,10 @@ typedef struct sc_task_context {
   void* progress_context;
   const sc_message_target* message;
   const char* holder_id;
+  bool is_single_pass;
+  const char* strip_label_or_null;
+  uint32_t task_id;
+  uint32_t client_keeps_calibrations_from_task_or_0;
 } sc_task_context;
 
 typedef struct sc_window {
@@ -67,6 +71,9 @@ typedef struct sc_fields_scan {
   sc_window_fields fields;
   int64_t keep_lines;
   uint32_t hold_ms;
+  bool is_window_held;
+  bool is_focus_read_first;
+  uint32_t held_line;
 } sc_fields_scan;
 
 ft_line_period_setting sc_get_window_line_period_setting(
@@ -90,6 +97,12 @@ sc_window_outcome sc_scan_window(io_scanner_handle scanner,
                                  uint32_t hold_ms,
                                  const sc_task_context* context,
                                  sc_scan_result* result);
+
+sc_window_outcome sc_read_window_focus(io_scanner_handle scanner,
+                                       const sc_window* window,
+                                       int32_t focus_y_um, uint32_t hold_ms,
+                                       const sc_task_context* context,
+                                       sc_scan_result* result);
 
 size_t sc_get_preview_memory_bytes(void);
 

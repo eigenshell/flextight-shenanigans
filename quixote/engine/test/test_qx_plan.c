@@ -410,6 +410,29 @@ static void test_an_answer_without_a_peak_puts_nothing(void) {
   free(text);
 }
 
+static void test_a_single_pass_without_a_peak_keeps_the_last_focus(void) {
+  static const char NONE[] = "{\"none\":\"flat.\",\"edge\":1}";
+  qx_plan_probe_asked asked = asked_at(41, 1730, 1, -900);
+  char* text =
+    qx_plan_single_pass_answer(NONE, strlen(NONE), &asked, "frame 1", NULL);
+  qx_json* value = qx_json_parse(text, strlen(text), NULL);
+  CHECK(qx_json_string_is(qx_json_get(value, "act"), "focus"));
+  CHECK(qx_json_get(qx_json_get(value, "focus_body"), "offset")->number ==
+        -900);
+  CHECK(qx_json_get(value, "found")->type == QX_JSON_NULL);
+  CHECK(qx_json_get(value, "calibration")->number == 1);
+  CHECK(qx_json_string_is(qx_json_get(value, "say"),
+                          "frame 1: flat. Scanned at the last known focus."));
+  qx_json_free(value);
+  free(text);
+  static const char PEAK[] = "{\"peak\":12.6,\"top\":0.5,\"crops\":3}";
+  char* same = qx_plan_answer(PEAK, strlen(PEAK), &asked, "frame 1", NULL);
+  CHECK(is_text_and_free_it(
+    qx_plan_single_pass_answer(PEAK, strlen(PEAK), &asked, "frame 1", NULL),
+    same));
+  free(same);
+}
+
 static int step_gives_exactly(const char* input, const char* want) {
   ft_err error;
   char* got = qx_plan_probe_step(input, strlen(input), &error);
@@ -522,6 +545,7 @@ int main(void) {
   test_an_answer_with_a_next_crop_puts_a_sweep_of_it();
   test_an_answer_on_a_peak_puts_its_offset_and_keeps_found();
   test_an_answer_without_a_peak_puts_nothing();
+  test_a_single_pass_without_a_peak_keeps_the_last_focus();
   test_a_step_measures_each_crop_arrived_at_its_sweep_offset();
   test_a_step_waits_until_a_crop_arrives_past_those_measured();
   test_a_step_refuses_a_probe_sent_from_another_page();

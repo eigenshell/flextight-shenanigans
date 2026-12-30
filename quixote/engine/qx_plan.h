@@ -58,6 +58,10 @@ char* qx_plan_answer(const char* decide_json, size_t length,
                      const qx_plan_probe_asked* asked, const char* frames_said,
                      ft_err* error);
 
+char* qx_plan_single_pass_answer(const char* decide_json, size_t length,
+                                 const qx_plan_probe_asked* asked,
+                                 const char* frames_said, ft_err* error);
+
 char* qx_plan_probe_step(const char* text, size_t length, ft_err* error);
 
 #define QX_PLAN_FRAME_PREFIX_BYTES 32

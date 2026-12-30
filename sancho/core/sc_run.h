@@ -28,6 +28,12 @@ typedef void sc_progress_function(void* context, const ft_progress* event);
 
 #define SC_RUN_KEEP_DESCRIPTOR_VALUE (-1)
 
+typedef struct sc_held_start {
+  uint32_t line, line_field;
+  bool is_focus_read_first;
+  uint32_t task_id;
+} sc_held_start;
+
 typedef struct sc_scan_request {
   const char* name;
   const char* what;
@@ -44,6 +50,7 @@ typedef struct sc_scan_request {
   uint32_t hold_before_calibration_ms;
   uint32_t first_hold_ms;
   bool is_calibration_reused;
+  const sc_held_start* held_start_or_null;
   sc_atomic_flag* abort;
   sc_progress_function* progress;
   void* progress_context;
@@ -75,6 +82,9 @@ typedef void sc_image_end(void* context, int64_t kept_lines,
 #define SC_RUN_BIN_DIVIDER_OFFSET 55
 #define SC_RUN_BIN_TIMES_BIN_DIVIDER 12
 #define SC_RUN_SEEK_TIMEOUT_MS 60000
+#define SC_RUN_FOCUS_READING_LINES 4
+#define SC_RUN_LINES_WHILE_HELD_AT_MOST 200000
+#define SC_RUN_RING_LINES_PER_BIN 76
 
 struct sc_scan_result;
 
@@ -102,6 +112,7 @@ typedef struct sc_scan_result {
   int64_t wanted_lines_after_cap, kept_lines;
   bool has_image_flood_run;
   bool is_calibration_reused;
+  uint32_t calibrated_by_task_or_0_for_this_one;
   uint8_t line_period_byte;
   ft_holder_code_outcome holder_code_outcome;
   uint16_t holder_code_or_0;
@@ -112,6 +123,31 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
                     const sc_scan_sinks* sinks,
                     sc_scan_result* result_zeroed_first,
                     const sc_message_target* message_or_null);
+
+bool sc_run_is_window_held(void);
+
+typedef struct sc_held_step {
+  int64_t ccd_steps, lens_steps;
+  uint32_t focus_line, first_line, lines;
+  uint32_t calibrated_by_task_or_0_for_this_one;
+  sc_atomic_flag* abort;
+  sc_progress_function* progress;
+  void* progress_context;
+} sc_held_step;
+
+int32_t sc_run_read_focus_in_held_window(
+  io_scanner_handle scanner, const sc_held_step* step,
+  const sc_scan_sinks* sinks, sc_scan_result* result,
+  const sc_message_target* message_or_null);
+
+int32_t sc_run_scan_held_window(io_scanner_handle scanner,
+                                const sc_held_step* step,
+                                const sc_scan_sinks* sinks,
+                                sc_scan_result* result,
+                                const sc_message_target* message_or_null);
+
+void sc_run_end_held_window(io_scanner_handle scanner,
+                            const sc_message_target* message_or_null);
 
 void sc_run_reset_session(void);
 

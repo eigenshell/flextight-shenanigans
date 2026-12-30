@@ -20,6 +20,7 @@
 #include "sc_run.h"
 #include "sc_safety.h"
 #include "sc_scan.h"
+#include "sc_task.h"
 
 #define FIRST_LINE_BE32_OFFSET 18
 #define LINES_BE32_OFFSET 26
@@ -31,6 +32,7 @@
 #define REFERENCE_PIXELS_PER_STEP 30
 #define UM_PER_REFERENCE_STEP 127
 #define FOCUS_OFFSET_MAX FT_SCAN_LENS_MAX_STEPS
+#define FOCUS_LINES_OF_ITS_OWN_WINDOW 64
 #define DUMP_BYTES_PER_ROW 28
 #define DUMP_TEXT_MAX 512
 #define LAMP_MAX 255
@@ -544,6 +546,17 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
     request.resolution_before_the_drum_slowed_or_0 = fields->resolution;
     request.first_line_before_the_drum_slowed = fields->first_line;
   }
+  sc_held_start held_start;
+  if(scan->is_window_held) {
+    sc_window_fields at_the_held_line = *fields;
+    at_the_held_line.first_line = scan->held_line;
+    if(place_the_drum(&at_the_held_line, &placement, message) != 0) return -1;
+    held_start.line = scan->held_line;
+    held_start.line_field = placement.first_line_field;
+    held_start.is_focus_read_first = scan->is_focus_read_first;
+    held_start.task_id = context->task_id;
+    request.held_start_or_null = &held_start;
+  }
   return sc_scan_unchecked_descriptor(scanner, &request, context, result);
 }
 
@@ -557,6 +570,103 @@ static const ft_holder* find_holder_saying_why_not(
   return ft_find_holder(id);
 }
 
+static sc_window_outcome plan_window_scan(const sc_window* window,
+                                          uint32_t hold_ms,
+                                          const sc_task_context* context,
+                                          sc_fields_scan* scan) {
+  memset(scan, 0, sizeof *scan);
+  if(is_lamp_ok(context) == false) return SC_WINDOW_REFUSED;
+  const ft_holder* holder =
+    find_holder_saying_why_not(context->holder_id, context->message);
+  if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
+  if(sc_plan_window(window, context->lens, holder, &scan->fields,
+                    context->message) != 0) {
+    return SC_WINDOW_REFUSED;
+  }
+  scan->name = "crop";
+  scan->what = "synthesized crop";
+  scan->hold_ms = hold_ms;
+  return SC_WINDOW_SCANNED;
+}
+
+typedef struct held_scan {
+  sc_window_fields fields;
+  char holder_id[FT_HOLDER_ID_MAX];
+  char strip_label[SC_TASK_NAME_MAX];
+  uint32_t calibrated_by_task;
+  uint32_t used_by_task;
+} held_scan;
+
+static held_scan g_held_scan;
+
+static const char* get_strip_label(const sc_task_context* context) {
+  return context->strip_label_or_null != NULL ? context->strip_label_or_null
+                                              : "";
+}
+
+static void remember_what_is_held(const sc_window_fields* fields,
+                                  const sc_task_context* context) {
+  g_held_scan.fields = *fields;
+  snprintf(g_held_scan.holder_id, sizeof g_held_scan.holder_id, "%s",
+           context->holder_id);
+  snprintf(g_held_scan.strip_label, sizeof g_held_scan.strip_label, "%s",
+           get_strip_label(context));
+  g_held_scan.calibrated_by_task = context->task_id;
+  g_held_scan.used_by_task = context->task_id;
+}
+
+static bool can_the_held_window_serve(const sc_window_fields* fields,
+                                      const sc_task_context* context) {
+  const sc_window_fields* held = &g_held_scan.fields;
+  uint32_t kept_from = context->client_keeps_calibrations_from_task_or_0;
+  bool does_client_hold_its_calibration =
+    context->task_id == g_held_scan.used_by_task ||
+    (kept_from != 0 && kept_from <= g_held_scan.calibrated_by_task);
+  return context->is_single_pass &&
+         sc_run_is_window_held() &&
+         does_client_hold_its_calibration &&
+         strcmp(g_held_scan.holder_id, context->holder_id) == 0 &&
+         strcmp(g_held_scan.strip_label, get_strip_label(context)) == 0 &&
+         held->resolution == fields->resolution &&
+         held->bin == fields->bin &&
+         held->first_pixel == fields->first_pixel &&
+         held->pixels == fields->pixels &&
+         held->line_period_byte_or_0_to_leave_it ==
+           fields->line_period_byte_or_0_to_leave_it;
+}
+
+static bool does_the_drum_stop_before_the_holder_end(
+  const sc_window_fields* fields, const sc_task_context* context) {
+  int64_t holder_lines = ft_get_holder_end_lines(
+    ft_find_holder(context->holder_id), fields->resolution);
+  int64_t lines_the_ring_may_run_ahead =
+    (int64_t)SC_RUN_RING_LINES_PER_BIN * fields->bin;
+  return (int64_t)fields->first_line +
+           fields->lines +
+           lines_the_ring_may_run_ahead <=
+         holder_lines;
+}
+
+static sc_held_step make_held_step(const sc_window_fields* fields,
+                                   uint32_t focus_line,
+                                   const sc_task_context* context) {
+  sc_held_step step;
+  step.ccd_steps = fields->ccd;
+  step.lens_steps = fields->lens;
+  step.focus_line = focus_line;
+  step.first_line = fields->first_line;
+  step.lines = fields->lines;
+  step.calibrated_by_task_or_0_for_this_one =
+    context->task_id == g_held_scan.used_by_task
+      ? 0
+      : g_held_scan.calibrated_by_task;
+  g_held_scan.used_by_task = context->task_id;
+  step.abort = context->abort_flag_or_null;
+  step.progress = context->progress;
+  step.progress_context = context->progress_context;
+  return step;
+}
+
 sc_window_outcome sc_scan_window(io_scanner_handle scanner,
                                  const sc_window* window, int64_t keep_lines,
                                  uint32_t hold_ms,
@@ -564,22 +674,68 @@ sc_window_outcome sc_scan_window(io_scanner_handle scanner,
                                  sc_scan_result* result) {
   sc_fields_scan scan;
   memset(result, 0, sizeof *result);
-  memset(&scan, 0, sizeof scan);
-  if(is_lamp_ok(context) == false) return SC_WINDOW_REFUSED;
-  const ft_holder* holder =
-    find_holder_saying_why_not(context->holder_id, context->message);
-  if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
-  if(sc_plan_window(window, context->lens, holder, &scan.fields,
-                    context->message) != 0) {
+  sc_window_outcome planned = plan_window_scan(window, hold_ms, context, &scan);
+  if(planned != SC_WINDOW_SCANNED) return planned;
+  scan.keep_lines = keep_lines;
+  int32_t scanned;
+  scan.is_window_held =
+    context->is_single_pass &&
+    does_the_drum_stop_before_the_holder_end(&scan.fields, context);
+  scan.held_line = scan.fields.first_line;
+  if(scan.is_window_held && can_the_held_window_serve(&scan.fields, context)) {
+    sc_held_step step =
+      make_held_step(&scan.fields, scan.fields.first_line, context);
+    scanned = sc_run_scan_held_window(scanner, &step, context->sinks, result,
+                                      context->message);
+  } else {
+    scanned = sc_scan_fields(scanner, &scan, context, result);
+    if(scanned == 0 && scan.is_window_held)
+      remember_what_is_held(&scan.fields, context);
+  }
+  return scanned == 0 ? SC_WINDOW_SCANNED : SC_WINDOW_FAILED;
+}
+
+sc_window_outcome sc_read_window_focus(io_scanner_handle scanner,
+                                       const sc_window* window,
+                                       int32_t focus_y_um, uint32_t hold_ms,
+                                       const sc_task_context* context,
+                                       sc_scan_result* result) {
+  sc_fields_scan scan;
+  memset(result, 0, sizeof *result);
+  sc_window_outcome planned = plan_window_scan(window, hold_ms, context, &scan);
+  if(planned != SC_WINDOW_SCANNED) return planned;
+  int64_t focus_line = ft_get_window_pixels_from_um(focus_y_um, window->ppi);
+  int64_t lines_into_the_frame = focus_line - scan.fields.first_line;
+  if(lines_into_the_frame < 0 || lines_into_the_frame >= scan.fields.lines) {
+    sc_say(context->message, SC_MESSAGE_ERROR,
+           "focus: %" PRId32 " um is outside the window\n", focus_y_um);
     return SC_WINDOW_REFUSED;
   }
-  scan.name = "crop";
-  scan.what = "synthesized crop";
-  scan.keep_lines = keep_lines;
-  scan.hold_ms = hold_ms;
-  if(sc_scan_fields(scanner, &scan, context, result) != 0)
-    return SC_WINDOW_FAILED;
-  return SC_WINDOW_SCANNED;
+  scan.held_line = field_checked_within_uint32(focus_line);
+  sc_window_fields at_the_focus = scan.fields;
+  at_the_focus.first_line = scan.held_line;
+  at_the_focus.lines = SC_RUN_FOCUS_READING_LINES;
+  scan.is_window_held =
+    does_the_drum_stop_before_the_holder_end(&at_the_focus, context);
+  scan.is_focus_read_first = true;
+  int32_t read;
+  if(scan.is_window_held == false) {
+    int64_t lines_left = scan.fields.lines - lines_into_the_frame;
+    at_the_focus.lines =
+      field_checked_within_uint32(lines_left < FOCUS_LINES_OF_ITS_OWN_WINDOW
+                                    ? lines_left
+                                    : FOCUS_LINES_OF_ITS_OWN_WINDOW);
+    scan.fields = at_the_focus;
+    read = sc_scan_fields(scanner, &scan, context, result);
+  } else if(can_the_held_window_serve(&scan.fields, context)) {
+    sc_held_step step = make_held_step(&scan.fields, scan.held_line, context);
+    read = sc_run_read_focus_in_held_window(scanner, &step, context->sinks,
+                                            result, context->message);
+  } else {
+    read = sc_scan_fields(scanner, &scan, context, result);
+    if(read == 0) remember_what_is_held(&scan.fields, context);
+  }
+  return read == 0 ? SC_WINDOW_SCANNED : SC_WINDOW_FAILED;
 }
 
 static void say_holder_code(const sc_scan_result* result,

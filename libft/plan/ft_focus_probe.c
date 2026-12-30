@@ -19,6 +19,7 @@ void ft_begin_focus_probe(ft_focus_probe* probe, double dof95_steps,
                           double width_ratio, double reference_score,
                           int32_t lean, int64_t reach_steps) {
   bool is_bucket_width_measured = width_ratio > 0 && isfinite(width_ratio);
+  probe->is_single_pass = false;
   probe->prior_centre_steps = centre_steps;
   probe->crop_spacing_steps = step_steps > 0 ? step_steps : 1;
   probe->dof95_steps = dof95_steps;
@@ -43,6 +44,25 @@ uint32_t ft_get_first_focus_crops(const ft_focus_probe* probe,
   return 2;
 }
 
+void ft_begin_single_pass_focus_probe(ft_focus_probe* probe, double dof95_steps,
+                                      int64_t step_steps, int64_t centre_steps,
+                                      double width_ratio, int64_t reach_steps) {
+  ft_begin_focus_probe(probe, dof95_steps, step_steps, centre_steps,
+                       width_ratio, 0, 1, reach_steps);
+  probe->is_single_pass = true;
+}
+
+void ft_get_first_single_pass_focus_crops(
+  const ft_focus_probe* probe,
+  int64_t offsets_steps[FT_PROBE_SINGLE_PASS_FIRST_CROPS]) {
+  for(int32_t k = 0; k < FT_PROBE_SINGLE_PASS_FIRST_CROPS; k++) {
+    int32_t spacings_above_the_centre =
+      FT_PROBE_SINGLE_PASS_FIRST_CROPS / 2 - k;
+    offsets_steps[k] = probe->prior_centre_steps +
+                       spacings_above_the_centre * probe->crop_spacing_steps;
+  }
+}
+
 bool ft_add_focus_crop(ft_focus_probe* probe, int64_t offset_steps,
                        double score) {
   if(probe->crop_count >= FT_PROBE_CROPS_MAX) return false;
@@ -65,6 +85,9 @@ const char* ft_describe_probe_why(ft_probe_why why) {
     case FT_PROBE_WHY_CROPS:
       return "unable to determine focus, no sharpest place within the crops "
              "a probe may take.";
+    case FT_PROBE_WHY_FAR:
+      return "unable to determine focus, the sharpest place is too far from "
+             "the expected focus.";
   }
   return "";
 }
@@ -218,6 +241,63 @@ static void floor_scores_to_keep_logs_finite(double* scores, uint32_t count) {
   }
 }
 
+static ft_focus_verdict say_no_focus(ft_probe_why why) {
+  ft_focus_verdict verdict = {0};
+  verdict.outcome = FT_PROBE_NONE;
+  verdict.why_no_focus = why;
+  return verdict;
+}
+
+static ft_focus_verdict judge_single_pass(const ft_focus_probe* probe,
+                                          const int64_t* offsets,
+                                          const double* scores,
+                                          uint32_t count) {
+  int64_t first[FT_PROBE_SINGLE_PASS_FIRST_CROPS];
+  ft_get_first_single_pass_focus_crops(probe, first);
+  for(uint32_t i = 0; i < FT_PROBE_SINGLE_PASS_FIRST_CROPS; i++) {
+    if(is_scanned(offsets, count, first[i]) == false &&
+       count < FT_PROBE_SINGLE_PASS_FIRST_CROPS) {
+      return decide_next_crop_or_none(probe, first[i]);
+    }
+  }
+  uint32_t top = 0, bottom = 0;
+  for(uint32_t i = 1; i < count; i++) {
+    if(scores[i] > scores[top]) top = i;
+    if(scores[i] < scores[bottom]) bottom = i;
+  }
+  if((scores[top] - scores[bottom]) / scores[top] <
+     FT_PROBE_SINGLE_PASS_FLAT_MAX_SHARE) {
+    return say_no_focus(FT_PROBE_WHY_FLAT);
+  }
+  bool is_top_at_an_end = top == 0 || top == count - 1;
+  if(is_top_at_an_end) {
+    if(count >= FT_PROBE_SINGLE_PASS_CROPS_MAX)
+      return say_no_focus(FT_PROBE_WHY_CROPS);
+    int32_t side = top == 0 ? -1 : 1;
+    return decide_next_crop_or_none(
+      probe, offsets[top] + side * probe->crop_spacing_steps);
+  }
+  double x[3], y[3];
+  for(uint32_t i = 0; i < 3; i++) {
+    x[i] = (double)offsets[top - 1 + i];
+    y[i] = scores[top - 1 + i];
+  }
+  ft_focus_verdict verdict = {0};
+  if(fit_concave_log_parabola(x, y, &verdict.focus_peak_steps,
+                              &verdict.in_focus_score_estimate,
+                              &verdict.curve_k) == false) {
+    return say_no_focus(FT_PROBE_WHY_FLAT);
+  }
+  if(fabs(verdict.focus_peak_steps - (double)probe->prior_centre_steps) >
+     FT_PROBE_SINGLE_PASS_FAR_STEPS) {
+    return say_no_focus(FT_PROBE_WHY_FAR);
+  }
+  verdict.outcome = FT_PROBE_DONE;
+  verdict.why_no_focus = FT_PROBE_WHY_FOUND;
+  verdict.bracketed_curve_k_or_0 = verdict.curve_k;
+  return verdict;
+}
+
 ft_focus_verdict ft_judge_focus_probe(const ft_focus_probe* probe) {
   ft_focus_verdict verdict = {0};
   uint32_t count = probe->crop_count;
@@ -236,6 +316,8 @@ ft_focus_verdict ft_judge_focus_probe(const ft_focus_probe* probe) {
                                  probe->scan_order_scores, count, offsets,
                                  scores);
   floor_scores_to_keep_logs_finite(scores, count);
+  if(probe->is_single_pass)
+    return judge_single_pass(probe, offsets, scores, count);
   if(probe->band_reference_score_or_0 > 0 &&
      has_decided_by_reference_rule3(probe, offsets, scores, count, &verdict)) {
     return verdict;

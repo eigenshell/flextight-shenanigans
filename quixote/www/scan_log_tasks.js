@@ -119,7 +119,7 @@ async function scanPlannedEstimatesAdded(scanId, line, fields, plannedJobText) {
   for (const n of fields.frames) {
     const isPlanOver = !!pvOpen() || scanLogLatest(scanId, "scan.planned", n) !== line;
     if (isPlanOver) return;
-    const estimate = await ft("frameEstimate", plannedJobText, n).catch(() => null);
+    const estimate = await ft("frameEstimate", plannedJobText, n, singlePassIsOn()).catch(() => null);
     estimate_s[n] = estimate ? estimate.seconds : null;
   }
   const isWrittenAlready = !!line.id;

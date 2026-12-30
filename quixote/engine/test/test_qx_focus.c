@@ -323,6 +323,42 @@ static void test_strip_focus_text_reads_back_the_same_frames(void) {
   free(read);
 }
 
+static void test_strip_focus_text_keeps_the_films_shift(void) {
+  qx_focus* written = new_focus();
+  qx_focus* read = new_focus();
+  qx_out reply = {NULL, 0, 0};
+  CHECK(qx_focus_put_film_shift(written, 1.276, &reply, NULL) == 0);
+  CHECK(qx_focus_strip_put(written, 2, 14.5, 7, 33.4, 0.25, &reply, NULL) == 0);
+  CHECK(qx_focus_strip_load(read, (const char*)reply.bytes, reply.length) == 1);
+  CHECK_NEAR(read->film_shift_mm, 1.276, 1e-9);
+  CHECK(qx_focus_strip_load(read, "", 0) == 0 && read->film_shift_mm == 0);
+  CHECK(qx_focus_put_film_shift(written, NAN, &reply, NULL) == -1);
+  CHECK(written->film_shift_mm == 1.276);
+  qx_out_free(&reply);
+  free(written);
+  free(read);
+}
+
+static void test_a_single_pass_always_reads_focus_three_times(void) {
+  window_case c = make_window_case(1);
+  c.plan->frames[0].has_focus_probe_before_window = true;
+  c.question.request = &c.request;
+  qx_focus* focus = new_focus();
+  qx_focus_scan_verdict before = qx_focus_judge_scan(
+    focus, &ft_lens_default, &c.no_strip, c.plan, 1, &c.request, 3460);
+  focus->is_single_pass = true;
+  qx_focus_scan_verdict judged = qx_focus_judge_scan(
+    focus, &ft_lens_default, &c.no_strip, c.plan, 1, &c.request, 3460);
+  CHECK(before.probe.crop_count == 2);
+  CHECK(judged.is_probe && judged.probe.crop_count == 3);
+  CHECK(judged.step >= 1200 && judged.step >= before.step);
+  CHECK(judged.probe.crop_offsets_steps[1] == judged.window.offset_steps);
+  CHECK(judged.probe.crop_offsets_steps[0] ==
+        judged.window.offset_steps + judged.step);
+  free(c.plan);
+  free(focus);
+}
+
 static void test_strip_focus_refuses_a_bad_result(void) {
   qx_focus* focus = new_focus();
   qx_out reply = {NULL, 0, 0};
@@ -453,6 +489,8 @@ int main(void) {
   test_a_window_names_the_frames_its_start_was_taken_from();
   test_a_frame_at_the_same_place_gives_no_lean();
   test_strip_focus_text_reads_back_the_same_frames();
+  test_strip_focus_text_keeps_the_films_shift();
+  test_a_single_pass_always_reads_focus_three_times();
   test_strip_focus_refuses_a_bad_result();
   test_strip_focus_text_skips_numbers_no_frame_can_hold();
   test_the_focus_map_needs_a_holder_before_it_records();

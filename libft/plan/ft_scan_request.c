@@ -8,6 +8,7 @@
 
 #define HIGH_MAGNIFICATION_BRACKET_STEP 500
 #define FOCUS_STEP_ROUNDING 50
+#define SINGLE_PASS_SMALLEST_FOCUS_STEP 1200
 #define USE_THE_FOCUS_CURVE (-1)
 
 static const uint32_t SCAN_CROP_HOLD_BEFORE_CALIBRATION_MS = 3000;
@@ -78,6 +79,13 @@ long ft_get_scan_focus_step(const ft_lens* l, double scale, int bin) {
             FOCUS_STEP_ROUNDING;
   return st > HIGH_MAGNIFICATION_BRACKET_STEP ? st
                                               : HIGH_MAGNIFICATION_BRACKET_STEP;
+}
+
+long ft_get_single_pass_focus_step(const ft_lens* l, double scale, int bin) {
+  long step = ft_get_scan_focus_step(l, scale, bin);
+  return step > SINGLE_PASS_SMALLEST_FOCUS_STEP
+           ? step
+           : SINGLE_PASS_SMALLEST_FOCUS_STEP;
 }
 
 int ft_get_scan_todo(const ft_job* j, int scan) {

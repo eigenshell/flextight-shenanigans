@@ -340,7 +340,35 @@ static void test_ledger_oldest_first_and_the_longest_fits(void) {
   CHECK(sc_body_write_ledger(records, SC_LEDGER_TASKS, out, 20) == -1);
 }
 
+static void test_single_pass_is_an_optional_true_of_a_scan(void) {
+  sc_task task;
+  CHECK(parse(SCAN_TASK, &task) == 0 && task.is_single_pass == false);
+#define SCAN_WITH(extra)                                                   \
+  "{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w03\",\"window\":{\"x\":" \
+  "1200,\"y\":38500,\"w\":24600,\"h\":37000,\"ppi\":3200,\"bin\":1},"      \
+  "\"focus\":{\"offset\":0},\"then\":\"wait\",\"holder\":\"24x217\"" extra "}"
+  CHECK(parse(SCAN_WITH(",\"single_pass\": true"), &task) == 0);
+  CHECK(task.is_single_pass);
+  CHECK(task.client_keeps_calibrations_from_task_or_0 == 0);
+  CHECK(parse(SCAN_WITH(",\"calibration\":12,\"single_pass\":true"), &task) ==
+        0);
+  CHECK(task.client_keeps_calibrations_from_task_or_0 == 12);
+  expect_refused(SCAN_WITH(",\"single_pass\":1"),
+                 "single_pass: true, or left out");
+  expect_refused(SCAN_WITH(",\"single_pass\":tru"),
+                 "single_pass: true, or left out");
+  expect_refused(SCAN_WITH(",\"calibration\":12"),
+                 "calibration: only with single_pass");
+  expect_refused(SCAN_WITH(",\"single_pass\":true,\"calibration\":-1"),
+                 "calibration: a task id");
+  expect_refused(
+    "{\"strip\":\"s\",\"kind\":\"preview\",\"name\":\"p\",\"then\":"
+    "\"home\",\"holder\":\"auto\",\"single_pass\":true}",
+    "single_pass: only for a scan");
+}
+
 int main(void) {
+  test_single_pass_is_an_optional_true_of_a_scan();
   test_scan_task_every_field();
   test_every_task_names_its_holder_and_only_a_preview_auto();
   test_exposure_reaches_the_window();

@@ -22,6 +22,7 @@
 #define MESSAGE_LINE_CAPACITY_BYTES SC_EVENTS_LINE_MAX
 #define RECORD_TEXT_CAPACITY_BYTES 512
 #define PPI_TEXT_BYTES 24
+#define CALIBRATION_TEXT_BYTES 24
 #define RESOLUTION_FIELD_PER_PPI ((uint32_t)FT_RESOLUTION_FIELD_PER_PPI)
 #define RECORDS_BEFORE_CALIBRATION 2
 #define RECORDS_BEFORE_IMAGE \
@@ -279,6 +280,13 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
   bool is_calibration_reused = r->is_calibration_reused;
   int64_t before_image =
     is_calibration_reused ? RECORDS_BEFORE_CALIBRATION : RECORDS_BEFORE_IMAGE;
+  char calibration[CALIBRATION_TEXT_BYTES] = "";
+  if(r->calibrated_by_task_or_0_for_this_one != 0) {
+    snprintf(calibration, sizeof calibration, "\ncal_task=%" PRIu32,
+             r->calibrated_by_task_or_0_for_this_one);
+  } else if(is_calibration_reused) {
+    snprintf(calibration, sizeof calibration, "\ncal_from=1");
+  }
   char ppi[PPI_TEXT_BYTES];
   write_ppi(r->resolution_ppi_x10000, ppi);
   const char* holder = r->previewed_holder_id_or_null;
@@ -295,8 +303,7 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
            ft_read_big_endian32(descriptor, DESCRIPTOR_X_OFFSET),
            r->wanted_lines_after_cap, r->first_line,
            descriptor[SC_RUN_BIN_OFFSET], r->line_period_byte, r->line_bytes,
-           is_calibration_reused ? 0 : SC_RUN_CALIBRATION_LINES,
-           is_calibration_reused ? "\ncal_from=1" : "",
+           is_calibration_reused ? 0 : SC_RUN_CALIBRATION_LINES, calibration,
            ft_read_big_endian32(descriptor, FT_SET_WINDOW_CCD_BE32_OFFSET),
            ft_read_big_endian32(descriptor, FT_SET_WINDOW_LENS_BE32_OFFSET),
            descriptor[DESCRIPTOR_LAMP_OFFSET], bits, encoding,

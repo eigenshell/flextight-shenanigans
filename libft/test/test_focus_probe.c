@@ -292,6 +292,71 @@ static void test_still_rising_after_every_crop_allowed_is_no_peak(void) {
   CHECK(ft_describe_probe_why(FT_PROBE_WHY_FLAT)[0] != 0);
 }
 
+static void begin_single_pass(ft_focus_probe* probe, int64_t centre) {
+  ft_begin_single_pass_focus_probe(probe, 1700, 1200, centre, 0, 16000);
+}
+
+static ft_focus_verdict judge_single_pass_crops(int64_t centre, int64_t low,
+                                                const double* scores,
+                                                uint32_t count) {
+  ft_focus_probe probe;
+  begin_single_pass(&probe, centre);
+  for(uint32_t i = 0; i < count; i++) {
+    ft_add_focus_crop(&probe, low + (int64_t)i * 1200, scores[i]);
+  }
+  return ft_judge_focus_probe(&probe);
+}
+
+static void test_single_pass_starts_with_3_crops_1200_apart(void) {
+  ft_focus_probe probe;
+  begin_single_pass(&probe, -900);
+  int64_t first[FT_PROBE_SINGLE_PASS_FIRST_CROPS];
+  ft_get_first_single_pass_focus_crops(&probe, first);
+  CHECK(first[0] == 300 && first[1] == -900 && first[2] == -2100);
+}
+
+static void test_single_pass_takes_at_most_3_crops_more_at_an_end(void) {
+  static const double RISING[] = {0.04, 0.05, 0.06, 0.07, 0.08, 0.09};
+  for(uint32_t count = 3; count < FT_PROBE_SINGLE_PASS_CROPS_MAX; count++) {
+    ft_focus_verdict d = judge_single_pass_crops(-900, -2100, RISING, count);
+    CHECK(d.outcome == FT_PROBE_NEXT);
+    CHECK(d.next_crop_offset_steps == -2100 + (int64_t)count * 1200);
+  }
+  ft_focus_verdict d = judge_single_pass_crops(-900, -2100, RISING,
+                                               FT_PROBE_SINGLE_PASS_CROPS_MAX);
+  CHECK(d.outcome == FT_PROBE_NONE && d.why_no_focus == FT_PROBE_WHY_CROPS);
+  static const double FALLING[] = {0.09, 0.07, 0.05};
+  d = judge_single_pass_crops(-900, -2100, FALLING, 3);
+  CHECK(d.outcome == FT_PROBE_NEXT && d.next_crop_offset_steps == -3300);
+}
+
+static void test_single_pass_finds_no_focus_when_flat_or_far(void) {
+  static const double FLAT[] = {0.0500, 0.0505, 0.0502};
+  ft_focus_verdict d = judge_single_pass_crops(-900, -2100, FLAT, 3);
+  CHECK(d.outcome == FT_PROBE_NONE && d.why_no_focus == FT_PROBE_WHY_FLAT);
+  static const double PEAK[] = {0.05, 0.09, 0.06};
+  d = judge_single_pass_crops(-800, 300, PEAK, 3);
+  CHECK(d.outcome == FT_PROBE_DONE);
+  d = judge_single_pass_crops(-1000, 300, PEAK, 3);
+  CHECK(d.outcome == FT_PROBE_NONE && d.why_no_focus == FT_PROBE_WHY_FAR);
+}
+
+static void test_single_pass_measures_the_real_strip_as_the_trial_did(void) {
+  static const struct {
+    int64_t low;
+    double scores[3], peak;
+  } FRAMES[] = {{-2100, {0.060127, 0.104315, 0.084743}, -629},
+                {-1850, {0.086254, 0.094587, 0.060523}, -1045},
+                {-2250, {0.082141, 0.111027, 0.088612}, -964},
+                {-2150, {0.049200, 0.074937, 0.054511}, -867}};
+  for(size_t at = 0; at < sizeof FRAMES / sizeof FRAMES[0]; at++) {
+    ft_focus_verdict d = judge_single_pass_crops(
+      FRAMES[at].low + 1200, FRAMES[at].low, FRAMES[at].scores, 3);
+    CHECK(d.outcome == FT_PROBE_DONE);
+    CHECK(fabs(d.focus_peak_steps - FRAMES[at].peak) < 2);
+  }
+}
+
 static void test_focus_width_k_keeps_95_percent_at_half_the_dof95(void) {
   const double dof = 651;
   double k = ft_get_focus_width_k(dof);
@@ -332,6 +397,10 @@ int main(void) {
   test_one_zero_beside_a_sharper_crop_probes_on();
   test_rising_toward_the_reach_is_no_peak();
   test_still_rising_after_every_crop_allowed_is_no_peak();
+  test_single_pass_starts_with_3_crops_1200_apart();
+  test_single_pass_takes_at_most_3_crops_more_at_an_end();
+  test_single_pass_finds_no_focus_when_flat_or_far();
+  test_single_pass_measures_the_real_strip_as_the_trial_did();
   test_focus_width_k_keeps_95_percent_at_half_the_dof95();
   test_without_a_reference_the_first_crops_flank_the_centre();
   test_first_side_0_counts_as_plus_1();

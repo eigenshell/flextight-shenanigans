@@ -124,7 +124,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
 	ftw_focusmap_peak \
 	ftw_region_sharpness \
-	ftw_focus_strip_load ftw_focus_strip_put \
+	ftw_focus_strip_load ftw_focus_strip_put ftw_film_shift ftw_film_shift_forget \
 	ftw_focus_calibration \
 	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check \
@@ -143,6 +143,7 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name \
 	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_probe_band \
 	ftw_probe_replay ftw_probe_check ftw_probe_step ftw_probe_answer \
+	ftw_single_pass \
 	ftw_frame_names ftw_split_cut \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue ftw_writer ftw_scan_rules \

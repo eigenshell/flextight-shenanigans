@@ -12,6 +12,7 @@ function pull(j) {
       checks = windowChecks(j);
     edgeFollow(j, td, checks);
     afterFollow(j, td, checks);
+    if (j.body && j.body.single_pass) filmShiftFollow(j, td);
     focusCropsReceivedSay(s, j, td);
     if (j.kind === "scan") wrFollow(s, j.name, j.id, j.frames, td);
   }

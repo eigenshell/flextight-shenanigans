@@ -128,6 +128,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/core/sc_motion.c
   ${SANCHO_DIR}/core/sc_stream.c
   ${SANCHO_DIR}/core/sc_scan.c
+  ${SANCHO_DIR}/core/sc_drum.c
   ${SANCHO_DIR}/core/sc_run.c
   ${SANCHO_DIR}/core/sc_safety.c
   ${SANCHO_DIR}/core/sc_window.c

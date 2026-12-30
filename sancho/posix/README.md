@@ -262,9 +262,9 @@ a reconnect at `from=N` loses nothing and repeats nothing. Each scan:
 
 | type | | index | bytes |
 |---|---|---|---|
-| 1 | HEADER | i | text `key=value\n`: `crop`, `preset` (preview\|crop), `ppi`, `px` (pixels per line), `x`, `lines` (image lines expected), `y`, `bin`, `line_period` (the timer byte of one line's time, 2 is the shortest), `blklen` (bytes per line, px x 6), `cal_lines` (250), `ccd`, `optic`, `lamp`, `image_base` |
+| 1 | HEADER | i | text `key=value\n`: `crop`, `preset` (preview\|crop), `ppi`, `px` (pixels per line), `x`, `lines` (image lines expected), `y`, `bin`, `line_period` (the timer byte of one line's time, 2 is the shortest), `blklen` (bytes per line, px x 6), `cal_lines` (250, or 0: the lines came with an earlier scan), `cal_from=1` (with this task's first scan) or `cal_task` (in a single pass: with the first scan of the task with this id), `ccd`, `optic`, `lamp`, `image_base` |
 | 3 | FAUL | i + 1 | the Faul Pixs table as the scanner sent it (the old `.raw.faul`), the pixels of `faulty.txt` the scanner does not list added to their channels as `<CCD pixel>\t+999\tadded` (without `added`: the scanner lists it itself). When its read failed: a table of `faulty.txt`'s pixels alone, empty without any. A channel holds 64; how many did not fit is logged |
-| 2 | CAL | i + 2 .. i + 251 | one calibration line each (200 dark, then 50 white; the old `.raw.cal`) |
+| 2 | CAL | i + 2 .. i + 251 | one calibration line each (200 dark, then 50 white; the old `.raw.cal`); none when the header says `cal_lines=0` |
 | 4 | IMAGE | image_base = i + 252 on | one image line each (the old `.raw`); its line number is index − image_base |
 | 5 | END | after the last line | text `crop=K kept=N wanted=M`: the scan is whole; a preview that read the holder's barcode adds ` holder_code=770C` (4 hex digits), ` holder_code=none` (no code read) or ` holder_code=unclear` (lines disagreed), then ` holder=24x217`, the holder id the preview ran on: the page decides the holder (libft `ft_decide_holder`) |
 | 6 | ERROR | the next | text, the reason: a scan failed or the task was stopped; every record not acked was dropped, the task leaves no data (the page deletes what it saved) |
@@ -293,6 +293,14 @@ executor thread; a failed task is marked so and the next runs; a task
 is checked against the optics' limits when it is added, before anything
 moves. `then: "wait"` holds the position 30 s for the next task, `home`
 parks at once.
+
+A scan with `"single_pass":true` (experimental) keeps its window open for
+the next one: a following `single_pass` task with the same strip, holder,
+ppi, bin, sideways position, width and exposure is scanned in it, without
+parking and without calibrating again. It gets no calibration lines of its
+own, so it must say which ones its page has: `"calibration":7` means those of
+every task from id 7 on. Any other task closes the window first and runs
+as ever; so do a delete, a failure and the end of the 30 s.
 
 One page controls the scanner at a time (`POST /api/session` gives its
 token); other devices are viewers: the queue, the progress lines and the
@@ -369,7 +377,7 @@ TLS runs on the loop only.
 | `PUT /api/session?unfinished=1` | the controller has work the queue does not show; `unfinished=0`: done. Forgotten at every claim |
 | `DELETE /api/session` | release; 409 `busy` during a job |
 | `GET /api/tasks` | *viewer*; `{rev, boot, is_park_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
-| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"scan","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait","holder":"24x217"}` (`holder` is a holder id from `GET /api/holders`; a preview may say `"auto"`: a first pass reads the holder code off the lead (658 lines at 525 ppi), and a code that is missing, unclear or paired with no holder ends the task `unrecognized holder`, the holder parked; the holder's definition sets the preview's ppi and length and ends every pass, a window past its end is a 422, and a definition that fails its rules ends the task `invalid holder definition` before the scanner moves (on `"auto"`, after the barcode pass, the holder parked); a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; `"exposure":200` asks a scan for 2x the light per line at 2x the time, 100..225, by a longer line period with the drum slowed to match): 202 `{id}` (ids start at 1 each run); `strip` is the page's scan id, a label (`[A-Za-z0-9._-]`, 1..63, not starting with `.`); 422 a bad body or an unsafe window or offset; 409 the name exists; 507 the queue is full |
+| `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"scan","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait","holder":"24x217"}` (`holder` is a holder id from `GET /api/holders`; a preview may say `"auto"`: a first pass reads the holder code off the lead (658 lines at 525 ppi), and a code that is missing, unclear or paired with no holder ends the task `unrecognized holder`, the holder parked; the holder's definition sets the preview's ppi and length and ends every pass, a window past its end is a 422, and a definition that fails its rules ends the task `invalid holder definition` before the scanner moves (on `"auto"`, after the barcode pass, the holder parked); a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; `"exposure":200` asks a scan for 2x the light per line at 2x the time, 100..225, by a longer line period with the drum slowed to match; `"single_pass":true` and `"calibration":<id>`: see Tasks): 202 `{id}` (ids start at 1 each run); `strip` is the page's scan id, a label (`[A-Za-z0-9._-]`, 1..63, not starting with `.`); 422 a bad body or an unsafe window or offset; 409 the name exists; 507 the queue is full |
 | `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
 | `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade`; 503 while two are not yet greeted |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |

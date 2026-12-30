@@ -81,6 +81,7 @@ async function recover(s, job) {
   await redo(s, "strip");
   if (startingScan || s !== cur) return true;
   await postPreview(s, openScan.holder.choice);
+  await filmShiftForget();
   liveReset();
   await streamStart(job);
   st("going on from the frames not written: the preview first");

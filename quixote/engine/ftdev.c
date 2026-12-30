@@ -678,15 +678,29 @@ static int tasks(ftw* w, int argc, char** argv) {
   return 0;
 }
 
-static int keys(ftw* w, int argc, char** argv) {
+static int single_pass_tasks(ftw* w, int argc, char** argv) {
+  ftw_single_pass(w, 1);
+  return tasks(w, argc, argv);
+}
+
+static int keys_with_header(ftw* w, const char* header, int argc, char** argv) {
   int frames[64], n = 0, i;
   if(argc < 3) return EXIT_BAD_COMMAND_LINE;
   if(pass_text_file_to(w, argv[0], ftw_job_load)) return 1;
   for(i = 2; i < argc && n < 64; i++) frames[n++] = atoi(argv[i]);
-  if(ftw_scan_keys(w, frames, n, atof(argv[1])) < 0)
+  if(ftw_scan_keys(w, frames, n, atof(argv[1]), header, strlen(header)) < 0)
     return report_engine_error(w);
   printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
+}
+
+static int keys(ftw* w, int argc, char** argv) {
+  return keys_with_header(w, "", argc, argv);
+}
+
+static int keys_of_scan(ftw* w, int argc, char** argv) {
+  if(argc < 1) return EXIT_BAD_COMMAND_LINE;
+  return keys_with_header(w, argv[0], argc - 1, argv + 1);
 }
 
 static int replay_crops(ftw* w, int count, char** items) {
@@ -1186,7 +1200,9 @@ static const struct {
   {"--motor-positions-import", motor_positions_import},
   {"--motor-positions-export", motor_positions_export},
   {"--tasks", tasks},
+  {"--single-pass-tasks", single_pass_tasks},
   {"--keys", keys},
+  {"--keys-of-scan", keys_of_scan},
   {"--strip-focus", strip_focus},
   {"--probe", probe},
   {"--focusmap", focusmap},

@@ -23,6 +23,8 @@
 #define FOCUS_BAND_EDGE_LINES 2
 #define MM_PER_INCH 25.4
 #define STRIP_LINE_BYTES 160
+#define FILM_SHIFT_KEY "film_shift_mm ="
+#define FILM_SHIFT_MAX_MM 20.0
 #define STRIP_VALUES_PER_FRAME 4
 #define OFFSET_STEPS_FAR_BEYOND_ANY_FOCUS 1e12
 
@@ -187,17 +189,28 @@ int32_t qx_focus_reply_sharpness(qx_out* reply, double sharpness,
            : qx_out_append_format(reply, error_or_null, "{\"sharp\":null}");
 }
 
+static int64_t get_focus_step(const qx_focus* focus, const ft_lens* lens,
+                              double scale, int32_t bin) {
+  return focus->is_single_pass ? ft_get_single_pass_focus_step(lens, scale, bin)
+                               : ft_get_scan_focus_step(lens, scale, bin);
+}
+
 static void replay_crops_into_probe(const qx_focus* focus, const ft_lens* lens,
                                     double ppi, int32_t bin,
                                     double centre_steps, double width,
                                     double reference, int32_t lean,
                                     ft_focus_probe* probe) {
   double scale = ppi * bin;
-  int64_t step = ft_get_scan_focus_step(lens, scale, bin);
+  int64_t step = get_focus_step(focus, lens, scale, bin);
   double dof95 = ft_estimate_depth_of_field95_steps(lens, scale, bin);
-  ft_begin_focus_probe(probe, dof95, step,
-                       round_offset_half_away_from_zero(centre_steps), width,
-                       reference, lean, probe_reach_steps(step));
+  int64_t centre = round_offset_half_away_from_zero(centre_steps);
+  if(focus->is_single_pass) {
+    ft_begin_single_pass_focus_probe(probe, dof95, step, centre, width,
+                                     probe_reach_steps(step));
+  } else {
+    ft_begin_focus_probe(probe, dof95, step, centre, width, reference, lean,
+                         probe_reach_steps(step));
+  }
   for(int32_t k = 0; k < focus->probe_crop_count; k++) {
     ft_add_focus_crop(probe, focus->probe_offsets_ascending_steps[k],
                       focus->probe_sharpness[k]);
@@ -434,6 +447,14 @@ qx_focus_probe_start qx_focus_plan_probe(
   memset(&start, 0, sizeof start);
   start.width =
     ft_get_focusmap_width(&focus->map, focus->holder, question->bucket);
+  if(focus->is_single_pass) {
+    ft_begin_single_pass_focus_probe(
+      &probe, verdict->dof95_steps, question->step, verdict->offset_steps,
+      start.width, probe_reach_steps(question->step));
+    ft_get_first_single_pass_focus_crops(&probe, start.crop_offsets_steps);
+    start.crop_count = FT_PROBE_SINGLE_PASS_FIRST_CROPS;
+    return start;
+  }
   start.reference = strip_reference_score(focus, verdict->frame,
                                           question->bucket, verdict->band_mm);
   ft_begin_focus_probe(&probe, verdict->dof95_steps, question->step,
@@ -466,12 +487,17 @@ qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
   memset(&judged.probe, 0, sizeof judged.probe);
   judged.scale = request->ppi * request->bin_or_0_fastest;
   judged.step =
-    ft_get_scan_focus_step(lens, judged.scale, request->bin_or_0_fastest);
+    get_focus_step(focus, lens, judged.scale, request->bin_or_0_fastest);
   judged.bucket =
     ft_get_focusmap_bucket((double)window_ppi, request->bin_or_0_fastest);
   qx_focus_window_question question = {
     plan, scan, request, judged.step, judged.bucket, judged.scale};
-  judged.window = qx_focus_judge_window(focus, lens, strip, &question);
+  static const qx_strip_view SCANNED_AT_THE_MIDDLE_WHATEVER_THE_TEXTURE = {0};
+  judged.window = qx_focus_judge_window(
+    focus, lens,
+    focus->is_single_pass ? &SCANNED_AT_THE_MIDDLE_WHATEVER_THE_TEXTURE : strip,
+    &question);
+  if(focus->is_single_pass) judged.window.is_map_trusted = false;
   bool is_probe_with_band =
     does_scan_probe_before_its_window(plan, scan) && judged.window.has_band;
   judged.is_probe = is_probe_with_band && !judged.window.is_map_trusted;
@@ -495,9 +521,14 @@ static bool is_strip_frame_a_focus_can_hold(
          values[3] >= 0;
 }
 
+static bool is_shift_a_strip_can_have(double shift_mm) {
+  return shift_mm >= -FILM_SHIFT_MAX_MM && shift_mm <= FILM_SHIFT_MAX_MM;
+}
+
 int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length) {
   size_t at = 0;
   focus->strip_frame_count = 0;
+  focus->film_shift_mm = 0;
   while(text != NULL &&
         at < length &&
         focus->strip_frame_count < FT_MAX_FRAMES_PER_STRIP) {
@@ -509,6 +540,10 @@ int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length) {
     memcpy(line, text + at, line_length);
     line[line_length] = 0;
     at = end + 1;
+    if(strncmp(line, FILM_SHIFT_KEY, sizeof FILM_SHIFT_KEY - 1) == 0) {
+      double shift_mm = strtod(line + sizeof FILM_SHIFT_KEY - 1, NULL);
+      if(is_shift_a_strip_can_have(shift_mm)) focus->film_shift_mm = shift_mm;
+    }
     if(strncmp(line, "frame ", 6) != 0) continue;
     char* cursor = line + 6;
     char* next;
@@ -540,10 +575,41 @@ int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length) {
   return focus->strip_frame_count;
 }
 
+static int32_t write_strip_text(const qx_focus* focus, qx_out* reply,
+                                ft_err* error_or_null) {
+  qx_out_clear(reply);
+  int32_t status = qx_out_append_format(
+    reply, error_or_null,
+    "# focus per frame (spec 2026-11-25): band_mm bucket offset "
+    "top\n");
+  if(focus->film_shift_mm != 0 && status == 0) {
+    status = qx_out_append_format(
+      reply, error_or_null, FILM_SHIFT_KEY " %.3f\n", focus->film_shift_mm);
+  }
+  for(int32_t i = 0; i < focus->strip_frame_count && status == 0; i++) {
+    status = qx_out_append_format(
+      reply, error_or_null, "frame %d = %.3f %ld %lld %.6f\n",
+      (int)focus->strip_frames[i].frame_number,
+      focus->strip_frames[i].band_middle_along_mm,
+      (long)focus->strip_frames[i].scale_bucket,
+      (long long)focus->strip_frames[i].focus_offset_steps,
+      focus->strip_frames[i].in_focus_score);
+  }
+  return status;
+}
+
+int32_t qx_focus_put_film_shift(qx_focus* focus, double shift_mm, qx_out* reply,
+                                ft_err* error_or_null) {
+  if(is_shift_a_strip_can_have(shift_mm) == false)
+    return ft_fail(error_or_null, "film shift: %g mm", shift_mm);
+  focus->film_shift_mm = shift_mm;
+  return write_strip_text(focus, reply, error_or_null);
+}
+
 int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,
                            double band_mm, int32_t bucket, double offset_steps,
                            double top, qx_out* reply, ft_err* error_or_null) {
-  int32_t i, status;
+  int32_t i;
   if(frame_number < 1 ||
      !isfinite(band_mm) ||
      bucket < 1 ||
@@ -567,21 +633,7 @@ int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,
   result->scale_bucket = bucket;
   result->focus_offset_steps = round_offset_half_away_from_zero(offset_steps);
   result->in_focus_score = top;
-  qx_out_clear(reply);
-  status = qx_out_append_format(
-    reply, error_or_null,
-    "# focus per frame (spec 2026-11-25): band_mm bucket offset "
-    "top\n");
-  for(i = 0; i < focus->strip_frame_count && status == 0; i++) {
-    status = qx_out_append_format(
-      reply, error_or_null, "frame %d = %.3f %ld %lld %.6f\n",
-      (int)focus->strip_frames[i].frame_number,
-      focus->strip_frames[i].band_middle_along_mm,
-      (long)focus->strip_frames[i].scale_bucket,
-      (long long)focus->strip_frames[i].focus_offset_steps,
-      focus->strip_frames[i].in_focus_score);
-  }
-  return status;
+  return write_strip_text(focus, reply, error_or_null);
 }
 
 int32_t qx_focus_map_load(qx_focus* focus, const char* text, size_t length,
