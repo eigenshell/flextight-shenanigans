@@ -45,15 +45,16 @@ Other GPUs need the flags below.
 
 1. Open `chrome://flags`.
 2. Set "Unsafe WebGPU Support" (`#enable-unsafe-webgpu`) to Enabled.
-3. Set "Vulkan" (`#enable-vulkan`) to Enabled.
-4. Restart the browser.
+3. Set `#force-enable-webgpu-interop` to Enabled.
+4. Leave "Vulkan" (`#enable-vulkan`) at Default. On Wayland it can leave every frame on the page blank or black.
+5. Restart the browser.
 
 ### Option B: command line
 
 Quit all browser windows, then start it from a terminal:
 
 ```
-chromium --enable-unsafe-webgpu --enable-features=Vulkan --use-angle=gl-egl
+chromium --enable-unsafe-webgpu --enable-features=ForceEnableWebGpuInterop
 ```
 
 Use `google-chrome-stable` in place of `chromium` for Google Chrome.
@@ -91,6 +92,10 @@ JSPI needs Firefox 153 or later. Check it in the console as above.
 - macOS, iOS, iPadOS, visionOS 26 and later: WebGPU on by default.
 - JSPI needs Safari 27 or later.
 - Windows, Linux, Android, ChromeOS: not available.
+
+## Frames blank or black?
+
+On Linux with Wayland, set `chrome://flags/#enable-vulkan` to Default, remove `--enable-features=Vulkan` from the command line, and restart the browser.
 
 ## Still locked?
 
