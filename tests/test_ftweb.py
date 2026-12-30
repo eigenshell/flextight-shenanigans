@@ -3151,7 +3151,7 @@ def test_wasm_scan_record_ops(wasm):
                       "out": None}]}
     renamed = {"stock": "emulsion", "look": "paper"}
     want = {renamed.get(k, k): v for k, v in v2.items()}
-    want.update(schema=10, focus=None,
+    want.update(schema=11, focus=None,
                 frames=[dict(v2["frames"][0], tone=[0, 0, 0, 0], dust=False, earlier=[],
                              fastest=False, hdr=False, focus_probe=None,
                              detail={"nr_sensor": 0.5, "nr_chroma": 0})])
@@ -3161,17 +3161,17 @@ def test_wasm_scan_record_ops(wasm):
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 11}']],
+        ["scanState", ['{"schema": 12}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 10}']]])
+        ["scanCheck", ['{"schema": 11}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v10 appends what it adds"
+    assert list(ok["scan"])[-1] == "focus", "v2 to v11 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 11, this page "
-        "knows 10)")
+        "made by a newer version of this page (scan schema 12, this page "
+        "knows 11)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -3894,7 +3894,7 @@ def test_wasm_scan_change_ops(wasm):
                          "jpeg", "emulsion", "paper", "proxy", "detected",
                          "job", "focus", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (10, "2026-12-01T09:05:00", "0.9")
+        (11, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],

@@ -157,7 +157,7 @@ static void test_the_classic_slide_chain_is_estimate_recipe_too(void) {
   CHECK(memcmp(&r, &a, sizeof r) == 0);
 }
 
-static void test_a_click_is_0_025_d_and_one_of_each_colour_is_one_density(
+static void test_3_clicks_are_0_025_d_and_one_of_each_colour_is_one_density(
   void) {
   ft_cmyd cmy = {1, 1, 1, 0}, d1 = {0, 0, 0, 1};
   ft_recipe r0, r1, r2;
@@ -169,20 +169,20 @@ static void test_a_click_is_0_025_d_and_one_of_each_colour_is_one_density(
     CHECK_NEAR(lift(&r1, c), lift(&r2, c), 1e-6);
     CHECK_NEAR(lift(&r2, c) - lift(&r0, c), -FT_PRINT_CLICK_DENSITY, 1e-6);
   }
-  CHECK(FT_PRINT_CLICK_DENSITY == 0.025);
+  CHECK_NEAR(3 * FT_PRINT_CLICK_DENSITY, 0.025, 1e-15);
 }
 
-static void test_12_density_clicks_are_0_3_d_a_stop(void) {
-  ft_cmyd d12 = {0, 0, 0, 12};
+static void test_36_density_clicks_are_0_3_d_a_stop(void) {
+  ft_cmyd d36 = {0, 0, 0, 36};
   ft_recipe r0, r1;
   one_frame(&CLASSIC, &im, NONE, &r0);
-  one_frame(&CLASSIC, &im, d12, &r1);
+  one_frame(&CLASSIC, &im, d36, &r1);
   CHECK_NEAR(lift(&r1, 1) - lift(&r0, 1), -0.3, 1e-6);
   CHECK_NEAR(r1.print_exposure_stops - r0.print_exposure_stops, -1, 0.004);
 }
 
-static void test_a_colour_click_takes_2_5_cc_of_its_complement(void) {
-  ft_cmyd cc = {1, 0, 0, 0}, mm = {0, 1, 0, 0}, yy = {0, 0, 1, 0};
+static void test_3_colour_clicks_take_2_5_cc_of_their_complement(void) {
+  ft_cmyd cc = {3, 0, 0, 0}, mm = {0, 3, 0, 0}, yy = {0, 0, 3, 0};
   ft_recipe r0, r1;
   one_frame(&CLASSIC, &im, NONE, &r0);
   one_frame(&CLASSIC, &im, cc, &r1);
@@ -203,28 +203,28 @@ static void test_on_the_print_cyan_takes_red_out_and_density_darkens(void) {
   one_frame(&CLASSIC, &im, NONE, &r0);
   for(c = 0; c < 3; c++) t[c] = (float)pow(10, -(BASE[c] + GAMMA[c] * 1.4));
   ft_render_pixel_directly(&r0, t, o0);
-  one_frame(&CLASSIC, &im, (ft_cmyd){4, 0, 0, 0}, &r1);
+  one_frame(&CLASSIC, &im, (ft_cmyd){12, 0, 0, 0}, &r1);
   ft_render_pixel_directly(&r1, t, o1);
   CHECK(o1[0] < o0[0] - 0.01);
-  one_frame(&CLASSIC, &im, (ft_cmyd){0, 0, 0, 4}, &r1);
+  one_frame(&CLASSIC, &im, (ft_cmyd){0, 0, 0, 12}, &r1);
   ft_render_pixel_directly(&r1, t, o1);
   for(c = 0; c < 3; c++) CHECK(o1[c] < o0[c] - 0.01);
 }
 
-static void test_clicks_beyond_99_and_colour_clicks_on_bw_are_refused(void) {
+static void test_clicks_beyond_297_and_colour_clicks_on_bw_are_refused(void) {
   ft_print_frame fr;
   ft_print_roll roll;
   CHECK(ft_measure_print_roll(&CLASSIC, BASE, one, 1, &fr, &roll, &e) == 0);
-  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, (ft_cmyd){100, 0, 0, 0}, &r,
+  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, (ft_cmyd){298, 0, 0, 0}, &r,
                              NULL, NULL, &e) == -1);
-  CHECK(strcmp(e.message, "cmyd: C 100 is out of range (-99..99)") == 0);
-  CHECK(ft_check_print_clicks(&CLASSIC, (ft_cmyd){0, 0, 0, -100}, &e) == -1);
-  CHECK(strcmp(e.message, "cmyd: D -100 is out of range (-99..99)") == 0);
+  CHECK(strcmp(e.message, "cmyd: C 298 is out of range (-297..297)") == 0);
+  CHECK(ft_check_print_clicks(&CLASSIC, (ft_cmyd){0, 0, 0, -298}, &e) == -1);
+  CHECK(strcmp(e.message, "cmyd: D -298 is out of range (-297..297)") == 0);
   CHECK(ft_check_print_clicks(&BW, (ft_cmyd){0, 1, 0, 0}, &e) == -1);
   CHECK(strcmp(e.message,
                "cmyd: test-bw is black and white: C, M and Y "
                "must be 0") == 0);
-  CHECK(ft_check_print_clicks(&BW, (ft_cmyd){0, 0, 0, -99}, &e) == 0);
+  CHECK(ft_check_print_clicks(&BW, (ft_cmyd){0, 0, 0, -297}, &e) == 0);
 }
 
 static void test_a_tint_beyond_50_cc_is_clamped_and_reported(void) {
@@ -232,11 +232,11 @@ static void test_a_tint_beyond_50_cc_is_clamped_and_reported(void) {
   ft_print_roll roll;
   bool clamped = true;
   CHECK(ft_measure_print_roll(&CLASSIC, BASE, one, 1, &fr, &roll, &e) == 0);
-  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, (ft_cmyd){30, 0, 0, 0}, &r,
+  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, (ft_cmyd){90, 0, 0, 0}, &r,
                              NULL, &clamped, &e) == 0);
   CHECK(clamped == true && r.filtration_cc[0] == -50);
   CHECK(ft_validate_recipe(&r, &e) == 0);
-  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, (ft_cmyd){20, 0, 0, 0}, &r,
+  CHECK(ft_make_print_recipe(&CLASSIC, &roll, &fr, (ft_cmyd){60, 0, 0, 0}, &r,
                              NULL, &clamped, &e) == 0);
   CHECK(clamped == false && r.filtration_cc[0] == -50);
 }
@@ -513,11 +513,11 @@ int main(void) {
 
   test_the_classic_chain_is_estimate_recipe_bit_for_bit();
   test_the_classic_slide_chain_is_estimate_recipe_too();
-  test_a_click_is_0_025_d_and_one_of_each_colour_is_one_density();
-  test_12_density_clicks_are_0_3_d_a_stop();
-  test_a_colour_click_takes_2_5_cc_of_its_complement();
+  test_3_clicks_are_0_025_d_and_one_of_each_colour_is_one_density();
+  test_36_density_clicks_are_0_3_d_a_stop();
+  test_3_colour_clicks_take_2_5_cc_of_their_complement();
   test_on_the_print_cyan_takes_red_out_and_density_darkens();
-  test_clicks_beyond_99_and_colour_clicks_on_bw_are_refused();
+  test_clicks_beyond_297_and_colour_clicks_on_bw_are_refused();
   test_a_tint_beyond_50_cc_is_clamped_and_reported();
   test_classic_stretches_a_thin_frame_to_its_own_range();
   test_stock_prints_every_frame_at_scale_times_the_roll_median_ratio();

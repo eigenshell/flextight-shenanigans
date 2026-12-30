@@ -38,7 +38,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":10,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":11,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"emulsion\":\"portra400\","

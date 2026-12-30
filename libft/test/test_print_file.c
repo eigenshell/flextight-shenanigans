@@ -81,8 +81,8 @@ static void test_setting_clicks_adds_sorts_drops_and_checks_sections(void) {
         ft_get_print_clicks(&pf, 2).cyan == 0);
   CHECK(ft_set_print_clicks(&pf, 9, (ft_cmyd){0, 0, 0, 0}, &e) == 0);
   CHECK(pf.frame_count == 1 && pf.frames[0].frame_number == 2);
-  CHECK(ft_set_print_clicks(&pf, 4, (ft_cmyd){0, 0, 0, 100}, &e) == -1);
-  CHECK(strcmp(e.message, "cmyd: D 100 is out of range (-99..99)") == 0);
+  CHECK(ft_set_print_clicks(&pf, 4, (ft_cmyd){0, 0, 0, 298}, &e) == -1);
+  CHECK(strcmp(e.message, "cmyd: D 298 is out of range (-297..297)") == 0);
   CHECK(ft_set_print_clicks(&pf, 10000, (ft_cmyd){0, 0, 0, 1}, &e) == -1);
   CHECK(strcmp(e.message, "frame 10000 (0..9999)") == 0);
   ft_init_print_file(&pf, "generic-bw");
@@ -185,13 +185,13 @@ static void test_every_parse_error_names_its_line(void) {
         "line 3: [frame 2] twice");
   fails("emulsion = generic-neg\n[frame 2]\ncmyd = 1 2 3\n",
         "line 3: cmyd: '1 2 3' is not four whole numbers (c m y d, "
-        "-99..99)");
+        "-297..297)");
   fails("emulsion = generic-neg\n[frame 2]\ncmyd = 1 2 3 4.5\n",
         "line 3: cmyd: '1 2 3 4.5' is not four whole numbers (c m y d, "
-        "-99..99)");
-  fails("emulsion = generic-neg\n[frame 2]\ncmyd = 0 0 0 100\n",
-        "line 3: cmyd: '0 0 0 100' is not four whole numbers (c m y d, "
-        "-99..99)");
+        "-297..297)");
+  fails("emulsion = generic-neg\n[frame 2]\ncmyd = 0 0 0 298\n",
+        "line 3: cmyd: '0 0 0 298' is not four whole numbers (c m y d, "
+        "-297..297)");
   fails(
     "emulsion = generic-neg\n[frame 2]\ncmyd = 1 0 0 0\ncmyd = 1 0 0 "
     "0\n",

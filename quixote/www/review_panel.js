@@ -116,7 +116,10 @@ async function pick(n, onPicking = () => {}) {
     }
   }
   if (!f || openScan !== scan || !frame(n)) return;
-  if (n !== sel) dragsOver();
+  if (n !== sel) {
+    dragsOver();
+    sliderForUpAndDownLetGo();
+  }
   onPicking();
   sel = n;
   pickNextSealedFrame = 0;

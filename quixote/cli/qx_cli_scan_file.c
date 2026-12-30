@@ -56,10 +56,10 @@ int32_t qx_cli_scan_file_read(qx_cli_scan_file* file, ftw* engine,
     qx_cli_library_read_state(engine, library_folder, place, error);
   if(state == NULL) return -1;
   int32_t result = check_state(place, state, error);
+  char* text = result == 0 ? qx_json_to_text(qx_json_get(state, "scan")) : NULL;
   qx_json_free(state);
   if(result != 0) return -1;
-  char* text = qx_cli_library_read_scan(library_folder, place, error);
-  if(text == NULL) return -1;
+  if(text == NULL) return ft_fail(error, "out of memory");
   result =
     qx_cli_scan_file_take(file, engine, library_folder, place, text, error);
   free(text);

@@ -7,7 +7,7 @@
 #include "test/ftest.h"
 
 static const char SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING[] =
-  "{\"schema\":10,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
+  "{\"schema\":11,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
   ":\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"au"
   "to\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"j"
   "peg\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip"
@@ -269,12 +269,12 @@ static void test_broken_or_read_only_state_says_why(void) {
                    "scan.json has no schema (a whole number from 1)"));
   CHECK(state_says("{\"schema\":0}", "broken",
                    "scan.json has no schema (a whole number from 1)"));
-  CHECK(state_says("{\"schema\":11}", "read-only",
-                   "made by a newer version of this page (scan schema 11, "
-                   "this page knows 10)"));
+  CHECK(state_says("{\"schema\":12}", "read-only",
+                   "made by a newer version of this page (scan schema 12, "
+                   "this page knows 11)"));
   CHECK(state_says("{\"schema\":1e21}", "read-only",
                    "made by a newer version of this page (scan schema "
-                   "1e+21, this page knows 10)"));
+                   "1e+21, this page knows 11)"));
   CHECK(state_says("{\"schema\":5,\"rating\":1}", "broken",
                    "scan.json rating is an unknown key"));
 }
@@ -299,6 +299,11 @@ static void rename_key(qx_json* object, const char* from, const char* to) {
 static void add_v8_detail_keys_always_0(qx_json* detail) {
   set_string(detail, "nr_grain", "0");
   set_string(detail, "sharpen", "0");
+}
+static void as_v10_with_clicks(qx_json* r) {
+  set_string(r, "schema", "10");
+  set_string(frame_of(r, 0), "cmyd", "[-1,0,99,-99]");
+  set_string(qx_json_get(frame_of(r, 0), "out"), "cmyd", "[1,-2,0,10]");
 }
 static void as_v9_without_tone(qx_json* r) {
   set_string(r, "schema", "9");
@@ -408,7 +413,7 @@ static void as_v8_with_a_leftover_peek(qx_json* r) {
   set_string(frame_of(r, 0), "peek", "1");
 }
 
-static void as_v10_with_a_leftover_stock(qx_json* r) {
+static void as_v11_with_a_leftover_stock(qx_json* r) {
   set_string(r, "stock", "\"portra400\"");
 }
 
@@ -566,7 +571,7 @@ static void test_v8_refuses_the_v7_peek_key(void) {
 }
 
 static void test_v10_refuses_the_v8_stock_key(void) {
-  CHECK(check_says(as_v10_with_a_leftover_stock, "stock is an unknown key"));
+  CHECK(check_says(as_v11_with_a_leftover_stock, "stock is an unknown key"));
 }
 
 static void check_tone_is_0(const qx_json* tone) {
@@ -608,19 +613,52 @@ static void test_v8_stock_and_look_are_read_as_emulsion_and_paper(void) {
 static void test_v9_frames_and_jpegs_get_tone_sliders_at_0(void) {
   qx_json* value = read_changed_expecting_ok(as_v9_without_tone);
   char* scan = qx_json_to_text(qx_json_get(value, "scan"));
-  char* same_scan_in_v10 = seven_frames_changed_text(NULL);
+  char* same_scan_now = seven_frames_changed_text(NULL);
   qx_json* got = qx_json_parse(scan, strlen(scan), NULL);
-  CHECK(qx_json_get(got, "schema")->number == 10);
+  CHECK(qx_json_get(got, "schema")->number == QX_SCAN_SCHEMA);
   for(qx_json* f = qx_json_get(got, "frames")->first; f != NULL; f = f->next) {
     check_tone_is_0(qx_json_get(f, "tone"));
     qx_json* out = qx_json_get(f, "out");
     if(qx_json_is_object(out)) check_tone_is_0(qx_json_get(out, "tone"));
   }
-  CHECK(strlen(scan) == strlen(same_scan_in_v10));
+  CHECK(strlen(scan) == strlen(same_scan_now));
   free(scan);
-  free(same_scan_in_v10);
+  free(same_scan_now);
   qx_json_free(got);
   qx_json_free(value);
+}
+
+static bool holds_numbers(const qx_json* list, const double want[4]) {
+  const qx_json* item = list->first;
+  for(int i = 0; i < 4; i++, item = item->next)
+    if(item == NULL || item->number != want[i]) return false;
+  return item == NULL;
+}
+
+static void test_v10_clicks_of_frames_and_jpegs_become_thirds(void) {
+  qx_json* value = read_changed_expecting_ok(as_v10_with_clicks);
+  qx_json* scan = qx_json_get(value, "scan");
+  qx_json* frame = frame_of(scan, 0);
+  CHECK(qx_json_get(scan, "schema")->number == QX_SCAN_SCHEMA);
+  CHECK(holds_numbers(qx_json_get(frame, "cmyd"),
+                      (const double[4]){-3, 0, 297, -297}));
+  CHECK(holds_numbers(qx_json_get(qx_json_get(frame, "out"), "cmyd"),
+                      (const double[4]){3, -6, 0, 30}));
+  qx_json_free(value);
+}
+
+static void test_v11_clicks_stay_as_they_are(void) {
+  char* text = seven_frames_changed_text(as_v10_with_clicks);
+  char* once = qx_scan_state(text, strlen(text));
+  qx_json* first = qx_json_parse(once, strlen(once), NULL);
+  char* scan = qx_json_to_text(qx_json_get(first, "scan"));
+  char* twice = qx_scan_state(scan, strlen(scan));
+  CHECK(strcmp(once, twice) == 0);
+  free(text);
+  free(once);
+  free(scan);
+  free(twice);
+  qx_json_free(first);
 }
 
 static void test_v3_frame_without_detail_is_brought_up_then_checked(void) {
@@ -646,6 +684,8 @@ int main(void) {
   test_v8_stock_and_look_are_read_as_emulsion_and_paper();
   test_v9_frames_and_jpegs_get_tone_sliders_at_0();
   test_v3_jpeg_takes_its_frames_noise_reduction();
+  test_v10_clicks_of_frames_and_jpegs_become_thirds();
+  test_v11_clicks_stay_as_they_are();
   test_v3_frame_without_detail_is_brought_up_then_checked();
   test_v5_frames_get_planned_for_dmax();
   test_v6_frames_get_hdr_off();

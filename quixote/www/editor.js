@@ -176,6 +176,7 @@ async function edOpen(id, n) {
   edOpenedAt = location.hash;
   const by = actedBy();
   dragsOver();
+  sliderForUpAndDownLetGo();
   edBuild();
   await edFlush();
   const scanEditedBefore = ed && ed.id,
