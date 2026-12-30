@@ -2168,7 +2168,8 @@ def cli_out(tools, *args):
 
 
 def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
-              holder="24x217", probing_frames=(), strip_focus_text=None):
+              holder="24x217", probing_frames=(), strip_focus_text=None,
+              option="--tasks"):
     m = "-"
     if fmap is not None:
         m = map_file(tmp_path, fmap)
@@ -2178,7 +2179,7 @@ def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
         f.write_text(strip_focus_text)
     sizes = ["%g%s" % (px, ":1" if i + 1 in probing_frames else "")
              for i, px in enumerate(REVIEW_SIZES_BY_FRAME)]
-    return json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, strip, "-", m,
+    return json.loads(cli_out(tools, option, PREVIEW_JOB, strip, "-", m,
                               holder, f, *sizes))
 
 
@@ -2218,6 +2219,84 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
         (1550, 0, "offset")
     assert got[2]["task"]["focus"] == {"offset": 0}
     assert cli_tasks(tools, tmp_path, probing_frames=(1, 2)) == got
+
+
+@needs_cc
+def test_engine_single_pass_tasks_say_so_and_read_the_focus_three_times(
+        tools, tmp_path):
+    as_ever = cli_tasks(tools, tmp_path, probing_frames=(1, 2))
+    got = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
+                    option="--single-pass-tasks")
+    assert all(t["task"]["single_pass"] is True for t in got)
+    assert not any("single_pass" in t["task"] for t in as_ever)
+    step = half_dof95_down_to_50(1729)
+    assert [t["task"]["focus"].get("sweep") for t in got] == \
+        [[step, 0, -step]] * 2 + [None] * 2
+    assert [t["task"]["window"] for t in got] == \
+        [t["task"]["window"] for t in as_ever]
+
+
+@needs_cc
+def test_engine_only_single_pass_tasks_follow_the_measured_film_shift(
+        tools, tmp_path):
+    def starts(option, strip_focus_text=None):
+        return [t["task"]["window"]["y"] for t in cli_tasks(
+            tools, tmp_path, probing_frames=(1, 2), option=option,
+            strip_focus_text=strip_focus_text)]
+    shifted = "film_shift_mm = 0.500\n"
+    assert starts("--tasks", shifted) == starts("--tasks")
+    assert starts("--single-pass-tasks", shifted) == \
+        [y + 500 for y in starts("--single-pass-tasks")]
+
+
+@needs_cc
+def test_engine_the_measured_film_shift_renames_no_single_pass_task(
+        tools, tmp_path):
+    def tasks(strip_focus_text=None):
+        return cli_tasks(tools, tmp_path, option="--single-pass-tasks",
+                         strip_focus_text=strip_focus_text)
+    planned, shifted = tasks(), tasks("film_shift_mm = 0.500\n")
+    assert [t["name"] for t in shifted] == [t["name"] for t in planned]
+    assert [t["task"]["name"] for t in shifted] == \
+        [t["name"] for t in planned]
+    assert [t["keys"] for t in shifted] != [t["keys"] for t in planned]
+
+
+def scan_frame_places(keys):
+    return [[float(x) for x in line.split()[2:]]
+            for line in keys.splitlines() if line.startswith("scan_frame=")]
+
+
+def header_of_the_scan(task, calibration):
+    window = task["task"]["window"]
+
+    def lines(um):
+        return round(um * window["ppi"] / 25400)
+    return "ppi=%d\ny=%d\nlines=%d\n%s\n" % (
+        window["ppi"], lines(window["y"]), lines(window["h"]), calibration)
+
+
+@needs_cc
+@pytest.mark.parametrize("calibration", ("cal_task=3", "cal_from=1"))
+@pytest.mark.parametrize("shift_mm", (0, 0.5, -1.25))
+def test_engine_scan_keys_follow_the_film_shift_the_scan_was_made_with(
+        tools, tmp_path, shift_mm, calibration):
+    for task in cli_tasks(tools, tmp_path, option="--single-pass-tasks",
+                          strip_focus_text="film_shift_mm = %.3f\n" % shift_mm):
+        keys = cli_out(tools, "--keys-of-scan",
+                       header_of_the_scan(task, calibration),
+                       PREVIEW_JOB, 2450, *task["task"]["frames"])
+        got, want = (scan_frame_places(k) for k in (keys, task["keys"]))
+        assert len(got) == len(want) > 0
+        for frame_got, frame_want in zip(got, want):
+            assert frame_got == pytest.approx(frame_want, abs=0.02)
+
+
+@needs_cc
+def test_engine_scan_keys_of_a_scan_without_a_shift_are_the_plans(tools):
+    another_place = "ppi=1729\ny=1000\nlines=2700\n"
+    assert cli_out(tools, "--keys-of-scan", another_place, PREVIEW_JOB, 2450,
+                   1, 2) == SCAN_KEYS_FRAMES_1_2
 
 
 @needs_cc

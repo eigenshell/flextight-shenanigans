@@ -78,6 +78,10 @@ function cancelStart(by = actedBy(), causes = []) {
   endCountdown();
   cancelling.done({}, causes);
   takeBackTheScanAgainPresses();
+  if (isASinglePassOpen()) {
+    leaveTheFramesNotQueuedToRetry();
+    return st("scan not started: its frames to retry (Confirm)");
+  }
   st("scan not started: confirm or skip a frame to start it");
 }
 const enqueue = (todo) =>
@@ -107,9 +111,9 @@ async function postPlan(frameNumbers, isRescan) {
   estRedo();
   const s = cur,
     { dofs, plannedLine, decisionLines } = await planFor(frameNumbers),
-    ts = await ft("tasks", s);
+    ts = await ft("tasks", s, singlePassIsOn());
   for (const t of ts) {
-    if (probing()) return;
+    if (probing() || awaitsTheFilmShift()) return;
     const p = await ft("planTask", {
       task: t,
       open: [...stripTasksById.values()].filter((j) => !j.closed).map((j) => j.name),
@@ -124,7 +128,9 @@ async function postPlan(frameNumbers, isRescan) {
     let o;
     try {
       await redo(cur, p.record.name);
+      singlePassNamesTheCalibrationsKept(p.record.body);
       o = await post("/api/tasks", p.record.body);
+      singlePassTaskSent(o.id, p.record.body);
     } catch (e) {
       if (!/queue full|too many strips/.test(e.message)) throw e;
       queueFull = 1;
@@ -171,7 +177,8 @@ const kept = (name) => {
     return null;
   }
 };
-const keysOf = (name) => {
-  const j = [...stripTasksById.values()].find((x) => x.name === name);
+const keysOf = (name, id) => {
+  const named = [...stripTasksById.values()].filter((x) => x.name === name),
+    j = named.find((x) => x.id === id) || named[0];
   return (j && j.keys) || (kept(name) || {}).keys || null;
 };

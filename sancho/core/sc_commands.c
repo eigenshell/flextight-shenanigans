@@ -26,6 +26,10 @@ static const uint8_t CDB_READ_BUFFER[10] = {0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 #define WRITE_HEADER_BYTES 10
 #define LINE_PERIOD_PORT 0x342
 #define LINE_PERIOD_WRITE_SETTLE_MS_AS_MAINT_IO 3000
+#define WRITE_HEADER_ADDRESS_BE16_AT 3
+#define VARIABLES_SEGMENT 0x4000
+#define VARIABLES_SEGMENT_HIGH_BYTE 0x40
+#define VARIABLE_WRITE_SETTLE_MS 12
 #define WRITE_BUFFER_OPCODE 0x3b
 #define WRITE_BUFFER_MODE_VENDOR_SPECIFIC 0x01
 #define WRITE_BUFFER_LENGTH_LOW_BYTE_AT 8
@@ -137,6 +141,19 @@ int32_t sc_write_and_let_the_main_loop_run_it(
   return response;
 }
 
+static int32_t send_short_write_packet(io_scanner_handle scanner,
+                                       const uint8_t* packet,
+                                       uint8_t packet_bytes,
+                                       uint32_t settle_ms) {
+  uint8_t command[10];
+  memset(command, 0, sizeof command);
+  command[0] = WRITE_BUFFER_OPCODE;
+  command[1] = WRITE_BUFFER_MODE_VENDOR_SPECIFIC;
+  command[WRITE_BUFFER_LENGTH_LOW_BYTE_AT] = packet_bytes;
+  return sc_write_and_let_the_main_loop_run_it(
+    scanner, command, packet, packet_bytes, SC_COMMAND_TIMEOUT_MS, settle_ms);
+}
+
 int32_t sc_write_line_period_byte(io_scanner_handle scanner,
                                   uint8_t line_period_byte) {
   uint8_t packet[WRITE_HEADER_BYTES + 1];
@@ -145,14 +162,22 @@ int32_t sc_write_line_period_byte(io_scanner_handle scanner,
   write_big_endian16(packet + WRITE_HEADER_PORT_BE16_AT, LINE_PERIOD_PORT);
   packet[WRITE_HEADER_FLAGS_AT] = WRITE_FLAGS_IO_PORT_KEPT;
   packet[WRITE_HEADER_BYTES] = line_period_byte;
-  uint8_t command[10];
-  memset(command, 0, sizeof command);
-  command[0] = WRITE_BUFFER_OPCODE;
-  command[1] = WRITE_BUFFER_MODE_VENDOR_SPECIFIC;
-  command[WRITE_BUFFER_LENGTH_LOW_BYTE_AT] = sizeof packet;
-  return sc_write_and_let_the_main_loop_run_it(
-    scanner, command, packet, sizeof packet, SC_COMMAND_TIMEOUT_MS,
-    LINE_PERIOD_WRITE_SETTLE_MS_AS_MAINT_IO);
+  return send_short_write_packet(scanner, packet, sizeof packet,
+                                 LINE_PERIOD_WRITE_SETTLE_MS_AS_MAINT_IO);
+}
+
+int32_t sc_write_microcode_variable(io_scanner_handle scanner, uint16_t offset,
+                                    const uint8_t* value, uint8_t length) {
+  uint8_t packet[WRITE_HEADER_BYTES + SC_MICROCODE_VARIABLE_MAX_BYTES];
+  if(length == 0 || length > SC_MICROCODE_VARIABLE_MAX_BYTES) return -1;
+  memset(packet, 0, sizeof packet);
+  packet[0] = LOADER_COMMAND_WRITE;
+  write_big_endian16(packet + WRITE_HEADER_PORT_BE16_AT, VARIABLES_SEGMENT);
+  write_big_endian16(packet + WRITE_HEADER_ADDRESS_BE16_AT, offset);
+  memcpy(packet + WRITE_HEADER_BYTES, value, length);
+  return send_short_write_packet(scanner, packet,
+                                 (uint8_t)(WRITE_HEADER_BYTES + length),
+                                 VARIABLE_WRITE_SETTLE_MS);
 }
 
 int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,
@@ -166,6 +191,15 @@ int32_t sc_read_page(io_scanner_handle scanner, const sc_read_buffer_page* page,
   return io_send_command(scanner, cdb, 10, IO_FROM_DEVICE,
                          page_length_bytes_zeroed_first, page->length,
                          SC_COMMAND_TIMEOUT_MS);
+}
+
+int32_t sc_read_microcode_variable(io_scanner_handle scanner, uint16_t offset,
+                                   uint8_t* value, uint8_t length) {
+  sc_read_buffer_page page = {VARIABLES_SEGMENT_HIGH_BYTE, offset, length,
+                              "microcode variable"};
+  int32_t response = sc_read_page(scanner, &page, value);
+  if(response >= 0 && response != length) return IO_SHORT_REPLY_FOUND_BY_CALLER;
+  return response;
 }
 
 static bool is_digit(uint8_t byte) { return byte >= '0' && byte <= '9'; }

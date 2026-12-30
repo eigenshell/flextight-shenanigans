@@ -60,6 +60,20 @@ static sc_window crop_at_stock_exposure_at_offset(const sc_task* task,
   return window;
 }
 
+static sc_window sweep_window_at_offset(const sc_task* task, int64_t offset) {
+  return task->is_single_pass ? window_at_offset(task, offset)
+                              : crop_at_stock_exposure_at_offset(task, offset);
+}
+
+static int64_t get_focus_y_um(const sc_focus* focus) {
+  return (int64_t)focus->crop_y_um + focus->crop_h_um / 2;
+}
+
+static bool is_focus_place_ok(const sc_task* task) {
+  int64_t into_the_window_um = get_focus_y_um(&task->focus) - task->window.y_um;
+  return into_the_window_um >= 0 && into_the_window_um < task->window.h_um;
+}
+
 static bool is_holder_ok(const sc_task* task) {
   const char* holder = task->holder;
   if(memchr(holder, 0, sizeof task->holder) == NULL || holder[0] == 0) {
@@ -100,9 +114,11 @@ static sc_add_result check_fields(const sc_task* task,
   }
   if(bad == NULL) {
     const sc_focus* focus = &task->focus;
-    bool is_sweep_ok = focus->form == SC_FOCUS_SWEEP &&
-                       focus->sweep_count >= 1 &&
-                       focus->sweep_count <= SC_FOCUS_CROPS_MAX;
+    bool is_sweep_ok =
+      focus->form == SC_FOCUS_SWEEP &&
+      focus->sweep_count >= 1 &&
+      focus->sweep_count <= SC_FOCUS_CROPS_MAX &&
+      (task->is_single_pass == false || is_focus_place_ok(task));
     switch(task->kind) {
       case SC_TASK_PREVIEW:
         if(focus->form != SC_FOCUS_NONE) bad = "bad focus";
@@ -130,8 +146,7 @@ static bool is_task_safe_on(const ft_lens* lens, const sc_task* task,
   sc_window window = window_at_offset(task, 0);
   if(is_window_safe_on(lens, task, &window, reason) == false) return false;
   for(uint32_t index = 0; index < focus->sweep_count; index++) {
-    sc_window crop =
-      crop_at_stock_exposure_at_offset(task, focus->sweep[index]);
+    sc_window crop = sweep_window_at_offset(task, focus->sweep[index]);
     if(is_window_safe_on(lens, task, &crop, reason) == false) return false;
   }
   return true;
@@ -418,7 +433,7 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
     for(uint32_t index = 0;
         index < answer->sweep_count && result == SC_ANSWER_ACCEPTED; index++) {
       sc_window crop =
-        crop_at_stock_exposure_at_offset(&slot->task, answer->sweep[index]);
+        sweep_window_at_offset(&slot->task, answer->sweep[index]);
       if(is_window_safe_on(&queue->lens_of_the_running_task, &slot->task, &crop,
                            reason) == false) {
         result = SC_ANSWER_UNSAFE_OFFSET;
@@ -635,13 +650,19 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   context.abort_flag_or_null = &queue->abort;
   context.lamp_level_or_keep = queue->config.lamp;
   context.first_hold_ms = queue->config.first_hold_ms;
-  context.is_calibration_reused = crop > FIRST_SWEEP_CROP;
+  context.is_calibration_reused =
+    task->is_single_pass == false && crop > FIRST_SWEEP_CROP;
   context.lens = &queue->lens_of_the_running_task;
   context.sinks = &sinks;
   context.progress = report_progress;
   context.progress_context = &target;
   context.message = &queue->config.message;
   context.holder_id = task->holder;
+  context.is_single_pass = task->is_single_pass;
+  context.strip_label_or_null = task->strip_label;
+  context.task_id = id;
+  context.client_keeps_calibrations_from_task_or_0 =
+    task->client_keeps_calibrations_from_task_or_0;
 
   sc_lock_take(&queue->lock);
   queue->needs_park = true;
@@ -651,6 +672,11 @@ static scan_outcome scan_once(sc_queue* queue, uint32_t id, const sc_task* task,
   if(task->kind == SC_TASK_PREVIEW) {
     outcome = scanner->scan_preview(scanner->context, SC_WINDOW_ALL_LINES,
                                     SC_QUEUE_SCAN_HOLD_MS, &context, result);
+  } else if(task->is_single_pass && crop != SC_QUEUE_WINDOW_CROP) {
+    int32_t y_um_inside_the_window = (int32_t)get_focus_y_um(&task->focus);
+    outcome = scanner->read_focus_and_hold(
+      scanner->context, window, y_um_inside_the_window, SC_QUEUE_SCAN_HOLD_MS,
+      &context, result);
   } else {
     outcome =
       scanner->scan_window(scanner->context, window, SC_WINDOW_ALL_LINES,
@@ -700,12 +726,16 @@ static sc_step_result finish_task_and_unlock(sc_queue* queue,
   untold_hooks hooks;
   clear_hooks(&hooks);
   note_ledger_record_locked(queue, slot, &hooks);
-  bool is_home =
-    slot->task.then == SC_THEN_HOME || slot->is_parked_whatever_then;
+  bool has_a_single_pass_failed =
+    slot->task.is_single_pass && slot->state == SC_TASK_FAILED;
+  bool is_home = slot->task.then == SC_THEN_HOME ||
+                 slot->is_parked_whatever_then ||
+                 has_a_single_pass_failed;
   forget_job_if_empty_locked(queue);
   if(is_home == false) {
     queue->is_holding = true;
     queue->hold_since_ms = read_clock(queue);
+    queue->is_holding_for_a_single_pass = slot->task.is_single_pass;
   }
   give_lock_then_tell(queue, &hooks);
   if(is_home) park(queue);
@@ -755,7 +785,7 @@ run_sweep(sc_queue* queue, sc_queue_slot* slot) {
     target.id = id;
     report_progress(&target, &event);
 
-    sc_window window = crop_at_stock_exposure_at_offset(&task, offset);
+    sc_window window = sweep_window_at_offset(&task, offset);
     sc_scan_result result;
     scan_outcome outcome = scan_once(queue, id, &task, crop, &window, &result);
 
@@ -887,6 +917,8 @@ sc_step_result sc_queue_step(sc_queue* queue) {
   if(queue->posted_call != NULL &&
      queue->is_stop_asked == false &&
      (head == NULL || head->state == SC_TASK_QUEUED)) {
+    if(queue->is_holding && queue->is_holding_for_a_single_pass)
+      return unlock_then_park(queue, NULL);
     sc_queued_call* call = queue->posted_call;
     void* context = queue->posted_call_context;
     queue->posted_call = NULL;

@@ -57,6 +57,7 @@
 #include "qx_estimate.h"
 #include "qx_exposure.h"
 #include "qx_fields.h"
+#include "qx_film_shift.h"
 #include "qx_flat.h"
 #include "qx_focus.h"
 #include "qx_frame_print.h"
@@ -1948,11 +1949,19 @@ static int out_strip_frame(ftw* w, const char* key,
               (long long)measured_or_null->focus_offset_steps);
 }
 
-static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
-                         const char* strip, int first) {
+static void get_window_um(const ft_crop_request* q, int32_t window[4]) {
+  window[0] = mm_to_queue_um(q->x_mm);
+  window[1] = mm_to_queue_um(q->y_mm);
+  window[2] = mm_to_queue_um(q->w_mm);
+  window[3] = mm_to_queue_um(q->h_mm);
+}
+
+static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
+                         const ft_holder* h, int scan, const char* strip,
+                         int first) {
   static char keys[SCAN_KEYS_BYTES_WITH_NUL];
-  ft_crop_request q;
-  int32_t window[4];
+  ft_crop_request q, q_named_after;
+  int32_t window[4], window_named_after[4];
   double target_px = j->target_long_side_pixels_or_0;
   char name[64], numbers[96];
   size_t length;
@@ -1960,24 +1969,25 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   long ppi;
   int i, n = 0, rc, has_target_px = 0;
 
-  if(ft_make_scan_request(j, h, scan, &q) != 0)
+  if(ft_make_scan_request(j, h, scan, &q) != 0 ||
+     ft_make_scan_request(named_after, h, scan, &q_named_after) != 0)
     return fail(w, "tasks: a scan without a frame");
   if(has_a_bin(&q) == false) {
     snprintf(w->err, sizeof w->err, "tasks: no bin for %g ppi", q.ppi);
     return -1;
   }
   ppi = (long)qx_get_window_ppi(&q);
-  window[0] = mm_to_queue_um(q.x_mm);
-  window[1] = mm_to_queue_um(q.y_mm);
-  window[2] = mm_to_queue_um(q.w_mm);
-  window[3] = mm_to_queue_um(q.h_mm);
+  get_window_um(&q, window);
+  get_window_um(&q_named_after, window_named_after);
   qx_strip_view strip_view = qx_stream_strip_view(&w->stream);
   uint32_t exposure_x100 =
     qx_get_window_exposure_x100(&q, does_scan_prefer_speed_over_dmax(j, scan));
   bool is_slowed = exposure_x100 > FT_EXPOSURE_STOCK_X100;
-  length = (size_t)snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d",
-                            (long)window[0], (long)window[1], (long)window[2],
-                            (long)window[3], ppi, q.bin_or_0_fastest);
+  length =
+    (size_t)snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d",
+                     (long)window_named_after[0], (long)window_named_after[1],
+                     (long)window_named_after[2], (long)window_named_after[3],
+                     ppi, q.bin_or_0_fastest);
   if(is_slowed)
     snprintf(numbers + length, sizeof numbers - length, ",%lu",
              (unsigned long)exposure_x100);
@@ -2049,6 +2059,7 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   rc = rc ? rc : out_json_string(w, h->id);
   if(is_slowed)
     rc = rc ? rc : outf(w, ",\"exposure\":%lu", (unsigned long)exposure_x100);
+  if(w->focus.is_single_pass) rc = rc ? rc : outf(w, ",\"single_pass\":true");
   rc = rc ? rc : outf(w, "},");
   rc = rc ? rc : outf(w, "\"name\":\"%s\",\"keys\":", name);
   rc = rc ? rc : out_json_string(w, keys);
@@ -2079,8 +2090,15 @@ static int out_scan_task(ftw* w, const ft_job* j, const ft_holder* h, int scan,
   return rc ? rc : outf(w, "}");
 }
 
+int ftw_single_pass(ftw* w, int is_on) {
+  w->focus.is_single_pass = is_on != 0;
+  return 0;
+}
+
 int ftw_tasks(ftw* w, const char* strip) {
-  const ft_job* j = qx_frames_plan_or_null(&w->frames);
+  static ft_job shifted;
+  const ft_job* planned = qx_frames_plan_or_null(&w->frames);
+  const ft_job* j = planned;
   const ft_holder* h;
   int scan, scans = 0, count = 0, rc, i;
   if(j == NULL) return fail(w, "tasks: no plan");
@@ -2089,6 +2107,11 @@ int ftw_tasks(ftw* w, const char* strip) {
   }
   h = ft_find_holder(j->holder_type);
   if(h == NULL) return fail(w, "tasks: unknown holder");
+  if(w->focus.is_single_pass) {
+    shifted = *j;
+    qx_film_shift_move_frames(&shifted, h, w->focus.film_shift_mm);
+    j = &shifted;
+  }
   for(i = 0; i < (int)j->frame_count; i++) {
     if(j->frames[i].is_included && j->frames[i].scan_or_0 > scans) {
       scans = j->frames[i].scan_or_0;
@@ -2098,7 +2121,7 @@ int ftw_tasks(ftw* w, const char* strip) {
   rc = outf(w, "[");
   for(scan = 1; scan <= scans && rc == 0; scan++) {
     if(ft_get_scan_todo(j, scan) == 0) continue;
-    rc = out_scan_task(w, j, h, scan, strip, count == 0);
+    rc = out_scan_task(w, planned, j, h, scan, strip, count == 0);
     count++;
   }
   rc = rc ? rc : outf(w, "]");
@@ -2130,19 +2153,39 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
     qx_focus_judge_scan(&w->focus, &w->lens, &strip_view, j, f->scan_or_0, &q,
                         qx_get_window_ppi(&q));
   double seconds;
+  bool is_each_crop_its_own_scan =
+    judged.is_probe && w->focus.is_single_pass == false;
   if(qx_estimate_frame_seconds(
-       f, &q, h, judged.is_probe ? (uint32_t)judged.probe.crop_count : 0,
+       f, &q, h,
+       is_each_crop_its_own_scan ? (uint32_t)judged.probe.crop_count : 0,
        &seconds, &error) != 0)
     return outf(w, "{\"seconds\":null}") ? -1 : 0;
   return outf(w, "{\"seconds\":%.3f}", seconds) ? -1 : 0;
 }
 
-int ftw_scan_keys(ftw* w, const int* frames, int n, double px) {
+static bool may_a_scan_follow_a_film_shift(const ftw* w, const char* header,
+                                           size_t header_n) {
+  bool is_calibrated_by_another_part =
+    qx_meta_number_or_minus1(header, header_n, "cal_task") > 0 ||
+    qx_meta_number_or_minus1(header, header_n, "cal_from") > 0;
+  return w->focus.film_shift_mm != 0 || is_calibrated_by_another_part;
+}
+
+int ftw_scan_keys(ftw* w, const int* frames, int n, double px,
+                  const char* header, size_t header_n) {
   static char keys[SCAN_KEYS_BYTES_WITH_NUL];
+  static ft_job shifted;
   const ft_job* j = qx_frames_plan_else_base_or_null(&w->frames);
   int length;
   if(j == NULL) return fail(w, "no strip.job");
   if(n < 1 || !(px > 0)) return fail(w, "keys: frames and a px");
+  const ft_holder* h = ft_find_holder(j->holder_type);
+  if(h != NULL && may_a_scan_follow_a_film_shift(w, header, header_n)) {
+    shifted = *j;
+    qx_film_shift_move_frames(
+      &shifted, h, qx_film_shift_of_a_scan(j, h, frames, n, header, header_n));
+    j = &shifted;
+  }
   length = scan_keys_text(j, 0, frames, n, px, keys, sizeof keys);
   if(length < 0) return fail(w, "keys: too long");
   qx_out_clear(&w->out);
@@ -2197,6 +2240,52 @@ int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
                         qx_focus_strip_put(&w->focus, frame, band_mm, bucket,
                                            offset, top, &w->out, &error),
                         &error);
+}
+
+int ftw_film_shift(ftw* w, int frame, int scan_lines_per_line_given,
+                   const unsigned short* raw, size_t raw_n,
+                   const unsigned short* cal, size_t cal_n, const char* faul,
+                   size_t faul_n, const char* meta, size_t meta_n) {
+  const ft_job* j = qx_frames_plan_else_base_or_null(&w->frames);
+  int at = j == NULL ? -1 : qx_frames_find_slot_or_minus1(j, frame);
+  const ft_holder* h = j == NULL ? NULL : ft_find_holder(j->holder_type);
+  if(at < 0 || h == NULL) return fail(w, "film shift: no such frame");
+  qx_focus_raw_scan scan = {raw, raw_n, cal, cal_n, faul, faul_n, meta, meta_n};
+  qx_strip_view strip = qx_stream_strip_view(&w->stream);
+  qx_film_shift_question question = {&strip,
+                                     h,
+                                     &j->frames[at],
+                                     &scan,
+                                     scan_lines_per_line_given,
+                                     w->focus.film_shift_mm};
+  qx_film_shift found;
+  qx_out strip_text = {NULL, 0, 0};
+  ft_err error = {""};
+  if(qx_film_shift_measure(&question, &found, &error) != 0 ||
+     qx_focus_put_film_shift(&w->focus, found.shift_mm, &strip_text, &error) !=
+       0 ||
+     qx_out_append_bytes(&strip_text, "", 1, &error) != 0) {
+    qx_out_free(&strip_text);
+    return fail_e(w, &error);
+  }
+  qx_out_clear(&w->out);
+  int rc = outf(w,
+                "{\"shift_mm\":%.3f,\"is_measured\":%s,\"match\":%.3f,"
+                "\"next_best\":%.3f,\"focus\":",
+                found.shift_mm, found.is_measured ? "true" : "false",
+                found.match, found.next_best_match);
+  rc = rc ? rc : out_json_string(w, (const char*)strip_text.bytes);
+  rc = rc ? rc : outf(w, "}");
+  qx_out_free(&strip_text);
+  return rc ? -1 : 0;
+}
+
+int ftw_film_shift_forget(ftw* w) {
+  ft_err error = {""};
+  qx_out_clear(&w->out);
+  if(w->focus.film_shift_mm == 0) return 0;
+  return status_or_fail(
+    w, qx_focus_put_film_shift(&w->focus, 0, &w->out, &error), &error);
 }
 
 int ftw_focusmap_load(ftw* w, const char* text, size_t n) {
@@ -2916,8 +3005,9 @@ int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
   qx_plan_probe_asked asked = {dof, ppi, bin, centre, &w->lens};
   return out_take_owned_text_or_fail(
     w,
-    qx_plan_answer((const char*)w->out.bytes, w->out.length, &asked,
-                   what ? what : "", &error),
+    (w->focus.is_single_pass ? qx_plan_single_pass_answer : qx_plan_answer)(
+      (const char*)w->out.bytes, w->out.length, &asked, what ? what : "",
+      &error),
     &error);
 }
 

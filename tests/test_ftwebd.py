@@ -3292,3 +3292,147 @@ def test_frame_scan_past_the_holder_end_is_refused(ctl):
     assert ctl.tasks()["tasks"] == []
     assert ctl.wait(ctl.add(scan_task(window=past_188_5_mm,
                                       holder="24x217")))["state"] == "done"
+
+
+FOCUS_READING_LINES = 4
+ENDS_OF_A_SCAN = 2
+ENDS_OF_HOME = 3
+SINGLE_PASS_WINDOW = dict(QUICK_WINDOW, h=4000)
+
+
+def single_pass(name, y=None, calibration=None, then="wait", **window):
+    w = dict(SINGLE_PASS_WINDOW, **window)
+    if y is not None:
+        w["y"] = y
+    task = sweep(name=name, then=then)
+    task["window"] = w
+    task["focus"]["crop"] = {"x": w["x"], "y": w["y"] + w["h"] // 2 - 100,
+                             "w": w["w"], "h": 200}
+    task["single_pass"] = True
+    if calibration is not None:
+        task["calibration"] = calibration
+    return task
+
+
+def scanned_single_pass(s, task):
+    tid = s.add(task)
+    d = DataSocket(s)
+    d.open(tid)
+    got = []
+    answered = False
+    while not got or not is_last_record_of_task(got[-1]):
+        got.append(d.record())
+        assert got[-1] is not None, d.close_code_and_reason
+        d.ack(tid, got[-1][1] + 1)
+        if got[-1][0] == END and got[-1][2].startswith(b"crop=3 ") and \
+                not answered:
+            answered = True
+            s.wait(tid, ("waiting",))
+            code, e = s.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": 0})
+            assert code < 300, e
+    d.closing_handshake()
+    assert s.wait(tid)["state"] == "done"
+    return tid, records_per_scan(got)
+
+
+def opened_and_ended_windows(s):
+    sent = logged_set_window_data_hex(s)
+    ends = [w for w in sent if w[22 * 2:26 * 2] == "00000000"]
+    return len(sent) - len(ends), len(ends)
+
+
+def test_single_pass_frames_share_one_window_and_one_calibration(
+        binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        opened, ended = opened_and_ended_windows(s)
+        first, one = scanned_single_pass(s, single_pass("w01", y=20000))
+        assert opened_and_ended_windows(s) == (opened + 1, ended)
+        later, two = scanned_single_pass(
+            s, single_pass("w02", y=40000, calibration=first))
+        earlier, three = scanned_single_pass(
+            s, single_pass("w03", y=10000, calibration=first, then="home"))
+        s.wait_for(lambda: opened_and_ended_windows(s) ==
+                   (opened + 1, ended + ENDS_OF_HOME))
+        assert [len(one[k]["cal"]) for k in (1, 2, 3, 0)] == [250, 0, 0, 0]
+        assert one[1]["header"]["cal_task"] == str(first)
+        for frame in (two, three):
+            assert all(sc["cal"] == [] for sc in frame.values())
+            assert frame[1]["header"]["cal_task"] == str(first)
+            assert "cal_from" not in frame[1]["header"]
+            assert [frame[k]["header"]["cal_from"] for k in (2, 3, 0)] == \
+                ["1"] * 3
+            assert [len(frame[k]["image"]) for k in (1, 2, 3)] == \
+                [FOCUS_READING_LINES] * 3
+            assert len(frame[0]["image"]) == int(frame[0]["header"]["lines"])
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("other", [
+    {"ppi": 2000}, {"w": SINGLE_PASS_WINDOW["w"] - 1000}])
+def test_a_single_pass_frame_of_another_window_starts_a_new_pass(
+        binary, tmp_path, other):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        opened, ended = opened_and_ended_windows(s)
+        first, _ = scanned_single_pass(s, single_pass("w01", y=20000))
+        second, scans = scanned_single_pass(
+            s, single_pass("w02", y=40000, calibration=first, **other))
+        assert opened_and_ended_windows(s) == (opened + 2, ended + ENDS_OF_A_SCAN)
+        assert len(scans[1]["cal"]) == 250
+        assert scans[1]["header"]["cal_task"] == str(second)
+        third, scans = scanned_single_pass(
+            s, single_pass("w03", y=50000, calibration=first, **other))
+        assert opened_and_ended_windows(s) == (opened + 2, ended + ENDS_OF_A_SCAN)
+        assert scans[1]["header"]["cal_task"] == str(second)
+    finally:
+        s.close()
+
+
+def test_a_task_without_single_pass_closes_the_window_and_scans_as_ever(
+        binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        opened, ended = opened_and_ended_windows(s)
+        scanned_single_pass(s, single_pass("w01", y=20000))
+        tid = s.add(scan_task(name="w02", window=dict(SINGLE_PASS_WINDOW,
+                                                      y=40000)))
+        scan = records_per_scan(sock_all(s, tid))[0]
+        assert s.wait(tid)["state"] == "done"
+        assert len(scan["cal"]) == 250 and "cal_task" not in scan["header"]
+        assert opened_and_ended_windows(s) == (opened + 2, ended + ENDS_OF_A_SCAN + ENDS_OF_HOME)
+        sent = logged_set_window_data_hex(s)[-6:]
+        assert [w[22 * 2:26 * 2] == "00000000" for w in sent] == \
+            [True, True, False, True, True, True]
+    finally:
+        s.close()
+
+
+def test_a_single_pass_deleted_before_its_scan_goes_home(binary, tmp_path):
+    s = server_keeping_data_until_acked(binary, tmp_path)
+    try:
+        opened, ended = opened_and_ended_windows(s)
+        tid = s.add(single_pass("w01", y=20000))
+        d = DataSocket(s)
+        d.open(tid)
+        r = d.record()
+        while not (r[0] == END and r[2].startswith(b"crop=3 ")):
+            d.ack(tid, r[1] + 1)
+            r = d.record()
+        d.ack(tid, r[1] + 1)
+        s.wait(tid, ("waiting",))
+        assert opened_and_ended_windows(s) == (opened + 1, ended)
+        assert s.req("DELETE", "/api/tasks/%d" % tid)[0] < 300
+        s.wait_for(lambda: opened_and_ended_windows(s) ==
+                   (opened + 1, ended + ENDS_OF_HOME))
+        d.close()
+    finally:
+        s.close()
+
+
+def test_single_pass_is_refused_where_it_means_nothing(ctl):
+    code, e = ctl.req("POST", "/api/tasks", dict(scan_task(), single_pass=1))
+    assert (code, e["error"]) == (422, "single_pass: true, or left out")
+    code, e = ctl.req("POST", "/api/tasks", dict(scan_task(), calibration=1))
+    assert (code, e["error"]) == (422, "calibration: only with single_pass")

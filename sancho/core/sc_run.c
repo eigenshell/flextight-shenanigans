@@ -10,6 +10,7 @@
 #include "ft_preview.h"
 #include "io_scsi.h"
 #include "sc_commands.h"
+#include "sc_drum.h"
 #include "sc_internal.h"
 #include "sc_motion.h"
 #include "sc_safety.h"
@@ -118,6 +119,8 @@ typedef char FRAME3F_END_SESSION6_SEQ296339_is_84
 #define INQUIRY_MICROCODE_SCAN_STATE_OFFSET 0x35
 #define SCAN_STATE_RING_SERVES_IMAGE_LINES 36
 #define BYTES_PER_PIXEL 6
+#define LINES_DROPPED_BEFORE_A_FOCUS_READING 1
+#define NO_LINE UINT32_MAX
 
 #define PAGE_BUFFER_LENGTH 1024
 #define STORED_LIST_ONLY "; only the stored faulty pixels are repaired\n"
@@ -183,6 +186,7 @@ static void read_page_burst(io_scanner_handle scanner,
 
 static uint8_t g_faulty_pixels_table_too_long_for_the_scan_threads_stack
   [SC_FAULTY_PIXELS_TABLE_MAX_BYTES];
+static uint32_t g_faulty_pixels_table_bytes_or_0;
 
 static uint16_t find_faulty_pixels_table_bytes_or_0(
   io_scanner_handle scanner, const sc_message_target* message) {
@@ -214,6 +218,7 @@ static uint16_t find_faulty_pixels_table_bytes_or_0(
 static void read_faulty_pixels(io_scanner_handle scanner,
                                const sc_scan_sinks* sinks,
                                const sc_message_target* message) {
+  g_faulty_pixels_table_bytes_or_0 = 0;
   uint16_t table_bytes = find_faulty_pixels_table_bytes_or_0(scanner, message);
   if(table_bytes == 0) {
     sinks->faulty_pixels(sinks->context, NULL, 0);
@@ -232,7 +237,17 @@ static void read_faulty_pixels(io_scanner_handle scanner,
            "Faul Pixs: only %" PRId32 " of %u bytes came\n", response,
            (unsigned)table_bytes);
   }
+  g_faulty_pixels_table_bytes_or_0 = (uint32_t)response;
   sinks->faulty_pixels(sinks->context, table, (uint32_t)response);
+}
+
+static void repeat_the_faulty_pixels(const sc_scan_sinks* sinks) {
+  uint32_t bytes = g_faulty_pixels_table_bytes_or_0;
+  sinks->faulty_pixels(
+    sinks->context,
+    bytes == 0 ? NULL
+               : g_faulty_pixels_table_too_long_for_the_scan_threads_stack,
+    bytes);
 }
 
 static int32_t send_end_once(io_scanner_handle scanner, const uint8_t* end,
@@ -425,6 +440,103 @@ static int32_t read_calibration(io_scanner_handle scanner,
   return 0;
 }
 
+typedef struct held_window {
+  bool is_held;
+  uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  sc_optics_position optics;
+  bool is_optics_position_known;
+  bool is_line_period_set;
+  uint32_t focus_line_the_drum_holds_or_none;
+  sc_scan_result frame;
+} held_window;
+
+static held_window g_held;
+
+bool sc_run_is_window_held(void) { return g_held.is_held; }
+
+static int32_t move_the_held_optics(io_scanner_handle scanner,
+                                    const sc_optics_position* to,
+                                    sc_atomic_flag* abort,
+                                    const sc_message_target* message) {
+  const sc_optics_position* from =
+    g_held.is_optics_position_known ? &g_held.optics : NULL;
+  g_held.is_optics_position_known = false;
+  if(sc_move_optics_ending_downward(scanner, from, to, abort, message) != 0) {
+    return -1;
+  }
+  g_held.optics = *to;
+  g_held.is_optics_position_known = true;
+  return 0;
+}
+
+static int32_t read_focus_with_the_drum_held(io_scanner_handle scanner,
+                                             const sc_optics_position* optics,
+                                             const sc_scan_request* request,
+                                             const sc_scan_sinks* sinks,
+                                             sc_scan_result* result,
+                                             const sc_message_target* message) {
+  if(move_the_held_optics(scanner, optics, request->abort, message) != 0 ||
+     sc_flush_the_lines_so_far(scanner, message) != 0 ||
+     read_image(scanner, LINES_DROPPED_BEFORE_A_FOCUS_READING, request, sinks,
+                result, message) != 0) {
+    return -1;
+  }
+  return result->kept_lines == result->wanted_lines_after_cap ? 0 : -1;
+}
+
+static int64_t get_held_drum_units(uint32_t line) {
+  return sc_get_drum_units_of_line(sc_get_drum_zero_units(g_held.descriptor),
+                                   line, g_held.frame.resolution_ppi_x10000);
+}
+
+static int32_t roll_back_then_scan_the_frame(io_scanner_handle scanner,
+                                             const sc_held_step* step,
+                                             const sc_scan_request* request,
+                                             const sc_scan_sinks* sinks,
+                                             sc_scan_result* result,
+                                             const sc_message_target* message) {
+  sc_optics_position optics = {step->ccd_steps, step->lens_steps};
+  g_held.is_optics_position_known = false;
+  g_held.focus_line_the_drum_holds_or_none = NO_LINE;
+  if(move_the_held_optics(scanner, &optics, step->abort, message) != 0 ||
+     sc_drum_go_forward_to_and_hold(scanner,
+                                    get_held_drum_units(step->first_line),
+                                    step->abort, message) != 0 ||
+     sc_flush_the_lines_so_far(scanner, message) != 0 ||
+     sc_drum_run_at_scan_speed(scanner, message) != 0) {
+    return -1;
+  }
+  int32_t read = read_image(scanner, 0, request, sinks, result, message);
+  if(sc_drum_stop(scanner, message) != 0 || read != 0) return -1;
+  return result->kept_lines == result->wanted_lines_after_cap ? 0 : -1;
+}
+
+static int32_t stop_the_drum_and_begin(io_scanner_handle scanner,
+                                       const sc_scan_request* request,
+                                       const sc_scan_sinks* sinks,
+                                       sc_scan_result* result,
+                                       const sc_message_target* message) {
+  if(wait_scanning(scanner, request, message) != 0 ||
+     sc_drum_stop(scanner, message) != 0) {
+    return -1;
+  }
+  sc_held_step step;
+  memset(&step, 0, sizeof step);
+  step.ccd_steps = request->ccd_steps_or_keep;
+  step.lens_steps = request->lens_steps;
+  step.first_line = result->first_line;
+  step.abort = request->abort;
+  g_held.is_optics_position_known = false;
+  if(request->held_start_or_null->is_focus_read_first == false) {
+    return roll_back_then_scan_the_frame(scanner, &step, request, sinks, result,
+                                         message);
+  }
+  sc_optics_position optics = {step.ccd_steps, step.lens_steps};
+  return read_focus_with_the_drum_held(scanner, &optics, request, sinks, result,
+                                       message);
+}
+
 static int32_t run_after_descriptor(
   io_scanner_handle scanner, uint32_t start_ms, uint32_t hold_ms, int64_t lead,
   const sc_scan_request* request, const sc_scan_sinks* sinks,
@@ -449,6 +561,9 @@ static int32_t run_after_descriptor(
            status);
     return -1;
   }
+  if(request->held_start_or_null != NULL) {
+    return stop_the_drum_and_begin(scanner, request, sinks, result, message);
+  }
   return read_image(scanner, lead, request, sinks, result, message);
 }
 
@@ -466,6 +581,7 @@ static uint8_t line_period_byte_on_the_scanner = SC_LINE_PERIOD_BYTE_STOCK;
 void sc_run_reset_session(void) {
   sc_has_sent_scan_descriptor_since_the_microcode_started = false;
   line_period_byte_on_the_scanner = SC_LINE_PERIOD_BYTE_STOCK;
+  g_held.is_held = false;
 }
 
 static uint8_t longer_line_period_byte(uint8_t a, uint8_t b) {
@@ -543,14 +659,130 @@ static int32_t send_window_and_run(io_scanner_handle scanner,
       ? run_reusing_calibration(scanner, lead, request, sinks, result, message)
       : run_after_descriptor(scanner, start_ms, hold_ms, lead, request, sinks,
                              result, message);
+  g_held.is_held = ran == 0 && request->held_start_or_null != NULL;
+  if(g_held.is_held) return 0;
+  if(request->held_start_or_null != NULL) {
+    sc_drum_stop(scanner, message);
+    sc_drum_restore_stock_speed(scanner, message);
+  }
   send_end_twice_as_flexcolor_does(scanner, request->name, end, message);
   return ran;
+}
+
+void sc_run_end_held_window(io_scanner_handle scanner,
+                            const sc_message_target* message) {
+  if(g_held.is_held == false) return;
+  g_held.is_held = false;
+  sc_drum_stop(scanner, message);
+  sc_drum_restore_stock_speed(scanner, message);
+  send_end_twice_as_flexcolor_does(scanner, "held window", g_held.end, message);
+  if(g_held.is_line_period_set)
+    set_line_period_byte(scanner, SC_LINE_PERIOD_BYTE_STOCK, message);
+}
+
+static void read_the_focus_line_only(sc_scan_result* result, uint32_t line) {
+  result->first_line = line;
+  result->window_lines = SC_RUN_FOCUS_READING_LINES;
+  result->wanted_lines_after_cap = SC_RUN_FOCUS_READING_LINES;
+}
+
+static sc_scan_request make_held_request(const sc_held_step* step) {
+  sc_scan_request request;
+  memset(&request, 0, sizeof request);
+  request.name = "held window";
+  request.abort = step->abort;
+  request.progress = step->progress;
+  request.progress_context = step->progress_context;
+  return request;
+}
+
+static int32_t begin_held_step(io_scanner_handle scanner,
+                               const sc_held_step* step,
+                               const sc_scan_sinks* sinks,
+                               const sc_scan_result* result,
+                               const sc_message_target* message) {
+  int32_t state = read_scan_state(scanner);
+  if(state != SCAN_STATE_RING_SERVES_IMAGE_LINES) {
+    sc_say(message, SC_MESSAGE_ERROR,
+           "the scanner left the held window (state %" PRId32 ")\n", state);
+    return -1;
+  }
+  uint8_t descriptor[SC_SET_WINDOW_DESCRIPTOR_BYTES];
+  memcpy(descriptor, g_held.descriptor, sizeof descriptor);
+  uint32_t ccd_checked_by_the_window = (uint32_t)step->ccd_steps;
+  uint32_t lens_checked_by_the_window = (uint32_t)step->lens_steps;
+  ft_write_big_endian32(descriptor, CCD_BE32_OFFSET, ccd_checked_by_the_window);
+  ft_write_big_endian32(descriptor, LENS_BE32_OFFSET,
+                        lens_checked_by_the_window);
+  if(sinks->scan_begin != NULL &&
+     sinks->scan_begin(sinks->context, descriptor, result) != 0) {
+    return -1;
+  }
+  repeat_the_faulty_pixels(sinks);
+  return 0;
+}
+
+static int32_t hold_the_drum_at_the_focus_line(
+  io_scanner_handle scanner, const sc_held_step* step,
+  const sc_message_target* message) {
+  if(step->focus_line == g_held.focus_line_the_drum_holds_or_none) return 0;
+  g_held.focus_line_the_drum_holds_or_none = NO_LINE;
+  if(sc_drum_go_forward_to_and_hold(scanner,
+                                    get_held_drum_units(step->focus_line),
+                                    step->abort, message) != 0) {
+    return -1;
+  }
+  g_held.focus_line_the_drum_holds_or_none = step->focus_line;
+  return 0;
+}
+
+int32_t sc_run_read_focus_in_held_window(io_scanner_handle scanner,
+                                         const sc_held_step* step,
+                                         const sc_scan_sinks* sinks,
+                                         sc_scan_result* result,
+                                         const sc_message_target* message) {
+  *result = g_held.frame;
+  result->calibrated_by_task_or_0_for_this_one =
+    step->calibrated_by_task_or_0_for_this_one;
+  read_the_focus_line_only(result, step->focus_line);
+  sc_scan_request request = make_held_request(step);
+  sc_optics_position optics = {step->ccd_steps, step->lens_steps};
+  if(begin_held_step(scanner, step, sinks, result, message) == 0 &&
+     hold_the_drum_at_the_focus_line(scanner, step, message) == 0 &&
+     read_focus_with_the_drum_held(scanner, &optics, &request, sinks, result,
+                                   message) == 0) {
+    return 0;
+  }
+  sc_run_end_held_window(scanner, message);
+  return -1;
+}
+
+int32_t sc_run_scan_held_window(io_scanner_handle scanner,
+                                const sc_held_step* step,
+                                const sc_scan_sinks* sinks,
+                                sc_scan_result* result,
+                                const sc_message_target* message) {
+  *result = g_held.frame;
+  result->calibrated_by_task_or_0_for_this_one =
+    step->calibrated_by_task_or_0_for_this_one;
+  result->first_line = step->first_line;
+  result->window_lines = step->lines;
+  result->wanted_lines_after_cap = step->lines;
+  sc_scan_request request = make_held_request(step);
+  if(begin_held_step(scanner, step, sinks, result, message) == 0 &&
+     roll_back_then_scan_the_frame(scanner, step, &request, sinks, result,
+                                   message) == 0) {
+    return 0;
+  }
+  sc_run_end_held_window(scanner, message);
+  return -1;
 }
 
 int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
                     const sc_scan_sinks* sinks, sc_scan_result* result,
                     const sc_message_target* message) {
   memset(result, 0, sizeof *result);
+  sc_run_end_held_window(scanner, message);
 
   uint8_t scan[SC_SET_WINDOW_DESCRIPTOR_BYTES];
   uint8_t end[SC_SET_WINDOW_DESCRIPTOR_BYTES];
@@ -639,6 +871,22 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
          ft_read_big_endian32(descriptor, LENS_BE32_OFFSET),
          (unsigned)descriptor[SC_LAMP_LEVEL_BYTE_OFFSET]);
 
+  const sc_held_start* held_start = request->held_start_or_null;
+  if(held_start != NULL) {
+    ft_write_big_endian32(descriptor, FIRST_LINE_BE32_OFFSET,
+                          held_start->line_field);
+    ft_write_big_endian32(descriptor, LINES_BE32_OFFSET,
+                          SC_RUN_LINES_WHILE_HELD_AT_MOST);
+    memcpy(g_held.descriptor, descriptor, sizeof g_held.descriptor);
+    memcpy(g_held.end, end, sizeof g_held.end);
+    g_held.is_line_period_set = request->line_period_byte_or_0_to_leave_it != 0;
+    g_held.focus_line_the_drum_holds_or_none = held_start->line;
+    g_held.frame = *result;
+    g_held.frame.is_calibration_reused = true;
+    result->calibrated_by_task_or_0_for_this_one = held_start->task_id;
+    if(held_start->is_focus_read_first)
+      read_the_focus_line_only(result, held_start->line);
+  }
   if(sinks->scan_begin != NULL &&
      sinks->scan_begin(sinks->context, descriptor, result) != 0) {
     return -1;
@@ -652,6 +900,7 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   }
   int32_t ran = send_window_and_run(scanner, descriptor, end, hold_ms, lead,
                                     request, sinks, result, message);
+  if(g_held.is_held) return 0;
   bool is_line_period_stock_again =
     is_line_period_set_for_this_scan == false ||
     set_line_period_byte(scanner, SC_LINE_PERIOD_BYTE_STOCK, message) == 0;

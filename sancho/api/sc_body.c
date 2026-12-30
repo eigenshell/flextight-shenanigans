@@ -296,6 +296,28 @@ static int32_t read_frames(reader* r, char frames[SC_TASK_FRAMES_TEXT_BYTES]) {
   return 0;
 }
 
+static int32_t read_task_id(reader* r, uint32_t* id) {
+  int32_t value = 0;
+  if(read_int32(r, &value, "calibration") != 0) return -1;
+  if(value < 0) return refuse(r, "calibration: a task id");
+  uint32_t id_not_negative = (uint32_t)value;
+  *id = id_not_negative;
+  return 0;
+}
+
+static int32_t read_true(reader* r, bool* value, const char* field) {
+  static const char TRUE_WORD[] = "true";
+  skip_space(r);
+  size_t length = sizeof TRUE_WORD - 1;
+  if((size_t)(r->end - r->at) < length ||
+     memcmp(r->at, TRUE_WORD, length) != 0) {
+    return refuse(r, "%s: true, or left out", field);
+  }
+  r->at += length;
+  *value = true;
+  return 0;
+}
+
 typedef enum {
   TASK_STRIP,
   TASK_KIND,
@@ -305,12 +327,14 @@ typedef enum {
   TASK_FRAMES,
   TASK_THEN,
   TASK_EXPOSURE,
-  TASK_HOLDER
+  TASK_HOLDER,
+  TASK_SINGLE_PASS,
+  TASK_CALIBRATION
 } task_key;
-static const char TASK_KEYS[][KEY_MAX] = {"strip",  "kind",     "name",
-                                          "window", "focus",    "frames",
-                                          "then",   "exposure", "holder"};
-#define TASK_KEY_COUNT 9
+static const char TASK_KEYS[][KEY_MAX] = {
+  "strip", "kind",     "name",   "window",      "focus",      "frames",
+  "then",  "exposure", "holder", "single_pass", "calibration"};
+#define TASK_KEY_COUNT 11
 #define TASK_NEEDED_KEY_COUNT 5
 
 static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
@@ -322,11 +346,15 @@ static int32_t check_task(reader* r, const sc_task* task, const bool* seen) {
       return refuse(r, "needs %s", needed[index]);
     }
   }
+  if(seen[TASK_CALIBRATION] && seen[TASK_SINGLE_PASS] == false)
+    return refuse(r, "calibration: only with single_pass");
   switch(task->kind) {
     case SC_TASK_PREVIEW:
       if(seen[TASK_WINDOW] || seen[TASK_FOCUS] || seen[TASK_EXPOSURE]) {
         return refuse(r, "preview: no window, focus or exposure");
       }
+      if(seen[TASK_SINGLE_PASS])
+        return refuse(r, "single_pass: only for a scan");
       break;
     case SC_TASK_SCAN:
       if(seen[TASK_WINDOW] == false) return refuse(r, "needs window");
@@ -409,6 +437,13 @@ int32_t sc_body_parse_task(const char* body_text, size_t body_length,
         break;
       case TASK_HOLDER:
         answer = read_string(&r, task->holder, sizeof task->holder, "holder");
+        break;
+      case TASK_SINGLE_PASS:
+        answer = read_true(&r, &task->is_single_pass, "single_pass");
+        break;
+      case TASK_CALIBRATION:
+        answer =
+          read_task_id(&r, &task->client_keeps_calibrations_from_task_or_0);
         break;
     }
     if(answer != 0) return -1;

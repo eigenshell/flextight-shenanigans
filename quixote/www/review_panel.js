@@ -47,7 +47,7 @@ async function estSay(n) {
   $("fest").textContent = "";
   $("fest").classList.remove("na");
   const plannedJobText = openScan && openScan.job;
-  const r = n && plannedJobText && !pvOpen() ? await ft("frameEstimate", plannedJobText, n).catch(() => null) : null;
+  const r = n && plannedJobText && !pvOpen() ? await ft("frameEstimate", plannedJobText, n, singlePassIsOn()).catch(() => null) : null;
   if (asked !== estAskedLast || n !== sel) return;
   const seconds = r ? r.seconds : null;
   $("fest").textContent = estText(seconds);

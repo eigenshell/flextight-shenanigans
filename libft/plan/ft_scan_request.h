@@ -29,5 +29,7 @@ bool ft_say_frame_cut_by_the_ccd(const ft_job_frame* frame,
                                  const ft_holder* holder, ft_text_buffer* said);
 int ft_get_scan_todo(const ft_job* job, int scan);
 long ft_get_scan_focus_step(const ft_lens* lens, double scale_ppi, int bin);
+long ft_get_single_pass_focus_step(const ft_lens* lens, double scale_ppi,
+                                   int bin);
 
 #endif

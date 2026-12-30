@@ -66,6 +66,32 @@ function recParser(onRecord) {
 const SPOOL_NAME = /^(.*)@(\d+)\.(\d+)\.rec$/;
 
 const END_DEC = new TextDecoder();
+const HEAD_NUMBER = {
+  crop: /^\s*crop\s*=\s*(\d+)/m,
+  cal_lines: /^\s*cal_lines\s*=\s*(\d+)/m,
+  cal_task: /^\s*cal_task\s*=\s*(\d+)/m,
+};
+const headNumber = (headText, key) => Number((headText.match(HEAD_NUMBER[key]) || [0, 0])[1]);
+const KEPT_CALIBRATION_FILE = "calibration.rec";
+
+function calRecords(index, bodies) {
+  const records = new Uint8Array(bodies.reduce((n, b) => n + REC_HEADER_BYTES + b.length, 0)),
+    header = new DataView(records.buffer);
+  let at = 0;
+  for (const body of bodies) {
+    header.setUint8(at, REC.CAL);
+    header.setUint32(at + 1, index, true);
+    header.setUint32(at + 5, body.length, true);
+    records.set(body, at + REC_HEADER_BYTES);
+    at += REC_HEADER_BYTES + body.length;
+  }
+  return records;
+}
+function calBodies(records) {
+  const bodies = [];
+  recParser((t, i, d) => bodies.push(d.slice()))(records);
+  return bodies;
+}
 function endsTaskData(b) {
   const m = END_DEC.decode(b).match(/^crop=(\d+)/);
   return !m || +m[1] === 0;
@@ -93,6 +119,32 @@ function sdWorker() {
       const left = runsPerSpool.get(spoolPath) - 1;
       if (left) runsPerSpool.set(spoolPath, left);
       else runsPerSpool.delete(spoolPath);
+    }
+  };
+  let keptCalibration = null,
+    storedCalibrationRead = null;
+  const calibrationFile = async (options) =>
+    (await navigator.storage.getDirectory()).getFileHandle(KEPT_CALIBRATION_FILE, options);
+  const keepCalibration = (kept) => {
+    const isANewerOneKept = keptCalibration && keptCalibration.boot === kept.boot && keptCalibration.task > kept.task;
+    if (isANewerOneKept) return;
+    keptCalibration = kept;
+    navigator.locks.request(KEPT_CALIBRATION_FILE, async () => {
+      if (keptCalibration !== kept) return;
+      const out = await (await calibrationFile({ create: true })).createWritable();
+      await out.write(new Uint8Array(new Float64Array([kept.boot, kept.task]).buffer));
+      await out.write(calRecords(0, kept.bodies));
+      await out.close();
+    }).catch((e) => console.error(e));
+  };
+  const readStoredCalibration = async () => {
+    try {
+      const file = await navigator.locks.request(KEPT_CALIBRATION_FILE, async () =>
+          (await (await calibrationFile()).getFile()).arrayBuffer()),
+        [boot, task] = new Float64Array(file, 0, 2);
+      if (!keptCalibration) keptCalibration = { boot, task, bodies: calBodies(new Uint8Array(file, 16)) };
+    } catch (e) {
+      if (e.name !== "NotFoundError") console.error(e);
     }
   };
   const waitingForTheSocket = [];
@@ -192,7 +244,17 @@ function sdWorker() {
     let syncHandle = null,
       ended = 0;
     let out = [],
-      pendingLines = null;
+      pendingLines = null,
+      calibrationArriving = null;
+    const startsACalibrationToKeep = (head) => {
+      const text = END_DEC.decode(head);
+      return !!m.id && headNumber(text, "cal_task") === m.id && headNumber(text, "cal_lines") > 0;
+    };
+    const calibrationOfTheTaskBefore = (head) => {
+      const task = headNumber(END_DEC.decode(head), "cal_task"),
+        kept = keptCalibration;
+      return task && task !== m.id && kept && kept.task === task && kept.boot === m.boot ? kept.bodies : [];
+    };
     const accEnd = () => {
         if (!pendingLines) return;
         const b = new Uint8Array(pendingLines.len);
@@ -205,6 +267,12 @@ function sdWorker() {
         pendingLines = null;
       },
       give = (t, i, d, at, sock) => {
+        if (t === REC.HEAD) calibrationArriving = startsACalibrationToKeep(d) ? [] : null;
+        else if (calibrationArriving && t === REC.CAL) calibrationArriving.push(d.slice());
+        else if (calibrationArriving && t === REC.IMAGE) {
+          keepCalibration({ boot: m.boot, task: m.id, bodies: calibrationArriving });
+          calibrationArriving = null;
+        }
         if (t === REC.IMAGE && inWindowPart) img(at, d, sock);
         if (t === REC.CAL || t === REC.IMAGE) {
           if (pendingLines && pendingLines.t !== t) accEnd();
@@ -216,7 +284,7 @@ function sdWorker() {
         }
         accEnd();
         out.push({ t, i, n: 1, b: d.slice().buffer });
-        if (t === REC.HEAD) inWindowPart = !+(END_DEC.decode(d).match(/^\s*crop\s*=\s*(\d+)/m) || [0, 0])[1];
+        if (t === REC.HEAD) inWindowPart = !headNumber(END_DEC.decode(d), "crop");
         if ((t === REC.END && endsTaskData(d)) || t === REC.ERROR) ended = 1;
       },
       send = () => {
@@ -315,6 +383,7 @@ function sdWorker() {
       if (acksHeld && backlog() < cap && o.ack) o.ack();
     };
     try {
+      if (m.id) await (storedCalibrationRead = storedCalibrationRead || readStoredCalibration());
       const root = await navigator.storage.getDirectory(),
         dir = await (
           await root.getDirectoryHandle("strips", { create: true })
@@ -400,6 +469,13 @@ function sdWorker() {
               next = i + 1;
               o.gotOnThisSocket++;
               give(t, i, v.subarray(REC_HEADER_BYTES), good - n, 1);
+              if (t === REC.HEAD) {
+                const bodies = calibrationOfTheTaskBefore(v.subarray(REC_HEADER_BYTES)),
+                  records = calRecords(i, bodies);
+                if (records.length) syncHandle.write(records, { at: good });
+                good += records.length;
+                for (const body of bodies) give(REC.CAL, i, body, 0, 1);
+              }
             }
             if (!turnT) turnT = nextTurn(settle);
           };
@@ -573,7 +649,7 @@ function sdPage() {
         this.q = this.q.then(() => f({ ev: "head", p }));
         if (p.lineCount && p.raw) {
           const b = p.raw.slice(0, p.lineCount * p.lineBytes);
-          this.q = this.q.then(() => f({ ev: "lines", p, b, n: p.lineCount }));
+          this.q = this.q.then(() => f({ ev: "lines", p, b, at: 0, n: p.lineCount }));
         }
       }
       if (this.state === "done") {
@@ -734,7 +810,8 @@ function sdPage() {
       } else if (r.t === REC.FAUL) p.faul = b;
       else if (r.t === REC.IMAGE) {
         if (p.table && !p.darkOffsets) return this.offsetsOf(p);
-        if (!p.lineCount && p.calb.length && SD.onCalibration) SD.onCalibration(this, p);
+        const isCalibratedByAnEarlierTask = p.kv.cal_task && +p.kv.cal_task !== this.options.id;
+        if (!p.lineCount && p.calb.length && !isCalibratedByAnEarlierTask && SD.onCalibration) SD.onCalibration(this, p);
         const img = p.table ? decodeCompandedLineAsSanchoEncodedIt(b, p.table, p.darkOffsets) : b,
           len = img.length / r.n,
           need = (p.lineCount + r.n) * len;
@@ -742,7 +819,7 @@ function sdPage() {
         const windowNotKept = !this.options.keep && !p.crop;
         if (windowNotKept) {
           p.lineCount += r.n;
-          this.emit({ ev: "lines", p, b: img, n: r.n });
+          this.emit({ ev: "lines", p, b: img, at: p.lineCount - r.n, n: r.n });
           if (p.lines && p.lineCount >= p.lines) this.seal(p);
           return;
         }
@@ -753,7 +830,7 @@ function sdPage() {
         }
         p.raw.set(img, p.lineCount * len);
         p.lineCount += r.n;
-        this.emit({ ev: "lines", p, b: img, n: r.n });
+        this.emit({ ev: "lines", p, b: img, at: p.lineCount - r.n, n: r.n });
         if (p.lines && p.lineCount >= p.lines) this.seal(p);
       }
     }

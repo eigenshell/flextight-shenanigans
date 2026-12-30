@@ -233,6 +233,21 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   return outcome;
 }
 
+static sc_window_outcome read_focus_and_hold(
+  void* context, const sc_window* window, int32_t focus_y_um, uint32_t hold_ms,
+  const sc_task_context* task, sc_scan_result* result) {
+  (void)context;
+  if(is_ready() == false) {
+    memset(result, 0, sizeof *result);
+    return SC_WINDOW_FAILED;
+  }
+  sc_window_outcome outcome = sc_read_window_focus(
+    g_executor.scanner, window, focus_y_um,
+    take_hold_raised_once_for_a_cold_lamp(hold_ms), task, result);
+  lose_the_scanner_if_failed_unaborted(outcome, task);
+  return outcome;
+}
+
 static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
                                       uint32_t hold_ms,
                                       const sc_task_context* task,
@@ -252,6 +267,7 @@ static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
 static int32_t park(void* context, const sc_message_target* message) {
   (void)context;
   if(is_ready() == false) return -1;
+  sc_run_end_held_window(g_executor.scanner, message);
   int32_t answer = sc_park(g_executor.scanner, message);
   if(answer != 0) g_executor.is_lost = true;
   return answer;
@@ -270,6 +286,7 @@ sc_queue_scanner sc_scanner_for_queue(void) {
   memset(&scanner, 0, sizeof scanner);
   scanner.scan_window = scan_window;
   scanner.scan_preview = scan_preview;
+  scanner.read_focus_and_hold = read_focus_and_hold;
   scanner.park = park;
   return scanner;
 }

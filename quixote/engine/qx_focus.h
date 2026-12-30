@@ -36,6 +36,8 @@ typedef struct qx_focus {
   char holder[FT_FOCUSMAP_HOLDER_MAX];
   qx_focus_strip_frame strip_frames[FT_MAX_FRAMES_PER_STRIP];
   int32_t strip_frame_count;
+  bool is_single_pass;
+  double film_shift_mm;
   ft_edge_scan edge_scan;
   bool is_edge_scanning;
   char edge_holder[FT_FOCUSMAP_HOLDER_MAX];
@@ -114,7 +116,7 @@ typedef struct qx_focus_probe_start {
   double width;
   double reference;
   int32_t crop_count;
-  int64_t crop_offsets_steps[2];
+  int64_t crop_offsets_steps[FT_PROBE_SINGLE_PASS_FIRST_CROPS];
 } qx_focus_probe_start;
 
 typedef struct qx_focus_scan_verdict {
@@ -205,6 +207,9 @@ int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length);
 int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,
                            double band_mm, int32_t bucket, double offset_steps,
                            double top, qx_out* reply, ft_err* error_or_null);
+
+int32_t qx_focus_put_film_shift(qx_focus* focus, double shift_mm, qx_out* reply,
+                                ft_err* error_or_null);
 
 int32_t qx_focus_map_load(qx_focus* focus, const char* text, size_t length,
                           ft_err* error_or_null);

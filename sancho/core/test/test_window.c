@@ -18,6 +18,7 @@
 #include "ft_upload.h"
 #include "sancho.h"
 #include "sc_commands.h"
+#include "sc_drum.h"
 #include "sc_holder_code.h"
 #include "sc_microcode_upload.h"
 #include "sc_motion.h"
@@ -1444,6 +1445,525 @@ static const char* after_line(const char* from, const char* needle) {
   return found != NULL ? found + strlen(needle) : from;
 }
 
+#define MOTION_TRACE_MAX 4096
+#define FRAME_Y_UM 100000
+#define FRAME_H_UM 36000
+#define FRAME_PPI 3460
+#define FRAME_FOCUS_Y_UM (FRAME_Y_UM + FRAME_H_UM / 2)
+#define DMAX_EXPOSURE_X100 170
+#define DRUM_ZERO_UNITS 73500
+#define STOPPED_HOME_TRACE "stop\nspeed 16\nend\nend\n"
+#define GENTLE_MOVE "speed 4\ndrum %u\nseek\nhold\nspeed 16\n"
+
+static char g_motion[MOTION_TRACE_MAX];
+
+static uint32_t read_hex(const char* digits, uint32_t count) {
+  char text[9];
+  CHECK(count < sizeof text);
+  memcpy(text, digits, count);
+  text[count] = 0;
+  return (uint32_t)strtoul(text, NULL, 16);
+}
+
+static uint32_t read_hex_little_endian32(const char* digits) {
+  return read_hex(digits, 2) |
+         (read_hex(digits + 2, 2) << 8) |
+         (read_hex(digits + 4, 2) << 16) |
+         (read_hex(digits + 6, 2) << 24);
+}
+
+static void add_motion(const char* format, uint32_t value) {
+  size_t length = strlen(g_motion);
+  snprintf(g_motion + length, sizeof g_motion - length, format,
+           (unsigned)value);
+}
+
+static void add_poked_motion(const char* packet) {
+  static const struct {
+    const char* address;
+    const char* format;
+  } POKES[] = {
+    {"8ed4", "drum %u\n"}, {"8edc", "ccd %u\n"}, {"8ee4", "lens %u\n"}};
+  const char* address = packet + 6;
+  const char* value = packet + 20;
+  if(strncmp(packet, "014000", 6) != 0) {
+    add_motion("line period %u\n", read_hex(packet + 20, 2));
+    return;
+  }
+  if(strncmp(address, "7632", 4) == 0) add_motion("flush\n", 0);
+  if(strncmp(address, "8ece", 4) == 0)
+    add_motion("speed %u\n", read_hex(value, 2));
+  if(strncmp(address, "7557", 4) == 0) {
+    static const char* const MODES[] = {"stop\n", "run\n", "hold\n", "seek\n"};
+    add_motion(MODES[read_hex(value, 2) * 2 + read_hex(value + 2, 2)], 0);
+  }
+  for(uint32_t poke = 0; poke < sizeof POKES / sizeof POKES[0]; poke++) {
+    if(strncmp(address, POKES[poke].address, 4) == 0)
+      add_motion(POKES[poke].format, read_hex_little_endian32(value));
+  }
+}
+
+static const char* read_motion_then_forget_it(void) {
+  const char* log_path = getenv("FTIO_FAKE_LOG");
+  long length = 0;
+  char* log = read_file(log_path, &length);
+  CHECK(log != NULL);
+  g_motion[0] = 0;
+  for(char* line = strtok(log, "\n"); line != NULL; line = strtok(NULL, "\n")) {
+    const char* cdb = strchr(strchr(strchr(line, ' ') + 1, ' ') + 1, ' ') + 1;
+    const char* data = strchr(cdb, ' ');
+    if(strncmp(cdb, "28", 2) == 0) add_motion("lines\n", 0);
+    if(data == NULL) continue;
+    data++;
+    if(strncmp(cdb, "3b01", 4) == 0) add_poked_motion(data);
+    if(strncmp(cdb, "24", 2) != 0) continue;
+    uint32_t pixels = read_hex(data + FT_SET_WINDOW_PIXELS_BE32_OFFSET * 2, 8);
+    if(pixels == 0) {
+      add_motion("end\n", 0);
+      continue;
+    }
+    add_motion("window from %u", read_hex(data + 18 * 2, 8));
+    add_motion(" of %u\n", read_hex(data + 26 * 2, 8));
+  }
+  free(log);
+  remove(log_path);
+  return g_motion;
+}
+
+static void expect_motion(const char* want) {
+  const char* got = read_motion_then_forget_it();
+  if(strcmp(got, want) != 0) {
+    fprintf(stderr, "motion:\n%s--- want:\n%s---\n", got, want);
+  }
+  CHECK(strcmp(got, want) == 0);
+}
+
+static sc_task_context make_single_pass_context(void) {
+  sc_task_context context = make_context(JOB_LAMP, 0);
+  context.is_single_pass = true;
+  return context;
+}
+
+static sc_window make_frame_window(int64_t focus_offset) {
+  return make_window(4500, FRAME_Y_UM, 24000, FRAME_H_UM, FRAME_PPI, 1,
+                     focus_offset);
+}
+
+static sc_window_outcome read_frame_focus(const sc_window* window,
+                                          const sc_task_context* context,
+                                          sc_scan_result* result) {
+  return sc_read_window_focus(g_scanner, window, FRAME_FOCUS_Y_UM, 0, context,
+                              result);
+}
+
+static void check_sinks_saw(const char* want) {
+  flush_sink_trace();
+  if(strcmp(g_sink_trace, want) != 0) {
+    fprintf(stderr, "sinks: %s\nwant: %s\n", g_sink_trace, want);
+  }
+  CHECK(strcmp(g_sink_trace, want) == 0);
+  g_sink_trace[0] = 0;
+}
+
+static uint32_t get_units_of_line(uint32_t line, uint32_t ppi) {
+  return (uint32_t)(DRUM_ZERO_UNITS + (int64_t)line * 288008 / (ppi * 10));
+}
+
+static void test_a_frame_is_focused_and_scanned_in_one_held_window(void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_single_pass_context();
+  sc_scan_result result;
+  sc_window window = make_frame_window(900);
+  sc_window_fields base = plan(make_frame_window(0));
+  uint32_t ccd = (uint32_t)base.ccd;
+  uint32_t lens = (uint32_t)base.lens;
+  uint32_t focus_line =
+    (uint32_t)lround(FRAME_FOCUS_Y_UM / 25400.0 * FRAME_PPI);
+  char want[1024];
+
+  read_motion_then_forget_it();
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_run_is_window_held());
+  CHECK(result.kept_lines == SC_RUN_FOCUS_READING_LINES);
+  CHECK(result.is_calibration_reused == false);
+  CHECK(result.first_line == focus_line);
+  check_sinks_saw(
+    "faulty_pixels calibration_begin calibration_line*250 "
+    "calibration_end image_begin image_line*4 image_end ");
+  snprintf(want, sizeof want,
+           "window from %u of 200000\nlines\nlines\nstop\n"
+           "ccd %u\nlens %u\nccd %u\nlens %u\nflush\nlines\nlines\n",
+           (unsigned)focus_line, (unsigned)(ccd + 2400),
+           (unsigned)(lens + 2400), (unsigned)(ccd + 900),
+           (unsigned)(lens + 900));
+  expect_motion(want);
+
+  window.focus_offset = -900;
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(result.is_calibration_reused);
+  CHECK(result.kept_lines == SC_RUN_FOCUS_READING_LINES);
+  check_sinks_saw("faulty_pixels image_begin image_line*4 image_end ");
+  snprintf(want, sizeof want, "ccd %u\nlens %u\nflush\nlines\nlines\n",
+           (unsigned)(ccd - 900), (unsigned)(lens - 900));
+  expect_motion(want);
+
+  window.focus_offset = 100;
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &context,
+                       &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_run_is_window_held());
+  CHECK(result.is_calibration_reused);
+  CHECK(result.kept_lines == base.lines);
+  CHECK(result.first_line == base.first_line);
+  uint32_t start = get_units_of_line(base.first_line, FRAME_PPI);
+  snprintf(want, sizeof want,
+           "ccd %u\nlens %u\nccd %u\nlens %u\n" GENTLE_MOVE GENTLE_MOVE
+           "flush\nrun\nlines\nstop\n",
+           (unsigned)(ccd + 1600), (unsigned)(lens + 1600),
+           (unsigned)(ccd + 100), (unsigned)(lens + 100),
+           (unsigned)(start - SC_DRUM_ROLL_BACK_UNITS), (unsigned)start);
+  expect_motion(want);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  expect_motion(STOPPED_HOME_TRACE);
+}
+
+#define STRIP_TASK 7
+#define NEXT_TASK 8
+#define NEXT_FRAME_Y_UM 140000
+#define EARLIER_FRAME_Y_UM 60000
+
+static sc_task_context make_strip_context(uint32_t task_id,
+                                          uint32_t calibration_held) {
+  sc_task_context context = make_single_pass_context();
+  context.strip_label_or_null = "strip";
+  context.task_id = task_id;
+  context.client_keeps_calibrations_from_task_or_0 = calibration_held;
+  return context;
+}
+
+static sc_window_outcome focus_and_scan(const sc_window* window,
+                                        const sc_task_context* context,
+                                        sc_scan_result* focus_result) {
+  sc_scan_result result;
+  sc_window_outcome read =
+    sc_read_window_focus(g_scanner, window, window->y_um + window->h_um / 2, 0,
+                         context, focus_result);
+  if(read != SC_WINDOW_SCANNED) return read;
+  return sc_scan_window(g_scanner, window, SC_WINDOW_ALL_LINES, 0, context,
+                        &result);
+}
+
+static uint32_t count_in(const char* text, const char* needle) {
+  uint32_t count = 0;
+  for(const char* at = strstr(text, needle); at != NULL;
+      at = strstr(at + strlen(needle), needle)) {
+    count++;
+  }
+  return count;
+}
+
+static void scan_the_strips_first_frame(void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_strip_context(STRIP_TASK, 0);
+  sc_scan_result result;
+  sc_window window = make_frame_window(0);
+  CHECK(focus_and_scan(&window, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(result.is_calibration_reused == false);
+  CHECK(sc_run_is_window_held());
+  read_motion_then_forget_it();
+}
+
+static void expect_next_frame(const sc_window* window,
+                              const sc_task_context* context,
+                              bool is_window_reused) {
+  sc_scan_result result;
+  CHECK(focus_and_scan(window, context, &result) == SC_WINDOW_SCANNED);
+  CHECK(result.is_calibration_reused == is_window_reused);
+  CHECK(result.calibrated_by_task_or_0_for_this_one ==
+        (is_window_reused ? STRIP_TASK : NEXT_TASK));
+  const char* motion = read_motion_then_forget_it();
+  CHECK(count_in(motion, "window from") == (is_window_reused ? 0 : 1));
+  CHECK(count_in(motion, "end\n") == (is_window_reused ? 0 : 2));
+}
+
+static void test_the_next_frame_joins_the_held_window(void) {
+  scan_the_strips_first_frame();
+  sc_task_context next = make_strip_context(NEXT_TASK, STRIP_TASK);
+  sc_window window = make_frame_window(0);
+  window.y_um = NEXT_FRAME_Y_UM;
+  expect_next_frame(&window, &next, true);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  expect_motion(STOPPED_HOME_TRACE);
+}
+
+static void test_an_earlier_frame_is_reached_forward_in_the_held_window(void) {
+  scan_the_strips_first_frame();
+  sc_task_context next = make_strip_context(NEXT_TASK, STRIP_TASK);
+  sc_window window = make_frame_window(0);
+  window.y_um = EARLIER_FRAME_Y_UM;
+  sc_scan_result result;
+  CHECK(sc_read_window_focus(g_scanner, &window, window.y_um + window.h_um / 2,
+                             0, &next, &result) == SC_WINDOW_SCANNED);
+  uint32_t middle = get_units_of_line(result.first_line, FRAME_PPI);
+  char want[256];
+  snprintf(want, sizeof want, GENTLE_MOVE GENTLE_MOVE,
+           (unsigned)(middle - SC_DRUM_ROLL_BACK_UNITS), (unsigned)middle);
+  const char* motion = read_motion_then_forget_it();
+  CHECK(strncmp(motion, want, strlen(want)) == 0);
+  CHECK(count_in(motion, "end\n") == 0);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+}
+
+static void test_a_frame_the_held_window_does_not_fit_gets_its_own(void) {
+  sc_task_context next = make_strip_context(NEXT_TASK, STRIP_TASK);
+  sc_window next_frame = make_frame_window(0);
+  next_frame.y_um = NEXT_FRAME_Y_UM;
+  sc_window windows[] = {next_frame, next_frame, next_frame,
+                         with_exposure(next_frame, DMAX_EXPOSURE_X100)};
+  windows[0].ppi = 1730;
+  windows[1].w_um -= 1000;
+  windows[2].x_um += 1000;
+  for(uint32_t at = 0; at < sizeof windows / sizeof windows[0]; at++) {
+    scan_the_strips_first_frame();
+    expect_next_frame(&windows[at], &next, false);
+    sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  }
+  sc_task_context another_strip = next;
+  another_strip.strip_label_or_null = "another";
+  sc_task_context calibration_lost = make_strip_context(NEXT_TASK, 0);
+  sc_task_context another_page = make_strip_context(NEXT_TASK, NEXT_TASK);
+  sc_task_context* contexts[] = {&another_strip, &calibration_lost,
+                                 &another_page};
+  for(uint32_t at = 0; at < 3; at++) {
+    scan_the_strips_first_frame();
+    expect_next_frame(&next_frame, contexts[at], false);
+    sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  }
+}
+
+static void test_a_frame_up_to_the_holder_end_is_scanned_by_its_own_window(
+  void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_strip_context(STRIP_TASK, 0);
+  sc_window window = make_frame_window(0);
+  window.y_um = SC_WINDOW_Y_MAX_UM - window.h_um;
+  sc_window_fields fields = plan(window);
+  sc_scan_result result;
+  read_motion_then_forget_it();
+  CHECK(focus_and_scan(&window, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_run_is_window_held() == false);
+  char want[64];
+  snprintf(want, sizeof want, "window from %u of %u\n",
+           (unsigned)fields.first_line, (unsigned)fields.lines);
+  const char* motion = read_motion_then_forget_it();
+  CHECK(count_in(motion, want) == 1);
+  CHECK(count_in(motion, "run\n") == 0);
+}
+
+static void test_a_focus_place_the_drum_could_run_from_past_the_end_is_not_held(
+  void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_strip_context(STRIP_TASK, 0);
+  sc_window window = make_frame_window(0);
+  window.y_um = SC_WINDOW_Y_MAX_UM - window.h_um;
+  sc_window_fields fields = plan(window);
+  uint32_t holder_lines = fields.first_line + fields.lines;
+  uint32_t last_line_held =
+    holder_lines - SC_RUN_RING_LINES_PER_BIN - SC_RUN_FOCUS_READING_LINES;
+  for(uint32_t is_too_late = 0; is_too_late < 2; is_too_late++) {
+    uint32_t focus_line = last_line_held + is_too_late;
+    int32_t focus_y_um = (int32_t)lround(focus_line * 25400.0 / FRAME_PPI);
+    sc_scan_result result;
+    read_motion_then_forget_it();
+    CHECK(sc_read_window_focus(g_scanner, &window, focus_y_um, 0, &context,
+                               &result) == SC_WINDOW_SCANNED);
+    CHECK(result.first_line == focus_line);
+    CHECK(sc_run_is_window_held() == (is_too_late == 0));
+    uint32_t first_line = 0;
+    uint32_t lines = 0;
+    CHECK(sscanf(read_motion_then_forget_it(), "window from %u of %u",
+                 &first_line, &lines) == 2);
+    CHECK(first_line == focus_line);
+    if(is_too_late) {
+      CHECK(first_line + lines <= holder_lines);
+      CHECK(result.kept_lines == lines);
+    }
+    sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  }
+}
+
+static void test_a_task_without_single_pass_closes_the_held_window_first(void) {
+  scan_the_strips_first_frame();
+  sc_task_context plain = make_strip_context(NEXT_TASK, STRIP_TASK);
+  plain.is_single_pass = false;
+  sc_window window = make_frame_window(0);
+  window.y_um = NEXT_FRAME_Y_UM;
+  sc_scan_result result;
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &plain,
+                       &result) == SC_WINDOW_SCANNED);
+  CHECK(result.is_calibration_reused == false);
+  CHECK(sc_run_is_window_held() == false);
+  const char* motion = read_motion_then_forget_it();
+  static const char CLOSED_THEN_OPENED[] = STOPPED_HOME_TRACE "window from";
+  CHECK(strncmp(motion, CLOSED_THEN_OPENED, sizeof CLOSED_THEN_OPENED - 1) ==
+        0);
+  CHECK(count_in(motion, "window from") == 1);
+  CHECK(count_in(motion, "run\n") == 0);
+}
+
+static void test_a_frame_without_a_focus_reading_opens_the_held_window(void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_strip_context(STRIP_TASK, 0);
+  sc_window window = make_frame_window(0);
+  sc_window_fields fields = plan(window);
+  sc_scan_result result;
+  read_motion_then_forget_it();
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &context,
+                       &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_run_is_window_held());
+  CHECK(result.is_calibration_reused == false);
+  CHECK(result.kept_lines == fields.lines);
+  CHECK(result.first_line == fields.first_line);
+  const char* motion = read_motion_then_forget_it();
+  CHECK(count_in(motion, "window from") == 1);
+  CHECK(count_in(motion, "end\n") == 0);
+  sc_task_context next = make_strip_context(NEXT_TASK, STRIP_TASK);
+  window.y_um = NEXT_FRAME_Y_UM;
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &next,
+                       &result) == SC_WINDOW_SCANNED);
+  CHECK(result.calibrated_by_task_or_0_for_this_one == STRIP_TASK);
+  motion = read_motion_then_forget_it();
+  CHECK(count_in(motion, "window from") == 0);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  expect_motion(STOPPED_HOME_TRACE);
+}
+
+static void test_a_held_dmax_window_reads_and_scans_at_its_line_time(void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_single_pass_context();
+  sc_scan_result result;
+  sc_window window = with_exposure(make_frame_window(0), DMAX_EXPOSURE_X100);
+  sc_window_fields fields = plan(window);
+  uint8_t line_period_byte = fields.line_period_byte_or_0_to_leave_it;
+  CHECK(line_period_byte > SC_LINE_PERIOD_BYTE_STOCK);
+  read_motion_then_forget_it();
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_SCANNED);
+  CHECK(result.line_period_byte == line_period_byte);
+  const char* motion = read_motion_then_forget_it();
+  uint32_t line_period = 0;
+  uint32_t first_line_field = 0;
+  CHECK(sscanf(motion, "line period %u\nwindow from %u", &line_period,
+               &first_line_field) == 2);
+  CHECK(line_period == line_period_byte);
+  uint32_t focus_line = result.first_line;
+  uint32_t stretch = sc_get_line_period_stretch_x10000(
+    line_period_byte, sc_get_window_line_period_setting(&fields));
+  CHECK(first_line_field == ft_get_stretched_drum_field(focus_line, stretch));
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &context,
+                       &result) == SC_WINDOW_SCANNED);
+  CHECK(result.kept_lines == fields.lines);
+  CHECK(result.line_period_byte == line_period_byte);
+  motion = read_motion_then_forget_it();
+  char start[64];
+  snprintf(start, sizeof start, GENTLE_MOVE "flush\nrun\n",
+           (unsigned)get_units_of_line(fields.first_line, FRAME_PPI));
+  CHECK(strstr(motion, start) != NULL);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  motion = read_motion_then_forget_it();
+  static const char ENDING[] = STOPPED_HOME_TRACE "line period 2\n";
+  CHECK(strlen(motion) >= strlen(ENDING));
+  CHECK(strcmp(motion + strlen(motion) - strlen(ENDING), ENDING) == 0);
+}
+
+static void test_a_held_window_never_leaves_the_drum_range(void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_single_pass_context();
+  sc_scan_result result;
+  sc_window window = make_window(4500, 0, 24000, FRAME_H_UM, FRAME_PPI, 1, 0);
+  CHECK(sc_read_window_focus(g_scanner, &window, FRAME_H_UM / 2, 0, &context,
+                             &result) == SC_WINDOW_SCANNED);
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &context,
+                       &result) == SC_WINDOW_SCANNED);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  CHECK(sc_drum_go_to_and_hold(g_scanner, 1, &g_abort, &KEEP_MESSAGE) == -1);
+  CHECK(sc_drum_go_to_and_hold(g_scanner, 0, &g_abort, &KEEP_MESSAGE) == -1);
+  CHECK(sc_drum_go_to_and_hold(g_scanner, SC_DRUM_HIGHEST_TARGET + 1, &g_abort,
+                               &KEEP_MESSAGE) == -1);
+}
+
+static void test_optics_near_their_limit_are_approached_from_as_far_as_is_safe(
+  void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_single_pass_context();
+  sc_scan_result result;
+  sc_window window = make_window(4500, 5000, 20000, 5000, 3000, 1, 900);
+  uint32_t ccd = (uint32_t)plan(window).ccd;
+  CHECK(ccd + SC_OPTICS_APPROACH_STEPS > FT_SCAN_CCD_MAX_STEPS);
+  read_motion_then_forget_it();
+  CHECK(sc_read_window_focus(g_scanner, &window, 7000, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  char want[64];
+  snprintf(want, sizeof want, "stop\nccd %u\n",
+           (unsigned)FT_SCAN_CCD_MAX_STEPS);
+  CHECK(strstr(read_motion_then_forget_it(), want) != NULL);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+}
+
+static int32_t abort_on_an_image_line(void* context, const uint8_t* line,
+                                      uint32_t length) {
+  (void)context;
+  (void)line;
+  (void)length;
+  sc_atomic_flag_set(&g_abort);
+  return 0;
+}
+
+static void check_motion_ends_home(void) {
+  const char* motion = read_motion_then_forget_it();
+  static const char ENDING[] = STOPPED_HOME_TRACE;
+  CHECK(strlen(motion) >= strlen(ENDING));
+  CHECK(strcmp(motion + strlen(motion) - strlen(ENDING), ENDING) == 0);
+  CHECK(sc_run_is_window_held() == false);
+  sc_atomic_flag_clear(&g_abort);
+}
+
+static void test_a_cancel_at_any_step_of_a_held_window_brings_it_home(void) {
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_single_pass_context();
+  sc_scan_result result;
+  sc_window window = make_frame_window(0);
+  g_sinks.image_line = abort_on_an_image_line;
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_FAILED);
+  check_motion_ends_home();
+
+  g_sinks.image_line = note_image_line;
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_SCANNED);
+  g_sinks.image_line = abort_on_an_image_line;
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_FAILED);
+  check_motion_ends_home();
+
+  g_sinks.image_line = note_image_line;
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_SCANNED);
+  g_sinks.image_line = abort_on_an_image_line;
+  CHECK(sc_scan_window(g_scanner, &window, SC_WINDOW_ALL_LINES, 0, &context,
+                       &result) == SC_WINDOW_FAILED);
+  check_motion_ends_home();
+
+  g_sinks.image_line = note_image_line;
+  CHECK(read_frame_focus(&window, &context, &result) == SC_WINDOW_SCANNED);
+  read_motion_then_forget_it();
+  sc_atomic_flag_set(&g_abort);
+  CHECK(sc_drum_go_to_and_hold(g_scanner, DRUM_ZERO_UNITS, &g_abort,
+                               &KEEP_MESSAGE) == -1);
+  char aborted[128];
+  snprintf(aborted, sizeof aborted, "speed 4\ndrum %u\nseek\nstop\nspeed 16\n",
+           (unsigned)DRUM_ZERO_UNITS);
+  expect_motion(aborted);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  check_motion_ends_home();
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+  CHECK(fopen(getenv("FTIO_FAKE_LOG"), "rb") == NULL);
+}
+
 static void test_line_period_byte_is_set_capped_and_restored_in_one_scan(void) {
   static const char WRITE_255[] =
     "3b010000000000000b00 01034200000000000005ff\n";
@@ -1854,6 +2374,18 @@ int main(int argc, char** argv) {
       test_first_scan_after_a_microcode_upload_holds_the_first_hold_again();
       test_preview_when_the_move_ends_before_the_first_poll();
       test_preview_on_3x6x6_runs_its_ppi_and_length();
+      test_a_frame_is_focused_and_scanned_in_one_held_window();
+      test_the_next_frame_joins_the_held_window();
+      test_an_earlier_frame_is_reached_forward_in_the_held_window();
+      test_a_frame_the_held_window_does_not_fit_gets_its_own();
+      test_a_frame_up_to_the_holder_end_is_scanned_by_its_own_window();
+      test_a_focus_place_the_drum_could_run_from_past_the_end_is_not_held();
+      test_a_task_without_single_pass_closes_the_held_window_first();
+      test_a_frame_without_a_focus_reading_opens_the_held_window();
+      test_a_held_dmax_window_reads_and_scans_at_its_line_time();
+      test_a_held_window_never_leaves_the_drum_range();
+      test_optics_near_their_limit_are_approached_from_as_far_as_is_safe();
+      test_a_cancel_at_any_step_of_a_held_window_brings_it_home();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       test_exposure_slows_the_drum_in_the_descriptor();
       test_the_last_6x6_frames_scan_whole_on_a_slowed_drum();

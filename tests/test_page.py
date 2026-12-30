@@ -40,7 +40,7 @@ CHROME = next((c for c in (shutil.which(n) for n in (
     "chromium", "chromium-browser", "google-chrome", "google-chrome-stable"))
     if c), None)
 PAGE_RUN_HUNG_AFTER_S = 240
-A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S = 900
+A_TEST_WAITS_ON_EVERY_RUN_QUEUED_BEFORE_ITS_OWN_S = 1200
 LAST_RESORT_ON_THE_WALL_CLOCK_FOR_A_HANG_OUTSIDE_THE_PAGE_S = 1800
 HUNG_IS_LOOKED_FOR_EVERY_S = 1
 pytestmark = [pytest.mark.skipif(
@@ -5438,6 +5438,15 @@ def test_page_rescans_a_frame_whose_scan_a_reload_stopped_then_per_frame(
     assert not [t for t in shares if 4 in t or 5 in t], a["tasks"]
 
 
+@needs_chrome
+def test_page_forgets_the_film_shift_once_a_new_preview_replaces_the_lost_one(
+        recover):
+    out, _, _ = recover
+    focus = out["again"]["focus"]
+    assert "film_shift_mm" not in focus
+    assert "# focus per frame" in focus
+
+
 WORKER_TRANSFER_LISTS_IN_NODE_JS = r"""
 const fs = require("fs"), vm = require("vm"), path = require("path");
 const [www, callsJson] = process.argv.slice(1);
@@ -8434,3 +8443,150 @@ def test_page_an_action_stays_with_the_scan_it_was_taken_in(scanlogactions):
     assert "changed" not in moved
     reopened, = out["did"]["a decision waiting while its scan is reopened"]
     assert reopened["frame"] == 1 and "changed" not in reopened
+
+
+FRAME_2_Y_UM = 39598
+SINGLE_PASS_CROPS = answer_crops_with_amplitudes({1: 300, 2: 400, 3: 300})
+singlepass = run_fixture("singlepass", "singlepass", rule=SINGLE_PASS_CROPS)
+singlepassreload = run_fixture("singlepassreload", "singlepassreload",
+                               rule=SINGLE_PASS_CROPS)
+
+
+@needs_chrome
+def test_page_single_pass_tick_is_off_and_kept_once_pressed(singlepass):
+    out, _, _ = singlepass
+    first = out["tickAtFirst"]
+    assert (first["pressed"], first["stored"]) == ("false", None)
+    assert first["isInSettings"]
+    assert first["section"] == [
+        ["H2", "Experimental features"],
+        ["BUTTON", "Single-pass multi-frame scanning"]]
+    assert first["title"] == ""
+    for later in (out["tickPressed"], out["tickAfterTheReload"]):
+        assert (later["pressed"], later["stored"]) == ("true", "1")
+    assert (out["tickAtTheEnd"]["pressed"],
+            out["tickAtTheEnd"]["stored"]) == ("false", None)
+
+
+@needs_chrome
+def test_page_asks_for_a_single_pass_until_the_tick_is_taken_away(singlepass):
+    out, _, _ = singlepass
+    one, two, three = out["tasksPosted"]
+    first = out["tasks"][0]["id"]
+    assert [t["frames"] for t in (one, two, three)] == [[1], [2], [3]]
+    assert one["single_pass"] is True and "calibration" not in one
+    assert two["single_pass"] is True and two["calibration"] == first
+    assert "single_pass" not in three and "calibration" not in three
+    assert (len(one["focus"]["sweep"]), len(three["focus"]["sweep"])) == (3, 2)
+    assert out["tasksOpenAtEachPost"] == [0, 0, 0]
+
+
+def spool_part_of_the_frame(out, key):
+    parts, ended = crop_parts_and_ended(opfs_bytes(out, key))
+    assert ended, key
+    return parts
+
+
+def check_frame_2_has_frame_1s_calibration(out):
+    first = out["tasks"][0]["id"]
+    one, two = (spool_part_of_the_frame(out, k) for k in ("win1", "win2"))
+    assert "cal_lines=250\n" in one[1]["head"]
+    assert "cal_lines=0\n" in two[1]["head"]
+    assert "cal_task=%d\n" % first in one[1]["head"] + "\n"
+    assert "cal_task=%d\n" % first in two[1]["head"] + "\n"
+    assert len(one[1]["cal"]) > 0 and two[1]["cal"] == one[1]["cal"]
+
+
+@needs_chrome
+def test_page_gives_frame_2_the_calibration_of_frame_1(singlepass):
+    out, _, _ = singlepass
+    check_frame_2_has_frame_1s_calibration(out)
+    three = spool_part_of_the_frame(out, "win3")
+    assert "cal_task" not in three[1]["head"] and len(three[1]["cal"]) > 0
+
+
+@needs_chrome
+def test_page_gives_frame_2_the_calibration_after_a_reload(singlepassreload):
+    out, _, _ = singlepassreload
+    check_frame_2_has_frame_1s_calibration(out)
+
+
+@needs_chrome
+def test_page_reads_the_keys_of_a_shifted_scan_from_its_header(
+        singlepassreload):
+    out, _, _ = singlepassreload
+    assert out["framesQueuedBeforeTheReload"] == [1]
+    assert out["tasks"][-1]["body"]["window"]["y"] == FRAME_2_Y_UM + 500
+    keys = out["keysOfFrame2"]
+    assert "film_shift_mm" not in keys["focus"]
+
+    def place(text):
+        line, = [k for k in text.splitlines() if k.startswith("scan_frame=")]
+        return [float(x) for x in line.split()[2:]]
+    assert place(keys["fromItsHeader"]) == \
+        pytest.approx(place(keys["queued"]), abs=0.02)
+
+
+singlepassolder = run_fixture("singlepassolder", "singlepassolder",
+                              rule=SINGLE_PASS_CROPS)
+singlepassstop = run_fixture("singlepassstop", "singlepassstop",
+                             rule=SINGLE_PASS_CROPS, gate="window")
+singlepasscancel = run_fixture("singlepasscancel", "singlepasscancel",
+                               rule=SINGLE_PASS_CROPS, gate="window")
+singlepassfails = run_fixture("singlepassfails", "singlepassfails",
+                              rule=SINGLE_PASS_CROPS, gate="window",
+                              gate_at=0.05)
+singlepassjoined = run_fixture("singlepassjoined", "singlepassjoined",
+                               rule=SINGLE_PASS_CROPS, gate="window")
+
+
+@needs_chrome
+def test_page_an_older_calibration_replayed_keeps_the_newer_one(
+        singlepassolder):
+    out, _, _ = singlepassolder
+    assert out["keptFirst"] == out["first"] and out["isReplayed"]
+    assert out["keptAfterTheReplay"] == out["first"] + 5
+
+
+@needs_chrome
+def test_page_stop_in_a_single_pass_stops_the_frames_after_it(singlepassstop):
+    out, _, _ = singlepassstop
+    assert out["stopped"] == {"tasks": [[1]], "states": ["retry"] * 3,
+                              "posted": [[1], [2]]}
+
+
+@needs_chrome
+def test_page_cancel_in_a_single_pass_leaves_the_frames_to_the_user(
+        singlepasscancel):
+    out, _, _ = singlepasscancel
+    assert out["said"] == "scan not started: its frames to retry (Confirm)"
+    assert out["cancelled"] == {"tasks": [[1]],
+                                "states": ["done", "retry", "retry"],
+                                "posted": [[1]]}
+    assert out["confirmedAgain"] == {"tasks": [[1], [2]],
+                                     "states": ["done", "done", "retry"],
+                                     "posted": [[1], [2]]}
+
+
+@needs_chrome
+def test_page_a_single_pass_frame_that_ends_early_starts_no_other_unsaid(
+        singlepassfails):
+    out, _, _ = singlepassfails
+    assert out["failed"]["posted"] == [[1]]
+    assert out["toast"] == "starting the scan of 2 frames \u2026"
+
+
+@needs_chrome
+def test_page_measures_no_film_shift_from_the_middle_of_a_frame(
+        singlepassjoined):
+    out, _, _ = singlepassjoined
+    assert out["linesBefore"] > 0
+    assert out["measured"] == 1
+
+
+@needs_chrome
+def test_page_without_the_tick_asks_for_no_single_pass(full):
+    _, out, _, _ = full
+    assert out["tasksPosted"]
+    assert not [t for t in out["tasksPosted"]
+                if "single_pass" in t or "calibration" in t]

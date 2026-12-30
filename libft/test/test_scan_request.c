@@ -128,6 +128,9 @@ static void test_scan_focus_step_is_half_the_dof95_at_least_500(void) {
         2531.1501458732873);
   CHECK(ft_get_scan_focus_step(l, 1729, 1) == 2150);
   CHECK(ft_get_scan_focus_step(l, 1729 * 3, 3) == 1250);
+  CHECK(ft_get_single_pass_focus_step(l, 1729 * 3, 3) == 1250);
+  CHECK(ft_get_single_pass_focus_step(l, 3460, 1) == 1200);
+  CHECK(ft_get_single_pass_focus_step(l, 6300, 1) == 1200);
 }
 
 static void test_scan_request_of_scan_1_and_none_for_2_and_0(void) {

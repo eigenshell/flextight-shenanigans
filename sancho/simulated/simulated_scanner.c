@@ -54,6 +54,20 @@ static int g_last_scan_has_no_calibration;
 static uint32_t g_set_window_at_ms;
 static long g_lead_lines_to_send;
 
+#define DRUM_MODE_AND_ENABLE_AT 0x7557
+#define DRUM_ENABLE_AT 0x7558
+#define RING_FLUSH_AT 0x7632
+#define DRUM_POSITION_AT 0x8ed0
+#define DRUM_TARGET_AT 0x8ed4
+#define CCD_POSITION_AT 0x8ed8
+#define CCD_TARGET_AT 0x8edc
+#define LENS_POSITION_AT 0x8ee0
+#define LENS_TARGET_AT 0x8ee4
+#define DRUM_UNITS_PER_INCH 28800.8
+#define DRUM_OFFSET_MULTIPLIER 3
+static bool g_are_ring_lines_stale;
+static long g_drum_zero_units;
+
 static int scan_state_now_seeking_first_when_uncalibrated(void) {
   if(g_state == FAKE_STATE_SCANNING &&
      g_last_scan_has_no_calibration &&
@@ -242,6 +256,26 @@ static uint32_t read_big_endian16_at(const uint8_t* bytes) {
   return ((uint32_t)bytes[0] << 8) | bytes[1];
 }
 
+static uint32_t read_data_segment32(uint32_t at) {
+  return (uint32_t)g_data_segment[at] |
+         ((uint32_t)g_data_segment[at + 1] << 8) |
+         ((uint32_t)g_data_segment[at + 2] << 16) |
+         ((uint32_t)g_data_segment[at + 3] << 24);
+}
+
+static void write_data_segment32(uint32_t at, uint32_t value) {
+  for(uint32_t byte = 0; byte < 4; byte++) {
+    g_data_segment[at + byte] = (uint8_t)(value >> (8 * byte));
+  }
+}
+
+static bool is_drum_scanning(void) {
+  return g_data_segment[DRUM_MODE_AND_ENABLE_AT] == 0 &&
+         g_data_segment[DRUM_ENABLE_AT] == 1;
+}
+
+static void move_the_motors_as_poked(uint32_t address);
+
 static void write_into_the_data_segment(const uint8_t* packet,
                                         uint32_t packet_bytes) {
   uint32_t segment = read_big_endian16_at(packet + WRITE_PACKET_SEGMENT_OFFSET);
@@ -252,6 +286,7 @@ static void write_into_the_data_segment(const uint8_t* packet,
      address + data_bytes > DATA_SEGMENT_BYTES)
     return;
   memcpy(g_data_segment + address, packet + PACKET_HEADER_BYTES, data_bytes);
+  move_the_motors_as_poked(address);
 }
 
 static void hold_write_until_the_main_loop_runs_it(const uint8_t* packet,
@@ -403,10 +438,10 @@ static void remember_film_window(const uint8_t* data, uint32_t data_len) {
 
 static uint32_t g_blur_pixels;
 
-static void remember_the_blur(const uint8_t* data, uint32_t data_len) {
+static void blur_as_the_ccd_stands_at(double ccd) {
   g_blur_pixels = 0;
   const char* text = getenv(FOCUS_STEPS_VARIABLE);
-  if(text == NULL || data_len < FT_SET_WINDOW_CCD_BE32_OFFSET + 4) return;
+  if(text == NULL) return;
   double scale_ppi = g_film_window.ppi * g_film_window.bin;
   int64_t curve_ccd = 0;
   int64_t curve_lens = 0;
@@ -414,7 +449,6 @@ static void remember_the_blur(const uint8_t* data, uint32_t data_len) {
                               &curve_lens) != 0) {
     return;
   }
-  double ccd = read_big_endian32_at(data + FT_SET_WINDOW_CCD_BE32_OFFSET);
   double away = fabs(ccd - (double)curve_ccd - atof(text));
   double depth = ft_estimate_depth_of_field95_steps(&ft_lens_default, scale_ppi,
                                                     (int32_t)g_film_window.bin);
@@ -422,6 +456,88 @@ static void remember_the_blur(const uint8_t* data, uint32_t data_len) {
     g_blur_pixels = (uint32_t)fmin(
       BLUR_PIXELS_MAX, away / depth * BLUR_PIXELS_PER_DEPTH_OF_FIELD);
   }
+}
+
+static double get_drum_units_per_line(void) {
+  return DRUM_UNITS_PER_INCH / g_film_window.ppi;
+}
+
+static void put_the_motors_where_the_window_wants_them(const uint8_t* data,
+                                                       uint32_t data_len) {
+  if(data_len < DESCRIPTOR_DRUM_OFFSET + 4) return;
+  uint32_t ccd = read_big_endian32_at(data + FT_SET_WINDOW_CCD_BE32_OFFSET);
+  uint32_t lens = read_big_endian32_at(data + FT_SET_WINDOW_LENS_BE32_OFFSET);
+  blur_as_the_ccd_stands_at(ccd);
+  write_data_segment32(CCD_POSITION_AT, ccd);
+  write_data_segment32(CCD_TARGET_AT, ccd);
+  write_data_segment32(LENS_POSITION_AT, lens);
+  write_data_segment32(LENS_TARGET_AT, lens);
+  g_drum_zero_units =
+    DRUM_OFFSET_MULTIPLIER * read_drum_position_big_endian(data);
+  write_data_segment32(DRUM_POSITION_AT,
+                       (uint32_t)lround((double)g_drum_zero_units +
+                                        (double)g_film_window.first_line *
+                                          get_drum_units_per_line()));
+  g_data_segment[DRUM_MODE_AND_ENABLE_AT] = 0;
+  g_data_segment[DRUM_ENABLE_AT] = 1;
+}
+
+static void bring_the_drum_home(void) {
+  g_state = FAKE_STATE_IDLE;
+  g_data_segment[DRUM_MODE_AND_ENABLE_AT] = 0;
+  g_data_segment[DRUM_ENABLE_AT] = 0;
+  write_data_segment32(DRUM_POSITION_AT, 0);
+}
+
+static void film_starts_where_the_drum_stands(void) {
+  double from_line_0 = (double)(int32_t)read_data_segment32(DRUM_POSITION_AT) -
+                       (double)g_drum_zero_units;
+  g_film_window.first_line = lround(from_line_0 / get_drum_units_per_line());
+  g_image_lines_since_set_window = 0;
+  g_holder_lead_lines = 0;
+  g_is_film_window_new = true;
+}
+
+static void move_the_motors_as_poked(uint32_t address) {
+  bool is_seeking = g_data_segment[DRUM_MODE_AND_ENABLE_AT] == 1 &&
+                    g_data_segment[DRUM_ENABLE_AT] == 1;
+  switch(address) {
+    case RING_FLUSH_AT:
+      g_data_segment[RING_FLUSH_AT] = 0;
+      g_are_ring_lines_stale = false;
+      return;
+    case CCD_TARGET_AT:
+      write_data_segment32(CCD_POSITION_AT, read_data_segment32(CCD_TARGET_AT));
+      blur_as_the_ccd_stands_at(read_data_segment32(CCD_TARGET_AT));
+      break;
+    case LENS_TARGET_AT:
+      write_data_segment32(LENS_POSITION_AT,
+                           read_data_segment32(LENS_TARGET_AT));
+      break;
+    case DRUM_MODE_AND_ENABLE_AT:
+    case DRUM_TARGET_AT:
+      if(is_seeking == false) break;
+      write_data_segment32(DRUM_POSITION_AT,
+                           read_data_segment32(DRUM_TARGET_AT));
+      film_starts_where_the_drum_stands();
+      break;
+    default:
+      return;
+  }
+  g_are_ring_lines_stale = true;
+}
+
+static long take_image_line_index(void) {
+  long k = g_image_lines_since_set_window;
+  if(is_drum_scanning() == false) return k;
+  g_image_lines_since_set_window++;
+  write_data_segment32(
+    DRUM_POSITION_AT, (uint32_t)lround((double)g_drum_zero_units +
+                                       (double)(g_film_window.first_line +
+                                                g_image_lines_since_set_window -
+                                                g_holder_lead_lines) *
+                                         get_drum_units_per_line()));
+  return k;
 }
 
 int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
@@ -498,10 +614,12 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
       g_last_scan_has_no_calibration = 1;
       g_lead_lines_to_send = uncalibrated_lead_lines_before_the_image(bin);
     }
+    if(g_state == FAKE_STATE_IDLE) bring_the_drum_home();
     if(g_state == FAKE_STATE_SCANNING) {
       g_scanning_set_windows++;
       remember_film_window(data, data_len);
-      remember_the_blur(data, data_len);
+      put_the_motors_where_the_window_wants_them(data, data_len);
+      g_are_ring_lines_stale = false;
     }
     if(data_len >= DESCRIPTOR_DRUM_OFFSET + 4) {
       long drum = read_drum_position_big_endian(data);
@@ -643,7 +761,7 @@ static void draw_holder_lead_line(uint8_t* buf, uint16_t len, long k) {
 
 static void copy_image_line_wrapping(uint8_t* buf, uint16_t len) {
   uint16_t i;
-  long k = g_image_lines_since_set_window++;
+  long k = take_image_line_index();
   if(k < g_holder_lead_lines) {
     draw_holder_lead_line(buf, len, k);
     return;
@@ -1891,7 +2009,7 @@ static void blur_the_line(uint8_t* buf, uint32_t pixels) {
 }
 
 static void draw_film_line(uint8_t* buf, uint16_t len) {
-  long k = g_image_lines_since_set_window++;
+  long k = take_image_line_index();
   if(k < g_holder_lead_lines) {
     draw_holder_lead_line(buf, len, k);
     return;
@@ -1957,7 +2075,7 @@ static bool is_on_a_mark(double across_mm) {
 }
 
 static void draw_marks_line(uint8_t* buf, uint16_t len) {
-  long k = g_image_lines_since_set_window++;
+  long k = take_image_line_index();
   if(k < g_holder_lead_lines) {
     draw_holder_lead_line(buf, len, k);
     return;
@@ -2071,6 +2189,9 @@ io_read_queue* io_read_queue_open(io_scanner_handle scanner,
   (void)say;
   (void)context;
   log_cmd(scanner, cdb, 10, IO_FROM_DEVICE, NULL, block_length_bytes);
+  if(p != NULL && strncmp(p, "micro", 5) == 0) {
+    run_the_pending_write_unless_this_command_came_too_soon();
+  }
   if(!p || strcmp(p, "micro-scan") != 0 || !(q = calloc(1, sizeof *q)))
     return NULL;
   q->blklen = block_length_bytes;
@@ -2124,6 +2245,11 @@ io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot,
     *received_bytes = sizeof LINUX_EMPTY_READ;
     return IO_READ_UNDERRUN;
   }
+  if(q->full_line_kind == FLOOD_IMAGE && g_are_ring_lines_stale) {
+    memset(q->buf, STALE_BYTE, q->blklen);
+    *received_bytes = q->blklen;
+    return IO_READ_FULL;
+  }
   if(q->full_line_kind == FLOOD_IMAGE &&
      filled_ring_line_before_image(q->buf, q->blklen)) {
     *received_bytes = q->blklen;
@@ -2148,6 +2274,7 @@ io_read_result io_read_queue_wait(io_read_queue* q, int32_t slot,
     *received_bytes = q->blklen;
     return IO_READ_FULL;
   }
+  if(q->full_line_kind == FLOOD_IMAGE) take_image_line_index();
   memset(q->buf, 0x01, q->blklen);
   q->buf[0] = (uint8_t)(g_full_lines_sent++ & 0x7f);
   *received_bytes = q->blklen;

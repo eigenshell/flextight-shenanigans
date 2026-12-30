@@ -2576,6 +2576,8 @@ async function recover(out) {
   await ev('(async()=>{scanChange(' + raw(4) + ');scanChange({op:"failed",n:4,why:"test"});' +
            'await scanChange(' + raw(5) + ');scanSave()})()');
   await scanNow();
+  await ev('stripFocusPut("film_shift_mm = 0.500\\n"+openScan.focus)');
+  await scanNow();
   await ev('SD.remove(cur,"strip")');
   await until(opfsLs(out.strip) + '.then(r=>!r.some(f=>f.name.startsWith("strip@")))', "preview spool removed", 10000);
   await ev("scanLogFlushAll()");
@@ -2584,7 +2586,7 @@ async function recover(out) {
   await until('framesWithDngInLibrary.includes(3) && [...stripTasksById.values()].some(j=>j.kind==="scan") && [...stripTasksById.values()].every(j=>j.closed)', "frame 3 written", 180000);
   await ev(WR_IDLE);
   await scanNow();
-  out.again = { files: await ev(LIB_NAMES), calls: await ev("Object.keys(window.__calls).sort()"),
+  out.again = { focus: await ev("openScan.focus"), files: await ev(LIB_NAMES), calls: await ev("Object.keys(window.__calls).sort()"),
                 landed: await ev("framesWithDngInLibrary.slice()"),
                 job: await ev("openScan.job"), tasks: await ev(tasksNow),
                 previews: await ev('api("/api/tasks").then(q=>q.tasks.filter(x=>x.kind==="preview").map(x=>[x.id,x.state]))'),
@@ -8531,9 +8533,207 @@ async function retrygreyed(out) {
   }));
 }
 
-const MODES = { whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const SINGLE_PASS_TASKS = `[...stripTasksById.values()].filter(j=>j.kind==="scan").sort((a,b)=>a.id-b.id)
+  .map(j=>({id:j.id,name:j.name,frames:j.frames,state:j.state,body:j.body,found:j.found||null}))`;
+const singlePassTick = () => inPage(() => {
+  const tick = document.getElementById("single-pass");
+  return { pressed: tick.getAttribute("aria-pressed"),
+    section: [...tick.closest("section").children].map((e) => [e.tagName, e.textContent]),
+    title: tick.title,
+    isInSettings: !!tick.closest("#settings"), stored: localStorage.getItem("singlePassScanning") };
+});
+const pressSpaceOnTheSinglePassTick = async () => {
+  await ev('location.hash="#settings"');
+  await until('document.getElementById("single-pass").checkVisibility()', "the setup page");
+  await ev('document.getElementById("single-pass").focus()');
+  for (const type of ["keyDown", "keyUp"])
+    await cdp("Input.dispatchKeyEvent", { type, key: " ", code: "Space", text: type === "keyDown" ? " " : "",
+      windowsVirtualKeyCode: 32 }, R().sid);
+};
+async function tickedThenPreviewed(out) {
+  await landAndPick(out);
+  out.tickAtFirst = await singlePassTick();
+  await pressSpaceOnTheSinglePassTick();
+  out.tickPressed = await singlePassTick();
+  await scan(out);
+  out.tickAfterTheReload = await singlePassTick();
+  await previewEnd();
+  await ev("keepSpoolsForTests=1");
+  await ev(COUNTDOWN_NEVER_ENDS);
+}
+async function confirmOnly(...numbers) {
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    await pick(n);
+    await key(numbers.includes(n) ? "Enter" : "x");
+    await until(decIs(n, numbers.includes(n) ? "confirmed" : "skipped"), n + " decided");
+  }
+}
+const LANDED = (...numbers) => JSON.stringify(numbers) +
+  ".every(n=>framesWithDngInLibrary.includes(n))&&[...stripTasksById.values()].every(j=>j.closed)";
+async function saveSinglePassSpools(out) {
+  out.tasks = await ev(SINGLE_PASS_TASKS);
+  for (const t of out.tasks) out["win" + t.frames[0]] = await opfsSave(out.strip, t.name, "win" + t.frames[0]);
+}
+async function singlepass(out) {
+  await tickedThenPreviewed(out);
+  await confirmOnly(1, 2, 3);
+  await ev(`(()=>{const real=singlePassTaskSent;window.tasksOpenAtEachPost=[];singlePassTaskSent=(id,body)=>{
+    tasksOpenAtEachPost.push([...stripTasksById.values()].filter(j=>j.kind==="scan"&&!j.closed&&!j.isFilmShiftKnown).length);
+    if(tasksOpenAtEachPost.length===2)document.getElementById("single-pass").click();
+    return real(id,body)}})()`);
+  await ev("countdownMs=300;maybeStart()");
+  await until(LANDED(1, 2, 3), "three frames landed", 240000);
+  await ev(WR_IDLE);
+  await saveSinglePassSpools(out);
+  out.tasksPosted = await ev('tasksPosted.filter(t=>t.kind==="scan")');
+  out.tasksOpenAtEachPost = await ev("tasksOpenAtEachPost");
+  out.tickAtTheEnd = await singlePassTick();
+}
+async function singlepassreload(out) {
+  await tickedThenPreviewed(out);
+  await confirmOnly(1, 2);
+  await ev("queueTheNextFrame=async()=>{}");
+  await ev("countdownMs=300;maybeStart()");
+  await until("jobOf(1)", "frame 1 queued", 20000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await until(LANDED(1), "frame 1 landed", 120000);
+  await ev(WR_IDLE);
+  await saveSinglePassSpools(out);
+  const { win1 } = out;
+  await ev('stripFocusPut("film_shift_mm = 0.500\\n");scanSave()');
+  out.framesQueuedBeforeTheReload = await ev('tasksPosted.filter(t=>t.kind==="scan").map(t=>t.frames[0])');
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED + "&&stripWhoseReviewHandlesItsQueue===cur", "reloaded", 90000);
+  await ev("keepSpoolsForTests=1");
+  await ev("countdownMs=300;maybeStart()");
+  await until(LANDED(1, 2), "frame 2 landed", 120000);
+  await ev(WR_IDLE);
+  await saveSinglePassSpools(out);
+  out.win1 = win1;
+  out.keysOfFrame2 = await inPage(async () => {
+    const j = [...stripTasksById.values()].find((x) => x.kind === "scan" && x.frames[0] === 2),
+      { head } = (await SD.whole({ strip: cur, name: j.name })).p;
+    await filmShiftForget();
+    return { queued: j.keys, fromItsHeader: await ft("scanKeys", [2], pxOf(2), head), focus: openScan.focus };
+  });
+}
+async function singlepassolder(out) {
+  await tickedThenPreviewed(out);
+  await confirmOnly(1);
+  await ev("countdownMs=300;maybeStart()");
+  await until(LANDED(1), "frame 1 landed", 120000);
+  await ev(WR_IDLE);
+  const [first] = await ev(SINGLE_PASS_TASKS),
+    keptTask = (writeTaskOrNothing) => inPage(async (writeTask) =>
+      navigator.locks.request("calibration.rec", async () => {
+        const root = await navigator.storage.getDirectory(),
+          file = await root.getFileHandle("calibration.rec"),
+          bytes = new Uint8Array(await (await file.getFile()).arrayBuffer());
+        if (writeTask) {
+          new Float64Array(bytes.buffer, 0, 2)[1] = writeTask;
+          const out = await file.createWritable();
+          await out.write(bytes);
+          await out.close();
+        }
+        return new Float64Array(bytes.buffer, 0, 2)[1];
+      }), writeTaskOrNothing);
+  out.first = first.id;
+  out.keptFirst = await keptTask();
+  await keptTask(first.id + 5);
+  const spool = await inPage(async ({ name }) => {
+    const [, , boot, handle] = (await SD.list(cur)).find(([n]) => n === name),
+      bytes = new Uint8Array(await (await handle.getFile()).arrayBuffer());
+    let text = "";
+    for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
+    return { boot, base64: btoa(text) };
+  }, first);
+  await reload();
+  await until(LOADED_WITH_A_FRAME_PICKED + "&&stripWhoseReviewHandlesItsQueue===cur", "reloaded", 90000);
+  out.isReplayed = await inPage(async ({ name, id }, { boot, base64 }) => {
+    const strip = await (await SD.stripsDirectory()).getDirectoryHandle(encodeURIComponent(cur), { create: true }),
+      file = await strip.getFileHandle(encodeURIComponent(name) + "@" + boot + "." + id + ".rec", { create: true }),
+      out = await file.createWritable();
+    await out.write(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+    await out.close();
+    const { td } = await SD.whole({ strip: cur, name, id, boot: lastQ.boot, live: 1 });
+    return !!td.ok;
+  }, first, spool);
+  out.keptAfterTheReplay = await keptTask();
+}
+async function frame1AtTheGate(out, ...confirmed) {
+  await tickedThenPreviewed(out);
+  await confirmOnly(...confirmed);
+  await ev("countdownMs=300;maybeStart()");
+  await until(writing(1), "frame 1 writing", 60000);
+}
+const scansAndMarks = async () => ({ tasks: (await ev(SINGLE_PASS_TASKS)).map((t) => t.frames),
+  states: await ev(afterQueueTableSync("[1,2,3].map(n=>stateOf(frame(n)))")),
+  posted: await ev('tasksPosted.filter(t=>t.kind==="scan").map(t=>t.frames)') });
+const ALL_CLOSED = "[...stripTasksById.values()].every(j=>j.closed)";
+async function singlepassstop(out) {
+  await frame1AtTheGate(out, 1, 2, 3);
+  await until("jobOf(2)", "frame 2 queued", 60000);
+  await click("stop");
+  releaseGatedStream();
+  await until(ALL_CLOSED, "the strip stopped", 60000);
+  await sleep(3000);
+  await until(ALL_CLOSED, "nothing started again", 60000);
+  out.stopped = await scansAndMarks();
+}
+async function singlepasscancel(out) {
+  await frame1AtTheGate(out, 1);
+  await until("jobOf(1).isFilmShiftKnown", "the shift measured", 60000);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  for (const n of [2, 3]) {
+    await pick(n);
+    await key("Enter");
+    await until(decIs(n, "confirmed"), n + " confirmed");
+  }
+  await until('!document.getElementById("toast").hidden', "the toast");
+  await ev("queueTheNextFrame(cur)");
+  await ev("countdownMs=300");
+  await click("tc");
+  out.said = await ev('document.getElementById("rst").textContent');
+  releaseGatedStream();
+  await until(LANDED(1), "frame 1 landed", 120000);
+  await sleep(3000);
+  out.cancelled = await scansAndMarks();
+  await pick(2);
+  await key("Enter");
+  await until(LANDED(1, 2), "frame 2 landed", 120000);
+  await sleep(3000);
+  out.confirmedAgain = await scansAndMarks();
+}
+async function singlepassfails(out) {
+  await frame1AtTheGate(out, 1, 2, 3);
+  await ev(COUNTDOWN_NEVER_ENDS);
+  await ev('api("/api/tasks/"+jobOf(1).id,{method:"DELETE"})');
+  releaseGatedStream();
+  await until('jobOf(2)||!document.getElementById("toast").hidden', "the frames after it", 60000);
+  await sleep(1000);
+  out.failed = await scansAndMarks();
+  out.toast = await ev('document.getElementById("toast").hidden?"":document.getElementById("tt").textContent');
+}
+async function singlepassjoined(out) {
+  await tickedThenPreviewed(out);
+  await confirmOnly(1);
+  await ev("(()=>{const real=filmShiftMeasure;window.__measured=0;filmShiftMeasure=(...a)=>{__measured++;return real(...a)}})()");
+  await ev("countdownMs=300;maybeStart()");
+  await until("__measured===1&&jobOf(1).isFilmShiftKnown", "the shift measured", 60000);
+  await inPage(() => {
+    window.__joinedLate = Object.assign({}, jobOf(1), { isFilmShiftKnown: false });
+    window.__linesBefore = jobOf(1).td.parts[0].lineCount;
+    filmShiftFollow(__joinedLate, jobOf(1).td);
+  });
+  releaseGatedStream();
+  await until(LANDED(1) + "&&__joinedLate.isFilmShiftKnown", "frame 1 landed", 120000);
+  out.linesBefore = await ev("__linesBefore");
+  out.measured = await ev("__measured");
+}
+
+const MODES = { singlepass, singlepassreload, singlepassolder, singlepassstop, singlepasscancel, singlepassfails, singlepassjoined, whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
 async function run(out) {
-  if (!["editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
+  if (!["singlepass", "singlepassreload", "singlepassolder", "singlepassstop", "singlepasscancel", "singlepassfails", "singlepassjoined", "editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }

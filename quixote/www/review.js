@@ -188,6 +188,7 @@ function wire() {
       { id, frames: numbers } = stopped,
       stopping = actionTaken("scan.stop", { task: id, frames: numbers });
     stopped.stopPressed = 1;
+    if (isScannedInASinglePass(stopped)) stopTheFramesAfter(stopped);
     try {
       const { was } = await api("/api/tasks/" + stopped.id, { method: "DELETE" });
       const hadEndedAlready = was === "dropped",
@@ -232,6 +233,7 @@ function wire() {
       jobBeforePreviewAgain = isOldKept ? old : "";
       const boxes = frameBoxes();
       await postPreview(s, openScan.holder.choice);
+      await filmShiftForget();
       again.done({ boxes });
       $("pb").style.width = "0";
       liveReset();

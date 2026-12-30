@@ -268,8 +268,10 @@ const ops = {
   version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
-  frameEstimate: (plannedJobText, n) =>
-    withPut([plannedJobText], (p, k) => (ok(X.ftw_frame_estimate(w, p, k, n)), JSON.parse(text()))),
+  frameEstimate: (plannedJobText, n, isSinglePass) => {
+    X.ftw_single_pass(w, isSinglePass ? 1 : 0);
+    return withPut([plannedJobText], (p, k) => (ok(X.ftw_frame_estimate(w, p, k, n)), JSON.parse(text())));
+  },
   resolutions: (ppis, holder) => withF64(ppis, (p, n) =>
     withPut([holder || ""], (h, k) => (ok(X.ftw_resolutions(w, p, n, h, k)), JSON.parse(text())))),
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
@@ -371,9 +373,13 @@ const ops = {
       return dng;
     }),
   previewLoad: dng => withPut([dng], (...a) => (ok(X.ftw_preview_load(w, ...a)), null)),
-  tasks: (strip) =>
-    withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text()))),
-  scanKeys: (frames, targetPx) => withInts(frames, (p, n) => (ok(X.ftw_scan_keys(w, p, n, targetPx)), text())),
+  tasks: (strip, isSinglePass) => {
+    X.ftw_single_pass(w, isSinglePass ? 1 : 0);
+    return withPut([strip], (ps) => (ok(X.ftw_tasks(w, ps)), JSON.parse(text())));
+  },
+  scanKeys: (frames, targetPx, scanHeader) =>
+    withInts(frames, (p, n) => withPut([scanHeader], (...header) =>
+      (ok(X.ftw_scan_keys(w, p, n, targetPx, ...header)), text()))),
   probeAdd: (offset, raw, cal, meta, faul) =>
     withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_probe_add(w, offset, ...a)), JSON.parse(text()))),
   focusmapUse: (holder) =>
@@ -383,6 +389,10 @@ const ops = {
   focusStripLoad: (focusTextOrNull) => withPut([focusTextOrNull || null], (...a) => ok(X.ftw_focus_strip_load(w, ...a))),
   focusStripPut: (frame, band, bucket, offset, top) =>
     (ok(X.ftw_focus_strip_put(w, frame, band, bucket, offset, top)), text()),
+  filmShift: (frame, scanLinesPerLineGiven, raw, cal, meta, faul) =>
+    withPut([raw, cal, faul, meta], (...a) =>
+      (ok(X.ftw_film_shift(w, frame, scanLinesPerLineGiven, ...a)), JSON.parse(text()))),
+  filmShiftForget: () => (ok(X.ftw_film_shift_forget(w)), text()),
   edgeBegin: (bucket, cal, meta, alongMm, previewMetaOrNull) =>
     withPut([cal, meta, previewMetaOrNull || null], (pc, nc, pm, nm, ...pp) =>
       (ok(X.ftw_edge_begin(w, bucket, pc, nc, pm, nm, alongMm, ...pp)), null)),
@@ -611,9 +621,11 @@ const ops = {
     withPut([JSON.stringify(found)], (...a) =>
       (ok(X.ftw_probe_check(w, bandScore == null ? NaN : bandScore, ...a)), JSON.parse(text()))),
   probeStep: (taskJson) => withPut([taskJson], (...a) => (ok(X.ftw_probe_step(w, ...a)), JSON.parse(text()))),
-  probeAnswer: (ppi, bin, centre, width, reference, lean, dof, what) =>
-    withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, width, reference, lean, dof, ...a)),
-      JSON.parse(text()))),
+  probeAnswer: (ppi, bin, centre, width, reference, lean, dof, what, isSinglePass) => {
+    X.ftw_single_pass(w, isSinglePass ? 1 : 0);
+    return withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, width, reference, lean, dof, ...a)),
+      JSON.parse(text())));
+  },
   frameNames: (prefix, n) => withPut([prefix], (...a) => (ok(X.ftw_frame_names(w, ...a, n)), JSON.parse(text()))),
   splitCut: (x, fw, cut, tapN, tapX, n) => (ok(X.ftw_split_cut(w, x, fw, cut, tapN, tapX, n)), JSON.parse(text())),
   scanNew: a => withPut([JSON.stringify(a)], (...p) => (ok(X.ftw_scan_new(w, ...p)), JSON.parse(text()))),

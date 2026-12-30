@@ -128,6 +128,20 @@ static sc_window_outcome scan_window(void* context, const sc_window* window,
   return outcome;
 }
 
+static sc_task_context g_single_pass_context;
+static char g_single_pass_strip[SC_TASK_NAME_MAX];
+
+static sc_window_outcome read_focus_and_hold(
+  void* context, const sc_window* window, int32_t focus_y_um, uint32_t hold_ms,
+  const sc_task_context* task, sc_scan_result* result) {
+  g_single_pass_context = *task;
+  snprintf(g_single_pass_strip, sizeof g_single_pass_strip, "%s",
+           task->strip_label_or_null);
+  trace("focus held at %" PRId32 ": ", focus_y_um);
+  return scan_window(context, window, SC_WINDOW_ALL_LINES, hold_ms, task,
+                     result);
+}
+
 static sc_window_outcome scan_preview(void* context, int64_t keep_lines,
                                       uint32_t hold_ms,
                                       const sc_task_context* task,
@@ -271,6 +285,7 @@ static void start_queue(void) {
   config.outputs.progress = report_progress;
   config.scanner.scan_window = scan_window;
   config.scanner.scan_preview = scan_preview;
+  config.scanner.read_focus_and_hold = read_focus_and_hold;
   config.scanner.park = park;
   config.ledger = &g_ledger;
   config.monotonic_ms_or_null = read_test_clock;
@@ -1685,6 +1700,154 @@ static void test_posted_call_runs_before_queued_but_after_waiting_task(void) {
   finish_queue();
 }
 
+static sc_task make_single_pass_task(const char* name, sc_task_then then) {
+  static const int64_t SWEEP[] = {300, -900, -2100};
+  sc_task task = make_sweep_task(name, SWEEP, 3);
+  task.is_single_pass = true;
+  task.then = then;
+  task.window.exposure_x100_or_0_for_stock = 170;
+  return task;
+}
+
+static void answer_offset(uint32_t id, int64_t offset) {
+  sc_focus answer;
+  memset(&answer, 0, sizeof answer);
+  answer.form = SC_FOCUS_OFFSET;
+  answer.offset_from_curve_steps = offset;
+  char reason[SC_REASON_TEXT_BYTES];
+  CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
+        SC_ANSWER_ACCEPTED);
+}
+
+static void run_single_pass_frame(uint32_t id) {
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(id, SC_TASK_WAITING, "");
+  answer_offset(id, -700);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(id, SC_TASK_DONE, "");
+}
+
+static void test_a_single_pass_reads_focus_inside_the_frames_own_window(void) {
+  start_queue();
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  uint32_t id = add(&task);
+  g_window_scan_count = 0;
+  run_single_pass_frame(id);
+#define SINGLE_PASS_WINDOW(offset) \
+  "scan x=10 y=2000 w=31980 h=192000 ppi=1729 bin=1 offset=" offset "\n"
+#define SINGLE_PASS_CROP(crop, offset)                                      \
+  "focus 1 crop " crop " at " offset "\nopen 1 crop " crop                  \
+  "\nfocus held at 22000: " SINGLE_PASS_WINDOW(offset) "close 1 crop " crop \
+                                                       " keep\n"
+  expect_trace_then_clear(
+    SINGLE_PASS_CROP("1", "300") SINGLE_PASS_CROP("2", "-900")
+      SINGLE_PASS_CROP("3", "-2100") "open 1 crop 0\n" SINGLE_PASS_WINDOW(
+        "-700") "close 1 crop 0 keep\n");
+  for(uint32_t scan = 0; scan < g_window_scan_count; scan++) {
+    CHECK(g_exposure_x100_per_scan[scan] == 170);
+    CHECK(g_is_calibration_reused_per_scan[scan] == false);
+  }
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_HOLDING);
+  finish_queue();
+}
+
+static void test_a_single_pass_strip_goes_home_once_after_its_last_frame(void) {
+  start_queue();
+  sc_task first = make_single_pass_task("w01", SC_THEN_WAIT);
+  sc_task last = make_single_pass_task("w02", SC_THEN_HOME);
+  uint32_t first_id = add(&first);
+  last.client_keeps_calibrations_from_task_or_0 = first_id;
+  uint32_t last_id = add(&last);
+  run_single_pass_frame(first_id);
+  CHECK(strstr(g_trace, "park") == NULL);
+  CHECK(g_single_pass_context.is_single_pass);
+  CHECK(g_single_pass_context.client_keeps_calibrations_from_task_or_0 == 0);
+  run_single_pass_frame(last_id);
+  CHECK(g_single_pass_context.task_id == last_id);
+  CHECK(strcmp(g_single_pass_strip, "s1") == 0);
+  CHECK(g_single_pass_context.client_keeps_calibrations_from_task_or_0 ==
+        first_id);
+  const char* park = strstr(g_trace, "park\n");
+  CHECK(park != NULL && strcmp(park, "park\n") == 0);
+  finish_queue();
+}
+
+static void test_a_held_single_pass_goes_home_after_the_hold(void) {
+  start_queue();
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  run_single_pass_frame(add(&task));
+  g_trace[0] = 0;
+  g_now_ms += SC_QUEUE_HOLD_MS - 1;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_HOLDING);
+  g_now_ms += 1;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_PARKED);
+  expect_trace_then_clear("park\n");
+  finish_queue();
+}
+
+static void test_a_failed_single_pass_goes_home_even_when_then_is_wait(void) {
+  start_queue();
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  uint32_t id = add(&task);
+  g_next_window_outcome = SC_WINDOW_FAILED;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(id, SC_TASK_FAILED, "scan failed");
+  CHECK(strstr(g_trace, "park\n") != NULL);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_IDLE);
+  finish_queue();
+}
+
+static void test_a_single_pass_never_answered_goes_home(void) {
+  start_queue();
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  uint32_t id = add(&task);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  g_trace[0] = 0;
+  g_now_ms += SC_FOCUS_ANSWER_MS;
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  expect_state(id, SC_TASK_FAILED, "focus was not found in time");
+  expect_trace_then_clear("park\n");
+  finish_queue();
+}
+
+static void test_a_single_pass_deleted_between_focus_and_scan_goes_home(void) {
+  start_queue();
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  uint32_t id = add(&task);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_RAN);
+  g_trace[0] = 0;
+  sc_queue_delete(&g_queue, id);
+  sc_queue_step(&g_queue);
+  expect_state(id, SC_TASK_STOPPED, "deleted");
+  CHECK(strstr(g_trace, "park\n") != NULL);
+  finish_queue();
+}
+
+static void test_a_posted_call_waits_until_a_single_pass_is_home(void) {
+  static int one = 1;
+  start_queue();
+  g_call_runs = 0;
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  run_single_pass_frame(add(&task));
+  g_trace[0] = 0;
+  CHECK(sc_queue_post_call(&g_queue, add_context_to_call_runs, &one));
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_PARKED && g_call_runs == 0);
+  expect_trace_then_clear("park\n");
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL && g_call_runs == 1);
+  finish_queue();
+}
+
+static void test_a_single_pass_focus_place_outside_its_frame_is_refused(void) {
+  start_queue();
+  char reason[SC_REASON_TEXT_BYTES];
+  uint32_t id = SC_NO_TASK;
+  sc_task task = make_single_pass_task("w01", SC_THEN_WAIT);
+  task.focus.crop_y_um = task.window.y_um + task.window.h_um;
+  CHECK(sc_queue_add(&g_queue, &task, &id, reason) == SC_ADD_MALFORMED_FIELD);
+  CHECK(strcmp(reason, "bad focus") == 0);
+  finish_queue();
+}
+
 static void test_name_is_1_to_63_letters_digits_dot_dash_underscore(void) {
   char name[SC_TASK_NAME_MAX + 1];
   memset(name, 'a', SC_TASK_NAME_MAX - 1);
@@ -1747,6 +1910,14 @@ int main(void) {
   test_kind_state_and_reason_fit_a_ledger_byte();
   test_tasks_run_in_id_order_and_snapshot_echoes_frames();
   test_posted_call_runs_before_queued_but_after_waiting_task();
+  test_a_single_pass_reads_focus_inside_the_frames_own_window();
+  test_a_single_pass_strip_goes_home_once_after_its_last_frame();
+  test_a_held_single_pass_goes_home_after_the_hold();
+  test_a_failed_single_pass_goes_home_even_when_then_is_wait();
+  test_a_single_pass_never_answered_goes_home();
+  test_a_single_pass_deleted_between_focus_and_scan_goes_home();
+  test_a_posted_call_waits_until_a_single_pass_is_home();
+  test_a_single_pass_focus_place_outside_its_frame_is_refused();
   test_delete_drops_a_queued_task_and_clear_drops_all_queued();
   test_delete_while_scanning_stops_discards_and_parks();
   test_hooks_run_after_the_lock_and_may_call_the_queue();

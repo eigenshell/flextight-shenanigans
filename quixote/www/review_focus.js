@@ -66,6 +66,68 @@ function afterFollow(j, td, checks) {
     }
   });
 }
+const FILM_SHIFT_LOOKS_AT_MM = 6,
+  PREVIEW_LINES_PER_INCH = 525,
+  MM_PER_INCH = 25.4;
+function filmShiftFollow(j, td) {
+  const s = cur;
+  let isOver = false,
+    seen = 0,
+    got = 0,
+    every = 1,
+    wanted = 0,
+    firstLines = null;
+  const over = (mayTheNextFrameFollow) => {
+    if (isOver) return;
+    isOver = true;
+    j.isFilmShiftKnown = true;
+    if (mayTheNextFrameFollow && s === cur) queueTheNextFrame(s);
+  };
+  td.done.then(over);
+  td.onEachInTurnWithReplay(async (e) => {
+    if (isOver || e.ev !== "lines" || e.p.crop) return;
+    const p = e.p,
+      len = e.b.length / e.n;
+    if (!firstLines) {
+      const isJoinedAfterTheFirstLines = e.at > 0;
+      if (isJoinedAfterTheFirstLines) return over(true);
+      const linesPerMm = +p.kv.ppi / MM_PER_INCH;
+      every = Math.max(1, Math.floor(+p.kv.ppi / (2 * PREVIEW_LINES_PER_INCH)));
+      wanted = Math.min(Math.ceil((FILM_SHIFT_LOOKS_AT_MM * linesPerMm) / every), Math.floor(p.lines / every));
+      firstLines = new Uint8Array(wanted * len);
+    }
+    for (let i = (every - (seen % every)) % every; i < e.n && got < wanted; i += every)
+      firstLines.set(e.b.subarray(i * len, (i + 1) * len), got++ * len);
+    seen += e.n;
+    if (got < wanted) return;
+    try {
+      if (s === cur) await filmShiftMeasure(s, j, p, every, firstLines);
+    } catch (err) {
+      logSay("film", what(j) + ": shift not measured: " + errText(err), s);
+    }
+    firstLines = null;
+    over(td.state !== "done" || td.ok);
+  });
+}
+async function filmShiftMeasure(s, j, p, every, firstLines) {
+  const r = await ft("filmShift", j.frame, every, firstLines, p.cal(), await partHeaderOrStandard(p.head), p.faul);
+  logSay("film", what(j) + ": " + (r.is_measured ? "the film lies " : "no clear match, kept at ") + r.shift_mm +
+    " mm past the preview (match " + r.match + ", next best " + r.next_best + ")", s);
+  if (s === cur) stripFocusPut(r.focus);
+}
+async function filmShiftForget() {
+  const focusOrNothing = await ft("filmShiftForget");
+  if (focusOrNothing) stripFocusPut(focusOrNothing);
+}
+async function queueTheNextFrame(scanId) {
+  try {
+    while (qStale()) await qSync();
+  } catch (e) {
+    return st(textForUser(e, QUEUE_NOT_READ), e, scanId);
+  }
+  const doesTheCountdownQueueThem = !!cancelCountdown;
+  if (cur === scanId && !doesTheCountdownQueueThem) enqueue(todoFrames());
+}
 function stripFocusPut(text) {
   if (!openScan) return;
   openScan.focus = text;
@@ -191,6 +253,7 @@ async function answer(j) {
       j.lean,
       j.dof,
       what(j),
+      !!j.body.single_pass,
     );
     if (d.act === "sweep") {
       j.more = j.more.concat(d.focus_body.sweep);
@@ -203,20 +266,25 @@ async function answer(j) {
       j.found = d.found;
       keep(j);
       await api(P, { method: "PUT", body: JSON.stringify(d.focus_body) });
-      verdictLine = j.focusChosenLine = scanLog(scanId, "focus.chosen", {
-        frames: j.frames, frame: j.frame, offset, peak: d.peak, top: d.top,
-        expected: d.focus.expected, crops: d.crops,
-      }, focusCropLinesIfAllAreKnown(scanId, j));
+      const cropLines = focusCropLinesIfAllAreKnown(scanId, j);
+      verdictLine = j.focusChosenLine = d.found
+        ? scanLog(scanId, "focus.chosen", {
+            frames: j.frames, frame: j.frame, offset, peak: d.peak, top: d.top,
+            expected: d.focus.expected, crops: d.crops,
+          }, cropLines)
+        : scanLog(scanId, "focus.not_found", { frames: j.frames, why: d.none }, cropLines);
       scanLogTaskOf(lastQ.boot, j.id).focusChosenLine = verdictLine;
-      await putTheFramesFocusForTheWindowsAfterIt(j, d.peak, d.top);
+      if (d.found) await putTheFramesFocusForTheWindowsAfterIt(j, d.peak, d.top);
       j.answered = 1;
       focusTakenWithHalfDof = [offset, "", d.half];
       plot();
-      st(d.say, 0, scanId);
+      st(d.say, !d.found, scanId);
       focusPut(j, Object.assign({}, d.focus, { crops: j.sharp }));
       await calibCheck(scanId, win, d.calibration, j.focusChosenLine);
-      while (qStale()) await qSync();
-      enqueue(todoFrames());
+      if (!j.body.single_pass) {
+        while (qStale()) await qSync();
+        enqueue(todoFrames());
+      }
     } else {
       j.nopeak = 1;
       verdictLine = scanLog(scanId, "focus.not_found", { frames: j.frames, why: d.none },

@@ -146,11 +146,13 @@ int ftw_sha256_begin(ftw* w);
 int ftw_sha256_update(ftw* w, const unsigned char* bytes, size_t n);
 int ftw_sha256_end(ftw* w);
 
+int ftw_single_pass(ftw* w, int is_on);
 int ftw_tasks(ftw* w, const char* strip);
 
 int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
                        int frame_number);
-int ftw_scan_keys(ftw* w, const int* frames, int n, double px);
+int ftw_scan_keys(ftw* w, const int* frames, int n, double px,
+                  const char* header, size_t header_n);
 int ftw_probe_reset(ftw* w);
 int ftw_probe_add(ftw* w, double offset, const unsigned short* raw,
                   size_t raw_bytes, const unsigned short* cal, size_t cal_bytes,
@@ -170,6 +172,13 @@ int ftw_focus_strip_load(ftw* w, const char* strip_focus_or_null,
                          size_t strip_focus_bytes);
 int ftw_focus_strip_put(ftw* w, int frame, double band_mm, int bucket,
                         double offset, double top);
+int ftw_film_shift(ftw* w, int frame, int scan_lines_per_line_given,
+                   const unsigned short* first_lines_raw,
+                   size_t first_lines_bytes, const unsigned short* cal,
+                   size_t cal_bytes, const char* faul_or_null,
+                   size_t faul_bytes, const char* window_txt,
+                   size_t window_txt_bytes);
+int ftw_film_shift_forget(ftw* w);
 
 int ftw_focusmap_load(ftw* w, const char* focusmap_txt_or_null,
                       size_t focusmap_txt_bytes);

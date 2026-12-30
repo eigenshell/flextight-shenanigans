@@ -159,7 +159,7 @@ async function wrBegin(q, p) {
   q.chunkBytes = (await wrAsk("chunk", { line_bytes: p.lineBytes })).bytes;
   dmaxFromFreshScan(cal, p.head);
   const fr = await windowFrames(q.name),
-    ks = keysOf(q.name) || (await ft("scanKeys", fr, pxOf(fr[0]))),
+    ks = keysOf(q.name, q.id) || (await ft("scanKeys", fr, pxOf(fr[0]), p.head)),
     mt = (await partHeaderOrStandard(p.head)) + ks;
   q.dir = await scanDirs(q.s);
   const was = framesWrittenByTask.get(taskKey(q.boot, q.id)) || new Set();
