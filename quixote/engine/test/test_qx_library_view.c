@@ -266,30 +266,120 @@ static int cover_has(const char* previews, const char* want) {
   return view_gives_exactly(qx_library_view_cover, input, want);
 }
 
-#define COVER_PREVIEW(holder)                      \
-  "{\"state\":\"ok\",\"scan\":{\"holder\":" holder \
-  ",\"frames\":[{\"n\":1,\"raw\":{},\"out\":{\"thumb\":\"t\"}}]}}"
-#define COVER_ROW(per_row)                            \
-  "{\"words\":\"\",\"strips\":[{\"per_row\":" per_row \
-  ",\"frames\":[{\"n\":1,\"thumb\":\"t\"}]}]}"
+#define STRIP_OF(holder, job, frames)                                     \
+  "{\"state\":\"ok\",\"scan\":{\"holder\":{\"type\":\"" holder "\"}," job \
+  "\"frames\":[" frames "]}}"
+#define JOB_FRAME(n, window) \
+  "[frame " n "]\\nppi = 2000\\nwindow = " window "\\n"
+#define JOB(key, frames) \
+  "\"" key "\":\"[strip]\\nholder = 24x217\\n" frames "\","
+#define SCANNED(n, setting, made)                                           \
+  "{\"n\":" n ",\"rotate\":" setting ",\"raw\":{},\"out\":{\"thumb\":\"t" n \
+  "\",\"rotate\":" made "}}"
+#define NOT_SCANNED(n) "{\"n\":" n ",\"raw\":null,\"out\":null}"
+#define DRAWN(n, turn_back, left, top, width, height)                         \
+  "{\"n\":" n ",\"thumb\":\"t" n "\",\"turn_back\":" turn_back                \
+  ",\"left\":" left ",\"top\":" top ",\"width\":" width ",\"height\":" height \
+  "}"
+#define STRIP_DRAWN(width, width_per_height, frames)            \
+  "{\"width\":" width ",\"width_per_height\":" width_per_height \
+  ",\"frames\":[" frames "]}"
+#define COVER(strips) "{\"words\":\"\",\"strips\":[" strips "]}"
 
-static void test_cover_has_four_35mm_pictures_per_row_else_three(void) {
+static void test_cover_draws_frames_where_they_sit_on_the_film(void) {
   load_both_holders();
-  CHECK(cover_has(COVER_PREVIEW("{\"type\":\"24x217\"}"), COVER_ROW("4")));
-  CHECK(cover_has(COVER_PREVIEW("{\"type\":\"3x6x6\"}"), COVER_ROW("3")));
-  CHECK(cover_has(COVER_PREVIEW("{\"type\":\"gone\"}"), COVER_ROW("3")));
-  CHECK(cover_has(COVER_PREVIEW("{\"type\":null}"), COVER_ROW("3")));
-  CHECK(cover_has(COVER_PREVIEW("null"), COVER_ROW("3")));
+  CHECK(cover_has(
+    STRIP_OF(
+      "24x217",
+      JOB("job", JOB_FRAME("1", "150 4 50 25") JOB_FRAME("2", "0 4 50 25")
+                   JOB_FRAME("3", "75 4 50 25")),
+      SCANNED("1", "0", "0") "," SCANNED("2", "0", "0") "," NOT_SCANNED("3")),
+    COVER(
+      STRIP_DRAWN("100.00", "8.0000",
+                  DRAWN("1", "0", "75.00", "0.00", "25.00", "100.00") "," DRAWN(
+                    "2", "0", "0.00", "0.00", "25.00", "100.00")))));
 }
 
-static void test_cover_leaves_out_unscanned_frames_and_strips(void) {
+static void test_cover_keeps_the_place_of_an_unscanned_frame_at_the_end(void) {
+  CHECK(cover_has(
+    STRIP_OF("24x217",
+             JOB("detected",
+                 JOB_FRAME("1", "0 4 50 25") JOB_FRAME("2", "150 4 50 25")),
+             SCANNED("1", "0", "0") "," NOT_SCANNED("2")),
+    COVER(STRIP_DRAWN("100.00", "8.0000",
+                      DRAWN("1", "0", "0.00", "0.00", "25.00", "100.00")))));
+}
+
+static void test_cover_turns_back_by_the_turn_the_thumbnail_was_made_with(
+  void) {
+  CHECK(cover_has(
+    STRIP_OF("24x217",
+             JOB("job", JOB_FRAME("1", "0 0 40 20") JOB_FRAME("2", "60 0 40 20")
+                          JOB_FRAME("3", "160 0 40 20")),
+             SCANNED("1", "0", "90") "," SCANNED("2", "90", "180") "," SCANNED(
+               "3", "270", "0")),
+    COVER(STRIP_DRAWN(
+      "100.00", "10.0000",
+      DRAWN("1", "-90", "5.00", "-50.00", "10.00", "200.00") "," DRAWN(
+        "2", "-180", "30.00", "0.00", "20.00",
+        "100.00") "," DRAWN("3", "0", "80.00", "0.00", "20.00", "100.00")))));
+}
+
+static void test_cover_strips_share_one_scale(void) {
+  CHECK(cover_has(
+    STRIP_OF(
+      "24x217",
+      JOB("job", JOB_FRAME("1", "0 0 50 25") JOB_FRAME("2", "150 0 50 25")),
+      SCANNED("1", "0", "0") "," SCANNED(
+        "2", "0", "0")) "," STRIP_OF("24x217",
+                                     JOB("job", JOB_FRAME("3", "30 0 50 25")),
+                                     SCANNED("3", "0", "0")),
+    COVER(
+      STRIP_DRAWN("100.00", "8.0000",
+                  DRAWN("1", "0", "0.00", "0.00", "25.00", "100.00") "," DRAWN(
+                    "2", "0", "75.00", "0.00", "25.00",
+                    "100.00")) "," STRIP_DRAWN("25.00", "2.0000",
+                                               DRAWN("3", "0", "0.00", "0.00",
+                                                     "100.00", "100.00")))));
+}
+
+static void test_cover_of_one_short_strip_is_not_blown_up(void) {
+  CHECK(cover_has(
+    STRIP_OF("24x217", JOB("job", JOB_FRAME("1", "30 0 50 25")),
+             SCANNED("1", "0", "0")),
+    COVER(STRIP_DRAWN("50.00", "2.0000",
+                      DRAWN("1", "0", "0.00", "0.00", "100.00", "100.00")))));
+}
+
+static void test_cover_without_positions_puts_frames_in_even_places(void) {
+  CHECK(cover_has(
+    STRIP_OF(
+      "24x217", "",
+      SCANNED("1", "0", "0") "," NOT_SCANNED("2") "," SCANNED("3", "0", "0")),
+    COVER(
+      STRIP_DRAWN("100.00", "4.6667",
+                  DRAWN("1", "0", "0.00", "0.00", "32.14", "100.00") "," DRAWN(
+                    "3", "0", "67.86", "0.00", "32.14", "100.00")))));
+  CHECK(cover_has(
+    STRIP_OF("gone", "\"job\":\"not a job\",", SCANNED("1", "0", "0")),
+    COVER(STRIP_DRAWN("56.00", "1.0000",
+                      DRAWN("1", "0", "0.00", "0.00", "100.00", "100.00")))));
+  CHECK(cover_has(
+    STRIP_OF("3x6x6", JOB("job", JOB_FRAME("1", "0 0 50 1e300")),
+             SCANNED("1", "0", "0")),
+    COVER(STRIP_DRAWN("56.00", "1.0000",
+                      DRAWN("1", "0", "0.00", "0.00", "100.00", "100.00")))));
+}
+
+static void test_cover_leaves_out_unscanned_strips(void) {
   CHECK(cover_has(
     "{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":1,\"raw\":null}]}},"
-    "{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":2,\"raw\":null},"
+    "{\"state\":\"ok\",\"scan\":{\"frames\":["
     "{\"n\":3,\"raw\":{},\"out\":null}]}},"
     "{\"state\":\"broken\",\"scan\":null}",
-    "{\"words\":\"\",\"strips\":[{\"per_row\":3,\"frames\":["
-    "{\"n\":3,\"thumb\":null}]}]}"));
+    COVER(STRIP_DRAWN("56.00", "1.0000",
+                      "{\"n\":3,\"thumb\":null,\"turn_back\":0,\"left\":0.00,"
+                      "\"top\":0.00,\"width\":100.00,\"height\":100.00}"))));
 }
 
 static void test_cover_words_tell_empty_from_unreadable_and_newer(void) {
@@ -537,8 +627,13 @@ int main(void) {
   test_tiles_of_a_read_only_library_offer_no_edit();
   test_tiles_of_a_broken_scan_are_none();
   test_brief_tiles_hold_scanned_frames_and_only_troubles();
-  test_cover_has_four_35mm_pictures_per_row_else_three();
-  test_cover_leaves_out_unscanned_frames_and_strips();
+  test_cover_draws_frames_where_they_sit_on_the_film();
+  test_cover_keeps_the_place_of_an_unscanned_frame_at_the_end();
+  test_cover_turns_back_by_the_turn_the_thumbnail_was_made_with();
+  test_cover_strips_share_one_scale();
+  test_cover_of_one_short_strip_is_not_blown_up();
+  test_cover_without_positions_puts_frames_in_even_places();
+  test_cover_leaves_out_unscanned_strips();
   test_cover_words_tell_empty_from_unreadable_and_newer();
   test_tiles_say_each_scanned_frames_ppi_and_pixels();
   test_numbers_read_as_js_string_of_number();

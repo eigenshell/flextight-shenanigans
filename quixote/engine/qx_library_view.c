@@ -10,6 +10,7 @@
 
 #include "ft_emulsion.h"
 #include "ft_holder.h"
+#include "ft_job.h"
 #include "ft_paper.h"
 #include "ft_pm.h"
 #include "ft_text.h"
@@ -894,42 +895,191 @@ char* qx_library_view_tiles(const char* text, size_t length, ft_err* error) {
   return grow_take(&out, error);
 }
 
-#define NARROWEST_MEDIUM_FORMAT_HOLDER_MM 40
-#define COVER_PICTURES_PER_ROW_35MM 4
-#define COVER_PICTURES_PER_ROW 3
-
-static int32_t cover_pictures_per_row(const qx_json* scan) {
-  const qx_json* type = member(member(scan, "holder"), "type");
-  if(type == NULL || type->type != QX_JSON_STRING)
-    return COVER_PICTURES_PER_ROW;
-  const ft_holder* holder = ft_find_holder(type->string);
-  bool is_35mm =
-    holder != NULL && holder->width_mm < NARROWEST_MEDIUM_FORMAT_HOLDER_MM;
-  return is_35mm ? COVER_PICTURES_PER_ROW_35MM : COVER_PICTURES_PER_ROW;
+static double number_or_nan(const qx_json* object, const char* key) {
+  const qx_json* value = member(object, key);
+  if(value == NULL || value->type != QX_JSON_NUMBER) return NAN;
+  return value->number;
 }
 
-static bool write_cover_strip(heap_text* out, const qx_json* scan,
-                              bool is_first_strip) {
-  bool has_frame = false;
-  for(const qx_json* f = first_item_or_null(member(scan, "frames")); f != NULL;
-      f = f->next) {
-    if(qx_json_is_js_truthy(member(f, "raw")) == false) continue;
-    if(has_frame) {
-      grow_text(out, ",{\"n\":");
-    } else {
-      char start[48];
-      snprintf(start, sizeof start, "%s{\"per_row\":%d,\"frames\":[{\"n\":",
-               is_first_strip ? "" : ",", (int)cover_pictures_per_row(scan));
-      grow_text(out, start);
-    }
-    has_frame = true;
-    grow_json_or_null(out, member(f, "n"));
-    grow_text(out, ",\"thumb\":");
-    grow_json_or_null(out, member(member(f, "out"), "thumb"));
-    grow_text(out, "}");
+#define NARROWEST_MEDIUM_FORMAT_HOLDER_MM 40
+#define SHORTEST_COVER_SHEET_MM 100
+#define SMALLEST_DRAWN_FRAME_SIDE_MM 1
+#define FARTHEST_DRAWN_FRAME_MM 1000
+#define GAP_BETWEEN_EVEN_PLACES_MM 2
+
+typedef struct film_place {
+  double along_mm, across_mm, length_mm, width_mm;
+} film_place;
+
+static const film_place EVEN_PLACE_35MM = {0, 0, 36, 24};
+static const film_place EVEN_PLACE_MEDIUM_FORMAT = {0, 0, 56, 56};
+
+typedef struct cover_strip {
+  const qx_json* frames;
+  bool has_scanned_frame;
+  bool has_positions;
+  film_place even_place;
+  film_place all_frames;
+  ft_job job;
+} cover_strip;
+
+static bool is_scanned(const qx_json* frame) {
+  return qx_json_is_js_truthy(member(frame, "raw"));
+}
+
+static bool is_35mm_holder(const qx_json* scan) {
+  const qx_json* type = member(member(scan, "holder"), "type");
+  if(type == NULL || type->type != QX_JSON_STRING) return false;
+  const ft_holder* holder = ft_find_holder(type->string);
+  return holder != NULL && holder->width_mm < NARROWEST_MEDIUM_FORMAT_HOLDER_MM;
+}
+
+static bool is_drawable(const ft_job_frame* frame) {
+  return fabs(frame->along_start_mm) <= FARTHEST_DRAWN_FRAME_MM &&
+         fabs(frame->across_start_mm) <= FARTHEST_DRAWN_FRAME_MM &&
+         frame->along_length_mm >= SMALLEST_DRAWN_FRAME_SIDE_MM &&
+         frame->along_length_mm <= FARTHEST_DRAWN_FRAME_MM &&
+         frame->across_width_mm >= SMALLEST_DRAWN_FRAME_SIDE_MM &&
+         frame->across_width_mm <= FARTHEST_DRAWN_FRAME_MM;
+}
+
+static bool find_place_in_job(const ft_job* job, const qx_json* frame,
+                              film_place* place) {
+  for(uint32_t i = 0; i < job->frame_count; i++) {
+    const ft_job_frame* planned = &job->frames[i];
+    if(planned->number != number_or_nan(frame, "n")) continue;
+    if(is_drawable(planned) == false) return false;
+    place->along_mm = planned->along_start_mm;
+    place->across_mm = planned->across_start_mm;
+    place->length_mm = planned->along_length_mm;
+    place->width_mm = planned->across_width_mm;
+    return true;
   }
-  if(has_frame) grow_text(out, "]}");
-  return has_frame;
+  return false;
+}
+
+static bool read_positions_of_scanned_frames(cover_strip* strip,
+                                             const qx_json* job_text) {
+  if(job_text == NULL || job_text->type != QX_JSON_STRING) return false;
+  if(ft_parse_job(&strip->job, job_text->string, job_text->string_length,
+                  NULL) != 0)
+    return false;
+  for(const qx_json* f = strip->frames; f != NULL; f = f->next) {
+    film_place place;
+    if(is_scanned(f) && find_place_in_job(&strip->job, f, &place) == false)
+      return false;
+  }
+  return true;
+}
+
+static bool find_place_on_film(const cover_strip* strip, const qx_json* frame,
+                               uint32_t index, film_place* place) {
+  if(strip->has_positions) return find_place_in_job(&strip->job, frame, place);
+  *place = strip->even_place;
+  place->along_mm = index * (place->length_mm + GAP_BETWEEN_EVEN_PLACES_MM);
+  return true;
+}
+
+static film_place place_around_both(film_place a, film_place b) {
+  double along_end = fmax(a.along_mm + a.length_mm, b.along_mm + b.length_mm);
+  double across_end = fmax(a.across_mm + a.width_mm, b.across_mm + b.width_mm);
+  film_place both;
+  both.along_mm = fmin(a.along_mm, b.along_mm);
+  both.across_mm = fmin(a.across_mm, b.across_mm);
+  both.length_mm = along_end - both.along_mm;
+  both.width_mm = across_end - both.across_mm;
+  return both;
+}
+
+static void lay_out_cover_strip(cover_strip* strip, const qx_json* scan) {
+  strip->frames = first_item_or_null(member(scan, "frames"));
+  strip->has_scanned_frame = false;
+  for(const qx_json* f = strip->frames; f != NULL; f = f->next)
+    if(is_scanned(f)) strip->has_scanned_frame = true;
+  if(strip->has_scanned_frame == false) return;
+  strip->even_place =
+    is_35mm_holder(scan) ? EVEN_PLACE_35MM : EVEN_PLACE_MEDIUM_FORMAT;
+  strip->has_positions =
+    read_positions_of_scanned_frames(strip, member(scan, "job")) ||
+    read_positions_of_scanned_frames(strip, member(scan, "detected"));
+  bool is_first = true;
+  uint32_t index = 0;
+  for(const qx_json* f = strip->frames; f != NULL; f = f->next, index++) {
+    film_place place;
+    if(find_place_on_film(strip, f, index, &place) == false) continue;
+    strip->all_frames =
+      is_first ? place : place_around_both(strip->all_frames, place);
+    is_first = false;
+  }
+}
+
+static film_place place_before_turning_back(film_place place,
+                                            bool is_quarter_turn) {
+  if(is_quarter_turn == false) return place;
+  film_place before;
+  before.length_mm = place.width_mm;
+  before.width_mm = place.length_mm;
+  before.along_mm = place.along_mm + (place.length_mm - before.length_mm) / 2;
+  before.across_mm = place.across_mm + (place.width_mm - before.width_mm) / 2;
+  return before;
+}
+
+static void write_cover_frame(heap_text* out, const cover_strip* strip,
+                              const qx_json* frame, uint32_t index) {
+  film_place place;
+  if(find_place_on_film(strip, frame, index, &place) == false) return;
+  const qx_json* made = member(frame, "out");
+  double made_turned = number_or_nan(made, "rotate");
+  bool is_quarter_turn = made_turned == 90 || made_turned == 270;
+  int32_t turned_degrees =
+    is_quarter_turn || made_turned == 180 ? (int32_t)made_turned : 0;
+  const film_place* all = &strip->all_frames;
+  place = place_before_turning_back(place, is_quarter_turn);
+  grow_text(out, "{\"n\":");
+  grow_json_or_null(out, member(frame, "n"));
+  grow_text(out, ",\"thumb\":");
+  grow_json_or_null(out, member(made, "thumb"));
+  char box[192];
+  snprintf(box, sizeof box,
+           ",\"turn_back\":%d,\"left\":%.2f,\"top\":%.2f,"
+           "\"width\":%.2f,\"height\":%.2f}",
+           (int)-turned_degrees,
+           (place.along_mm - all->along_mm) / all->length_mm * 100,
+           (place.across_mm - all->across_mm) / all->width_mm * 100,
+           place.length_mm / all->length_mm * 100,
+           place.width_mm / all->width_mm * 100);
+  grow_text(out, box);
+}
+
+static void write_cover_strip(heap_text* out, const cover_strip* strip,
+                              double sheet_length_mm) {
+  char start[96];
+  snprintf(start, sizeof start,
+           "{\"width\":%.2f,\"width_per_height\":%.4f,\"frames\":[",
+           strip->all_frames.length_mm / sheet_length_mm * 100,
+           strip->all_frames.length_mm / strip->all_frames.width_mm);
+  grow_text(out, start);
+  bool is_first = true;
+  uint32_t index = 0;
+  for(const qx_json* f = strip->frames; f != NULL; f = f->next, index++) {
+    if(is_scanned(f) == false) continue;
+    if(is_first == false) grow_text(out, ",");
+    is_first = false;
+    write_cover_frame(out, strip, f, index);
+  }
+  grow_text(out, "]}");
+}
+
+static double length_of_longest_strip_mm(const qx_json* previews) {
+  double longest_mm = SHORTEST_COVER_SHEET_MM;
+  for(const qx_json* p = first_item_or_null(previews); p != NULL; p = p->next) {
+    cover_strip strip;
+    if(is_text(member(p, "state"), "ok") == false) continue;
+    lay_out_cover_strip(&strip, member(p, "scan"));
+    if(strip.has_scanned_frame)
+      longest_mm = fmax(longest_mm, strip.all_frames.length_mm);
+  }
+  return longest_mm;
 }
 
 static const char* words_of_a_cover_without_frames(const qx_json* previews) {
@@ -951,12 +1101,17 @@ char* qx_library_view_cover(const char* text, size_t length, ft_err* error) {
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
   const qx_json* previews = member(in, "previews");
+  double sheet_length_mm = length_of_longest_strip_mm(previews);
   heap_text strips = {NULL, 0, 0, false};
   bool has_strip = false;
   for(const qx_json* p = first_item_or_null(previews); p != NULL; p = p->next) {
     if(is_text(member(p, "state"), "ok") == false) continue;
-    if(write_cover_strip(&strips, member(p, "scan"), has_strip == false))
-      has_strip = true;
+    cover_strip strip;
+    lay_out_cover_strip(&strip, member(p, "scan"));
+    if(strip.has_scanned_frame == false) continue;
+    if(has_strip) grow_text(&strips, ",");
+    has_strip = true;
+    write_cover_strip(&strips, &strip, sheet_length_mm);
   }
   heap_text out = {NULL, 0, 0, false};
   grow_text(&out, "{\"words\":\"");
@@ -1162,12 +1317,6 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   grow_text(&out, "]}");
   qx_json_free(in);
   return grow_take(&out, error);
-}
-
-static double number_or_nan(const qx_json* object, const char* key) {
-  const qx_json* value = member(object, key);
-  if(value == NULL || value->type != QX_JSON_NUMBER) return NAN;
-  return value->number;
 }
 
 static double js_min(double a, double b) {
