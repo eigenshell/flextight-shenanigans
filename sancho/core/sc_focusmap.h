@@ -8,6 +8,7 @@
 
 #include "ft.h"
 #include "ft_focusmap.h"
+#include "ft_scanner_mark.h"
 #include "sc_thread.h"
 
 #define SC_FOCUSMAP_REASON_MAX 200
@@ -32,6 +33,7 @@ typedef struct sc_focusmap_status {
 
 typedef struct sc_focusmap {
   ft_focusmap map;
+  char scanner_id_or_empty[FT_SCANNER_ID_BYTES + 1];
   sc_focusmap_origin origin;
   bool is_dirty;
   bool is_store_failed;
@@ -50,6 +52,11 @@ sc_focusmap_origin sc_focusmap_load(sc_focusmap* focusmap,
                                     const char* stored_text_or_null,
                                     size_t length,
                                     char reason[SC_FOCUSMAP_REASON_MAX]);
+
+void sc_focusmap_copy_scanner_id(
+  sc_focusmap* focusmap, char scanner_id_or_empty_out[FT_SCANNER_ID_BYTES + 1]);
+
+void sc_focusmap_claim_for(sc_focusmap* focusmap, const char* scanner_id);
 
 ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
                                      size_t length, uint32_t* changed,

@@ -3148,8 +3148,9 @@ async function recentorder(out) {
   await ev('ls("last","");location.hash="#settings"');
   await sleep(300);
   await ev('location.hash=""');
-  await until('!!document.querySelector("#cont a")', "continue", 20000);
-  out.continues = await ev('document.querySelector("#cont a").textContent');
+  const CONTINUES = '(document.querySelector("#cont a")||{}).textContent';
+  await until(CONTINUES + '==="2024 Lisbon"', "continue", 20000).catch(() => {});
+  out.continues = await ev(CONTINUES);
   await inPage(async () => {
     const { id, scan } = await libLatest("2026-12-01_001");
     scan.frames[0].cmyd = [4, 0, 0, 0];

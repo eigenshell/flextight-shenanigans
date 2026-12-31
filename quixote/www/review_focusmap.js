@@ -19,6 +19,27 @@ async function mapBoot() {
   estRedo();
   fm.ok = 1;
 }
+let settingsReadForScanner = "";
+async function scannerSettingsRead() {
+  const scannerId = await mpConnectedScannerId();
+  const lens = await fetch("/api/focus.txt", { headers: H() });
+  const lensErr = (e) => st(plainAfterLog("focus.txt", e, "the scanner's lens settings could not be read"), 1);
+  if (lens.ok || lens.status === 404) await ft("lens", lens.ok ? await lens.text() : "").catch(lensErr);
+  else lensErr(lens.status);
+  const dmax = await fetch("/api/dmax.txt", { headers: H() });
+  if (dmax.ok || dmax.status === 404)
+    await ft("dmaxLoad", dmax.ok ? await dmax.text() : "").catch((e) =>
+      st(plainAfterLog("dmax.txt", e, "the scanner's Dmax settings could not be read"), 1),
+    );
+  settingsReadForScanner = scannerId || "";
+}
+async function scannerSettingsReadAgainForAnotherScanner() {
+  const scannerId = await mpConnectedScannerId();
+  if (!scannerId || scannerId === settingsReadForScanner) return;
+  await scannerSettingsRead();
+  fm.ok = 0;
+  await mapBoot();
+}
 const putLineTheEnginesMapAlreadyHas = (scanId, line, causes) =>
   api("/api/focusmap", { method: "PUT", body: line }).then(
     () => scanLog(scanId, "focus.map_updated", { line }, causes),

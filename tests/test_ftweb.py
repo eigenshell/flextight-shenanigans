@@ -4609,18 +4609,22 @@ PLANNED_SIZES_BY_FRAME = "[%s]" % ", ".join(map(str, REVIEW_SIZES_BY_FRAME))
 @needs_cc
 @needs_wasm
 def test_engine_lens_is_libfts_curve_until_ftw_lens_loads_one(wasm):
-    builtin, loaded = engine_exports(wasm, """
+    builtin, loaded, forgotten = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data.job));
         X.ftw_plan(w, f64(%s)[0], 0, 6);
         X.ftw_job_json(w, 0, 0);
         const builtin = json().frames[0].dof;
         X.ftw_lens(w, ...s(data.lens));
         X.ftw_job_json(w, 0, 0);
-        return [builtin, json().frames[0].dof];""" % PLANNED_SIZES_BY_FRAME,
+        const loaded = json().frames[0].dof;
+        X.ftw_lens(w, ...s(""));
+        X.ftw_job_json(w, 0, 0);
+        return [builtin, loaded, json().frames[0].dof];""" % PLANNED_SIZES_BY_FRAME,
         {"job": PREVIEW_JOB.read_text(), "lens": LENS_2P})
     frame_1_ppi, frame_1_bin = 1729, 1
     assert builtin == round(dof95(frame_1_ppi, frame_1_bin))
     assert loaded == round(dof95(frame_1_ppi, frame_1_bin, p=2 * LENS_P))
+    assert forgotten == builtin
 
 
 @needs_cc

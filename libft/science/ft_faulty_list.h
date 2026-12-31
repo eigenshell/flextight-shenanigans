@@ -9,8 +9,8 @@
 #include "ft.h"
 #include "ft_faulty_pixels.h"
 #include "ft_geom.h"
+#include "ft_scanner_mark.h"
 
-#define FT_SCANNER_ID_BYTES 10
 #define FT_FAULTY_LIST_BYTES_MAX 8172
 #define FT_FAULTY_LIST_LOWEST_PIXEL FT_FAULTY_TABLE_PIXEL_AT_WINDOW_X_0
 #define FT_FAULTY_LIST_HIGHEST_PIXEL \
@@ -51,12 +51,5 @@ int32_t ft_change_faulty_list(const char* text, size_t length,
                               const char* connected_scanner_id_or_empty,
                               const ft_faulty_list_change* change,
                               ft_faulty_list_text* changed_out, ft_err* error);
-
-#define FT_FAULTY_LIST_SCANNER_MARK_BYTES \
-  (sizeof "\n# scanner \n" + FT_SCANNER_ID_BYTES)
-
-size_t ft_append_scanner_to_faulty_list(
-  const char* text, size_t length, const char* scanner_id,
-  char* named_out_with_room_for_the_text_and_the_mark);
 
 #endif

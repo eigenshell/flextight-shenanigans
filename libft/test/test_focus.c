@@ -213,7 +213,7 @@ static void test_default_curve_reproduces_the_eight_measured_peaks(void) {
 
 static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
   void) {
-  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0}, l = keep;
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0, ""}, l = keep;
   ft_err e;
   char big[400];
   static const char* bad[] = {
@@ -250,7 +250,7 @@ static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
 }
 
 static void test_focus_file_from_a_buffer_reads_only_its_length(void) {
-  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0}, l = keep, s;
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0, ""}, l = keep, s;
   ft_err e;
   static const char good_without_last_newline[] =
     "# fit\n  # x\nfilm = 1\nw = 2\nfl = 3\n"

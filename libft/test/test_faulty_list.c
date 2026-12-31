@@ -121,14 +121,28 @@ static void test_a_list_from_before_is_named_after_the_scanner(void) {
   static const char text[] = "# mine\n2709 g";
   ft_faulty_list list = parse(text);
   CHECK(ft_is_faulty_list_without_its_scanner(&list));
-  g_changed.length = ft_append_scanner_to_faulty_list(
-    text, strlen(text), THIS_SCANNER, g_changed.text);
+  memcpy(g_changed.text, text, strlen(text));
+  g_changed.length =
+    ft_replace_scanner_mark(g_changed.text, strlen(text), THIS_SCANNER);
   CHECK(g_changed.length == strlen(g_changed.text));
   CHECK(becomes("# mine\n2709 g\n# scanner AB12345678\n"));
   list = parse(g_changed.text);
   CHECK(ft_is_faulty_list_without_its_scanner(&list) == false);
   list = parse("# mine\n");
   CHECK(ft_is_faulty_list_without_its_scanner(&list) == false);
+}
+
+static void test_a_mark_is_replaced_never_doubled(void) {
+  static const char text[] =
+    "film = 1\n# scanner ZZ00000001\n# scanner ZZ000\nw = 2\n";
+  memcpy(g_changed.text, text, strlen(text));
+  g_changed.length =
+    ft_replace_scanner_mark(g_changed.text, strlen(text), THIS_SCANNER);
+  CHECK(becomes("film = 1\n# scanner ZZ000\nw = 2\n# scanner AB12345678\n"));
+  char owner[FT_SCANNER_ID_BYTES + 1];
+  CHECK(ft_find_scanner_mark(g_changed.text, g_changed.length, owner));
+  CHECK(strcmp(owner, THIS_SCANNER) == 0);
+  CHECK(ft_find_scanner_mark(NULL, 0, owner) == false && owner[0] == '\0');
 }
 
 static void test_a_pixel_outside_the_ccd_or_without_a_channel_is_refused(void) {
@@ -168,6 +182,7 @@ int main(void) {
   test_a_list_of_another_scanner_can_only_be_emptied();
   test_pixels_another_scanner_ignored_are_not_ignored_here();
   test_a_list_from_before_is_named_after_the_scanner();
+  test_a_mark_is_replaced_never_doubled();
   test_a_pixel_outside_the_ccd_or_without_a_channel_is_refused();
   test_a_full_list_takes_no_more();
   test_a_list_too_long_to_store_is_refused();

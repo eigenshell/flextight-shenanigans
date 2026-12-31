@@ -409,14 +409,14 @@ static void test_a_list_of_another_scanner_is_not_used(void) {
   CHECK(strstr(faulty_record_of_a_crop(1, 1, SCANNERS_OWN_TABLE,
                                        SCANNERS_OWN_TABLE_BYTES),
                "2710") != NULL);
-  sc_keep_scanner_id_from_flash((const uint8_t*)"AB12345678");
+  sc_keep_scanner_id_read_once((const uint8_t*)"AB12345678");
   CHECK(strcmp(faulty_record_of_a_crop(2, 1, SCANNERS_OWN_TABLE,
                                        SCANNERS_OWN_TABLE_BYTES),
                SCANNERS_OWN_TABLE) == 0);
   CHECK(
     is_logged_starting("faulty.txt: not used: it belongs to scanner "
                        "ZZ00000001, not to AB12345678"));
-  sc_keep_scanner_id_from_flash((const uint8_t*)"ZZ00000001");
+  sc_keep_scanner_id_read_once((const uint8_t*)"ZZ00000001");
   CHECK(strstr(faulty_record_of_a_crop(3, 1, SCANNERS_OWN_TABLE,
                                        SCANNERS_OWN_TABLE_BYTES),
                "2710") != NULL);

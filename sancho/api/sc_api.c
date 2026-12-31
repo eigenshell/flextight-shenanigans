@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_scanner_mark.h"
 #include "sancho.h"
 #include "sc_api_holders.h"
 #include "sc_api_reply.h"
@@ -300,6 +301,45 @@ static sc_api_route_result route_tasks(sc_api* api,
   return SC_API_REPLIED;
 }
 
+static bool names_its_scanner_through_the_scan_server(const char* name) {
+  return strcmp(name, "focus.txt") == 0 || strcmp(name, "dmax.txt") == 0;
+}
+
+static int32_t store_file(sc_api* api, const char* name,
+                          const sc_api_request* request) {
+  const sc_api_config* config = &api->config;
+  if(names_its_scanner_through_the_scan_server(name) &&
+     config->store_for_the_connected_scanner_or_null != NULL) {
+    return config->store_for_the_connected_scanner_or_null(
+      config->check_context, name, request->body, request->body_length);
+  }
+  return config->platform->store_write_atomically(
+    config->platform->context, name, request->body, request->body_length);
+}
+
+static bool is_stored_for_another_scanner(sc_api* api, const char* name) {
+  const sc_platform* platform = api->config.platform;
+  char connected[SC_SCANNER_ID_LENGTH + 1];
+  char owner[FT_SCANNER_ID_BYTES + 1];
+  if(names_its_scanner_through_the_scan_server(name) == false ||
+     sc_copy_kept_scanner_id(connected) == false) {
+    return false;
+  }
+  size_t length = 0;
+  const char* text =
+    platform->borrow_record_or_null(platform->context, name, &length);
+  ft_find_scanner_mark(text, text != NULL ? length : 0, owner);
+  if(text != NULL && platform->give_back_record_or_null != NULL) {
+    platform->give_back_record_or_null(platform->context, text);
+  }
+  if(sc_is_another_scanner_connected(owner, connected) == false) return false;
+  char line[128];
+  snprintf(line, sizeof line, SC_OF_ANOTHER_SCANNER_FORMAT, name, owner,
+           connected);
+  platform->log(platform->context, line);
+  return true;
+}
+
 static void check_and_store_file(sc_api* api, const char* name,
                                  const sc_api_request* request,
                                  sc_api_reply* reply) {
@@ -309,9 +349,7 @@ static void check_and_store_file(sc_api* api, const char* name,
     sc_api_reply_error(reply, 422, reason);
     return;
   }
-  if(api->config.platform->store_write_atomically(api->config.platform->context,
-                                                  name, request->body,
-                                                  request->body_length) != 0) {
+  if(store_file(api, name, request) != 0) {
     char message[64];
     snprintf(message, sizeof message, "cannot write %s", name);
     sc_api_reply_error(reply, 500, message);
@@ -325,6 +363,10 @@ static void check_and_store_file(sc_api* api, const char* name,
 static bool route_scanner_file(sc_api* api, const sc_api_request* request,
                                const char* name, method m,
                                sc_api_reply* reply) {
+  if(m.is_get && is_stored_for_another_scanner(api, name)) {
+    sc_api_reply_error(reply, 404, "no such file");
+    return true;
+  }
   if(m.is_get) {
     api->config.platform->reply_record_no_store_or_404(
       api->config.platform->context, reply, name);
@@ -347,13 +389,22 @@ static bool route_dark_levels(sc_api* api, const sc_api_request* request,
 typedef struct focusmap_text {
   sc_focusmap* focusmap;
   uint32_t next;
+  bool is_header_only;
 } focusmap_text;
 
 static int32_t next_focusmap_piece(void* state, char* out, size_t capacity) {
   focusmap_text* text = state;
   if(capacity < SC_FOCUSMAP_PIECE_MAX) return -1;
+  if(text->is_header_only && text->next > 0) return 0;
   return sc_api_pulled_length_or_failed(
     sc_focusmap_text_piece(text->focusmap, &text->next, out));
+}
+
+static bool is_focusmap_of_another_scanner(sc_focusmap* focusmap) {
+  char owner[FT_SCANNER_ID_BYTES + 1];
+  char connected[SC_SCANNER_ID_LENGTH + 1];
+  sc_focusmap_copy_scanner_id(focusmap, owner);
+  return sc_is_another_scanner_connected(owner, connected);
 }
 
 static bool is_store_asked(const sc_api_request* request) {
@@ -369,6 +420,7 @@ static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
     focusmap_text* text = sc_api_reply_state(reply, sizeof *text);
     text->focusmap = focusmap;
     text->next = 0;
+    text->is_header_only = is_focusmap_of_another_scanner(focusmap);
     sc_api_reply_pieces(reply, 200, TEXT, NO_STORE, SC_HTTP_NO_LENGTH,
                         next_focusmap_piece, NULL, text);
     return;

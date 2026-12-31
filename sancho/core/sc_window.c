@@ -560,6 +560,18 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   return sc_scan_unchecked_descriptor(scanner, &request, context, result);
 }
 
+const ft_lens* sc_get_lens_of_the_connected_scanner(
+  const ft_lens* stored, const sc_message_target* message_or_null) {
+  char connected[SC_SCANNER_ID_LENGTH + 1];
+  if(sc_is_another_scanner_connected(stored->scanner_id_or_empty, connected) ==
+     false) {
+    return stored;
+  }
+  sc_say(message_or_null, SC_MESSAGE_OUT, SC_OF_ANOTHER_SCANNER_FORMAT "\n",
+         "focus.txt", stored->scanner_id_or_empty, connected);
+  return &ft_lens_default;
+}
+
 static const ft_holder* find_holder_saying_why_not(
   const char* id, const sc_message_target* message) {
   char reason[FT_HOLDER_REASON_MAX];
@@ -579,8 +591,10 @@ static sc_window_outcome plan_window_scan(const sc_window* window,
   const ft_holder* holder =
     find_holder_saying_why_not(context->holder_id, context->message);
   if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
-  if(sc_plan_window(window, context->lens, holder, &scan->fields,
-                    context->message) != 0) {
+  const ft_lens* lens =
+    sc_get_lens_of_the_connected_scanner(context->lens, context->message);
+  if(sc_plan_window(window, lens, holder, &scan->fields, context->message) !=
+     0) {
     return SC_WINDOW_REFUSED;
   }
   scan->name = "crop";
@@ -783,8 +797,10 @@ static sc_window_outcome scan_the_barcode_lead(io_scanner_handle scanner,
   int64_t lens_position;
   sc_copy_scan_template(SC_TEMPLATE_PREVIEW, descriptor, end);
   double ppi = read_descriptor_ppi(descriptor);
-  if(ft_find_optics_positions(context->lens, ppi * PREVIEW_BIN, &ccd,
-                              &lens_position) != 0) {
+  const ft_lens* lens =
+    sc_get_lens_of_the_connected_scanner(context->lens, context->message);
+  if(ft_find_optics_positions(lens, ppi * PREVIEW_BIN, &ccd, &lens_position) !=
+     0) {
     sc_say(context->message, SC_MESSAGE_ERROR,
            "barcode pass: no focus for optical scale %.0f\n",
            ppi * PREVIEW_BIN);
@@ -896,9 +912,10 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
     find_holder_saying_why_not(holder_id, context->message);
   if(holder == NULL) return SC_WINDOW_INVALID_HOLDER;
   sc_copy_scan_template(SC_TEMPLATE_PREVIEW, template_scan, end);
-  if(ft_build_holder_preview_descriptor(template_scan, context->lens, holder,
-                                        descriptor, &ccd,
-                                        &lens_position) != 0) {
+  const ft_lens* lens =
+    sc_get_lens_of_the_connected_scanner(context->lens, context->message);
+  if(ft_build_holder_preview_descriptor(template_scan, lens, holder, descriptor,
+                                        &ccd, &lens_position) != 0) {
     sc_say(context->message, SC_MESSAGE_ERROR,
            "preview %s: no focus for optical scale %.0f\n", holder->id,
            holder->ppi * PREVIEW_BIN);

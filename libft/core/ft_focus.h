@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_scanner_mark.h"
 
 #define FT_LENS_CORRECTION_MAX 16
 
@@ -19,6 +20,7 @@ typedef struct ft_lens {
   double correction_scale_ppi[FT_LENS_CORRECTION_MAX];
   double correction_tandem_steps[FT_LENS_CORRECTION_MAX];
   double ccd_focal_length_steps_or_0_same_as_lens;
+  char scanner_id_or_empty[FT_SCANNER_ID_BYTES + 1];
 } ft_lens;
 
 extern const ft_lens ft_lens_default;

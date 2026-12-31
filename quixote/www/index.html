@@ -83,9 +83,7 @@ const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.s
 let cur="",ems=[];
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
 let booted=null,holdersRefused="";
-const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holdersFromTheScanServer().catch(e=>{holdersRefused=holdersRefusalSaid(e);st(holdersRefused,1)});if(!ctl())return;const r=await fetch("/api/focus.txt",{headers:H()});
- const lensErr=e=>st(plainAfterLog("focus.txt",e,"the scanner's lens settings could not be read"),1);if(r.ok)await ft("lens",await r.text()).catch(lensErr);else if(r.status!==404)lensErr(r.status);
- const d=await fetch("/api/dmax.txt",{headers:H()});if(d.ok)await ft("dmaxLoad",await d.text()).catch(e=>st(plainAfterLog("dmax.txt",e,"the scanner's Dmax settings could not be read"),1))})();
+const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holdersFromTheScanServer().catch(e=>{holdersRefused=holdersRefusalSaid(e);st(holdersRefused,1)});if(ctl())await scannerSettingsRead()})();
 const isLibraryAddress=h=>h==="lib"||h.startsWith("lib=");
 async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  if(typeof edClose==="function"&&location.hash!==edOpenedAt)asActor("page",edClose);document.body.classList.toggle("rvon",!!s);$("add").hidden=!s;$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=!isLibraryAddress(h);$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(isLibraryAddress(h)?"library":"scan");

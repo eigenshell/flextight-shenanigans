@@ -18,6 +18,8 @@
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
 #include "ft_holder.h"
+#include "ft_scanner_mark.h"
+#include "sancho.h"
 #include "sc_api.h"
 #include "sc_conn.h"
 #include "sc_events.h"
@@ -39,6 +41,7 @@
 #define STATUS_LINE_START "status: "
 #define LENS_RECORD "focus.txt"
 #define FAULTY_PIXELS_RECORD "faulty.txt"
+#define LIGHT_RECORD "dmax.txt"
 #define FOCUSMAP_RECORD "focusmap"
 #define HTTPS_SCHEME "https://"
 #define NOTHING_DUE_MS UINT32_MAX
@@ -130,45 +133,78 @@ static void load_the_stored_faulty_pixels_for_the_next_task(void) {
   sc_outputs_change_faulty_pixels(&stored.added, stored.scanner_id_or_empty);
 }
 
-static char* name_the_scanner_on_the_heap_or_null(const char* text,
-                                                  size_t* length,
-                                                  const char* scanner_id) {
-  char* named = malloc(*length + FT_FAULTY_LIST_SCANNER_MARK_BYTES);
-  if(named == NULL) return NULL;
-  *length = ft_append_scanner_to_faulty_list(text, *length, scanner_id, named);
-  return named;
+static int32_t store_naming_the_scanner(const char* name, const char* text,
+                                        size_t length,
+                                        const char* scanner_id_or_empty) {
+  const sc_platform* platform = g_config->platform;
+  char* named = malloc(length + FT_SCANNER_MARK_BYTES);
+  if(named == NULL) return -1;
+  if(length > 0) memcpy(named, text, length);
+  length = ft_replace_scanner_mark(named, length, scanner_id_or_empty);
+  int32_t written =
+    platform->store_write_atomically(platform->context, name, named, length);
+  free(named);
+  return written;
 }
 
-static bool is_the_connected_scanner_missing_on(const char* text, size_t length,
-                                                char* scanner_id) {
+static int32_t store_for_the_connected_scanner(void* context, const char* name,
+                                               const char* text,
+                                               size_t length) {
+  (void)context;
+  char scanner_id_or_empty[SC_SCANNER_ID_LENGTH + 1];
+  sc_copy_scanner_id_read_twice(scanner_id_or_empty);
+  return store_naming_the_scanner(name, text, length, scanner_id_or_empty);
+}
+
+static bool is_without_its_scanner(const char* name, const char* text,
+                                   size_t length) {
+  if(text == NULL || length == 0) return false;
+  if(strcmp(name, FAULTY_PIXELS_RECORD) != 0) {
+    char owner[FT_SCANNER_ID_BYTES + 1];
+    return ft_find_scanner_mark(text, length, owner) == false;
+  }
   ft_faulty_list stored;
   ft_err error;
   return ft_parse_faulty_list(text, length, &stored, &error) == 0 &&
-         ft_is_faulty_list_without_its_scanner(&stored) &&
-         sc_copy_kept_scanner_id(scanner_id);
+         ft_is_faulty_list_without_its_scanner(&stored);
 }
 
-static void name_the_connected_scanner_on_a_list_without_one(void) {
-  const sc_platform* platform = g_config->platform;
+static bool claim_for_the_connected_scanner(const char* name) {
   char scanner_id[SC_SCANNER_ID_LENGTH + 1];
+  if(sc_copy_scanner_id_read_twice(scanner_id) == false) return false;
   size_t length = 0;
-  const char* text = borrow_record_or_null(FAULTY_PIXELS_RECORD, &length);
-  bool is_missing =
-    is_the_connected_scanner_missing_on(text, length, scanner_id);
-  char* named =
-    is_missing ? name_the_scanner_on_the_heap_or_null(text, &length, scanner_id)
-               : NULL;
+  const char* text = borrow_record_or_null(name, &length);
+  bool is_to_claim = is_without_its_scanner(name, text, length);
+  int32_t written =
+    is_to_claim ? store_naming_the_scanner(name, text, length, scanner_id) : 0;
   give_back_record(text);
-  if(named == NULL) return;
-  int32_t written = platform->store_write_atomically(
-    platform->context, FAULTY_PIXELS_RECORD, named, length);
-  free(named);
   if(written != 0) {
-    log_line("faulty.txt: its scanner is not stored (the store failed)");
-    return;
+    log_line("%s: its scanner is not stored (the store failed)", name);
+    return false;
   }
-  log_line("faulty.txt: belongs to scanner %s from now on", scanner_id);
-  load_the_stored_faulty_pixels_for_the_next_task();
+  if(is_to_claim) {
+    log_line("%s: belongs to scanner %s from now on", name, scanner_id);
+  }
+  return is_to_claim;
+}
+
+static void use_the_stored_lens_from_the_next_task_on(void) {
+  ft_lens lens = load_the_lens_or_the_built_in_curve();
+  sc_queue_change_lens(&g_queue, &lens);
+}
+
+static void claim_the_stored_faulty_pixels(void) {
+  if(claim_for_the_connected_scanner(FAULTY_PIXELS_RECORD)) {
+    load_the_stored_faulty_pixels_for_the_next_task();
+  }
+}
+
+static void claim_the_stored_files(void) {
+  claim_the_stored_faulty_pixels();
+  claim_for_the_connected_scanner(LIGHT_RECORD);
+  if(claim_for_the_connected_scanner(LENS_RECORD)) {
+    use_the_stored_lens_from_the_next_task_on();
+  }
 }
 
 static int32_t store_the_focus_map(void* context, const char* text,
@@ -209,11 +245,17 @@ static void set_the_record_aside(const char* name) {
 
 static void load_the_focus_map_or_an_empty_one(void) {
   char reason[SC_FOCUSMAP_REASON_MAX];
+  char owner[FT_SCANNER_ID_BYTES + 1];
+  char connected[SC_SCANNER_ID_LENGTH + 1];
   size_t length = 0;
-  sc_focusmap_init(&g_focusmap, store_the_focus_map, NULL);
   const char* text = borrow_record_or_null(FOCUSMAP_RECORD, &length);
+  ft_find_scanner_mark(text, text != NULL ? length : 0, owner);
+  bool is_of_another = sc_is_another_scanner_connected(owner, connected);
+  if(is_of_another) {
+    log_line(SC_OF_ANOTHER_SCANNER_FORMAT, "the focus map", owner, connected);
+  }
   sc_focusmap_origin origin =
-    sc_focusmap_load(&g_focusmap, text, length, reason);
+    sc_focusmap_load(&g_focusmap, is_of_another ? NULL : text, length, reason);
   give_back_record(text);
   switch(origin) {
     case SC_FOCUSMAP_MISSING:
@@ -227,6 +269,18 @@ static void load_the_focus_map_or_an_empty_one(void) {
       log_line("the focus map loaded");
       break;
   }
+}
+
+static void keep_the_focus_map_of_the_connected_scanner(void) {
+  char owner[FT_SCANNER_ID_BYTES + 1];
+  char connected[SC_SCANNER_ID_LENGTH + 1];
+  if(sc_copy_scanner_id_read_twice(connected) == false) return;
+  sc_focusmap_copy_scanner_id(&g_focusmap, owner);
+  if(sc_is_another_scanner_connected(owner, connected)) {
+    store_the_focus_map_now();
+    load_the_focus_map_or_an_empty_one();
+  }
+  sc_focusmap_claim_for(&g_focusmap, connected);
 }
 
 static int32_t check_scanner_file(void* context, const char* name,
@@ -257,13 +311,11 @@ static void load_the_stored_file_for_the_next_task(void* context,
   (void)context;
   if(strcmp(name, FAULTY_PIXELS_RECORD) == 0) {
     load_the_stored_faulty_pixels_for_the_next_task();
-    if(sc_queue_has_job(&g_queue) == false) {
-      name_the_connected_scanner_on_a_list_without_one();
-    }
+    if(sc_queue_has_job(&g_queue) == false) claim_the_stored_faulty_pixels();
   }
-  if(strcmp(name, LENS_RECORD) != 0) return;
-  ft_lens lens = load_the_lens_or_the_built_in_curve();
-  sc_queue_change_lens(&g_queue, &lens);
+  if(strcmp(name, LENS_RECORD) == 0) {
+    use_the_stored_lens_from_the_next_task_on();
+  }
 }
 
 static void drop_unsaved_data_when_no_page_is_alive(void* context) {
@@ -340,6 +392,7 @@ static void start_queue_and_api(const ft_lens* lens) {
   api.controller_alive_ms = g_config->controller_alive_ms;
   api.version = g_config->version;
   api.check_file = check_scanner_file;
+  api.store_for_the_connected_scanner_or_null = store_for_the_connected_scanner;
   api.after_storing_file_or_null = load_the_stored_file_for_the_next_task;
   api.data_ring = sc_outputs_data_ring();
   api.data_socket_ping_ms = g_config->data_socket_ping_ms;
@@ -442,6 +495,7 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
     head->method,       head->decoded_path,  head->raw_query,
     head->token,        head->if_none_match, head->last_event_id,
     head->is_websocket, request->body,       request->body_length};
+  keep_the_focus_map_of_the_connected_scanner();
   return sc_api_route(&g_api, &api_request, reply);
 }
 
@@ -473,6 +527,7 @@ int32_t sc_app_start(const sc_app_config* config_outliving_the_run) {
   memset(&g_poll, 0, sizeof g_poll);
   load_the_holders();
   ft_lens lens = load_the_lens_or_the_built_in_curve();
+  sc_focusmap_init(&g_focusmap, store_the_focus_map, NULL);
   load_the_focus_map_or_an_empty_one();
   start_events_outputs_and_ledger();
   load_the_stored_faulty_pixels_for_the_next_task();
@@ -529,8 +584,9 @@ static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
   bool has_job = sc_queue_has_job(&g_queue);
   bool is_job_end = g_poll.had_job && has_job == false;
   if(is_job_end) {
+    keep_the_focus_map_of_the_connected_scanner();
     store_the_focus_map_now();
-    name_the_connected_scanner_on_a_list_without_one();
+    claim_the_stored_files();
   }
   g_poll.had_job = has_job;
 }

@@ -10,7 +10,10 @@
 uint8_t sc_kept_inquiry[SC_KEPT_INQUIRY_LENGTH];
 int32_t sc_kept_inquiry_length;
 
-static char kept_scanner_id[SC_SCANNER_ID_LENGTH];
+#define KEPT_SCANNER_ID_BYTES (SC_SCANNER_ID_LENGTH + 1)
+#define READ_TWICE_FLAG_AT SC_SCANNER_ID_LENGTH
+
+static char kept_scanner_id[KEPT_SCANNER_ID_BYTES];
 static uint32_t kept_scanner_id_writes_begun_and_ended;
 
 #define SCANNER_ID_COPY_ATTEMPTS_BEFORE_SAYING_UNKNOWN 64
@@ -48,13 +51,14 @@ static bool is_scanner_id_being_written(uint32_t writes_begun_and_ended) {
   return writes_begun_and_ended % 2 == 1;
 }
 
-static void write_kept_scanner_id(const char scanner_id[SC_SCANNER_ID_LENGTH]) {
+static void write_kept_scanner_id(
+  const char scanner_id[KEPT_SCANNER_ID_BYTES]) {
   uint32_t writes =
     __atomic_load_n(&kept_scanner_id_writes_begun_and_ended, __ATOMIC_RELAXED);
   __atomic_store_n(&kept_scanner_id_writes_begun_and_ended, writes + 1,
                    __ATOMIC_RELAXED);
   __atomic_thread_fence(__ATOMIC_RELEASE);
-  for(uint32_t i = 0; i < SC_SCANNER_ID_LENGTH; i++) {
+  for(uint32_t i = 0; i < KEPT_SCANNER_ID_BYTES; i++) {
     __atomic_store_n(&kept_scanner_id[i], scanner_id[i], __ATOMIC_RELAXED);
   }
   __atomic_store_n(&kept_scanner_id_writes_begun_and_ended, writes + 2,
@@ -62,7 +66,7 @@ static void write_kept_scanner_id(const char scanner_id[SC_SCANNER_ID_LENGTH]) {
 }
 
 static void forget_the_scanner_id(void) {
-  static const char no_scanner_id[SC_SCANNER_ID_LENGTH] = {0};
+  static const char no_scanner_id[KEPT_SCANNER_ID_BYTES] = {0};
   write_kept_scanner_id(no_scanner_id);
 }
 
@@ -72,9 +76,9 @@ static bool is_scanner_id_character(uint8_t byte) {
          (byte >= 'a' && byte <= 'z');
 }
 
-void sc_keep_scanner_id_from_flash(
-  const uint8_t flash_bytes[SC_SCANNER_ID_LENGTH]) {
-  char scanner_id[SC_SCANNER_ID_LENGTH];
+static void keep_scanner_id(const uint8_t flash_bytes[SC_SCANNER_ID_LENGTH],
+                            bool is_read_twice) {
+  char scanner_id[KEPT_SCANNER_ID_BYTES];
   for(uint32_t i = 0; i < SC_SCANNER_ID_LENGTH; i++) {
     if(is_scanner_id_character(flash_bytes[i]) == false) {
       forget_the_scanner_id();
@@ -82,14 +86,33 @@ void sc_keep_scanner_id_from_flash(
     }
     scanner_id[i] = (char)flash_bytes[i];
   }
+  scanner_id[READ_TWICE_FLAG_AT] = is_read_twice;
   write_kept_scanner_id(scanner_id);
 }
 
+void sc_keep_scanner_id_read_once(
+  const uint8_t flash_bytes[SC_SCANNER_ID_LENGTH]) {
+  keep_scanner_id(flash_bytes, false);
+}
+
+void sc_keep_scanner_id_if_both_reads_agree(
+  const uint8_t first_read[SC_SCANNER_ID_LENGTH],
+  const uint8_t second_read[SC_SCANNER_ID_LENGTH]) {
+  if(memcmp(first_read, second_read, SC_SCANNER_ID_LENGTH) == 0) {
+    keep_scanner_id(first_read, true);
+    return;
+  }
+  bool is_kept_id_read_twice =
+    __atomic_load_n(&kept_scanner_id[READ_TWICE_FLAG_AT], __ATOMIC_RELAXED) !=
+    0;
+  if(is_kept_id_read_twice == false) forget_the_scanner_id();
+}
+
 static bool copy_kept_scanner_id_if_unchanged(
-  char scanner_id_out[SC_SCANNER_ID_LENGTH]) {
+  char scanner_id_out[KEPT_SCANNER_ID_BYTES]) {
   uint32_t writes_before =
     __atomic_load_n(&kept_scanner_id_writes_begun_and_ended, __ATOMIC_ACQUIRE);
-  for(uint32_t i = 0; i < SC_SCANNER_ID_LENGTH; i++) {
+  for(uint32_t i = 0; i < KEPT_SCANNER_ID_BYTES; i++) {
     scanner_id_out[i] = __atomic_load_n(&kept_scanner_id[i], __ATOMIC_RELAXED);
   }
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -99,7 +122,8 @@ static bool copy_kept_scanner_id_if_unchanged(
          writes_before == writes_after;
 }
 
-bool sc_copy_kept_scanner_id(char scanner_id_out[SC_SCANNER_ID_LENGTH + 1]) {
+static bool copy_scanner_id_then_end_it(
+  char scanner_id_out[KEPT_SCANNER_ID_BYTES], bool* is_read_twice_out) {
   bool is_copied = false;
   for(uint32_t attempt = 0;
       attempt < SCANNER_ID_COPY_ATTEMPTS_BEFORE_SAYING_UNKNOWN &&
@@ -108,8 +132,32 @@ bool sc_copy_kept_scanner_id(char scanner_id_out[SC_SCANNER_ID_LENGTH + 1]) {
     is_copied = copy_kept_scanner_id_if_unchanged(scanner_id_out);
   }
   if(is_copied == false) scanner_id_out[0] = '\0';
+  *is_read_twice_out = scanner_id_out[READ_TWICE_FLAG_AT] != 0;
   scanner_id_out[SC_SCANNER_ID_LENGTH] = '\0';
   return scanner_id_out[0] != '\0';
+}
+
+bool sc_copy_kept_scanner_id(char scanner_id_out[SC_SCANNER_ID_LENGTH + 1]) {
+  bool is_read_twice;
+  return copy_scanner_id_then_end_it(scanner_id_out, &is_read_twice);
+}
+
+bool sc_copy_scanner_id_read_twice(
+  char scanner_id_or_empty_out[SC_SCANNER_ID_LENGTH + 1]) {
+  bool is_read_twice;
+  bool is_kept =
+    copy_scanner_id_then_end_it(scanner_id_or_empty_out, &is_read_twice);
+  if(is_kept && is_read_twice) return true;
+  scanner_id_or_empty_out[0] = '\0';
+  return false;
+}
+
+bool sc_is_another_scanner_connected(
+  const char* owner_id_or_empty,
+  char connected_id_out[SC_SCANNER_ID_LENGTH + 1]) {
+  return sc_copy_kept_scanner_id(connected_id_out) &&
+         owner_id_or_empty[0] != '\0' &&
+         strcmp(owner_id_or_empty, connected_id_out) != 0;
 }
 
 static void keep_inquiry_of(const scanner_info* info) {

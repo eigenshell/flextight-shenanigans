@@ -567,6 +567,10 @@ int ftw_holders_load(ftw* w, const char* text, size_t n) {
 
 int ftw_lens(ftw* w, const char* text, size_t n) {
   ft_err e;
+  if(n == 0) {
+    w->lens = ft_lens_default;
+    return 0;
+  }
   return ft_parse_lens(&w->lens, text, n, &e) ? fail_e(w, &e) : 0;
 }
 

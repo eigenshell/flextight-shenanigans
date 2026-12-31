@@ -2017,6 +2017,172 @@ def test_faulty_txt_belongs_to_the_scanner_it_was_used_with(binary, tmp_path):
         s.close()
 
 
+GOOD_DMAX_TXT = ("6300 185 53 330.00 340.00 350.00 14000.00 14100.00 14200.00"
+                 " 5.000 5.000 5.000 2026-11-16\n")
+FILE_NAMES = ("focus.txt", "dmax.txt", "focusmap.txt")
+
+
+def stored_files(s):
+    return {name: (s.cwd / name).read_text() for name in FILE_NAMES}
+
+
+def test_focus_and_light_belong_to_the_scanner_they_were_used_with(
+        binary, tmp_path):
+    store_beside_the_server(tmp_path, files_from_before())
+    with_its_id = {"FTIO_FAKE_SCANNER_ID": THIS_SCANNER}
+    owned = files_owned_by(THIS_SCANNER)
+    s = fake(binary, tmp_path, env=with_its_id)
+    try:
+        s.claim()
+        on_its_curve = ccd_and_lens_of_a_window_scanned(s, "w01")
+        s.wait_for(lambda: stored_files(s) == owned)
+        written_at = [(tmp_path / name).stat().st_mtime_ns
+                      for name in FILE_NAMES]
+        assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
+        time.sleep(0.5)
+        assert [(tmp_path / name).stat().st_mtime_ns
+                for name in FILE_NAMES] == written_at
+        assert s.req("GET", "/api/focus.txt", raw=True) == \
+            (200, owned["focus.txt"].encode())
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_ONE.encode())
+    finally:
+        s.close()
+    s = fake(binary, tmp_path, env={"FTIO_FAKE_SCANNER_ID": ANOTHER_SCANNER})
+    try:
+        s.claim()
+        s.wait(s.add(preview()))
+        assert ccd_and_lens_of_a_window_scanned(s, "w01") == \
+            ccd_and_lens_after_a_restart_with(
+                binary, tmp_path / "built-in", GOOD_FOCUS_TXT)
+        assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
+        assert s.req("GET", "/api/dmax.txt", raw=True)[0] == 404
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_HEAD.encode())
+        assert s.req("GET", "/api/focusmap/status")[1]["state"] == "missing"
+        time.sleep(0.5)
+        assert stored_files(s) == owned
+        for name in ("focus.txt", "dmax.txt", "the focus map"):
+            assert "%s: not used: it belongs to scanner %s, not to %s" % \
+                (name, THIS_SCANNER, ANOTHER_SCANNER) in s.output()
+        assert s.req("PUT", "/api/focus.txt", owned["focus.txt"])[0] == 200
+        assert s.req("PUT", "/api/dmax.txt", GOOD_DMAX_TXT)[0] == 200
+        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
+        assert stored_files(s) == files_owned_by(ANOTHER_SCANNER)
+        assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
+    finally:
+        s.close()
+
+
+def files_from_before():
+    return {"focus.txt": FOCUS_TXT_WITH_THE_FILM_MOVED,
+            "dmax.txt": GOOD_DMAX_TXT, "focusmap.txt": MAP_ONE}
+
+
+def files_owned_by(scanner_id):
+    return {name: text + "# scanner %s\n" % scanner_id
+            for name, text in files_from_before().items()}
+
+
+def store_beside_the_server(cwd, files):
+    for name, text in files.items():
+        (cwd / name).write_text(text)
+
+
+@pytest.mark.parametrize("read_misread", [1, 2, 3, 4])
+def test_one_misread_scanner_id_changes_no_owner(binary, tmp_path,
+                                                 read_misread):
+    store_beside_the_server(tmp_path, files_from_before())
+    s = fake(binary, tmp_path, env={
+        "FTIO_FAKE_SCANNER_ID": THIS_SCANNER,
+        "FTIO_FAKE_SCANNER_ID_READ_MISREAD": str(read_misread)})
+    try:
+        s.claim()
+        on_its_curve = ccd_and_lens_of_a_window_scanned(s, "w01")
+        if read_misread <= 2:
+            time.sleep(0.5)
+            assert stored_files(s) == files_from_before()
+            assert "scanner_id" not in s.req("GET", "/api/status")[1]
+        assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
+        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
+        s.wait_for(lambda: stored_files(s) == files_owned_by(THIS_SCANNER))
+        assert s.req("GET", "/api/status")[1]["scanner_id"] == THIS_SCANNER
+        assert "not used" not in s.output()
+    finally:
+        s.close()
+
+
+def loader_with_a_scanner_id(binary, tmp_path, **env):
+    (tmp_path / "MICROCOD.3XX").write_bytes(
+        SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST)
+    s = fake(binary, tmp_path, devs="loader-up-scan",
+             args=["--microcode", tmp_path / "MICROCOD.3XX"],
+             env={"FTIO_FAKE_SCANNER_ID": THIS_SCANNER, **env})
+    s.wait_for(lambda: "microcode running" in s.output())
+    s.claim()
+    return s
+
+
+def test_a_scanner_id_the_loader_misread_changes_no_owner(binary, tmp_path):
+    owned = files_owned_by(THIS_SCANNER)
+    store_beside_the_server(tmp_path, owned)
+    s = loader_with_a_scanner_id(binary, tmp_path,
+                                 FTIO_FAKE_SCANNER_ID_READ_MISREAD="1")
+    try:
+        assert s.req("GET", "/api/status")[1]["scanner_id"] == \
+            "q" + THIS_SCANNER[1:]
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_HEAD.encode())
+        ccd_and_lens_of_a_window_scanned(s, "w01")
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_ONE.encode())
+        time.sleep(0.5)
+        assert stored_files(s) == owned
+        assert s.req("GET", "/api/focus.txt", raw=True) == \
+            (200, owned["focus.txt"].encode())
+    finally:
+        s.close()
+
+
+def test_the_loaders_scanner_id_owns_nothing_until_a_scan_reads_it_again(
+        binary, tmp_path):
+    s = loader_with_a_scanner_id(binary, tmp_path)
+    try:
+        assert s.req("PUT", "/api/focus.txt", GOOD_FOCUS_TXT)[0] == 200
+        assert s.req("PUT", "/api/dmax.txt", GOOD_DMAX_TXT)[0] == 200
+        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
+        assert stored_files(s) == {**files_from_before(),
+                                   "focus.txt": GOOD_FOCUS_TXT}
+        ccd_and_lens_of_a_window_scanned(s, "w01")
+        s.wait_for(lambda: stored_files(s) == {
+            **files_owned_by(THIS_SCANNER),
+            "focus.txt": GOOD_FOCUS_TXT + "# scanner %s\n" % THIS_SCANNER})
+    finally:
+        s.close()
+
+
+def test_files_of_another_scanner_put_before_the_scan_belong_to_this_one(
+        binary, tmp_path):
+    foreign = files_owned_by(ANOTHER_SCANNER)
+    store_beside_the_server(tmp_path, foreign)
+    s = fake(binary, tmp_path, env={"FTIO_FAKE_SCANNER_ID": THIS_SCANNER})
+    try:
+        s.claim()
+        for name in ("focus.txt", "dmax.txt"):
+            assert s.req("PUT", "/api/" + name, foreign[name])[0] == 200
+        assert s.req("DELETE", "/api/focusmap")[0] == 200
+        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
+        assert stored_files(s) == files_from_before()
+        on_its_curve = ccd_and_lens_of_a_window_scanned(s, "w01")
+        s.wait_for(lambda: stored_files(s) == files_owned_by(THIS_SCANNER))
+        assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
+        assert s.req("GET", "/api/focusmap", raw=True) == \
+            (200, MAP_ONE.encode())
+        assert "not used" not in s.output()
+    finally:
+        s.close()
+
+
 DARK_HISTORY = b"DKH1" + bytes(range(256))
 
 
