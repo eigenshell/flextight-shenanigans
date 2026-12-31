@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -277,7 +278,8 @@ def test_draft_refuses_when_an_open_pr_s_head_cannot_be_fetched(
     assert "CI has not passed locally" not in r.stderr
 
 
-CI_LOCAL_READS = ("tools/*.sh", "tools/site/deps.sh", ".forgejo/ci-image/*")
+CI_LOCAL_READS = ("tools/*.sh", "tools/site/deps.sh", ".forgejo/ci-image/*",
+                  ".forgejo/workflows/*.yml")
 GIB = 1 << 30
 DISCRETE_AMD = {"driver": "amdgpu", "vram_bytes": 20 * GIB}
 INTEGRATED_AMD = {"driver": "amdgpu", "vram_bytes": GIB // 2}
@@ -337,11 +339,16 @@ def ci_local_again(tmp_path, *jobs, gpu_tier_green=True):
     stand_ins.mkdir(exist_ok=True)
     ran = tmp_path / "ran"
     ran.write_text("")
+    names = tmp_path / "workflow-names"
+    names.write_text("")
     gpu_tier_exit = 0 if gpu_tier_green else 1
     for name, body in {
             "docker": "exit 0",
             "forgejo-runner":
                 f'echo "$*" >>"{ran}"\n'
+                'for arg; do case "$prev" in -C) dir=$arg ;; -W) file=$arg ;; '
+                'esac; prev=$arg; done\n'
+                f'(cd "$dir" && grep "^name:" "$file") >>"{names}"\n'
                 f'case "$*" in *gpu.yml*) exit {gpu_tier_exit} ;; esac',
             }.items():
         (stand_ins / name).write_text(f"#!/bin/sh\n{body}\n")
@@ -357,7 +364,19 @@ def ci_local_again(tmp_path, *jobs, gpu_tier_green=True):
     runs = ran.read_text().splitlines()
     done.gpu_tier_runs = [line for line in runs if "gpu.yml" in line]
     done.jobs_run = {re.search(r" -j (\w+)", line).group(1) for line in runs}
+    done.workflow_names = names.read_text().splitlines()
     return done
+
+
+@pytest.mark.parametrize("job, workflow", [("lint", "ci"), ("gpu", "gpu")])
+def test_two_local_runs_of_a_job_never_share_a_container_name(
+        tmp_path, git_identity, job, workflow):
+    first = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD], job)
+    Path(green(tmp_path / "repo", "ledger").stdout.strip()).unlink()
+    second = ci_local_again(tmp_path, job)
+    names = first.workflow_names + second.workflow_names
+    assert len(names) == 2 and names[0] != names[1], names
+    assert all(name.startswith(f"name: {workflow}-") for name in names), names
 
 
 @pytest.mark.parametrize("gpus, node", [
@@ -371,7 +390,7 @@ def test_local_ci_runs_the_gpu_workflow_on_the_gpu_with_the_least_vram(
     r = ci_local_on_a_machine_with(tmp_path, gpus)
     assert r.returncode == 0, r.stdout + r.stderr
     [run] = r.gpu_tier_runs
-    assert run.endswith("-W .forgejo/workflows/gpu.yml -j  "
+    assert run.endswith("/workflows/gpu.yml -j  "
                         "--env FT_PAGE_END_TO_END=skip"), run
     assert f"--device=/dev/dri/{node}" in run
     assert "gpu green" in r.stdout and "SKIPPED" not in r.stdout
@@ -385,7 +404,7 @@ def test_asking_local_ci_for_the_gpu_tier_runs_its_page_step_too(
     r = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD], "gpu")
     assert r.returncode == 0, r.stdout + r.stderr
     [run] = r.gpu_tier_runs
-    assert run.endswith("-W .forgejo/workflows/gpu.yml -j "), run
+    assert run.endswith("/workflows/gpu.yml -j "), run
     assert not r.may_be_drafted
 
 
