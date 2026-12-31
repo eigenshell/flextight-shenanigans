@@ -42,18 +42,16 @@ const holdersRefusalSaid = (e) =>
   e.message === SCAN_SERVER_OLDER_THAN_THIS_PAGE
     ? e.message
     : plainAfterLog("holders", e, "the scan server's holders could not be read: reload the page");
-async function holdersShow() {
-  const select = $("holder");
+async function holdersShow(select = $("holder")) {
   select.innerHTML = "";
   select.disabled = false;
   try {
     const hs = await holdersFromTheScanServer();
-    select.append(new Option("Autodetect", "auto"));
-    for (const h of hs) select.append(new Option(h.label || h.name, h.name));
+    select.replaceChildren(new Option("Autodetect", "auto"), ...hs.map((h) => new Option(h.label || h.name, h.name)));
     return "";
   } catch (e) {
     const said = holdersRefusalSaid(e);
-    select.append(new Option(said, ""));
+    select.replaceChildren(new Option(said, ""));
     select.disabled = true;
     return said;
   }

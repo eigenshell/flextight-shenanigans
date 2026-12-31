@@ -992,6 +992,34 @@ def test_page_says_only_unrecognized_holder(unrecognized):
     assert "holder code: 7706" in out["log"], out["log"][-3000:]
 
 
+@needs_chrome
+def test_page_previews_again_with_the_holder_picked_on_the_refusal(
+        unrecognized):
+    out = unrecognized[0]
+    assert out["offered"][0] == ["auto", "Autodetect"]
+    assert [v for v, _ in out["offered"]] == ["auto", "24x217", "3x6x6"]
+    assert out["pickedFirst"] == "auto"
+    assert out["pickedAfterAReload"] == "24x217"
+    assert [t["holder"] for t in out["tasksPosted"]
+            if t["kind"] == "preview"] == ["24x217"]
+    assert out["isHolderOfferedAfterThePreview"] is False
+
+
+@needs_chrome
+def test_page_keeps_the_holder_picked_on_the_refusal(unrecognized):
+    out = unrecognized[0]
+    holder = out["scanFile"]["holder"]
+    assert (holder["choice"], holder["type"]) == ("24x217", "24x217")
+    assert out["scanFile"]["ppi"] == out["ppiOnTheRefusal"]
+    assert out["focusMapHolder"] == "24x217"
+    assert [(line["from"], line["to"])
+            for line in lines_on(out["scanLog"], "holder.chosen")] == [
+        ("auto", "24x217"), ("24x217", "3x6x6"), ("3x6x6", "24x217")]
+    assert lines_on(out["scanLog"], "start.scan")[-1]["holder"] == "24x217"
+    decided, = lines_on(out["scanLog"], "holder.decided")
+    assert decided["choice"] == decided["type"] == "24x217"
+
+
 invalid = run_fixture("invalid", "holderrefused", holder="3x6x6",
                       args=lambda tmp: ("--holders",
                                         str(broken_3x6x6_holders(tmp))))
@@ -1004,6 +1032,7 @@ def test_page_says_only_invalid_holder_definition(invalid):
         out["log"][-3000:]
     assert "holder definition 3x6x6: end_mm 1890 over 232" in out["log"], \
         out["log"][-3000:]
+    assert out["isHolderOffered"] is False
 
 
 RESOLUTIONS_ON_3X6X6 = [1220, 1730, 2450, 3000, 3460]
@@ -7883,6 +7912,7 @@ TOPIC_BY_CONTROL = {
     "stop": "scan.stop", "tc": "scan.start_cancelled",
     "clr": "queue.cleared", "dsc": "retry.cancelled",
     "retryall": "frame.decided",
+    "againholder": "holder.chosen",
     "again": "preview.again", "add": "preview.added",
     "alw": "folder.allow", "tko": "control.taken"}
 TOPIC_BY_KEY_ACTION = {

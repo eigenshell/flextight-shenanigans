@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
+const UNRECOGNIZED_HOLDER = "unrecognized holder";
 const holderOf = () => scanFacts().holder;
 function holderSay() {
   focusMapHolderType = holderOf();
@@ -35,4 +36,42 @@ async function holderCheck() {
   await frameResolutionsRead();
   if (s === cur && openScan === sc && sel) frameCtrls(sel);
   scanSave();
+}
+function isTheHolderUnrecognized() {
+  const newest = newestPreviewOf(lastQ.tasks);
+  return !!newest && newest.strip === cur && newest.state === "failed" && newest.reason === UNRECOGNIZED_HOLDER;
+}
+async function holdersShowToPreviewAgain() {
+  const select = $("againholder");
+  await holdersShow(select);
+  if (openScan) select.value = openScan.holder.choice;
+  retryButtonsShow();
+}
+let holderPicksInTurn = Promise.resolve();
+function holderPick(choice) {
+  const sc = openScan,
+    picking = actionTaken("holder.chosen", { to: choice });
+  return (holderPicksInTurn = holderPicksInTurn.then(async () => {
+    const from = sc.holder.choice,
+      holder = { ...sc.holder, choice, type: null, code: null, note: "" };
+    try {
+      const facts = await scanRule("facts", { scan: { ...sc, holder } });
+      if (openScan !== sc) {
+        picking.notDone({ from });
+        return;
+      }
+      sc.holder = holder;
+      factsByScan.set(sc, facts);
+      picking.done({ from });
+      scanLogSettingChanged(openScanId);
+      holderSay();
+      scanSave();
+    } catch (e) {
+      const refused = textForUser(e, "this holder could not be chosen: try again");
+      picking.notDone({ from, refused });
+      if (openScan !== sc) return;
+      $("againholder").value = from;
+      st(refused, 1);
+    }
+  }));
 }
