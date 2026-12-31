@@ -2355,6 +2355,18 @@ static void test_an_unslowed_drum_is_capped_by_the_full_stretch(void) {
   sc_scan_result result;
   CHECK(sc_scan_fields(g_scanner, &scan, &context, &result) == 0);
   CHECK(result.window_lines == scan.fields.lines * 10000ull / stretch);
+  long length = 0;
+  char* log = read_file(getenv("FTIO_FAKE_LOG"), &length);
+  CHECK(log != NULL);
+  const char* set_window = NULL;
+  for(const char* line = strstr(log, "0 80 84 24000000000000540000 ");
+      line != NULL; line = strstr(line + 1, "0 80 84 24000000000000540000 ")) {
+    if(descriptor_field(line, 10) != 0) set_window = line;
+  }
+  CHECK(set_window != NULL);
+  CHECK(result.window_lines < scan.fields.lines);
+  CHECK(descriptor_field(set_window, 26) == result.window_lines);
+  free(log);
 }
 
 static void test_a_slowed_scan_one_line_too_long_is_capped(void) {
