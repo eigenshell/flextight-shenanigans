@@ -62,7 +62,7 @@ const EXPORTS_THAT_AWAIT_GPU = ["ftw_jpeg_lines", "ftw_jpeg_end", "ftw_render_ro
                                 "ftw_orient_preview"];
 let gpuOpened = null;
 const DUST_CHROMIUM_LINUX_GPU_FLAGS = "Chromium on Linux: --enable-unsafe-webgpu " +
-  "--enable-features=Vulkan --use-angle=gl-egl; chrome://gpu says what WebGPU runs on";
+  "--enable-features=ForceEnableWebGpuInterop; chrome://gpu says what WebGPU runs on";
 const DUST_CHROMIUM_LINUX_HINT = ": on Linux, turn on WebGPU in chrome://flags";
 function dustRefusalText(refused) {
   if (refused.hasNoWebGpu) return "this browser has no WebGPU, which dust removal needs: use Chrome or Edge";
