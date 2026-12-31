@@ -501,9 +501,10 @@ def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
     assert film.req("POST", "/api/session", token="")[0] == 200
 
 
+SHORTEST_FRAME = 6
 SCANNED_FRAMES = [1, 2]
-WHOLE_SCAN_OPTIONS = ("scan", "--frames", "1-2", "--emulsion", "generic-neg",
-                      "--ppi", "1000")
+WHOLE_SCAN_OPTIONS = ("scan", "--frames", "1-2", "--emulsion", "generic-neg")
+SCANNED_PPI = "700"
 DNG_DATE = rb"\d{4}:\d\d:\d\d \d\d:\d\d:\d\d"
 TIFF_IMAGE_DESCRIPTION = 270
 
@@ -516,8 +517,9 @@ def scanned(tools, tmp_path_factory):
     try:
         s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
         folder = library(tools, tmp_path)
-        r = qx(tools, s, "--json", *WHOLE_SCAN_OPTIONS, "--library",
-               str(folder), "--keep-spool", config=tmp_path,
+        r = qx(tools, s, "--json", *WHOLE_SCAN_OPTIONS, "--ppi",
+               SCANNED_PPI, "--library", str(folder), "--keep-spool",
+               config=tmp_path,
                env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
         assert r.returncode == 0, r.stderr
         events = json_lines(r.stdout)
@@ -572,18 +574,18 @@ def spool_as_files(spool, base, keys=b""):
             b"".join(body for k, body in records if k == kind) + tail)
 
 
-def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
-    tmp_path, at, events, spools, ledger = scanned
+def assert_qx_wrote_each_frame_as_ftdev_does(
+        ftdev, tmp_path, at, events, spools, ledger, wanted_frames):
     sj = scan_record(at)
     numbers = [f["n"] for f in sj["frames"] if f["raw"]]
-    assert numbers == SCANNED_FRAMES and sj["job"].startswith("[strip]")
+    assert numbers == wanted_frames and sj["job"].startswith("[strip]")
     assert sj["proxy"] == "raw/preview1.dng"
     [task] = [e for e in events if e["event"] == "task" and
               e["kind"] == "scan"]
     assert [(t["id"], t["result"]) for t in ledger][-1] == \
         (task["id"], "done")
-    assert events[-1] == {"event": "done", "id": at.name, "frames": 2,
-                          "written": 2}
+    assert events[-1] == {"event": "done", "id": at.name,
+                          "frames": len(numbers), "written": len(numbers)}
     [strip] = spools.glob("strip@*.rec")
     [window] = spools.glob("w*@*.%d.rec" % task["id"])
     work = tmp_path / "ftdev"
@@ -606,7 +608,7 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
     assert r.returncode == 0, r.stderr
     assert re.search(r"(?m)^preview 666 \d+ 525 \d+$", r.stdout), r.stdout
     assert preview == (work / "preview.dng").read_bytes()
-    for f in sj["frames"][:len(numbers)]:
+    for f in [f for f in sj["frames"] if f["raw"]]:
         n, raw, out = f["n"], f["raw"], f["out"]
         dng = (at / raw["file"]).read_bytes()
         assert (raw["task"], raw["bytes"]) == (task["id"], len(dng))
@@ -633,6 +635,10 @@ def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
             (work / ("quick_frame%02d.jpg" % n)).read_bytes(), n
         assert (at / ("out/thumbs/1_%02d.jpg" % n)).read_bytes() == \
             (work / ("quick_frame%02d.thumb.jpg" % n)).read_bytes(), n
+
+
+def test_scan_writes_each_frame_as_ftdev_does(ftdev, scanned):
+    assert_qx_wrote_each_frame_as_ftdev_does(ftdev, *scanned, SCANNED_FRAMES)
 
 
 @needs_wasm
@@ -678,31 +684,54 @@ def test_develop_without_the_holders_beside_the_spool_says_how_to_fix_it(
         "as holders.json\n" in r.stderr, r.stderr
 
 
-def job_of_the_scanned_frames(job):
+def job_of_the_scanned_frames(job, scanned_frames=SCANNED_FRAMES):
     return re.sub(
         r"(\[frame (\d+)\]\n(?:[^[]*\n)*?)include = yes",
         lambda m: m[1] + "include = " + (
-            "yes" if int(m[2]) in SCANNED_FRAMES else "no"), job)
+            "yes" if int(m[2]) in scanned_frames else "no"), job)
 
 
-def library_copy_without_its_frames(scanned, tmp_path):
-    _, at, _, _, _ = scanned
+def library_copy_without_its_frames(at, tmp_path):
     folder = tmp_path / "library"
     shutil.copytree(at.parent.parent, folder)
     again = folder / "scans" / at.name
     sj = scan_record(again)
+    scanned_frames = [f["n"] for f in sj["frames"] if f["raw"]]
     for f in sj["frames"]:
         f["raw"] = f["out"] = None
-    sj["job"] = job_of_the_scanned_frames(sj["job"])
+    sj["job"] = job_of_the_scanned_frames(sj["job"], scanned_frames)
     (again / FIRST_RECORD).write_text(json.dumps(sj))
     for p in [*again.glob("raw/1_0*.dng"), *again.rglob("*.jpg")]:
         p.unlink()
     return folder, again
 
 
+def assert_develop_writes_the_scans_files_again(
+        tools, at, again, spool, frame_count, config):
+    r = subprocess.run([str(tools[1]), "--json", "--library",
+                        str(again.parent.parent), "--keep-spool", "develop",
+                        str(spool)],
+                       capture_output=True, text=True, timeout=120,
+                       env=environment(config))
+    assert r.returncode == 0, r.stderr
+    assert spool.exists()
+    written = [e["file"] for e in json_lines(r.stdout)
+               if e["event"] == "written"]
+    assert len(written) == frame_count * 3
+    for name in written:
+        inside = name.split("/", 2)[2]
+        a, b = (at / inside).read_bytes(), (again / inside).read_bytes()
+        assert without_the_date(a) == without_the_date(b), inside
+    assert [(f["raw"] and f["raw"]["file"], f["out"])
+            for f in scan_record(again)["frames"]] == \
+        [(f["raw"] and f["raw"]["file"], f["out"])
+         for f in scan_record(at)["frames"]]
+    return r
+
+
 def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     _, at, _, spools, _ = scanned
-    folder, again = library_copy_without_its_frames(scanned, tmp_path)
+    folder, again = library_copy_without_its_frames(at, tmp_path)
     [window] = spools.glob("w*@*.rec")
     name, rest = window.name.split("@", 1)
     renamed = tmp_path / "spool" / spools.name / (
@@ -712,30 +741,15 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     [strip] = spools.glob("strip@*.rec")
     shutil.copy(strip, renamed.parent)
     shutil.copy(spools / "holders.json", renamed.parent)
-    r = subprocess.run([str(tools[1]), "--json", "--library", str(folder),
-                        "--keep-spool", "develop", str(renamed)],
-                       capture_output=True, text=True, timeout=120,
-                       env=environment(tmp_path))
-    assert r.returncode == 0, r.stderr
+    r = assert_develop_writes_the_scans_files_again(
+        tools, at, again, renamed, 2, tmp_path)
     assert "its frames are planned as %s now" % name in r.stderr, r.stderr
-    assert renamed.exists()
-    written = [e["file"] for e in json_lines(r.stdout)
-               if e["event"] == "written"]
-    assert len(written) == 2 * 3
-    for name in written:
-        inside = name.split("/", 2)[2]
-        a, b = (at / inside).read_bytes(), (again / inside).read_bytes()
-        assert without_the_date(a) == without_the_date(b), inside
-    assert [(f["raw"] and f["raw"]["file"], f["out"])
-            for f in scan_record(again)["frames"]] == \
-        [(f["raw"] and f["raw"]["file"], f["out"])
-         for f in scan_record(at)["frames"]]
 
 
 def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
                                                             tmp_path):
-    _, _, _, spools, _ = scanned
-    folder, again = library_copy_without_its_frames(scanned, tmp_path)
+    _, at, _, spools, _ = scanned
+    folder, again = library_copy_without_its_frames(at, tmp_path)
     record = again / FIRST_RECORD
     scan = json.loads(record.read_text())
     scan["schema"] = 10
@@ -793,7 +807,7 @@ def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
 
     def developed(name, stuck_dn, is_listed):
         work = tmp_path / name
-        folder, again = library_copy_without_its_frames(scanned, work)
+        folder, again = library_copy_without_its_frames(at, work)
         beside = work / "spool" / spools.name
         shutil.copytree(spools, beside)
         [window] = beside.glob("w*@*.rec")
@@ -824,8 +838,9 @@ def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
 
 def test_develop_refuses_a_bad_faulty_list_with_its_line(
         tools, scanned, tmp_path):
-    folder, again = library_copy_without_its_frames(scanned, tmp_path)
-    [window] = scanned[3].glob("w*@*.rec")
+    _, at, _, spools, _ = scanned
+    folder, again = library_copy_without_its_frames(at, tmp_path)
+    [window] = spools.glob("w*@*.rec")
     (tmp_path / "bad.txt").write_text("2710 g\n2711 q\n")
     r = qx_offline(tools, folder, "develop", str(window), "--faulty",
                    str(tmp_path / "bad.txt"), config=tmp_path)
@@ -877,7 +892,7 @@ def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
                    READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS))
     scan = subprocess.Popen(
         [str(tools[1]), *address_options(s), "--json", *WHOLE_SCAN_OPTIONS,
-         "--library", str(folder)],
+         "--ppi", "1000", "--library", str(folder)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         lines = lines_as_they_come(scan.stdout)
@@ -986,8 +1001,8 @@ def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
          if n in SCANNED_FRAMES else ("%02d" % n, "not scanned", None)
          for n in range(1, 7)]
     r = qx_offline(tools, folder, "ls", config=tmp_path)
-    assert r.returncode == 0 and "  01  developed  1000 ppi" in r.stdout, \
-        r.stdout + r.stderr
+    assert r.returncode == 0, r.stderr
+    assert "  01  developed  %s ppi" % SCANNED_PPI in r.stdout, r.stdout
 
 
 PAGE_LIBRARY_RENDER_IN_NODE_JS = r"""
@@ -1455,7 +1470,8 @@ def rm_while_the_queue_holds(tools, folder, name, tasks, config):
         def log_message(self, *args):
             pass
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tasks) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,),
+                         daemon=True).start()
         r = subprocess.run(
             [str(tools[1]), "--sancho",
              "http://127.0.0.1:%d" % server.server_port, "--no-tls",
@@ -1497,15 +1513,20 @@ def test_rm_is_refused_while_a_task_scans_any_preview_of_the_folder(
     assert not at.exists()
 
 
-def one_frame_scan(tools, tmp_path, server_env, *args, untested=""):
+LOWEST_PPI_OF_A_SLOWED_SCAN = "2450"
+
+
+def one_frame_scan(tools, tmp_path, server_env, *args, untested="",
+                   frame=SHORTEST_FRAME):
     s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
                env=dict({"FTIO_FAKE_FILM": "strip"}, **server_env))
     s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
     folder = library(tools, tmp_path)
-    r = qx(tools, s, "--json", "scan", "--frames", "1", "--emulsion",
-           "generic-neg", "--ppi", "1000", "--library", str(folder), *args,
-           config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache"),
-                                 "QX_UNTESTED": untested})
+    r = qx(tools, s, "--json", "scan", "--frames", str(frame),
+           "--emulsion", "generic-neg", "--ppi", "1000", "--library",
+           str(folder), *args, config=tmp_path,
+           env={"XDG_CACHE_HOME": str(tmp_path / "cache"),
+                "QX_UNTESTED": untested})
     return s, r, folder
 
 
@@ -1516,7 +1537,7 @@ def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, tmp_path):
     def scanned_dng_and_jpeg(name, faulty_txt):
         (tmp_path / name).mkdir()
         (tmp_path / name / "faulty.txt").write_text(faulty_txt)
-        s, r, folder = one_frame_scan(tools, tmp_path / name, {})
+        s, r, folder = one_frame_scan(tools, tmp_path / name, {}, frame=1)
         s.close()
         assert r.returncode == 0, r.stderr
         [dng] = folder.glob("scans/*/raw/1_01.dng")
@@ -1543,7 +1564,7 @@ def test_a_slowed_scan_says_nothing_of_dmax_or_its_unclipped_white(
         tools, tmp_path):
     s, scan, folder = one_frame_scan(tools, tmp_path,
                                      {"FTIO_FAKE_DARK_NOISE": "1"},
-                                     "--ppi", "2450")
+                                     "--ppi", LOWEST_PPI_OF_A_SLOWED_SCAN)
     s.close()
     assert scan.returncode == 0, scan.stderr
     said = (scan.stderr + scan.stdout).lower()
@@ -1551,7 +1572,7 @@ def test_a_slowed_scan_says_nothing_of_dmax_or_its_unclipped_white(
     only_the_previews = [line for line in (
         s.cwd / "dmax.txt").read_text().splitlines() if line[:1].isdigit()]
     assert len(only_the_previews) == 1, only_the_previews
-    assert list(folder.glob("scans/*/raw/1_01.dng"))
+    assert list(folder.glob("scans/*/raw/1_%02d.dng" % SHORTEST_FRAME))
 
 
 def the_focus_map(tools, s, tmp_path):
@@ -1560,7 +1581,7 @@ def the_focus_map(tools, s, tmp_path):
     return r.stdout
 
 
-def test_a_scan_puts_dmax_and_edge_and_a_scan_again_redoes_it(
+def test_an_unbinned_scan_is_ftdevs_puts_dmax_and_edge_and_is_redone(
         tools, ftdev, tmp_path):
     s, scan, folder = one_frame_scan(tools, tmp_path,
                                      {"FTIO_FAKE_DARK_NOISE": "1"},
@@ -1570,6 +1591,15 @@ def test_a_scan_puts_dmax_and_edge_and_a_scan_again_redoes_it(
         assert "Dmax not measured" not in scan.stderr
         [made] = (folder / "scans").iterdir()
         spools = spools_of(tmp_path, made.name)
+        [window] = spools.glob("w*@*.rec")
+        assert re.search(rb"(?m)^bin=1$", b"".join(
+            body for kind, body in spooled_records(window) if kind == HEADER))
+        assert_qx_wrote_each_frame_as_ftdev_does(
+            ftdev, tmp_path, made, json_lines(scan.stdout), spools,
+            ledger_as_viewer(s), [SHORTEST_FRAME])
+        _, again = library_copy_without_its_frames(made, tmp_path / "again")
+        assert_develop_writes_the_scans_files_again(
+            tools, made, again, window, 1, tmp_path)
         known = []
         for spool in (*spools.glob("strip@*.rec"), *spools.glob("w*@*.rec")):
             spool_as_files(spool, tmp_path / spool.stem)
@@ -1619,13 +1649,13 @@ def test_a_probe_sweeps_then_focuses_and_records_the_focus(tools, tmp_path):
         assert "focus found" in r.stderr
         [made] = (folder / "scans").iterdir()
         sj = scan_record(made)
-        focus = sj["frames"][0]["focus"]
+        focus = sj["frames"][SHORTEST_FRAME - 1]["focus"]
         assert focus["source"] == "probe"
         assert len(focus["crops"]) == 3
         assert abs(focus["offset"] - 4000) < 1000, focus
         assert isinstance(focus["check"], float)
         [line] = [x for x in sj["focus"].splitlines()
-                  if x.startswith("frame 1 = ")]
+                  if x.startswith("frame %d = " % SHORTEST_FRAME)]
         assert line.split()[5] == str(focus["offset"])
         lines = the_focus_map(tools, s, tmp_path).splitlines()
         assert [x for x in lines if x.split()[2:3] == ["peaks"]], lines
@@ -1707,7 +1737,8 @@ def test_every_scan_of_qx_has_its_dark_lines_checked(tools, tmp_path):
     s, r, _ = one_frame_scan(
         tools, tmp_path, {"FTIO_FAKE_SCANNER_ID": "AB12345678",
                           "FTIO_FAKE_FLICKERING_CCD_PIXEL":
-                              str(FLICKERING_CCD_PIXEL)}, "--ppi", "3460")
+                              str(FLICKERING_CCD_PIXEL)},
+        "--ppi", LOWEST_PPI_OF_A_SLOWED_SCAN)
     try:
         assert r.returncode == 0, r.stderr
         s.claim()
@@ -1816,6 +1847,17 @@ def test_microcode_status_and_send_check_and_post_as_the_page_does(
         s.close()
 
 
+RADIO_BUSY_AT_THE_FIRST_LOOK_ONLY_MS = 300
+
+
+@pytest.fixture
+def srv_with_a_quick_radio(tools, tmp_path):
+    with fake(tools[0], tmp_path, env={
+            "FTWEBD_SIMULATED_RADIO_TAKES_MS":
+                str(RADIO_BUSY_AT_THE_FIRST_LOOK_ONLY_MS)}) as s:
+        yield s
+
+
 def setup_wifi(tools, s, *args, config):
     return subprocess.run(
         [str(tools[1]), "--sancho", "http://127.0.0.1:%d" % s.port, *args],
@@ -1825,7 +1867,8 @@ def setup_wifi(tools, s, *args, config):
 
 
 def test_setup_wifi_lists_joins_and_hands_off_as_the_portal_does(
-        tools, srv, tmp_path):
+        tools, srv_with_a_quick_radio, tmp_path):
+    srv = srv_with_a_quick_radio
     r = setup_wifi(tools, srv, "--json", "setup", "wifi", config=tmp_path)
     assert r.returncode == 0, r.stderr
     networks = json_lines(r.stdout)

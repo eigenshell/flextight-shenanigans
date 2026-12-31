@@ -4,11 +4,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 import { Disk } from "../disk.mjs";
 import { emptyLibrary, FOLDER } from "../film.mjs";
-import { until } from "../page.mjs";
+import { giveBackClosedPages, until } from "../page.mjs";
 import { confirmFrame, everythingIsWritten, frameIsSaved, openReview } from "../review.mjs";
 
 const RUNNER = join(import.meta.dirname, "..", "run.mjs");
@@ -16,13 +14,13 @@ const PAGE_MAY_BE_SILENT_MS = 1000;
 
 const NEVER_ENDS = `import { writeFileSync } from "node:fs";
 export const checks = { async neverends(t) {
-  const server = await t.server({ image: "" });
+  const server = await t.server();
   writeFileSync(process.env.TOLD_IN + "/pid", String(server.pid));
   await new Promise(() => {});
 } };`;
 const WAITS_FOR_ITS_TWIN = `import { existsSync, writeFileSync } from "node:fs";
 export const checks = { async twin(t) {
-  const server = await t.server({ image: "" });
+  const server = await t.server();
   writeFileSync(process.env.TOLD_IN + "/port" + process.env.TWIN, String(server.port));
   while (!existsSync(process.env.TOLD_IN + "/port" + (1 - process.env.TWIN))) await new Promise((later) => setTimeout(later, 5));
   if (!(await fetch(server.base + "/api/tasks")).ok) throw new Error("no answer");
@@ -103,12 +101,10 @@ export const checks = {
   },
 
   async closedpageforgotten(t) {
-    setFlagsFromString("--expose-gc");
-    const collectGarbage = runInNewContext("gc"),
-      page = await t.page(),
+    const page = await t.page(),
       world = new WeakRef(page.world);
     const reloaded = await page.reload();
-    await until(() => (collectGarbage(), !world.deref()), "the closed page's world is given back");
+    await until(() => (giveBackClosedPages(), !world.deref()), "the closed page's world is given back");
     assert.ok(reloaded.world && !page.world);
   },
 
@@ -195,7 +191,7 @@ export const checks = {
     await everythingIsWritten(page);
     await logIsWritten();
     const second = disk.bytes(path);
-    assert.deepEqual(Buffer.from(second.subarray(0, first.length)), Buffer.from(first));
+    assert.ok(Buffer.from(second.subarray(0, first.length)).equals(first), "the log's first lines changed");
     for (const n of [1, 2]) assert.ok((await topicsOf(second.slice(), n)).includes("file.closed"));
     assert.ok(!Buffer.from(second).includes("log.write_failed"));
   },

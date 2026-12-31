@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { FOLDER, RECORD, SCAN_ID, SPOOLS } from "./film.mjs";
+import { FOLDER, FRAMES, RECORD, SCAN_ID, SPOOLS } from "./film.mjs";
 
 const SAVED_WITHIN_MS = 15000;
-const IS_AT_REST = `openScanId && openScanId === cur && stripWhoseReviewHandlesItsQueue === cur && frames.length === 6 &&
-  drawnFrameMarks.length === 6 && sel && !calls.size`;
+const IS_AT_REST = `openScanId && openScanId === cur && stripWhoseReviewHandlesItsQueue === cur && frames.length === ${FRAMES} &&
+  drawnFrameMarks.length === ${FRAMES} && sel && !calls.size`;
 
 export const theReviewIsAtRest = (page, scanId = SCAN_ID) =>
   page.until(() => page.run("openScanId") === scanId && page.run(IS_AT_REST), "the review of " + scanId + " open and at rest");

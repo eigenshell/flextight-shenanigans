@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 
-JOBS_LONGEST_FIRST="gpu sanitize pytest pico page browser model format hygiene lint"
-JOBS_AT_ONCE=${CI_LOCAL_JOBS_AT_ONCE:-3}
-SLOTS_SHARED_BY_EVERY_CHECKOUT=${XDG_RUNTIME_DIR:-$HOME/.cache}/ci-local-slots
-CONTAINER_CAP_AS_ON_THE_RUNNER="--memory=4g --memory-swap=4g --cpus=2"
+JOBS_LONGEST_FIRST="pytest-engine sanitize sanitize-engine pytest-qx gpu pytest pico page browser model format hygiene lint"
+JOBS_AT_ONCE=14
+SECONDS_AT_MOST=180
+SECONDS_TO_STOP=10
+STOPPED_BY_TIMEOUT=124
+KILLED_BY_TIMEOUT=137
+ONE_RUN_AT_A_TIME_LOCK=/run/user/$UID/ci-local.lock
+CONTAINER_CAP="--memory=512m --memory-swap=512m --cpus=1"
 GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB=(-j "")
 HARDWARE_GPU_DRIVERS_THE_CI_IMAGE_HAS_VULKAN_FOR="amdgpu i915 xe"
 SYSFS_DRM=${SYSFS_DRM:-/sys/class/drm}
@@ -23,10 +27,10 @@ die() {
 usage() {
   echo "usage: tools/ci-local.sh [job...]" >&2
   echo "  runs ci.yml's pull_request jobs and gpu.yml (job name: gpu) on HEAD's commit in Docker," >&2
-  echo "  $JOBS_AT_ONCE at once on this machine" >&2
-  echo "  (CI_LOCAL_JOBS_AT_ONCE); a job that was green once on this branch never runs there again" >&2
+  echo "  $JOBS_AT_ONCE at once on this machine at most, each in 512 MB and on one core;" >&2
+  echo "  the run has $SECONDS_AT_MOST s: $SECONDS_TO_STOP s before that what still runs is stopped, and the run fails;" >&2
+  echo "  a job that was green once on this branch never runs there again" >&2
   echo "  gpu runs on the hardware GPU with the least VRAM; without one, a full run says it was skipped." >&2
-  echo "  A full run leaves out gpu.yml's page end to end (3 minutes): tools/ci-local.sh gpu runs that too" >&2
   exit 2
 }
 
@@ -44,23 +48,10 @@ hardware_gpus_least_vram_first() {
 
 named_jobs=${*:-}
 
-name_in_ledger() {
-  if [ "$1" = gpu ] && [ -n "$named_jobs" ]; then
-    echo "job gpu with the page end to end"
-  else
-    echo "job $1"
-  fi
-}
-
-was_green_before() {
-  green has "$(name_in_ledger "$1")" ||
-    { [ "$1" = gpu ] && green has "job gpu with the page end to end"; }
-}
-
 jobs_not_green_yet() {
   local job
   for job in $1; do
-    if was_green_before "$job"; then
+    if green has "job $job"; then
       echo "   $job was green before on this branch: not run again" >&2
     else
       echo "$job"
@@ -72,7 +63,7 @@ say_every_job_is_green() {
   [ -z "$named_jobs" ] || return 0
   green record "every job"
   echo "every job has been green on this branch: tools/pr.sh draft may push it"
-  echo "$gpu_left_out"
+  [ -z "$gpu_left_out" ] || echo "$gpu_left_out"
 }
 
 [ -x "$RUNNER" ] || die "no forgejo-runner: install v13.2.0 into ~/.local/bin"
@@ -85,10 +76,9 @@ ledger=$(green ledger)
 sha=$(git rev-parse HEAD)
 jobs=${*:-$JOBS_LONGEST_FIRST}
 gpu=$(hardware_gpus_least_vram_first | head -1)
-gpu_left_out="gpu ran without the page end to end, which tools/ci-local.sh gpu runs too"
-[ -n "$named_jobs" ] || GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB+=(--env FT_PAGE_END_TO_END=skip)
+gpu_left_out=""
 if [ -n "$gpu" ]; then
-  CONTAINER_CAP_AS_ON_THE_RUNNER+=" --device=$gpu"
+  CONTAINER_CAP+=" --device=$gpu"
 elif [[ " $jobs " == *" gpu "* ]]; then
   gpu_left_out="gpu SKIPPED, no hardware GPU here \
 (drivers that count: $HARDWARE_GPU_DRIVERS_THE_CI_IMAGE_HAS_VULKAN_FOR)"
@@ -97,15 +87,35 @@ elif [[ " $jobs " == *" gpu "* ]]; then
   echo "== $gpu_left_out"
 fi
 
-jobs=$(jobs_not_green_yet "$jobs")
-if [ -z "$jobs" ]; then
+leave_out_green_jobs() {
+  jobs=$(jobs_not_green_yet "$jobs")
+  [ -z "$jobs" ] || return 0
   say_every_job_is_green
   exit 0
-fi
+}
+leave_out_green_jobs
 
 work=$(mktemp -d -t ci-local.XXXXXX)
 failure_logs=${TMPDIR:-/tmp}
-trap 'rm -rf "$work"' EXIT
+has_the_machine=""
+
+remove_containers_of_local_runs() {
+  docker ps -aq --filter label=ci-local | xargs -r docker rm -f >/dev/null || true
+}
+
+clean_up() {
+  trap '' INT TERM
+  local running
+  while running=$(jobs -pr | paste -sd,) && [ -n "$running" ]; do
+    pkill -P "$running" || true
+    sleep 0.2
+  done
+  [ -z "$has_the_machine" ] || remove_containers_of_local_runs
+  rm -rf "$work"
+}
+trap clean_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 git clone -q "$repo" "$work/repo"
 git -C "$work/repo" fetch -q "$repo" "+refs/remotes/origin/main:refs/remotes/origin/main"
 git -C "$work/repo" -c advice.detachedHead=false checkout -q --detach "$sha"
@@ -117,7 +127,15 @@ for workflow in ci gpu; do
     >"$work/workflows/$workflow.yml"
 done
 
-mkdir -p "$SLOTS_SHARED_BY_EVERY_CHECKOUT"
+exec {one_run}>"$ONE_RUN_AT_A_TIME_LOCK"
+if ! flock -n "$one_run"; then
+  echo "another run is under way on this machine: waiting for it to end"
+  flock "$one_run"
+fi
+has_the_machine=yes
+remove_containers_of_local_runs
+leave_out_green_jobs
+SECONDS=0
 
 LEDGER_IN_THE_CONTAINER=()
 ledger_mount=""
@@ -131,38 +149,40 @@ runner_exec() {
   shift
   [ "$job" != gpu ] ||
     set -- "$@" -W "$work/workflows/gpu.yml" "${GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB[@]}"
-  nice "$RUNNER" exec "$@"
+  local seconds_left=$((SECONDS_AT_MOST - SECONDS_TO_STOP - SECONDS))
+  [ "$seconds_left" -gt 0 ] || return "$STOPPED_BY_TIMEOUT"
+  timeout -k $((SECONDS_TO_STOP / 2)) "$seconds_left" nice "$RUNNER" exec "$@"
+}
+
+kills_for_memory() {
+  timeout 10 docker events --since "$2" --until "$(($(date +%s) + 1))" \
+    --filter event=oom --filter "label=ci-local=$1" || echo "Docker did not say"
 }
 
 run_job() {
-  local job=$1 start=$SECONDS
+  local job=$1 start=$SECONDS began status=0 kills
+  began=$(date +%s)
   mkdir -p "$work/home-whose-runner-cache-only-this-job-opens/$job"
-  if HOME="$work/home-whose-runner-cache-only-this-job-opens/$job" runner_exec "$job" \
+  HOME="$work/home-whose-runner-cache-only-this-job-opens/$job" runner_exec "$job" \
     -C "$work/repo" -W "$work/workflows/ci.yml" -E pull_request -j "$job" \
-    --container-opts "$CONTAINER_CAP_AS_ON_THE_RUNNER -v $work/repo:/ft-checkout-source:ro $ledger_mount" \
-    "${LEDGER_IN_THE_CONTAINER[@]}" --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1; then
-    green record "$(name_in_ledger "$job")"
+    --container-opts "$CONTAINER_CAP --label=ci-local=$work/$job -v $work/repo:/ft-checkout-source:ro $ledger_mount" \
+    "${LEDGER_IN_THE_CONTAINER[@]}" --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1 || status=$?
+  kills=$(kills_for_memory "$work/$job" "$began")
+  if [ "$kills" = "Docker did not say" ]; then
+    echo "   $job FAILED: Docker did not say whether it was killed for memory"
+  elif [ -n "$kills" ]; then
+    echo "   $job was killed for memory after $((SECONDS - start)) s: it needs more than its 512 MB"
+  elif [ "$status" = 0 ]; then
+    green record "job $job"
     echo "   $job green in $((SECONDS - start)) s"
+    touch "$work/$job.green"
+    return
+  elif [ "$status" = "$STOPPED_BY_TIMEOUT" ] || [ "$status" = "$KILLED_BY_TIMEOUT" ]; then
+    echo "   $job went over time: stopped, the run has $SECONDS_AT_MOST s"
   else
     echo "   $job FAILED in $((SECONDS - start)) s"
-    echo "$job" >>"$work/failed"
   fi
-}
-
-run_job_in_a_free_slot() {
-  local slot fd
-  while :; do
-    for slot in $(seq "$JOBS_AT_ONCE"); do
-      exec {fd}>"$SLOTS_SHARED_BY_EVERY_CHECKOUT/$slot"
-      if flock -n "$fd"; then
-        run_job "$1"
-        exec {fd}>&-
-        return
-      fi
-      exec {fd}>&-
-    done
-    sleep 1
-  done
+  echo "$job" >>"$work/failed"
 }
 
 running=0
@@ -173,7 +193,7 @@ for job in $jobs; do
   fi
   [ ! -s "$work/failed" ] || break
   echo "== $job"
-  run_job_in_a_free_slot "$job" &
+  run_job "$job" &
   running=$((running + 1))
 done
 wait
@@ -188,4 +208,8 @@ if [ -s "$work/failed" ]; then
   die "$(tr '\n' ' ' <"$work/failed")failed on ${sha:0:9}"
 fi
 
+for job in $jobs; do
+  [ -e "$work/$job.green" ] || die "$job ended without saying green or red"
+done
+echo "all jobs took $SECONDS s of $SECONDS_AT_MOST"
 say_every_job_is_green

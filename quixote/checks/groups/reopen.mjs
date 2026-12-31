@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { FOLDER, RECORD, SPOOLS } from "../film.mjs";
+import { FOLDER, FRAMES, RECORD, SPOOLS } from "../film.mjs";
 import { sleep, until } from "../page.mjs";
 import { addSecondScan, confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, hold, openEditor, openReview, startScansAtOnce,
   theReviewIsAtRest } from "../review.mjs";
@@ -64,7 +64,7 @@ async function theSecondScanStaysAsItWas(t, { isHeld, press }) {
   press(page);
   await page.until(() => isAnyHeld, "the press waits for the engine");
   page.go("s=" + SECOND);
-  await page.until('openScanId === "' + SECOND_ID + '" && frames.length === 6 && pvImg && calls.size === 1', "only the held call left");
+  await page.until('openScanId === "' + SECOND_ID + '" && frames.length === ' + FRAMES + ' && pvImg && calls.size === 1', "only the held call left");
   await sleep(TIME_TO_GO_WRONG_MS);
   startScansAtOnce(page);
   letGo();
@@ -74,6 +74,7 @@ async function theSecondScanStaysAsItWas(t, { isHeld, press }) {
   assert.ok(disk.text(SECOND_RECORD) === before, "the second scan's record changed");
   assert.deepEqual(page.posted, page.posted.filter(({ strip }) => strip !== SECOND_ID));
   assert.deepEqual((await tasksOf(server)).filter(({ strip }) => strip === SECOND_ID), []);
+  page.close();
 }
 const asksForTheTable = (op, [call]) => op === "queue" && call === "table";
 const PRESSES = {
@@ -130,7 +131,7 @@ export const checks = {
       reloaded = await page.reload({ onSocket: null, onEvents: () => isStreamUp,
         onFetch: (path, options) => !isListReadable && isAskedForTheList(path, options) ? new Response("{}", { status: 503 }) : null });
     startScansAtOnce(reloaded);
-    await reloaded.until("stripWhoseReviewHandlesItsQueue === cur && frames.length === 6 && sel", "the review without the list");
+    await reloaded.until("stripWhoseReviewHandlesItsQueue === cur && frames.length === " + FRAMES + " && sel", "the review without the list");
     await sleep(TIME_TO_GO_WRONG_MS);
     assert.ok(disk.ls(SPOOLS).includes(spool), "the running window's copy is gone: " + disk.ls(SPOOLS));
     isListReadable = true;

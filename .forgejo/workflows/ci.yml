@@ -207,8 +207,6 @@ jobs:
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
-      - name: Pico host tests over the SDK's lwIP, plain (the required sanitize job runs them sanitized)
-        run: make -C sancho/pico/test test
       - name: The Pico's static RAM stays within its budget
         run: make -C sancho/posix ram-budget
       - name: The page's ftweb.wasm the server image embeds, failing on any warning
@@ -220,6 +218,8 @@ jobs:
             exit 1
           fi
       - name: Build the image, failing on our warnings but not the SDK's
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "1"
         run: |
           set -o pipefail
           git config --global --add safe.directory "$PWD"
@@ -227,7 +227,7 @@ jobs:
           cmake -S sancho/pico -B "$build" -G Ninja \
             -DPICO_SDK_PATH="$PICO_SDK_PATH" \
             -Dpicotool_DIR="$PICOTOOL/picotool" 2>&1 | tee pico.log
-          cmake --build "$build" -j 2 2>&1 | tee -a pico.log
+          cmake --build "$build" 2>&1 | tee -a pico.log
           warning_in_our_tree='^(sancho|libft|quixote)/[^ :]+:[0-9]+(:[0-9]+)?: warning:'
           if sed "s|^$PWD/||" pico.log | grep -En "$warning_in_our_tree"; then
             echo "::error::the firmware build printed warnings"
@@ -254,7 +254,31 @@ jobs:
     container:
       image: ft-ci:f8cb81ed2d9a
     env:
-      CFLAGS: &asan_ubsan_and_debians_default_fortify_spelled_out_for_local_runs >-
+      CFLAGS: >-
+        -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
+        -fsanitize=address,undefined -fno-sanitize-recover=all
+        -Wall -Wextra -Wpedantic
+    steps:
+      - name: Check out from Forgejo
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Sancho tests
+        run: make -C sancho test
+      - name: Sancho's Linux platform tests
+        run: make -C sancho/posix test
+      - name: Every Pico host test, the SDK's lwIP ones included, in a job branch protection requires
+        run: make -C sancho/pico/test sanitize
+      - name: qx's HTTP, event stream, trust, record and WebSocket readers
+        run: make -C quixote/cli test
+
+  sanitize-engine:
+    if: github.event_name != 'push'
+    runs-on: docker
+    container:
+      image: ft-ci:f8cb81ed2d9a
+    env:
+      CFLAGS: >-
         -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
         -fsanitize=address,undefined -fno-sanitize-recover=all
         -Wall -Wextra -Wpedantic
@@ -265,16 +289,8 @@ jobs:
           TOKEN: ${{ github.token }}
       - name: libft tests
         run: make -C libft test
-      - name: Sancho tests
-        run: make -C sancho test
-      - name: Sancho's Linux platform tests
-        run: make -C sancho/posix test
-      - name: Every Pico host test, the SDK's lwIP ones included, in a job branch protection requires
-        run: make -C sancho/pico/test sanitize
       - name: the engine's modules (the page's logic in C)
         run: make -C quixote/engine test
-      - name: qx's HTTP, event stream, trust, record and WebSocket readers
-        run: make -C quixote/cli test
 
   pytest:
     if: github.event_name != 'push'
@@ -287,14 +303,55 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
       - run: uv sync --extra test
-      - name: Everything but the page and the GPU (the merge tier's), in the commit tier's 3 minutes (6 on the night runner's one worker)
-        run: |
+      - name: Sancho's server and the tools
+        env:
+          FILES: >-
+            tests/test_ftwebd.py tests/test_ftwebd_microcode.py tests/test_emulated.py
+            tests/test_sancho.py tests/test_ci.py tests/test_comments.py
+            tests/test_check_image_budget.py tests/test_flash_budget_issue.py
+            tests/test_focus_box.py tests/test_fwpatch.py tests/test_spti_logger.py
+            tests/test_xc4k_extract.py
+        run: &pytest_on_these_files |
           limit=$(cat /sys/fs/cgroup/memory.max)
           workers=2
-          seconds_for_the_suite=180
+          seconds_for_these_files=180
           if [ "$limit" != max ] && [ "$limit" -lt $((4 << 30)) ]; then
-            workers=1
-            seconds_for_the_suite=360
+            workers=0
+            seconds_for_these_files=360
           fi
-          timeout "$seconds_for_the_suite" uv run --extra test pytest -n "$workers" \
-            --ignore=tests/test_page.py --ignore=tests/test_gpu.py
+          timeout "$seconds_for_these_files" uv run --extra test pytest -n "$workers" $FILES
+
+  pytest-qx:
+    if: github.event_name != 'push'
+    runs-on: docker
+    container:
+      image: ft-ci:f8cb81ed2d9a
+    steps:
+      - name: Check out from Forgejo
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
+      - run: uv sync --extra test
+      - name: qx, the command line
+        env:
+          FILES: >-
+            tests/test_cli.py
+        run: *pytest_on_these_files
+
+  pytest-engine:
+    if: github.event_name != 'push'
+    runs-on: docker
+    container:
+      image: ft-ci:f8cb81ed2d9a
+    steps:
+      - name: Check out from Forgejo
+        run: ft-checkout
+        env:
+          TOKEN: ${{ github.token }}
+      - run: uv sync --extra test
+      - name: The engine the page and qx run
+        env:
+          FILES: >-
+            tests/test_ftweb.py tests/test_orient.py tests/test_exposure_advice.py
+            tests/test_embed_page.py
+        run: *pytest_on_these_files

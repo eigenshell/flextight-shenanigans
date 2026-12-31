@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { filmStrip, landed } from "./film.mjs";
+import { landed } from "./film.mjs";
 import { openPage, placesTheMistakeFits, sleep, whenTheMistakeIsLoaded } from "./page.mjs";
 import { startServer } from "./server.mjs";
 
@@ -13,8 +13,7 @@ const CHECK_LIMIT_MS = Number(process.env.CHECK_LIMIT_MS || 20000);
 const START_LIMIT_MS = 20000;
 const LATE_ERRORS_WAITED_FOR_MS = 30;
 const LAST_LATE_ERRORS_WAITED_FOR_MS = 300;
-const GROUPS_AT_ONCE = 2;
-const NODE_OPTIONS_OF_A_GROUP = ["--max-old-space-size=1024", "--experimental-eventsource", "--no-warnings"];
+const NODE_OPTIONS_OF_A_GROUP = ["--experimental-eventsource", "--no-warnings"];
 const RUNS_ONE_GROUP = "--group";
 const STACK_LINES_SHOWN = 12;
 const CLOCK_TICKS_PER_SECOND = 100;
@@ -48,7 +47,7 @@ async function runCheck(check) {
   };
   const t = {
     page: (options) => openPage({ ...options, onOpen: closedAfterwards }),
-    server: async (options = {}) => endedAfterwards(await startServer({ ...options, image: options.image ?? (await filmStrip()) })),
+    server: async (options) => endedAfterwards(await startServer(options)),
     async landed(options) {
       const film = await landed(options);
       endedAfterwards(film.server);
@@ -200,10 +199,7 @@ async function runEverything(wanted) {
     if (error) red++;
     console.log((error ? "RED  " : "ok   ") + name + "  " + Math.round(ms) + " ms" + (error ? "\n     " + error.replaceAll("\n", "\n     ") : ""));
   };
-  const runTheRest = async () => {
-    while (groups.length) await runGroup(groups.shift(), say);
-  };
-  await Promise.all(Array.from({ length: GROUPS_AT_ONCE }, runTheRest));
+  for (const group of groups) await runGroup(group, say);
   removeOwnFolder();
   console.log(ran + " checks, " + red + " red, " + Math.round(cpuSecondsOfEverythingStarted()) + " CPU s");
   if (process.env.MISTAKE && !isMistakeLoaded) {

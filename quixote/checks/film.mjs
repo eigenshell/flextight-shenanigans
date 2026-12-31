@@ -1,44 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Disk } from "./disk.mjs";
 import { openPage, until } from "./page.mjs";
-import { ROOT, startServer } from "./server.mjs";
+import { startServer } from "./server.mjs";
 
-const HOLDERS = join(ROOT, "holders");
-const PREVIEW_JOB = join(ROOT, "tests", "fixtures", "ftwebd", "preview.job");
-const STRIP = { columns: 666, lines: 4797, channels: 3 };
+const HOLDER = "24x217";
+const SHORT_HOLDER = { label: "24x217 cut short", ppi: 266.6667, end_mm: 124, width_mm: 57.6 };
+const STRIP = { columns: 666, lines: 1301, channels: 3 };
+const FRAME = { firstLine: 41, linesToTheNext: 399, lines: 378, left: 35, right: 291 };
 const DARK_LEVEL = 300;
 const CLEAR_LEVEL = 5000;
 const ORANGE_MASK_DENSITIES = [0.21, 0.4, 0.6];
 const DENSE = 1.2;
 const THIN = 0.3;
-const HOLDER = "24x217";
 const SMALL_WINDOWS_PPI = 525;
 const RECORD_END = 5;
 const RECORD_INDEX_AT = 1;
 const PREVIEW_WITHIN_MS = 15000;
 const LIBRARY_JSON = '{"format": "flextight-library", "schema": 1}\n';
 
+export const FRAMES = 3;
 export const FOLDER = "2026-12-01_001";
 export const SCAN_ID = FOLDER + ".preview1";
 export const RECORD = "scans/" + FOLDER + "/preview1.json";
 export const SPOOLS = "opfs/strips/" + SCAN_ID + "/";
 
-async function framesOfThePreviewJob() {
-  const page = await openPage(),
-    ft = page.run("ft"),
-    holders = Object.fromEntries(readdirSync(HOLDERS).filter((file) => file.endsWith(".json"))
-      .map((file) => [file.slice(0, -".json".length), JSON.parse(readFileSync(join(HOLDERS, file), "utf8"))])),
-    header = "px=" + STRIP.columns + "\nx=2\nbin=12\n";
-  await ft("holdersLoad", JSON.stringify(holders));
-  await ft("job", readFileSync(PREVIEW_JOB, "utf8"));
-  const { frames } = await ft("jobJson", header);
-  page.close();
-  return frames.map(({ x, y, w, h }) => ({ top: Math.trunc(x), bottom: Math.trunc(x + w), left: Math.trunc(y), right: Math.trunc(y + h) }));
-}
-function drawStrip(frames) {
+function drawStrip() {
   const samples = new Uint16Array(STRIP.lines * STRIP.columns * STRIP.channels),
     levelsOf = (density) =>
       ORANGE_MASK_DENSITIES.map((mask) => Math.round(DARK_LEVEL + 10 ** -(mask + density) * (CLEAR_LEVEL - DARK_LEVEL))),
@@ -48,20 +37,23 @@ function drawStrip(frames) {
         for (let column = left; column < right; column++) samples.set(levels, (line * STRIP.columns + column) * STRIP.channels);
     };
   fill(0, STRIP.lines, 0, STRIP.columns, 0);
-  for (const { top, bottom, left, right } of frames) {
-    const middle = (top + bottom) >> 1;
-    fill(top, middle, left, right, DENSE);
-    fill(middle, bottom, left, right, THIN);
+  for (let n = 0; n < FRAMES; n++) {
+    const top = FRAME.firstLine + n * FRAME.linesToTheNext,
+      middle = top + FRAME.lines / 2;
+    fill(top, middle, FRAME.left, FRAME.right, DENSE);
+    fill(middle, top + FRAME.lines, FRAME.left, FRAME.right, THIN);
   }
   return new Uint8Array(samples.buffer);
 }
-let stripImage = null;
-export const filmStrip = () =>
-  (stripImage ??= framesOfThePreviewJob().then((frames) => {
-    const file = join(tmpdir(), "strip-" + process.pid + ".raw");
-    writeFileSync(file, drawStrip(frames));
-    return file;
-  }));
+let filmFolder = null;
+function startServerWithTheFilm(options = {}) {
+  if (!filmFolder) {
+    filmFolder = mkdtempSync(join(tmpdir(), "film-"));
+    writeFileSync(join(filmFolder, "strip.raw"), drawStrip());
+    writeFileSync(join(filmFolder, HOLDER + ".json"), JSON.stringify(SHORT_HOLDER));
+  }
+  return startServer({ image: join(filmFolder, "strip.raw"), args: ["--holders", filmFolder], ...options });
+}
 
 export function emptyLibrary() {
   const disk = new Disk();
@@ -72,15 +64,15 @@ export function emptyLibrary() {
 }
 
 async function previewByThePage() {
-  const server = await startServer({ image: await filmStrip() }),
+  const server = await startServerWithTheFilm(),
     page = await openPage({ server, disk: emptyLibrary() });
   try {
     page.world.today = () => FOLDER.slice(0, FOLDER.indexOf("_"));
     await page.until('$("holder").options.length > 1 && !$("scan").disabled', "the scan button");
     page.$("holder").value = HOLDER;
     page.$("scan").click();
-    await page.until("!pvOpen() && scanHasPageJob && frames.length === 6 && drawnFrameMarks.length === 6 && !calls.size && !workUnderWay.size",
-      "the first preview", PREVIEW_WITHIN_MS);
+    await page.until(`!pvOpen() && scanHasPageJob && frames.length === ${FRAMES} && drawnFrameMarks.length === ${FRAMES} &&
+      !calls.size && !workUnderWay.size`, "the first preview", PREVIEW_WITHIN_MS);
     await page.run("scanFlush()");
     await page.run("Promise.all([...scanWriteQueues.values()])");
   } finally {
@@ -144,7 +136,7 @@ async function previewOnTheServer(server) {
 
 export async function landed({ frames = {}, scan = {}, ...serverOptions } = {}) {
   const disk = (await previewedOnce()).copy(),
-    server = await startServer({ image: await filmStrip(), ...serverOptions });
+    server = await startServerWithTheFilm(serverOptions);
   try {
     const { file, data } = await previewOnTheServer(server),
       record = { ...disk.json(RECORD), ppi: SMALL_WINDOWS_PPI, ...scan };

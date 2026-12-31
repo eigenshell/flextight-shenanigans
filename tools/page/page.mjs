@@ -90,7 +90,7 @@ function startServer(box) {
 function startChrome(profile) {
   const chrome = spawn(findChrome(), [
     "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile,
-    "--no-first-run", "--no-default-browser-check", "--disable-gpu",
+    "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-features=BackForwardCache",
     ...(IS_ROOT_AS_IN_A_CI_CONTAINER ? ["--no-sandbox"] : []), "about:blank",
   ]);
   return { chrome, wsUrl: waitForLine(chrome, /DevTools listening on (ws:\/\/\S+)/, "chromium").then((m) => m[1]) };

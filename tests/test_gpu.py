@@ -19,7 +19,8 @@ from tests.test_cli import (ALIVE_MS_LONGER_THAN_A_PREVIEW, FIRST_RECORD,
                             files_and_their_bytes,
                             has_the_first_open_sent_its_inquiry, json_lines,
                             library, scan_record, scanned_at_1220, tools)
-from tests.test_ftweb import (SCAN_SERVER_HOLDERS, WASI_SDK,
+from tests.test_ftweb import (PREVIEW_FRAMES_START_LENGTH_MM,
+                              SCAN_SERVER_HOLDERS, WASI_SDK,
                               write_synthetic_preview)
 from tests.test_orient import (CLASSES, network_bytes, stand_in_layers,
                                reference_probabilities,
@@ -48,6 +49,7 @@ WEBGPU_FLAGS = (MACHINE_GPU_WEBGPU_FLAGS if ON_GPU
                 else SWIFTSHADER_SAME_EVERYWHERE_WEBGPU_FLAGS)
 SANDBOX_OFF_AS_CHROMIUM_REFUSES_IT_TO_ROOT_IN_CI_CONTAINERS = (
     ["--no-sandbox"] if os.getuid() == 0 else [])
+APP_WINDOW_AS_A_TAB_ALSO_RUNS_THE_OMNIBOX_IN_60_MB = "--app="
 RELATIVE_TOLERANCE_F32_ON_GPU_AGAINST_DOUBLE_IN_C = 1e-4
 FT_NR_CPU_FUNCTIONS_THE_REFERENCE_RENAMES = (
     "ft_reduce_sensor_noise", "ft_get_noise_reduction_scratch_bytes")
@@ -119,7 +121,7 @@ def assert_adapter_never_silently_falls_back_to_the_cpu(adapter):
 
 def posted_by_page_in_chromium(tmp_path, page, path_by_served_name,
                                page_path=None, environment=None,
-                               webgpu_flags=None, timeout_seconds=120):
+                               webgpu_flags=None, timeout_seconds=30):
     results = []
     server = serve_on_localhost_collecting_posts(
         dict(path_by_served_name, **{page: page_path or FIX / page}), results)
@@ -127,7 +129,8 @@ def posted_by_page_in_chromium(tmp_path, page, path_by_served_name,
     chrome = subprocess.Popen(
         [CHROME, "--headless=new", *(webgpu_flags or WEBGPU_FLAGS),
          *SANDBOX_OFF_AS_CHROMIUM_REFUSES_IT_TO_ROOT_IN_CI_CONTAINERS,
-         "--no-first-run", "--user-data-dir=" + profile,
+         "--no-first-run", "--disable-extensions", "--user-data-dir=" + profile,
+         APP_WINDOW_AS_A_TAB_ALSO_RUNS_THE_OMNIBOX_IN_60_MB +
          "http://127.0.0.1:%d/%s" % (server.server_address[1], page)],
         env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -315,8 +318,12 @@ PAGE_FILES_THE_DUST_CHECK_LOADS = ("log.js", "dust.js", "dust.bin",
                                    "dust_wgsl.js")
 
 
-def build_harness_on_wgpu_native(tmp_path, name, cli_units):
-    build = tmp_path / "qx-build"
+@pytest.fixture(scope="module")
+def wgpu_native_build(tmp_path_factory):
+    return tmp_path_factory.mktemp("qx-on-wgpu-native")
+
+
+def build_harness_on_wgpu_native(build, name, cli_units):
     on_wgpu_native = ["-C", CLI, "BUILD=%s" % build,
                       "WGPU_NATIVE_DIR=%s" % WGPU_NATIVE_DIR]
     units = " ".join("$(BUILD)/%s.o" % unit for unit in cli_units)
@@ -328,7 +335,7 @@ def build_harness_on_wgpu_native(tmp_path, name, cli_units):
     include, inputs, libraries = r.stdout.strip().split("|")
     r = run_make("-j2", *on_wgpu_native, *inputs.split())
     assert r.returncode == 0, r.stdout + r.stderr
-    harness = tmp_path / name
+    harness = build / name
     subprocess.run(["cc", "-std=c99", "-O2", "-pthread", *include.split(),
                     "-o", str(harness), str(FIX / (name + ".c")),
                     *inputs.split(), *libraries.split(), "-lm"],
@@ -336,18 +343,15 @@ def build_harness_on_wgpu_native(tmp_path, name, cli_units):
     return harness
 
 
-def build_qx_dust_frames_on_wgpu_native(tmp_path):
-    return build_harness_on_wgpu_native(tmp_path, "qx_dust_frames",
-                                        ["qx_cli_dust"])
-
-
 @pytest.mark.dust
 @pytest.mark.skipif(not ON_GPU or not WGPU_NATIVE_DIR,
                     reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
                            "(wgpu-native v29.0.1.1, quixote/cli/README.md)")
 @pytest.mark.timeout(300)
-def test_qx_removes_dust_as_the_page_does_on_the_same_gpu(tmp_path):
-    harness = build_qx_dust_frames_on_wgpu_native(tmp_path)
+def test_qx_removes_dust_as_the_page_does_on_the_same_gpu(
+        wgpu_native_build, tmp_path):
+    harness = build_harness_on_wgpu_native(wgpu_native_build, "qx_dust_frames",
+                                           ["qx_cli_dust"])
     cleaned = [tmp_path / ("qx_%d.bin" % n) for n in range(DUST_CASE_COUNT)]
     r = subprocess.run([str(harness), *map(str, cleaned)],
                        env=dict(os.environ, QX_DUST_BIN=str(WWW / "dust.bin")),
@@ -377,13 +381,18 @@ def test_qx_removes_dust_as_the_page_does_on_the_same_gpu(tmp_path):
 
 PAGE_FILES_THE_ORIENT_CHECK_LOADS = ("ftweb.js", "ftweb.wasm", "gpu.js",
                                      "orient_wgsl.js")
-GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY = 1e-3
+GPU_AGAINST_THE_NUMPY_REFERENCE_PER_PROBABILITY = 1e-5
 STAND_IN_CUTOFF_THAT_TURNS_EVERY_SURE_FRAME = 0.0
 STAND_IN_LOGITS_SPREAD_OVER_CLASSES = 4.0
 
 
+def three_frame_preview(tmp_path):
+    return write_synthetic_preview(
+        tmp_path / "pv", PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
+
+
 def stand_in_and_preview(tmp_path):
-    preview = write_synthetic_preview(tmp_path / "pv")
+    preview = three_frame_preview(tmp_path)
     stand_in = write_stand_in(tmp_path / "stand_in.bin",
                               STAND_IN_CUTOFF_THAT_TURNS_EVERY_SURE_FRAME,
                               logit_scale=STAND_IN_LOGITS_SPREAD_OVER_CLASSES)
@@ -404,6 +413,7 @@ def page_orients_on_the_gpu(tmp_path, stand_in, preview):
     page = json.loads(posted_by_page_in_chromium(
         tmp_path, "check_orient.html", served))
     assert "error" not in page, page["error"]
+    assert len(page["frames"]) == 3, page["frames"]
     return page
 
 
@@ -434,9 +444,10 @@ def test_the_page_orients_preview_frames_as_the_numpy_reference(tmp_path):
                     reason="the GPU tier's: FT_TEST_GPU=1 and WGPU_NATIVE_DIR "
                            "(wgpu-native v29.0.1.1, quixote/cli/README.md)")
 @pytest.mark.timeout(300)
-def test_qx_turns_preview_frames_as_the_page_does_on_the_same_gpu(tmp_path):
+def test_qx_turns_preview_frames_as_the_page_does_on_the_same_gpu(
+        wgpu_native_build, tmp_path):
     stand_in, preview = stand_in_and_preview(tmp_path)
-    harness = build_harness_on_wgpu_native(tmp_path, "qx_orient_frames",
+    harness = build_harness_on_wgpu_native(wgpu_native_build, "qx_orient_frames",
                                            ["qx_cli_orient", "qx_cli_engine"])
     holders = tmp_path / "harness_holders.json"
     holders.write_text(SCAN_SERVER_HOLDERS)
@@ -466,7 +477,7 @@ def test_qx_turns_preview_frames_as_the_page_does_on_the_same_gpu(tmp_path):
 def test_an_eight_bit_network_orients_as_its_float_twin(tmp_path):
     eight, twin = write_eight_bit_stand_in_and_its_float_twin(
         tmp_path, STAND_IN_CUTOFF_THAT_TURNS_EVERY_SURE_FRAME)
-    preview = write_synthetic_preview(tmp_path / "pv")
+    preview = three_frame_preview(tmp_path)
     (tmp_path / "eight").mkdir()
     (tmp_path / "twin").mkdir()
     pages = [page_orients_on_the_gpu(tmp_path / name, network, preview)
@@ -489,9 +500,9 @@ TURNS = (90, 180, 270)
 
 
 @pytest.fixture(scope="module")
-def qx_on_wgpu_native(tmp_path_factory):
-    build = tmp_path_factory.mktemp("qx-on-wgpu-native")
-    on_wgpu_native = ["-C", CLI, "BUILD=%s" % (build / "build"),
+def qx_on_wgpu_native(wgpu_native_build):
+    build = wgpu_native_build
+    on_wgpu_native = ["-C", CLI, "BUILD=%s" % build,
                       "WGPU_NATIVE_DIR=%s" % WGPU_NATIVE_DIR]
     r = run_make("-s", *on_wgpu_native, "--eval",
                  "qx-link: ; @echo '$(BUILD)/qx.o $(CLI_OBJ) $(GPU_OBJ) "
@@ -610,7 +621,7 @@ def rotation_blind_stand_in_sure_of_90(path):
 @pytest.mark.timeout(300)
 def test_voting_leaves_a_frame_a_rotation_blind_network_would_turn(tmp_path):
     stand_in = rotation_blind_stand_in_sure_of_90(tmp_path / "blind.bin")
-    preview = write_synthetic_preview(tmp_path / "pv")
+    preview = three_frame_preview(tmp_path)
     page = page_orients_on_the_gpu(tmp_path, stand_in, preview)
     network = stand_in.read_bytes()
     assert page["frames"]

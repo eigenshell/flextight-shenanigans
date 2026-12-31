@@ -56,20 +56,20 @@ run_once() {
 
 is_a_local_job() {
   case "$1" in
-    format | hygiene | lint | page | model | browser | pico | sanitize | pytest | gpu) ;;
+    format | hygiene | lint | page | model | browser | pico | gpu) ;;
+    sanitize | sanitize-engine | pytest | pytest-qx | pytest-engine) ;;
     *) return 1 ;;
   esac
 }
 
 is_of_job() {
+  local test=${2#* } folder=${2#make *:}
   case "$1/$2" in
     "$1/every job" | "$1/job $1" | "$1/job $1 "*) ;;
-    "gpu/pytest tests/test_page.py"* | "gpu/pytest tests/test_gpu.py"*) ;;
-    "pytest/pytest tests/test_page.py"* | "pytest/pytest tests/test_gpu.py"*) return 1 ;;
-    "pytest/pytest "*) ;;
-    "sanitize/make sanitized:"* | "sanitize/make "*_sanitized*) ;;
-    "pico/make "*_sanitized*) return 1 ;;
-    "pico/make plain:sancho/pico/test "*) ;;
+    */"pytest "*) [[ "$job_in_its_workflow" == *"${test%%::*}"* ]] ;;
+    sanitize*/"make sanitized:"* | sanitize*/"make "*_sanitized*)
+      [[ "$job_in_its_workflow" == *"make -C ${folder%% *} "* ]]
+      ;;
     "browser/make plain:sancho/browser "*) ;;
     "page/make plain:tools/page "*) ;;
     "model/make plain:tests/tla "*) ;;
@@ -77,10 +77,20 @@ is_of_job() {
   esac
 }
 
+workflow_part_of() {
+  local workflows="$ROOT/.forgejo/workflows"
+  if [ "$1" = gpu ]; then
+    cat "$workflows/gpu.yml"
+  else
+    sed -n "/^  $1:\$/,/^  [a-z-]*:\$/p" "$workflows/ci.yml"
+  fi
+}
+
 went_red() {
-  local job=$1 commit=$2 name still_green=""
+  local job=$1 commit=$2 name still_green="" job_in_its_workflow
   [ -n "$ledger" ] && is_a_local_job "$job" || return 0
   ! has "red $job $commit" || return 0
+  job_in_its_workflow=$(workflow_part_of "$job")
   while IFS= read -r name; do
     is_of_job "$job" "$name" || still_green+="$name"$'\n'
   done <"$ledger"

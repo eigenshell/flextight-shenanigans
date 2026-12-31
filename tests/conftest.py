@@ -59,8 +59,9 @@ def synthetic_share_window_scan(tmp_path_factory):
                     str(SHARE_WINDOW_PPI)], check=True)
     return base
 
-BUILD_ONLY_FIXTURES_EVERY_WORKER_MAY_RUN = {"binary", "built", "fake", "tools", "wasm"}
-SORT_KEY_SLOWEST_MODULES_FIRST = {"test_page.py": -3, "test_ftwebd.py": -2, "test_ftweb.py": -1}
+BUILD_ONLY_FIXTURES_EVERY_WORKER_MAY_RUN = {
+    "binary", "built", "fake", "ftdev", "tools", "wasm"}
+SORT_KEY_SLOWEST_MODULES_FIRST = {"test_ftwebd.py": -2, "test_ftweb.py": -1}
 
 
 def join_the_xdist_group_of_its_shared_module_fixture(item):
