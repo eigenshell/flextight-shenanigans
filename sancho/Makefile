@@ -11,7 +11,7 @@ API_INC = $(CORE_INC) -Iapi
 CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_microcode_upload.c \
 	sc_message.c sc_motion.c sc_stream.c sc_scan.c sc_drum.c sc_run.c sc_safety.c \
 	sc_window.c sc_holder_code.c sc_task.c sc_queue.c sc_ledger.c \
-	sc_session.c sc_focusmap.c sc_data.c)
+	sc_session.c sc_focusmap.c sc_data.c sc_motor_positions.c)
 POSIX = posix/sc_thread.c
 BROWSER_THREAD = browser/sc_thread_browser.c
 LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS

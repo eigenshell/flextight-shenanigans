@@ -138,6 +138,7 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/core/sc_ledger.c
   ${SANCHO_DIR}/core/sc_session.c
   ${SANCHO_DIR}/core/sc_focusmap.c
+  ${SANCHO_DIR}/core/sc_motor_positions.c
   ${SANCHO_DIR}/core/sc_data.c
   ${SANCHO_DIR}/api/sc_http.c
   ${SANCHO_DIR}/api/sc_ws.c
@@ -186,6 +187,8 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_progress.c
   ${LIBFT_DIR}/core/ft_focus_text.c
   ${LIBFT_DIR}/core/ft_scanner_mark.c
+  ${LIBFT_DIR}/core/ft_motor_positions.c
+  ${LIBFT_DIR}/core/ft_motor_positions_page.c
   ${LIBFT_DIR}/core/ft_text.c
   ${LIBFT_DIR}/science/ft_faulty_pixels.c
   ${LIBFT_DIR}/science/ft_faulty_list.c

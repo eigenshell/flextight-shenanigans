@@ -50,6 +50,7 @@ typedef struct sc_scan_request {
   uint32_t hold_before_calibration_ms;
   uint32_t first_hold_ms;
   bool is_calibration_reused;
+  bool are_motor_positions_wanted;
   const sc_held_start* held_start_or_null;
   sc_atomic_flag* abort;
   sc_progress_function* progress;

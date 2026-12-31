@@ -21,6 +21,8 @@
 #define WHOLE_NUMBER_MAX_DIGITS 10
 #define FLEXCOLOR_PIXEL_PITCH_CM 0.0009
 #define CM_PER_INCH 2.54
+#define SCALE_OFF_ITS_DRUM_VALUE_MAX 0.10
+#define SCALE_STEP_CHECKED_PPI 100.0
 
 typedef ft_motor_positions_column slot_column;
 #define COLUMN_CCD FT_MOTOR_POSITIONS_CCD
@@ -465,9 +467,10 @@ static size_t write_kept_slots_and_info(const motor_positions_file* file,
 
 static int32_t write_focus_txt(const flexcolor_lens_constants* constants,
                                const motor_positions_file* file,
-                               char* focus_txt, size_t capacity,
+                               const char* source,
+                               const char* scanner_id_or_empty, char* focus_txt,
+                               size_t capacity, size_t* length_bytes,
                                ft_err* error) {
-  const char* scanner_id_or_empty = file->info[SCANNER_ID_INFO_INDEX];
   double focal_length_steps = 1.0 / (double)constants->k3;
   double ccd_focal_length_steps = 1.0 / (double)constants->k2;
   double film_steps = (double)constants->k1 / (double)constants->k3;
@@ -482,12 +485,12 @@ static int32_t write_focus_txt(const flexcolor_lens_constants* constants,
   }
   size_t length =
     ft_format(focus_txt, capacity,
-              "# motor positions file%s%s\n"
+              "# %s%s%s\n"
               "film = %.17g\nw = %.17g\nfl = %.17g\n"
               "flc = %.17g\np = %.17g\n",
-              scanner_id_or_empty[0] == '\0' ? "" : " ", scanner_id_or_empty,
-              film_steps, image_distance_offset_steps, focal_length_steps,
-              ccd_focal_length_steps, pixel_pitch_inches);
+              source, scanner_id_or_empty[0] == '\0' ? "" : " ",
+              scanner_id_or_empty, film_steps, image_distance_offset_steps,
+              focal_length_steps, ccd_focal_length_steps, pixel_pitch_inches);
   if(length < capacity) {
     length +=
       write_kept_slots_and_info(file, focus_txt + length, capacity - length);
@@ -495,6 +498,7 @@ static int32_t write_focus_txt(const flexcolor_lens_constants* constants,
   if(length >= capacity) {
     return ft_fail(error, "motor positions file: focus.txt does not fit");
   }
+  *length_bytes = length;
   return 0;
 }
 
@@ -536,12 +540,88 @@ int32_t ft_import_motor_positions(const char* motor_positions_file_text,
   if(check_focus_points(&file, error) != 0) return -1;
   flexcolor_lens_constants constants =
     solve_flexcolor_lens_through_focus_points(&file);
-  if(write_focus_txt(&constants, &file, imported.focus_txt,
-                     sizeof imported.focus_txt, error) != 0) {
+  size_t length;
+  if(write_focus_txt(&constants, &file, "motor positions file",
+                     file.info[SCANNER_ID_INFO_INDEX], imported.focus_txt,
+                     sizeof imported.focus_txt, &length, error) != 0) {
     return -1;
   }
   *import = imported;
   return 0;
+}
+
+static double find_scale_of_point_ppi(const flexcolor_lens_constants* constants,
+                                      int64_t lens_steps) {
+  double object_distance_less_one_focal_length =
+    (double)constants->k1 - (double)constants->k3 * (double)lens_steps - 1.0;
+  return CM_PER_INCH /
+         (FLEXCOLOR_PIXEL_PITCH_CM * object_distance_less_one_focal_length);
+}
+
+static int32_t check_points_against_their_scales(
+  const flexcolor_lens_constants* constants, const motor_positions_file* file,
+  ft_err* error) {
+  for(uint32_t point = 0; point < FOCUS_POINT_COUNT; point++) {
+    uint32_t slot = FOCUS_POINT_SLOTS_PIVOT_SECOND[point];
+    const int64_t* steps = file->slot_values[slot];
+    double stored_ppi = (double)steps[COLUMN_DRUM] / FLEXCOLOR_DRUM_PER_PPI;
+    double fitted_ppi = find_scale_of_point_ppi(constants, steps[COLUMN_OPTIC]);
+    bool agree = fabs(fitted_ppi - stored_ppi) <=
+                 stored_ppi * SCALE_OFF_ITS_DRUM_VALUE_MAX;
+    if(agree == false) {
+      return ft_fail(error,
+                     "motor positions file: focus point %u is stored for %.0f "
+                     "ppi and does not fit the others there",
+                     (unsigned)slot, stored_ppi);
+    }
+  }
+  return 0;
+}
+
+static int32_t check_every_scale_is_safe(const char* focus_txt, size_t length,
+                                         ft_err* error) {
+  ft_lens lens;
+  if(ft_parse_lens(&lens, focus_txt, length, error) != 0) return -1;
+  for(double scale_ppi = FT_CURVE_TRUSTED_MIN_SCALE_PPI;
+      scale_ppi <= FT_SCALE_MAX_PPI; scale_ppi += SCALE_STEP_CHECKED_PPI) {
+    int64_t ccd_steps;
+    int64_t lens_steps;
+    if(ft_find_optics_positions(&lens, scale_ppi, &ccd_steps, &lens_steps) !=
+         0 ||
+       ft_are_positions_safe(ccd_steps, lens_steps) == false) {
+      return ft_fail(error,
+                     "motor positions file: the curve leaves the safe motor "
+                     "range at %.0f ppi",
+                     scale_ppi);
+    }
+  }
+  return 0;
+}
+
+int32_t ft_make_focus_txt_of_motor_positions_page(
+  const ft_motor_positions_page* page, char* focus_txt, size_t capacity,
+  size_t* length_bytes, ft_err* error) {
+  motor_positions_file file;
+  memset(&file, 0, sizeof file);
+  for(uint32_t slot = 0; slot < SLOT_COUNT; slot++) {
+    for(uint32_t column = 0; column < COLUMN_COUNT; column++) {
+      file.slot_values[slot][column] =
+        page->slot_ccd_optic_drum_steps[slot][column];
+      file.has_slot_value[slot][column] = page->has_slot[slot];
+    }
+  }
+  if(check_focus_points(&file, error) != 0) return -1;
+  flexcolor_lens_constants constants =
+    solve_flexcolor_lens_through_focus_points(&file);
+  if(check_points_against_their_scales(&constants, &file, error) != 0) {
+    return -1;
+  }
+  if(write_focus_txt(&constants, &file, "motor positions in scanner",
+                     page->scanner_id, focus_txt, capacity, length_bytes,
+                     error) != 0) {
+    return -1;
+  }
+  return check_every_scale_is_safe(focus_txt, *length_bytes, error);
 }
 
 typedef struct text_writer {

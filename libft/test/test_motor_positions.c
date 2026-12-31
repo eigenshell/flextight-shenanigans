@@ -634,7 +634,122 @@ static void test_broken_vds_lines_are_refused(void) {
                 "motor positions file: VDS lines without \"VDS export 1\"");
 }
 
+typedef struct page_text {
+  char bytes[1024];
+} page_text;
+
+static void put_slot(page_text* page, uint32_t slot, const char* text) {
+  memcpy(page->bytes + 0x42 + 24 * slot, text, 24);
+}
+
+static page_text make_reference_page(void) {
+  page_text page;
+  memset(page.bytes, 0, sizeof page.bytes);
+  memcpy(page.bytes + 0x2c, "IMACON    ", 11);
+  memcpy(page.bytes + 0x37, "FP00804010", 11);
+  for(uint32_t slot = 0; slot < FT_MOTOR_POSITIONS_SLOT_COUNT; slot++) {
+    put_slot(&page, slot, "      0,      0,      0,");
+  }
+  put_slot(&page, 3, " 273600,1000000, 592328,");
+  put_slot(&page, 7, "0316600,0530000,0143510,");
+  put_slot(&page, 10, "199940136,199937144,1\0\0\0");
+  put_slot(&page, 16, " 466453, 833910, 281940,");
+  put_slot(&page, 18, "  57377, 217608,  95504,");
+  return page;
+}
+
+static void test_page_in_the_scanner_gives_the_curve_of_the_exported_file(
+  void) {
+  page_text page = make_reference_page();
+  ft_motor_positions_page read;
+  CHECK(ft_read_motor_positions_page((const uint8_t*)page.bytes, 0x222, &read));
+  CHECK(strcmp(read.scanner_id, "FP00804010") == 0);
+  CHECK(read.has_slot[10] == false);
+  char focus_txt[2048];
+  size_t length = 0;
+  ft_err e = {""};
+  CHECK(ft_make_focus_txt_of_motor_positions_page(
+          &read, focus_txt, sizeof focus_txt, &length, &e) == 0);
+  CHECK(length == strlen(focus_txt));
+  CHECK(strncmp(focus_txt,
+                "# motor positions in scanner FP00804010\nfilm = ", 47) == 0);
+  CHECK(strstr(focus_txt, "slot = 7 316600 530000 143510\n") != NULL);
+  CHECK(lenses_are_equal(focus_txt, import_or_fail(REFERENCE_FILE).focus_txt));
+}
+
+static void test_page_flexcolor_did_not_write_is_refused(void) {
+  page_text page = make_reference_page();
+  ft_motor_positions_page read;
+  const uint8_t* bytes = (const uint8_t*)page.bytes;
+  CHECK(ft_read_motor_positions_page(bytes, 0x221, &read) == false);
+  page.bytes[0x2c] = '\xff';
+  CHECK(ft_read_motor_positions_page(bytes, 0x222, &read) == false);
+}
+
+static void check_page_with_slot_refused(uint32_t slot, const char* text,
+                                         const char* reason) {
+  page_text page = make_reference_page();
+  put_slot(&page, slot, text);
+  ft_motor_positions_page read;
+  CHECK(ft_read_motor_positions_page((const uint8_t*)page.bytes, 0x222, &read));
+  char focus_txt[2048];
+  size_t length = 0;
+  ft_err e = {""};
+  CHECK(ft_make_focus_txt_of_motor_positions_page(
+          &read, focus_txt, sizeof focus_txt, &length, &e) == -1);
+  if(strcmp(e.message, reason) != 0) fprintf(stderr, "got: %s\n", e.message);
+  CHECK(strcmp(e.message, reason) == 0);
+}
+
+static void test_page_without_a_usable_focus_point_is_refused(void) {
+  check_page_with_slot_refused(
+    7, "      0,      0,      0,",
+    "motor positions file: focus point 7 (CCD 0, OPTIC 0) is outside the "
+    "safe motor range");
+  check_page_with_slot_refused(
+    7, " 3166x0, 530000, 143510,",
+    "motor positions file: focus point 7 has no CCD");
+}
+
+#define DOES_NOT_FIT(slot, ppi)                                   \
+  "motor positions file: focus point " slot " is stored for " ppi \
+  " ppi "                                                         \
+  "and does not fit the others there"
+
+static void test_page_with_a_wrong_digit_in_a_focus_point_is_refused(void) {
+  check_page_with_slot_refused(7, " 316600, 930000, 143510,",
+                               DOES_NOT_FIT("3", "5923"));
+  check_page_with_slot_refused(7, " 316600, 590000, 143510,",
+                               DOES_NOT_FIT("3", "5923"));
+  check_page_with_slot_refused(16, " 416453, 833910, 281940,",
+                               DOES_NOT_FIT("3", "5923"));
+  check_page_with_slot_refused(3, " 373600,1000000, 592328,",
+                               DOES_NOT_FIT("3", "5923"));
+  check_page_with_slot_refused(18, "  57377, 297608,  95504,",
+                               DOES_NOT_FIT("3", "5923"));
+}
+
+static void test_page_with_flexcolors_defaults_is_accepted(void) {
+  page_text page = make_reference_page();
+  put_slot(&page, 3, " 299500,1000000, 576000,");
+  put_slot(&page, 7, " 316000, 530000, 144000,");
+  put_slot(&page, 16, " 466000, 834000, 280000,");
+  put_slot(&page, 18, "  60000, 218000,  96000,");
+  ft_motor_positions_page read;
+  char focus_txt[2048];
+  size_t length = 0;
+  ft_err e = {""};
+  CHECK(ft_read_motor_positions_page((const uint8_t*)page.bytes, 0x222, &read));
+  CHECK(ft_make_focus_txt_of_motor_positions_page(
+          &read, focus_txt, sizeof focus_txt, &length, &e) == 0);
+}
+
 int main(void) {
+  test_page_with_a_wrong_digit_in_a_focus_point_is_refused();
+  test_page_with_flexcolors_defaults_is_accepted();
+  test_page_in_the_scanner_gives_the_curve_of_the_exported_file();
+  test_page_flexcolor_did_not_write_is_refused();
+  test_page_without_a_usable_focus_point_is_refused();
   test_reference_file_gives_flexcolors_curve_within_one_step();
   test_scanner_id_is_info5();
   test_crlf_file_imports_like_lf();

@@ -107,6 +107,7 @@ async function postPlan(frameNumbers, isRescan) {
         " (cannot plan)",
       1,
     );
+  await scannerSettingsReadAgainForNewSettings().catch((e) => logSay("focus.txt", e.message));
   await ft("focusmapUse", focusMapHolderType);
   estRedo();
   const s = cur,

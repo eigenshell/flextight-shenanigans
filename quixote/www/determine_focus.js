@@ -181,6 +181,7 @@ async function dfDetermine(run) {
     else if (isSaved) dfSay(plainAfterLog("determine focus", e, "Focus: " + e.message), true);
     else dfSay(plainAfterLog("determine focus", e, "Focus not determined: " + e.message + ". The focus curve is unchanged."), true);
   } finally {
+    await scannerSettingsReadAgainForNewSettings().then(mpReadSource).catch((e) => logSay("focus.txt", e.message));
     await dfLeaveNothingBehind(run).catch((e) => logSay("determine focus", "not all cleared: " + e.message, NO_SCAN_LOG));
   }
 }

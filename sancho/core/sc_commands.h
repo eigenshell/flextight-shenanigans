@@ -48,6 +48,7 @@ typedef struct sc_read_buffer_page {
 } sc_read_buffer_page;
 
 #define SC_FACTORY_PAGE_SEGMENT_HIGH_BYTE 0xd8
+#define SC_MOTOR_POSITIONS_SEGMENT_HIGH_BYTE 0xe0
 #define SC_SCANNER_ID_FLASH_OFFSET 0x37
 
 #define SC_FLEXCOLOR_PAGE_BURST_COUNT 5

@@ -941,6 +941,7 @@ sc_window_outcome sc_scan_preview(io_scanner_handle scanner, int64_t keep_lines,
   sc_scan_request request;
   memset(&request, 0, sizeof request);
   request.name = "preview";
+  request.are_motor_positions_wanted = true;
   request.what = what;
   request.scan_descriptor = descriptor;
   request.end_descriptor = end;
