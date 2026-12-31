@@ -226,4 +226,5 @@ function editButtons() {
   $("mg").disabled = !f || inOpenTask || !n || !!jobOf(n.n);
   $("un").disabled = !undo.up.length;
   $("rd").disabled = !undo.re.length;
+  copyButtonShow($("keys"), copyFacts);
 }

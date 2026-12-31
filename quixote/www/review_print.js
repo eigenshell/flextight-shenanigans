@@ -143,13 +143,15 @@ const printNow = ({ op, valueOf }, n) => valueNow(op, n, valueOf(n)),
 async function sendEdit(edit, op, n, from, to) {
   const key = op + n,
     engine = valuesTheEngineHas.get(key) || { value: from, underWay: 0 };
-  let isThePageRight = true;
+  let isThePageRight = true,
+    isMade = false;
   valuesTheEngineHas.set(key, engine);
   engine.underWay++;
   try {
     await ft(op, n, to);
     edit.done({ from: engine.value, to });
     engine.value = to;
+    isMade = true;
   } catch (e) {
     const refused = textForUser(e, "frame " + n + ": this change could not be made: nothing changed");
     edit.notDone({ from: engine.value, to, refused });
@@ -158,6 +160,7 @@ async function sendEdit(edit, op, n, from, to) {
     const isLast = --engine.underWay === 0;
     if (isLast && isThePageRight && valuesTheEngineHas.get(key) === engine) valuesTheEngineHas.delete(key);
   }
+  return isMade;
 }
 function printMoved(n) {
   if (n === sel) keys(n);

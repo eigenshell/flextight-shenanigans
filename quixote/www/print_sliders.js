@@ -20,6 +20,7 @@ const PRINT_SLIDER_CSS = `.sl{display:grid;grid-template-columns:78px 22px minma
 .sl input::-moz-range-thumb{width:6px;height:14px;border-radius:0;background:var(--yel);border:3px solid var(--ink)}
 #keys .sl button,#ed-keys .sl button{min-height:24px;height:24px;padding:0;border:0;box-shadow:none;background:none;translate:none;font:900 18px/1 var(--m)}@media (hover:hover){#keys .sl button:hover:enabled,#ed-keys .sl button:hover:enabled{background:var(--yel)}}
 .sl input:disabled{opacity:.4;cursor:default}
+.sl-copy{width:100%;margin-top:8px}
 @media (hover:none),(max-width:700px){.sl{min-height:34px;grid-template-columns:78px 34px minmax(0,1fr) 34px 34px}.sl input{height:34px}#keys .sl button,#ed-keys .sl button{min-height:34px;height:34px;text-align:left}#keys .sl i+button,#ed-keys .sl i+button{text-align:right}}`;
 const filmIsBlackAndWhite = (emulsionId) => (ems.find((e) => e.id === emulsionId) || {}).mode === "bw";
 const signed = (value) => (value > 0 ? "+" : "") + value;
@@ -40,7 +41,42 @@ addEventListener("pointerdown", (e) => {
 }, true);
 const sliderRowOf = (box, slider) => box.querySelector('[data-slider="' + slider.list + slider.at + '"]');
 
-function printSlidersBuild(box, onMove) {
+const COPY_SAID = "copies C, M, Y, D, Blacks, Shadows, Highlights and Whites to every frame that still has them all at 0";
+const countedFrames = (count) => count + (count === 1 ? " frame" : " frames");
+const copiedSaid = (count, left) =>
+  "colour and tone copied to " + countedFrames(count) + (left ? "; " + countedFrames(left) + " left with their own" : "");
+let copyPlanLastAsked = { facts: "", plan: null };
+async function copyPlanUntilFactsHold(factsNow) {
+  for (;;) {
+    const facts = JSON.stringify(factsNow());
+    if (copyPlanLastAsked.facts !== facts) copyPlanLastAsked = { facts, plan: ft("printRules", "copy", facts) };
+    const asked = copyPlanLastAsked;
+    try {
+      const plan = await asked.plan;
+      if (JSON.stringify(factsNow()) === facts) return plan;
+    } catch (e) {
+      if (copyPlanLastAsked === asked) copyPlanLastAsked = { facts: "", plan: null };
+      throw e;
+    }
+  }
+}
+async function copyButtonShow(box, factsNow, isOff = () => false) {
+  const why = await copyPlanUntilFactsHold(factsNow).then((plan) => plan.why, (e) => textForUser(e, "this copy could not be prepared: reload the page")),
+    button = box.querySelector(".sl-copy");
+  if (!button) return;
+  button.disabled = isOff() || !!why;
+  button.title = why || COPY_SAID;
+}
+function copyButtonBuilt(onCopy) {
+  const button = document.createElement("button");
+  button.className = "sl-copy";
+  button.textContent = "Copy to other frames";
+  button.disabled = true;
+  button.onclick = onCopy;
+  return button;
+}
+
+function printSlidersBuild(box, onMove, onCopy) {
   if (!$("sl-css")) document.head.append(Object.assign(document.createElement("style"), { id: "sl-css", textContent: PRINT_SLIDER_CSS }));
   box.replaceChildren(...PRINT_SLIDERS.map((slider) => {
     const row = document.createElement("div");
@@ -102,10 +138,10 @@ function printSlidersBuild(box, onMove) {
       asActor("pointer", () => move(null));
     };
     return row;
-  }));
+  }), copyButtonBuilt(onCopy));
 }
-function printSlidersShow(box, values, { isBlackAndWhite, isDisabled }, onMove) {
-  if (!box.firstElementChild) printSlidersBuild(box, onMove);
+function printSlidersShow(box, values, { isBlackAndWhite, isDisabled }, onMove, onCopy) {
+  if (!box.firstElementChild) printSlidersBuild(box, onMove, onCopy);
   if (isDisabled) dragsOver();
   for (const slider of PRINT_SLIDERS) {
     const row = sliderRowOf(box, slider),

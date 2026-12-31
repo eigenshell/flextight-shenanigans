@@ -170,19 +170,71 @@ static int32_t call_names(const qx_json* in, ft_text_buffer* out,
   return 0;
 }
 
+static bool is_at(const qx_json* four_sliders_or_null, const char* reset) {
+  char now[4 * QX_JSON_JS_NUMBER_TEXT_BYTES] = "";
+  ft_text_buffer now_text = {now, sizeof now, 0};
+  if(four_sliders_or_null == NULL) return true;
+  qx_json_write(four_sliders_or_null, &now_text);
+  return strcmp(now, reset) == 0;
+}
+
+static bool is_not_adjusted_yet(const qx_json* frame) {
+  return is_at(qx_json_get(frame, "cmyd"), QX_PRINT_RULES_CLICKS_RESET) &&
+         is_at(qx_json_get(frame, "tone"), QX_PRINT_RULES_TONE_RESET);
+}
+
+static bool is_frame(const qx_json* frame, const qx_json* n) {
+  const qx_json* frame_n = qx_json_get(frame, "n");
+  return frame_n != NULL && n != NULL && frame_n->number == n->number;
+}
+
+static const char* why_nothing_is_copied(bool is_source_adjusted, size_t others,
+                                         size_t others_not_adjusted) {
+  if(is_source_adjusted == false)
+    return "nothing to copy: this frame's sliders are all at 0";
+  if(others == 0) return "there is no other frame to copy to";
+  if(others_not_adjusted == 0)
+    return "every other frame has its own colour or tone already";
+  return "";
+}
+
+static int32_t call_copy(const qx_json* in, ft_text_buffer* out) {
+  const qx_json* source_n = qx_json_get(in, "n");
+  bool is_source_adjusted = false;
+  size_t others = 0;
+  size_t others_not_adjusted = 0;
+  ft_append_text(out, "{\"to\":[");
+  FOR_EACH_MEMBER(frame, qx_json_get(in, "frames")) {
+    if(is_frame(frame, source_n)) {
+      is_source_adjusted = is_not_adjusted_yet(frame) == false;
+      continue;
+    }
+    others++;
+    if(is_not_adjusted_yet(frame) == false) continue;
+    if(others_not_adjusted > 0) ft_append_text(out, ",");
+    others_not_adjusted++;
+    qx_json_write_js_text(qx_json_get(frame, "n"), out);
+  }
+  ft_append_format(out, "],\"left\":%lu,\"why\":",
+                   (unsigned long)(others - others_not_adjusted));
+  qx_json_write_string(
+    why_nothing_is_copied(is_source_adjusted, others, others_not_adjusted),
+    out);
+  ft_append_text(out, "}");
+  return 0;
+}
+
 typedef enum call_kind {
   CALL_DETAIL,
   CALL_RESET,
   CALL_NAME,
   CALL_AUTO_NAMES,
+  CALL_COPY,
   CALL_COUNT
 } call_kind;
 
 static const char* const CALL_NAMES[CALL_COUNT] = {
-  "detail",
-  "reset",
-  "name",
-  "names",
+  "detail", "reset", "name", "names", "copy",
 };
 
 static int32_t write_call(const void* context, ft_text_buffer* out,
@@ -197,6 +249,8 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
       return call_name(call->in, out, error);
     case CALL_AUTO_NAMES:
       return call_names(call->in, out, error);
+    case CALL_COPY:
+      return call_copy(call->in, out);
     case CALL_COUNT:
       break;
   }

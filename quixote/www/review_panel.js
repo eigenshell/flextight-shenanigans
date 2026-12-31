@@ -140,7 +140,8 @@ async function pick(n, onPicking = () => {}) {
 }
 function keys(n) {
   printSlidersShow($("keys"), { cmyd: kOf(n), tone: toneOf(n) },
-                   { isBlackAndWhite: filmIsBlackAndWhite(film ? film.emulsion : scanStockId()) }, moveSlider);
+                   { isBlackAndWhite: filmIsBlackAndWhite(film ? film.emulsion : scanStockId()) }, moveSlider, copyToOtherFrames);
+  copyButtonShow($("keys"), copyFacts);
   for (const [id, a] of [
     ["prev", "prev"],
     ["skip", "skip"],
