@@ -58,15 +58,17 @@ async function undoStep(dir, step) {
     return;
   }
   const now = (openScan && openScan.job) || "";
-  const { changed, refusal } = await orNotDone(step, QUEUE_NOT_READ, async () => {
-    const changed = await undoDiff(e.text, now),
-      refusal = await queueCallUntilInputHolds(
-        "undoRefusal",
-        () => JSON.stringify({ ...qPage(), changed, before: e.started || [], dir }),
-        (r) => r.text,
-      );
+  const { changed, refusal, isLeft } = await orNotDone(step, QUEUE_NOT_READ, async () => {
+    const changed = await undoDiff(e.text, now);
+    if (!(await confirmedFramesQueued(changed, step))) return { isLeft: true };
+    const refusal = await queueCallUntilInputHolds(
+      "undoRefusal",
+      () => JSON.stringify({ ...qPage(), changed, before: e.started || [], dir }),
+      (r) => r.text,
+    );
     return { changed, refusal };
   });
+  if (isLeft) return step.notDone({ edit });
   if (refusal) return refuse(refusal, 1);
   const here = await undoSnap(e.op, e.nums),
     was = frame(sel),

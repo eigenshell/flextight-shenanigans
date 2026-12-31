@@ -53,15 +53,13 @@ function scanAgainButton(n, kind) {
   return button;
 }
 
-const pressesToTakeBack = new Map();
 function scanFramesAgain(numbers, kind) {
   const presses = numbers.map((n) => ({
     n,
     press: actionTaken("frame.decided", { ...decisionNow(n), to: "confirmed", button: SCAN_AGAIN_WORDS[kind] }),
   }));
-  return (decisionQueue = decisionQueue
-    .then(async () => {
-      while (qStale()) await qSync();
+  return decideInTurn(
+    () => {
       const refused = whyNoFrameIsScannedAgain() || (mayQueueFrames() ? undefined : "the scan is not open");
       let isAnyTaken = false;
       for (const { n, press } of presses) {
@@ -77,53 +75,22 @@ function scanFramesAgain(numbers, kind) {
         return;
       }
       qTouch++;
-      scanSave();
       jobs();
       drawStrip();
       if (frame(sel)) stateCtrls(sel);
-      maybeStart({ isAfterConfirm: true });
-    })
-    .catch((e) => {
+      return { start: maybeStart({ isAfterConfirm: true }) };
+    },
+    (e) => {
       const refused = textForUser(e, "the frame could not be scanned again: try again");
       for (const { press } of presses) press.notDone({ refused });
       st(refused, 1);
-    }));
+    },
+  );
 }
 function frameIsToBeScannedAgain(n, kind) {
-  const isRescanAdded = kind === "rescan" && !rescan.has(n);
-  pressesToTakeBack.set(n, {
-    decision: dec[n],
-    box: frameBox(frame(n)),
-    wasToRetry: framesToRetry.has(n),
-    didItsLastDngFail: framesWhoseLastDngFailed.has(n),
-    isRescanAdded,
-  });
-  if (isRescanAdded) rescan.add(n);
+  if (kind === "rescan") rescan.add(n);
   framesToRetry.delete(n);
-  framesWhoseLastDngFailed.delete(n);
-  dec[n] = "confirmed";
+  decisionTaken(n, "confirmed");
   lastDecisionAsked[n] = "confirmed";
   showTheEnginesAfterStateUntilTheNextTable(n, "confirmed");
-}
-function takeBackTheScanAgainPresses() {
-  if (!pressesToTakeBack.size) return;
-  for (const [n, was] of pressesToTakeBack) {
-    const needsARescanForItsNewCrop = was.isRescanAdded && frame(n) && !isSameBox(was.box, frameBox(frame(n)));
-    if (needsARescanForItsNewCrop) continue;
-    if (was.isRescanAdded) rescan.delete(n);
-    if (was.wasToRetry) framesToRetry.add(n);
-    if (was.didItsLastDngFail) framesWhoseLastDngFailed.add(n);
-    dec[n] = was.decision;
-  }
-  pressesToTakeBack.clear();
-  qTouch++;
-  scanSave();
-  jobs();
-  drawStrip();
-  if (frame(sel)) stateCtrls(sel);
-}
-function scanAgainPressIsDecidedOver(n, decision) {
-  const press = pressesToTakeBack.get(n);
-  pressesToTakeBack.delete(n);
-  if (press && press.isRescanAdded && decision !== "confirmed") rescan.delete(n);
 }

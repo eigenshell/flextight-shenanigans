@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from "node:assert/strict";
 import { FOLDER, FRAMES, RECORD } from "../film.mjs";
-import { confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, openEditor, openReview, startScansAtOnce,
+import { confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, openEditor, openReview,
   theReviewIsAtRest } from "../review.mjs";
 
 const FILM = "kodak-gold-200";
@@ -57,7 +57,6 @@ export const checks = {
 
     const reloaded = await page.reload();
     await theReviewIsAtRest(reloaded);
-    startScansAtOnce(reloaded);
     reloaded.run("canDevelop = true; reviewSlimSync()");
     assert.deepEqual(await papersInTheEngine(reloaded), papers);
     for (const n of [1, 2]) {

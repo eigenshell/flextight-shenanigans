@@ -604,6 +604,16 @@ const ops = {
     const t = text();
     return t ? { windows, text: t } : null;
   }),
+  planScans: (spec, confirmed, meta, strip, isSinglePass) => {
+    const plan = (spec) => {
+        const planned = ops.planFrames(spec);
+        ops.planLoad(planned.text);
+        return { ...planned, tasks: ops.tasks(strip, isSinglePass) };
+      },
+      scales = new Set(plan({ ...spec, planned: confirmed, focus_probe_on: 1 }).tasks.map(({ bucket }) => bucket)),
+      planned = plan(scales.size > 1 ? { ...spec, focus_probe_on: 1 } : spec);
+    return { ...planned, dofs: ops.planDofs(meta) };
+  },
   planDofs: (meta) => withPut([meta || null], (...a) => (ok(X.ftw_plan_dofs(w, ...a)), JSON.parse(text()))),
   planTask: (spec) => withPut([JSON.stringify(spec)], (...a) => (ok(X.ftw_plan_task(w, ...a)), JSON.parse(text()))),
   probeBand: (...n) => (ok(X.ftw_probe_band(w, ...n)), JSON.parse(text())),

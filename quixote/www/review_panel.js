@@ -51,9 +51,7 @@ async function estSay(n) {
   $("fest").classList.toggle("na", seconds == null);
 }
 async function mayChangeTheScanOf(n, action) {
-  await orNotDone(action, QUEUE_NOT_READ, async () => {
-    while (qStale()) await qSync();
-  });
+  await orNotDone(action, QUEUE_NOT_READ, () => queueSettledFor(n));
   if (!action.isOfTheOpenScan()) {
     action.notDone();
     return false;

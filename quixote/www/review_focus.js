@@ -71,7 +71,7 @@ function filmShiftFollow(j, td) {
     if (isOver) return;
     isOver = true;
     j.isFilmShiftKnown = true;
-    if (mayTheNextFrameFollow && s === cur) queueTheNextFrame(s);
+    if (mayTheNextFrameFollow && s === cur) maybeStart();
   };
   td.done.then(over);
   td.onEachInTurnWithReplay(async (e) => {
@@ -108,15 +108,6 @@ async function filmShiftMeasure(s, j, p, every, firstLines) {
 async function filmShiftForget() {
   const focusOrNothing = await ft("filmShiftForget");
   if (focusOrNothing) stripFocusPut(focusOrNothing);
-}
-async function queueTheNextFrame(scanId) {
-  try {
-    while (qStale()) await qSync();
-  } catch (e) {
-    return st(textForUser(e, QUEUE_NOT_READ), e, scanId);
-  }
-  const doesTheCountdownQueueThem = !!cancelCountdown;
-  if (cur === scanId && !doesTheCountdownQueueThem) enqueue(todoFrames());
 }
 function stripFocusPut(text) {
   if (!openScan) return;
@@ -267,10 +258,7 @@ async function answer(j) {
       plot();
       st(d.say, 0, scanId);
       focusPut(j, Object.assign({}, d.focus, { crops: j.sharp }));
-      if (!j.body.single_pass) {
-        while (qStale()) await qSync();
-        enqueue(todoFrames());
-      }
+      if (!j.body.single_pass && cur === scanId) maybeStart();
     } else {
       j.nopeak = 1;
       verdictLine = scanLog(scanId, "focus.not_found", { frames: j.frames, why: d.none },

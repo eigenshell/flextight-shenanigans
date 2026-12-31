@@ -39,8 +39,7 @@ function act(a) {
     "redo-edit": () => undoEdit(1),
     keys: keymap,
     esc: () => {
-      if (!$("km").hidden) return keymap();
-      if (cancelCountdown) cancelStart();
+      if (!$("km").hidden) keymap();
     },
   })[a]();
 }

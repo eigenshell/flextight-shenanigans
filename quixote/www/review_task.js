@@ -112,20 +112,17 @@ async function done(j) {
     const key = endedWithNothingToSaveKey(lastQ.boot, j.id),
       hasNothingToSave = await previewDone(j.srv === "done", j);
     if (hasNothingToSave) ss(key, "1");
-    maybeStart();
+    await maybeStart();
     return;
   }
   j.closed = 1;
   j.state = j.srv;
-  for (const n of j.frames) {
-    scanning.delete(n);
-    if ((!framesWithDngInLibrary.includes(n) || rescan.has(n)) && dec[n] === "confirmed")
-      framesToRetry.add(n);
-  }
+  const endedByThisPagesTakeOver = j.reason === "job ended";
+  for (const n of j.frames) scanning.delete(n);
+  leaveToRetry(j.frames, j.srv === "stopped" && !endedByThisPagesTakeOver ? STOPPED : "");
   if (jobWaitsForPreviewEnd) await putJob();
   drawMarks();
   jobs();
-  const endedByThisPagesTakeOver = j.reason === "job ended";
   if (endedByThisPagesTakeOver) await recoverQueue(s);
-  else maybeStart();
+  else await maybeStart();
 }

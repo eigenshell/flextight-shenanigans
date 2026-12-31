@@ -317,7 +317,7 @@ function wrDone(q, f) {
   framesWithDngInLibrary.sort((a, b) => a - b);
   rescan.delete(f.n);
   framesToRetry.delete(f.n);
-  framesWhoseLastDngFailed.delete(f.n);
+  recordNoLongerFailed(f.n);
   scanning.delete(f.n);
   const out = f.jpg && f.jpg.done && f.jpg.out;
   if ((out || f.jpegOnlyFromWholeDng) && openScan && openScanId === q.s) {

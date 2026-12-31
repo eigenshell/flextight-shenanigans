@@ -74,9 +74,7 @@ async function crop(f, b, edge) {
       const now = move.isOfTheOpenScan() && frame(f.n);
       move.notDone({ ...(now && { from: frameBox(now) }), ...fields }, [latestBoxLine(f.n, move.scanId), ...answers]);
     };
-  await orNotDone(move, QUEUE_NOT_READ, async () => {
-    while (qStale()) await qSync();
-  });
+  await confirmedFramesQueued([f.n], move);
   if (started(f) && !rescan.has(f.n)) {
     if (!sayUnlessItFitsTheFolder(f.n)) {
       moveNotDone({ refused: whyItDoesNotFitTheFolder(f.n) });
@@ -94,9 +92,6 @@ async function crop(f, b, edge) {
       moveNotDone();
       return drawBig();
     }
-    rescan.add(f.n);
-    dec[f.n] = "confirmed";
-    scanSave();
   }
   return inTurn(() => cropNow(f, b, move, answers));
 }
@@ -130,6 +125,11 @@ async function cropNow(f, b, move, answers) {
     if (now) {
       logTheMove(move, { n: f.n, from, asked: frameBox(b), kept }, causes);
       boxesKeptByTheEngine.set(now, kept);
+      const isRescanAnswered = answers.length > 0;
+      if (isRescanAnswered) {
+        rescan.add(f.n);
+        decisionTaken(f.n, "confirmed");
+      }
     } else move.notDone({ from }, causes);
     Object.assign(f, { x: b.x, y: b.y, w: b.w, h: b.h });
     sortFrames();
@@ -152,6 +152,7 @@ async function splitFrame() {
     split.notDone();
     return;
   }
+  if (!(await confirmedFramesQueued([f.n], split))) return split.notDone();
   if (jobOf(f.n)) {
     split.notDone({ refused: inRunSaid(f) }, [latestBoxLine(f.n)]);
     return st(inRunSaid(f), 1);
@@ -185,6 +186,7 @@ async function mergeNext() {
     return st(refused, 1);
   }
   const both = [f.n, next.n];
+  if (!(await confirmedFramesQueued(both, merge))) return merge.notDone();
   for (const n of both) {
     const o = frame(n);
     if (o && jobOf(n)) {

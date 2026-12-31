@@ -47,23 +47,19 @@ const awaitsTheFilmShift = () =>
 
 const isScannedInASinglePass = (j) =>
   j.kind !== "preview" && (j.body ? !!j.body.single_pass : singlePassIsOn());
-const isASinglePassOpen = () =>
-  [...stripTasksById.values()].some((j) => !j.closed && isScannedInASinglePass(j));
 function leaveTheFramesNotQueuedToRetry() {
-  for (const { n } of frames) {
-    const isToBeScanned = dec[n] === "confirmed" && (!framesWithDngInLibrary.includes(n) || rescan.has(n));
-    if (isToBeScanned && !jobOf(n)) framesToRetry.add(n);
-  }
+  leaveToRetry(frames.map((f) => f.n).filter((n) => !jobOf(n)), STOPPED);
   jobs();
   drawMarks();
 }
-function stopTheFramesAfter(stopped) {
-  leaveTheFramesNotQueuedToRetry();
+async function stopTheFramesAfter(stopped) {
+  await decisionQueue;
   queueChangesInTurn = queueChangesInTurn
     .then(async () => {
       const { boot } = lastQ,
         after = [...stripTasksById.values()].filter((j) => j !== stopped && !j.closed && j.kind !== "preview");
       for (const j of after) {
+        leaveToRetry(j.frames, STOPPED);
         const { was } = await api("/api/tasks/" + j.id, { method: "DELETE" });
         if (was !== "dropped" || j.state !== "queued") continue;
         taskRemovalAnswered(boot, j.id, { was });

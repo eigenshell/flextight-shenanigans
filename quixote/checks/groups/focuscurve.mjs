@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyLibrary } from "../film.mjs";
+import { confirmFrame, openReview } from "../review.mjs";
 
 const HOLDER = "24x217";
 const SCANNER_ID = "FP00000001";
@@ -48,5 +49,27 @@ export const checks = {
     await page.run("api('/api/focus.txt', { method: 'PUT', body: " + JSON.stringify(changed) + " }).then(scannerSettingsReadAgainForNewSettings)");
     assert.equal(curvesInTheEngine.length, 3);
     assert.match(curvesInTheEngine[2], /^p = 0.00036$/m);
+  },
+
+  async twosizes(t) {
+    const makesFrameTwoDiffer = ["framePpiPick(2, [...longSidePxByPpi.keys()].find((ppi) => ppi !== ppiOf(1)))", "fastestSet(2, true)", ""],
+      probed = [];
+    for (const change of makesFrameTwoDiffer) {
+      const page = await openReview(t);
+      await page.run(change);
+      for (const n of [1, 2]) await confirmFrame(page, n);
+      await page.until(() => page.posted.length === 2, "both frames posted");
+      probed.push(page.posted.map(({ focus }) => !!focus.sweep));
+      page.close();
+    }
+    assert.deepEqual(probed, [[false, true], [false, true], [false, false]]);
+  },
+
+  async framesabreast(t) {
+    const page = await openReview(t);
+    for (const [n, box] of Object.entries({ 1: { x: 36, y: 32, w: 386, h: 120 }, 2: { x: 100, y: 165, w: 386, h: 120 } }))
+      await page.run("crop(frame(" + n + "), " + JSON.stringify(box) + ")");
+    for (const n of [1, 2]) await confirmFrame(page, n);
+    await page.until(() => page.posted.length === 2, "both frames posted");
   },
 };

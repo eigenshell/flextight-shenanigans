@@ -64,10 +64,10 @@ large as it will print (the preview printed with its clicks and turn;
 once scanned, the scan's print), its name (the files' name; empty: the
 strip's `<strip>_frameNN`), a crop (drag its edges or the box in the
 large view, the strip around it shown), a turn, C/M/Y/D, Confirm and
-Skip. Confirmed frames go into a job 3 s after the last decision
-(each decision restarts the countdown; Cancel or Esc holds them back):
-the first confirm starts a scan, and frames confirmed while it runs
-collect into the next job, which runs right after it. Backspace (or
+Skip. Confirm puts the frame into a job at once: the first confirm
+starts a scan, and the jobs of frames confirmed while it runs come right
+after it; frames confirmed while a scan searches its focus wait for it
+and then share a job where they can. Backspace (or
 Skip) on a queued frame takes it out of its job (the job re-planned, or
 dropped with its last frame); a frame in the job that is scanning cannot
 be taken out (Skip is disabled; Stop ends that job). Frames of a job

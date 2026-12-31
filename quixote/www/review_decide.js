@@ -2,26 +2,38 @@
 "use strict";
 
 let decisionQueue = Promise.resolve();
+function decideInTurn(run, refuse, isAScanAboutToStart = true) {
+  const decided = decisionQueue.then(async () => {
+    while (qStale()) await qSync();
+    return run();
+  });
+  decisionQueue = decided.catch(refuse);
+  if (isAScanAboutToStart) aboutToStartUntil(decided.then((r) => r && r.start));
+  return decisionQueue;
+}
 function decide(d) {
   if (!ctl()) return d === "confirmed" && openTheScanAgainInControl();
   const decision = actionTaken("frame.decided", { ...decisionNow(sel), to: d });
-  return (decisionQueue = decisionQueue
-    .then(async () => {
-      while (qStale()) await qSync();
-      decideNow(d, decision);
-    })
-    .catch((e) => {
+  return decideInTurn(
+    async () => {
+      const n = sel;
+      if (d !== "confirmed") await queueSettledFor(n);
+      return { start: decideNow(n, d, decision) };
+    },
+    (e) => {
       const refused = textForUser(e, "the frame could not be marked: try again");
       decision.notDone({ refused });
       st(refused, 1);
-    }));
+    },
+    d === "confirmed",
+  );
 }
 const decisionNow = (n) => ({ frame: n, from: dec[n] || "pending", box: frame(n) && frameBox(frame(n)) });
-function decideNow(d, decision) {
-  const f = frame(sel);
+function decideNow(n, d, decision) {
   if (!decision.isOfTheOpenScan()) return decision.notDone();
-  const fields = decisionNow(sel),
-    causes = [latestBoxLine(sel)];
+  const f = frame(n),
+    fields = decisionNow(n),
+    causes = [latestBoxLine(n)];
   if (!f || !mayQueueFrames()) {
     decision.notDone(fields, causes);
     return;
@@ -40,14 +52,9 @@ function decideNow(d, decision) {
     return st(o[d], 1);
   }
   decision.done({ ...fields, changed: framesToRetry.has(f.n) || undefined }, causes);
-  if (d === "confirmed") {
-    framesToRetry.delete(f.n);
-    framesWhoseLastDngFailed.delete(f.n);
-  }
-  scanAgainPressIsDecidedOver(f.n, d);
-  dec[f.n] = d;
+  if (d === "confirmed") framesToRetry.delete(f.n);
+  decisionTaken(f.n, d);
   showTheEnginesAfterStateUntilTheNextTable(f.n, o.after[d]);
-  scanSave();
   jobs();
   drawStrip();
   if (d !== "pending") {
@@ -57,7 +64,13 @@ function decideNow(d, decision) {
       pickNextSealedFrame = 1;
     }
   }
-  maybeStart({ isAfterConfirm: d === "confirmed" });
+  return maybeStart({ isAfterConfirm: d === "confirmed" });
+}
+function decisionTaken(n, d) {
+  dec[n] = d;
+  if (d !== "confirmed") rescan.delete(n);
+  recordNoLongerFailed(n);
+  scanSave();
 }
 function showTheEnginesAfterStateUntilTheNextTable(n, after) {
   if (after !== queueTable.state[n]) queueTable.button[n] = "";
@@ -70,10 +83,10 @@ const unconfirm = (f, j, d, decision) => {
     .then(async () => {
       if (lastDecisionAsked[f.n] !== d) {
         decision.notDone(...outcome());
-        return maybeStart();
+        maybeStart();
+        return;
       }
-      let rest = [],
-        dropped;
+      let dropped;
       if (!j.closed && j.frames.includes(f.n)) {
         const { boot } = lastQ,
           path = "/api/tasks/" + j.id,
@@ -90,18 +103,17 @@ const unconfirm = (f, j, d, decision) => {
         taskRemovalAnswered(boot, j.id, { was: o.was, isNotThere: r.status === 404 });
         if (o.was === "dropped") dropped = j.id;
         if (o.was === "stopping") j.stopping = 1;
-        else {
-          stripTasksById.delete(j.id);
-          rest = j.frames.filter((n) => n !== f.n);
-        }
+        else stripTasksById.delete(j.id);
       }
-      if (decision.isOfTheOpenScan()) decision.done(...outcome());
-      else decision.notDone(...outcome({ dropped }));
-      dec[f.n] = d;
-      scanSave();
+      if (!decision.isOfTheOpenScan()) {
+        decision.notDone(...outcome({ dropped }));
+        return;
+      }
+      decision.done(...outcome());
+      decisionTaken(f.n, d);
       jobs();
       drawStrip();
-      if (rest.length) enqueue(rest);
+      maybeStart();
     })
     .catch((e) => {
       const refused = textForUser(e, "the frame could not be taken back: try again");

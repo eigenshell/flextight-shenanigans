@@ -59,8 +59,7 @@ async function putJob() {
 async function planFor(plannedFrameNumbers) {
   const s = cur,
     decisionLines = linesOfTheDecisionsInUse(s, plannedFrameNumbers),
-    r = await ft("planFrames", planSpec(plannedFrameNumbers, 0)),
-    plannedLine = scanPlannedSay(s, plannedFrameNumbers, decisionLines, r);
-  await planFromJobTextAsReloadWould(r.text);
-  return { dofs: await ft("planDofs", meta), plannedLine, decisionLines };
+    confirmed = frames.map((f) => f.n).filter((n) => dec[n] === "confirmed"),
+    { dofs, tasks, ...planned } = await ft("planScans", planSpec(plannedFrameNumbers, 0), confirmed, meta, s, singlePassIsOn());
+  return { dofs, tasks, plannedLine: scanPlannedSay(s, plannedFrameNumbers, decisionLines, planned), decisionLines };
 }

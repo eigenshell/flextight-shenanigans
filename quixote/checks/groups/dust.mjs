@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import assert from "node:assert/strict";
 import { FOLDER, FRAMES, RECORD } from "../film.mjs";
-import { confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, openReview, startScansAtOnce, theReviewIsAtRest } from "../review.mjs";
+import { confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, openReview, theReviewIsAtRest } from "../review.mjs";
 
 const EVERY_FRAME = Array.from({ length: FRAMES }, (_, at) => at + 1);
 const EVERY_FRAME_OFF = Object.fromEntries(EVERY_FRAME.map((n) => [n, { dust: false }]));
@@ -53,7 +53,6 @@ export const checks = {
     assert.equal(out.dust, false);
     const jpegs = jpegsOf(disk),
       reloaded = await page.reload();
-    startScansAtOnce(reloaded);
     await theReviewIsAtRest(reloaded);
     reloaded.run("canDevelop = true; reviewSlimSync()");
     await reloaded.run("scanSave()");

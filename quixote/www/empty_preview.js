@@ -20,7 +20,7 @@ async function tasksOfTheEmptyPreviewForget({ id, tasks }, boot) {
 }
 
 function isThePageStillAtWorkOn(id) {
-  return !!cancelCountdown || writersByWindowTask.size > 0 || framesWithDngInLibrary.length > 0 ||
+  return writersByWindowTask.size > 0 || framesWithDngInLibrary.length > 0 ||
     [...workUnderWay.values()].some((work) => work.scanId === id);
 }
 async function emptyPreviewLook() {
