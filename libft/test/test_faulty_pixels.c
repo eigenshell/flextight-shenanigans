@@ -189,7 +189,93 @@ static void test_a_bad_list_names_its_line(void) {
                "faulty file line 3: channel 'x' is not r, g or b") == 0);
 }
 
+static const char FLEXCOLOR_TABLE[] =
+  "Faul Pixs\0  2\n  0\n  4\n"
+  "100\t  0\n 100\t+999\n1000\t+999\n"
+  "100\t  0\n"
+  "100\t  0\n1000\t+999\n  98\t-48\n\0 100\t+999\n2000\t+999\n1\n";
+static const char FACTORY_TABLE[] =
+  "Faul Pixs\0  2\r  0\r  4\r"
+  "1000\t  0 100\t+999\r1000\t+999\r"
+  "1000\t  0"
+  "1000\t  01000\t+999\r  98\t-48\r\0 100\t+999\r2000\t+999\r1\r";
+#define FACTORY_TABLE_BYTES (sizeof FACTORY_TABLE - 1)
+typedef char
+  both_forms_are_as_long[sizeof FACTORY_TABLE == sizeof FLEXCOLOR_TABLE ? 1
+                                                                        : -1];
+
+static void check_same_pixels(const ft_faulty_pixels* got,
+                              const ft_faulty_pixels* want) {
+  for(int channel = 0; channel < 3; channel++) {
+    uint32_t count = want->count_per_channel[channel];
+    CHECK(got->count_per_channel[channel] == count);
+    CHECK(memcmp(got->ccd_pixels[channel], want->ccd_pixels[channel],
+                 count * sizeof(int32_t)) == 0);
+  }
+}
+
+static void test_the_factory_form_lists_the_same_pixels(void) {
+  ft_faulty_pixels flexcolor =
+    parse(FLEXCOLOR_TABLE, sizeof FLEXCOLOR_TABLE - 1);
+  ft_faulty_pixels factory = parse(FACTORY_TABLE, FACTORY_TABLE_BYTES);
+  CHECK(factory.count_per_channel[0] == 2);
+  CHECK(factory.ccd_pixels[0][0] == 100 && factory.ccd_pixels[0][1] == 1000);
+  CHECK(factory.count_per_channel[GREEN] == 0);
+  CHECK(factory.count_per_channel[2] == 3);
+  CHECK(factory.ccd_pixels[2][0] == 1000);
+  check_same_pixels(&factory, &flexcolor);
+}
+
+static void test_stored_pixels_join_the_factory_form(void) {
+  static const char list[] = "1000 rg\n2710\n";
+  CHECK(merge(FLEXCOLOR_TABLE, sizeof FLEXCOLOR_TABLE - 1, list) == 0);
+  ft_faulty_pixels flexcolor = parse(g_merged, g_merged_bytes);
+  CHECK(flexcolor.count_per_channel[GREEN] == 2);
+  CHECK(merge(FACTORY_TABLE, FACTORY_TABLE_BYTES, list) == 0);
+  ft_faulty_pixels factory = parse(g_merged, g_merged_bytes);
+  check_same_pixels(&factory, &flexcolor);
+  ft_faulty_pixels own;
+  ft_parse_scanners_own_faulty_pixels(g_merged, g_merged_bytes, &own);
+  ft_faulty_pixels before = parse(FACTORY_TABLE, FACTORY_TABLE_BYTES);
+  check_same_pixels(&own, &before);
+}
+
+static void test_no_stored_pixel_leaves_the_factory_form_as_it_is(void) {
+  CHECK(merge(FACTORY_TABLE, FACTORY_TABLE_BYTES, "") == 0);
+  CHECK(g_merged_bytes == FACTORY_TABLE_BYTES);
+  CHECK(memcmp(g_merged, FACTORY_TABLE, FACTORY_TABLE_BYTES) == 0);
+}
+
+static void test_any_unsigned_second_number_starts_a_channel(void) {
+  static const char table[] =
+    "Faul Pixs\0  1\r  1\r  1\r"
+    "1000\t  0 125\t+999\r1200\t 251885\t+999\r 900\t100 741\t+999\r1\r";
+  ft_faulty_pixels faulty = parse(table, sizeof table - 1);
+  CHECK(faulty.count_per_channel[0] == 1);
+  CHECK(faulty.ccd_pixels[0][0] == 125);
+  CHECK(faulty.count_per_channel[GREEN] == 1);
+  CHECK(faulty.ccd_pixels[GREEN][0] == 1885);
+  CHECK(faulty.count_per_channel[2] == 1);
+  CHECK(faulty.ccd_pixels[2][0] == 741);
+}
+
+static void test_a_fourth_channel_is_not_read(void) {
+  static const char table[] =
+    "Faul Pixs\n100\t0\n1\t+999\n100\t0\n2\t+999\n100\t0\n3\t+999\n"
+    "100\t0\n4\t+999\n";
+  ft_faulty_pixels faulty = parse(table, sizeof table - 1);
+  for(int channel = 0; channel < 3; channel++) {
+    CHECK(faulty.count_per_channel[channel] == 1);
+    CHECK(faulty.ccd_pixels[channel][0] == channel + 1);
+  }
+}
+
 int main(void) {
+  test_the_factory_form_lists_the_same_pixels();
+  test_stored_pixels_join_the_factory_form();
+  test_no_stored_pixel_leaves_the_factory_form_as_it_is();
+  test_any_unsigned_second_number_starts_a_channel();
+  test_a_fourth_channel_is_not_read();
   test_a_stored_pixel_joins_its_channel_of_the_recorded_table();
   test_an_added_pixel_is_told_from_the_scanners_own();
   test_no_stored_pixel_leaves_the_table_as_it_is();

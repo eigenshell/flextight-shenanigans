@@ -2043,6 +2043,20 @@ static faulty_table make_faulty_table(int32_t red, int32_t green,
   return table;
 }
 
+static faulty_table turn_into_the_factory_form(faulty_table table) {
+  static const char FLEXCOLOR_CHANNEL[] = "100\t  0\n";
+  static const char FACTORY_CHANNEL[] = "1000\t  0";
+  size_t channel_bytes = sizeof FLEXCOLOR_CHANNEL - 1;
+  for(uint32_t at = 0; at < table.length; at++) {
+    if(table.length - at >= channel_bytes &&
+       memcmp(table.bytes + at, FLEXCOLOR_CHANNEL, channel_bytes) == 0) {
+      memcpy(table.bytes + at, FACTORY_CHANNEL, channel_bytes);
+    }
+    if(table.bytes[at] == '\n') table.bytes[at] = '\r';
+  }
+  return table;
+}
+
 static uint32_t find_longest_read_of_the_faulty_table_after_the_page_burst(
   void) {
   static const char LAST_PAGE_OF_THE_BURST[] = "3c00e000000000040000";
@@ -2115,6 +2129,8 @@ static void test_a_faulty_table_is_read_at_the_length_its_counts_give(void) {
   faulty_table longest = make_faulty_table(64, 64, 64);
   CHECK(longest.length == FAULTY_TABLE_OF_192_ENTRIES_BYTES);
   check_table_delivered_whole(longest);
+  check_table_delivered_whole(
+    turn_into_the_factory_form(make_faulty_table(12, 0, 3)));
 }
 
 static void check_damaged_counts(const char counts[13]) {

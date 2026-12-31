@@ -213,7 +213,8 @@ static int32_t read_entry_count_or_minus_one(
     if(is_digit(line[at]) == false) return -1;
     count = count * 10 + (line[at] - '0');
   }
-  return line[FAULTY_PIXELS_COUNT_DIGITS_MAX] == '\n' ? count : -1;
+  uint8_t line_end = line[FAULTY_PIXELS_COUNT_DIGITS_MAX];
+  return line_end == '\n' || line_end == '\r' ? count : -1;
 }
 
 sc_faulty_pixels_header sc_classify_faulty_pixels_header(
