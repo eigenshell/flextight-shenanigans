@@ -51,6 +51,14 @@ typedef struct ft_frame_rules {
   bool can_faint_film_continue_a_frame;
 } ft_frame_rules;
 
+typedef struct ft_stream_base {
+  bool is_known;
+  float density[3];
+  float sample_ring[FT_STREAM_DETECT_BASE_SAMPLES_MAX][3];
+  int32_t sample_count;
+  int32_t sample_next;
+} ft_stream_base;
+
 typedef struct ft_stream_detector {
   ft_axes axes;
   int32_t pixels;
@@ -68,11 +76,10 @@ typedef struct ft_stream_detector {
   int32_t base_samples_kept_max;
 
   int64_t lines_fed;
-  bool has_base;
-  float base_density[3];
-  float base_sample_ring[FT_STREAM_DETECT_BASE_SAMPLES_MAX][3];
-  int32_t base_sample_count;
-  int32_t base_sample_next;
+  ft_stream_base base;
+  ft_stream_base base_before_the_newest;
+  bool is_newest_base_on_trial;
+  int64_t newest_base_line;
   bool has_thinnest_film_density;
   float thinnest_film_density[3];
   bool is_last_run_ended_by_gap;
@@ -88,6 +95,7 @@ typedef struct ft_stream_detector {
   uint16_t* faint_film_lines_per_column;
   float* band_block_densities;
   float* recent_band_block_densities;
+  bool* is_recent_line_mostly_base;
 
   bool is_partial_frame_held;
   bool is_held_frame_started_at_gap_or_cut;

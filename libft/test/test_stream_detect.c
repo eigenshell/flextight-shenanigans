@@ -185,6 +185,23 @@ static void test_touching_6x6_frames_are_cut_at_56_mm_and_unsure(void) {
   CHECK(frames[0].is_from_grid && frames[1].is_from_grid);
 }
 
+static void test_narrow_6cm_dip_that_ends_no_frame_length_is_not_a_gap(void) {
+  synth_spec s;
+  default_6cm(&s, FT_FILM_NEGATIVE);
+  synth_add(&s, 4, 56, 0);
+  synth_add(&s, 60, 56, 0);
+  synth_add(&s, 116, 56, 0);
+  s.base_like_patch_count = 1;
+  s.base_like_patches[0].y0 = 4 + 62;
+  s.base_like_patches[0].y1 = 4 + 62.35;
+  s.base_like_patches[0].x0 = 0;
+  s.base_like_patches[0].x1 = 60;
+  run_6cm_strip(&s);
+  CHECK(frame_count == 3);
+  CHECK(frames[0].is_from_grid && frames[0].type == FT_FRAME_FULL);
+  CHECK_NEAR(frames[0].along_end_mm, 60 + FT_STREAM_DETECT_PAD_MM, 0.2);
+}
+
 static void test_6cm_frame_cut_by_the_film_end_is_partial(void) {
   synth_spec s;
   default_6cm(&s, FT_FILM_NEGATIVE);
@@ -307,6 +324,117 @@ static void test_base_like_dip_shorter_than_a_gap_stays_one_full_frame(void) {
   run_whole_strip(&s, default_negative_scene);
   expect_types("FFFFFF");
   expect_padded_box(1, 42, 36, &s, 0.15);
+}
+
+static void set_line(const synth_spec* s, int line, float transmittance) {
+  for(int sample = 0; sample < s->px * 3; sample++) {
+    preview[(long)line * s->px * 3 + sample] = transmittance;
+  }
+}
+
+static void test_half_lit_line_before_the_film_is_not_its_base(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  s.is_holder_open_outside_film = 1;
+  for(int i = 0; i < 5; i++) synth_add(&s, 6 + 38.0 * i, 36, 0);
+  run_whole_strip(&s, default_negative_scene);
+  for(int line = 0; line < 20; line++) set_line(&s, line, 0.0005f);
+  set_line(&s, 20, 0.77f);
+  feed_one_line_a_call(&s, preview, 1);
+  expect_types("FFFFF");
+  CHECK(!used_grid);
+  for(int i = 0; i < 5; i++) expect_padded_box(i, 6 + 38.0 * i, 36, &s, 0.15);
+  for(int k = 0; k < 3; k++) {
+    CHECK_NEAR(base[k], s.base_transmittance[k], 0.01);
+  }
+}
+
+static void test_half_lit_line_after_a_film_piece_keeps_the_known_base(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  for(int i = 0; i < 2; i++) synth_add(&s, 6 + 38.0 * i, 36, 0);
+  s.open_gap_between_pieces_count = 1;
+  s.open_gaps_between_pieces[0].y0 = 82;
+  s.open_gaps_between_pieces[0].y1 = 90;
+  for(int i = 0; i < 3; i++) synth_add(&s, 92 + 38.0 * i, 36, 0);
+  run_whole_strip(&s, default_negative_scene);
+  set_line(&s, (int)ceil(82 / s.y_mm_per_line) - 1, 0.77f);
+  feed_one_line_a_call(&s, preview, 1);
+  expect_types("FFFFF");
+  CHECK(!used_grid);
+  for(int k = 0; k < 3; k++) {
+    CHECK_NEAR(base[k], s.base_transmittance[k], 0.01);
+  }
+}
+
+static void add_light_leak_over_a_tenth_of_a_gap(synth_spec* s, double y0,
+                                                 double y1) {
+  int leak = s->dense_light_leak_count;
+  s->dense_light_leaks[leak].y0 = y0;
+  s->dense_light_leaks[leak].y1 = y1;
+  s->dense_light_leaks[leak].x0 = 7;
+  s->dense_light_leaks[leak].x1 = 9;
+  s->dense_light_leak_count++;
+}
+
+static void expect_five_frames_cut_at_their_gaps(const synth_spec* s) {
+  expect_types("FFFFF");
+  CHECK(!used_grid);
+  for(int i = 0; i < 5; i++) {
+    CHECK(!frames[i].is_from_grid);
+    expect_padded_box(i, s->fr[i].y0, s->fr[i].len, s, 0.15);
+  }
+}
+
+static void test_gap_with_a_light_leak_in_it_still_parts_two_frames(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  for(int i = 0; i < 5; i++) synth_add(&s, 6 + 37.3 * i, 36, 0);
+  add_light_leak_over_a_tenth_of_a_gap(&s, 6 + 37.3 + 36, 6 + 37.3 * 2);
+  run_whole_strip(&s, default_negative_scene);
+  expect_five_frames_cut_at_their_gaps(&s);
+}
+
+static void test_gap_of_5_lines_still_parts_two_frames(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  double narrow_gap_mm = 5 * s.y_mm_per_line;
+  synth_add(&s, 6, 36, 0);
+  synth_add(&s, 44, 36.5, 0);
+  synth_add(&s, 80.5 + narrow_gap_mm, 36.5, 0);
+  synth_add(&s, 120, 36, 0);
+  synth_add(&s, 158, 36, 0);
+  run_whole_strip(&s, default_negative_scene);
+  expect_five_frames_cut_at_their_gaps(&s);
+}
+
+static void test_leaky_gap_and_then_a_narrow_gap_part_their_frames(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  double narrow_gap_mm = 5 * s.y_mm_per_line;
+  synth_add(&s, 6, 36, 0);
+  synth_add(&s, 44, 36.5, 0);
+  synth_add(&s, 81.8, 36.5, 0);
+  synth_add(&s, 118.3 + narrow_gap_mm, 36.5, 0);
+  synth_add(&s, 157, 36, 0);
+  add_light_leak_over_a_tenth_of_a_gap(&s, 80.5, 81.8);
+  run_whole_strip(&s, default_negative_scene);
+  expect_five_frames_cut_at_their_gaps(&s);
+}
+
+static void test_2_base_like_lines_in_touching_frames_are_not_a_gap(void) {
+  synth_spec s;
+  synth_default(&s, FT_FILM_NEGATIVE);
+  for(int i = 0; i < 6; i++) synth_add(&s, 4 + 36.0 * i, 36, 0);
+  s.base_like_patch_count = 1;
+  s.base_like_patches[0].y0 = 4 + 34;
+  s.base_like_patches[0].y1 = 4 + 34 + 2 * s.y_mm_per_line;
+  s.base_like_patches[0].x0 = 0;
+  s.base_like_patches[0].x1 = 40;
+  run_whole_strip(&s, default_negative_scene);
+  expect_types("FFFFFF");
+  CHECK(frames[0].is_from_grid);
+  CHECK_NEAR(frames[0].along_end_mm, 40 + FT_STREAM_DETECT_PAD_MM, 0.15);
 }
 
 static void test_slide_with_dark_gaps_and_a_dark_leader(void) {
@@ -805,6 +933,7 @@ int main(void) {
   test_6cm_slide_frames_are_found();
   test_tilted_grainy_6cm_frames_keep_their_whole_image();
   test_touching_6x6_frames_are_cut_at_56_mm_and_unsure();
+  test_narrow_6cm_dip_that_ends_no_frame_length_is_not_a_gap();
   test_6cm_frame_cut_by_the_film_end_is_partial();
   test_six_full_colour_negative_frames();
   test_frames_with_grain_noise_blur_and_tilt_where_real_strips_lie();
@@ -812,6 +941,12 @@ int main(void) {
   test_full_and_half_frames_mixed_on_one_strip();
   test_touching_frames_are_cut_by_the_grid_from_the_last_gap();
   test_base_like_dip_shorter_than_a_gap_stays_one_full_frame();
+  test_half_lit_line_before_the_film_is_not_its_base();
+  test_half_lit_line_after_a_film_piece_keeps_the_known_base();
+  test_gap_with_a_light_leak_in_it_still_parts_two_frames();
+  test_gap_of_5_lines_still_parts_two_frames();
+  test_leaky_gap_and_then_a_narrow_gap_part_their_frames();
+  test_2_base_like_lines_in_touching_frames_are_not_a_gap();
   test_slide_with_dark_gaps_and_a_dark_leader();
   test_frames_cut_by_the_film_start_and_end_are_partial();
   test_frame_cut_0_5_mm_short_by_the_film_end_is_still_full();
