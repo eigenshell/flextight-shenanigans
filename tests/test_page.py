@@ -815,7 +815,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
              args=(), gate=None, gate_at=0.5, end_gate=False,
              make_library_in=None, is_orientation_served=False,
              holder="24x217", ppi=0, faulty_txt=None, faulty_table=None,
-             is_film_blank=False, alive_ms=30000):
+             is_film_blank=False, alive_ms=30000, devs="micro-scan"):
     box = tmp_path / "box"
     box.mkdir()
     if faulty_txt:
@@ -837,7 +837,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
                  env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw),
                           FTWEBD_SIMULATED_PAGE_CLOCK=str(pages.clock.path)),
-                 alive_ms=alive_ms, now_s=pages.clock.now_s,
+                 alive_ms=alive_ms, now_s=pages.clock.now_s, devs=devs,
                  args=args(tmp_path) if callable(args) else args)
     px = Proxy(srv.port, page_rule(rule, hold, crops,
                                    gate and (gf, gate, gate_at, end_gate),
@@ -2367,6 +2367,85 @@ def test_page_setup_imports_a_motor_positions_file_as_the_focus_curve(
     assert out["afterStatus"]["store_failed"] is False
     assert (box / "focusmap.txt").read_text() == \
         out["after"]["focusmap"] + SCANNER_MARK
+
+
+MICROCODE_LET_THROUGH_MARK = \
+    "GET /_proxy/let-the-microcode-through HTTP/1.1"
+SCANNER_TAKES_A_MICROCODE_MARK = \
+    "GET /_proxy/scanner-takes-a-microcode HTTP/1.1"
+SCANNER_TOOK_THE_MICROCODE_MARK = \
+    "GET /_proxy/scanner-took-the-microcode HTTP/1.1"
+SCANNER_TAKES_A_MICROCODE = (
+    b'{"scanner":"loader","stored":null,"state":"uploading","error":null}')
+MICROCODE_POST_HELD_AT_MOST_S = 60
+
+
+def hold_the_pages_upload_and_say_when_the_scanner_takes_one(px, head):
+    is_after_the_one_sent_past_the_lock = sum(
+        h.startswith("POST /setup/microcode") for h in px.heads) > 1
+    if head.startswith("POST /setup/microcode") and \
+            is_after_the_one_sent_past_the_lock:
+        held_since_s = px.clock.now_s()
+        while MICROCODE_LET_THROUGH_MARK not in px.heads and \
+                px.clock.now_s() - held_since_s < \
+                MICROCODE_POST_HELD_AT_MOST_S:
+            time.sleep(0.02)
+    if head.startswith("GET /setup/microcode") and \
+            SCANNER_TAKES_A_MICROCODE_MARK in px.heads and \
+            SCANNER_TOOK_THE_MICROCODE_MARK not in px.heads:
+        return [("reply", (200, SCANNER_TAKES_A_MICROCODE))]
+    return None
+
+
+microcodelock = run_fixture(
+    "microcodelock", "microcodelock", devs="loader-up-scan",
+    rule=hold_the_pages_upload_and_say_when_the_scanner_takes_one)
+UPLOAD_FREE = {"locked": False, "why": "", "said": [""]}
+JOB_LOCKS_THE_UPLOAD = (
+    "A scan or another scanner job is queued or running: a microcode can be"
+    " uploaded once none is left.")
+UPLOAD_LOCKS_THE_UPLOAD = (
+    "A microcode is being uploaded: another one can be uploaded once that"
+    " ends.")
+
+
+def upload_locked(why):
+    return {"locked": True, "why": why, "said": [why]}
+
+
+def button_and_words(shown):
+    return {k: shown[k] for k in ("locked", "why", "said")}
+
+
+@needs_chrome
+def test_page_power_up_step_locks_the_upload_as_the_server_refuses_it(
+        microcodelock):
+    out, _, _ = microcodelock
+    assert button_and_words(out["stepFree"]) == UPLOAD_FREE
+    assert button_and_words(out["stepQueued"]) == \
+        upload_locked(JOB_LOCKS_THE_UPLOAD)
+    assert out["serverWhileQueued"] == {
+        "status": 409, "error": "busy: a task is queued or running"}
+    assert out["stepCleared"] == dict(UPLOAD_FREE, unverifiedOffered=None)
+    assert out["riskFree"] == dict(UPLOAD_FREE, unverifiedOffered=True)
+    assert out["riskQueued"] == dict(upload_locked(JOB_LOCKS_THE_UPLOAD),
+                                     unverifiedOffered=False)
+    assert button_and_words(out["sending"]) == \
+        upload_locked(UPLOAD_LOCKS_THE_UPLOAD)
+
+
+@needs_chrome
+def test_page_setup_locks_the_microcode_upload_while_the_scanner_is_busy(
+        microcodelock):
+    out, _, _ = microcodelock
+    assert button_and_words(out["setupFree"]) == UPLOAD_FREE
+    assert button_and_words(out["setupScanning"]) == \
+        upload_locked(JOB_LOCKS_THE_UPLOAD)
+    assert button_and_words(out["setupScanned"]) == UPLOAD_FREE
+    assert out["serverWhileFree"] == {"status": 202, "error": ""}
+    assert button_and_words(out["setupUploading"]) == \
+        upload_locked(UPLOAD_LOCKS_THE_UPLOAD)
+    assert button_and_words(out["setupUploaded"]) == UPLOAD_FREE
 
 
 FLICKERING_CCD_PIXEL = 2600

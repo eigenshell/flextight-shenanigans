@@ -4651,6 +4651,54 @@ async function faultypixels(out) {
   await ev('api("/api/faulty.txt",{method:"PUT",body:"2709 g\\n4630 g\\n# scanner ZZ00000001\\n"}).then(fpRefresh)');
   out.ofAnother = await ev(FAULTY_PIXELS_SHOWN);
 }
+const MICROCODE_UPLOAD_SHOWN = `(()=>{const lockOf=button=>({locked:button.disabled,why:button.title,
+    said:[...button.closest("section,#mc-set").querySelectorAll(".mc-why")].map(note=>note.textContent)}),
+  button=document.getElementById(mcStepShowing?"mc-pick":"mc-replace"),risky=document.querySelector(".mc-risk button");
+  return {...lockOf(button),unverifiedOffered:risky?!risky.disabled:null}})()`;
+const microcodeUploadOnce = (condition, what, ms = 60000) =>
+  until(`(()=>{const shown=${MICROCODE_UPLOAD_SHOWN};return (${condition})&&shown})()`, what, ms);
+const SYNTHETIC_MICROCODE_FILE = `new File([Uint8Array.from({length:65536},(_,i)=>((i*7+3)^(i>>8))&255)],"MICROCOD.3XX")`;
+const postMicrocodePastThePagesLock = () => ev(`(async()=>{const r=await fetch("/setup/microcode?unverified="+encodeURIComponent("I UNDERSTAND THE RISK, CONTINUE UPLOADING UNVERIFIED SCANNER FIRMWARE"),
+  {method:"POST",headers:H({"Content-Type":"application/octet-stream"}),body:${SYNTHETIC_MICROCODE_FILE}});return {status:r.status,error:(await r.json()).error||""}})()`);
+const queueAPreview = () => ev('post("/api/tasks",{strip:"lock",kind:"preview",name:"strip",then:"home",holder:"24x217"}).then(()=>0)');
+const clearTheQueue = () => ev('api("/api/tasks?state=queued",{method:"DELETE"}).then(()=>0)');
+async function microcodelock(out) {
+  await cdp("Page.navigate", { url: R().url }, R().sid);
+  await until('typeof mcStepShowing!=="undefined" && mcStepShowing && ctl()', "microcode step");
+  out.stepFree = await microcodeUploadOnce("!shown.locked", "the step takes a file");
+  await queueAPreview();
+  await queueAPreview();
+  out.stepQueued = await microcodeUploadOnce('shown.locked && shown.why.includes("queued")', "locked while a job waits for the scanner");
+  out.serverWhileQueued = await postMicrocodePastThePagesLock();
+  await ev(`(()=>{const dropped=new DataTransfer();dropped.items.add(${SYNTHETIC_MICROCODE_FILE});
+    document.getElementById("mc").dispatchEvent(new DragEvent("drop",{dataTransfer:dropped,bubbles:true,cancelable:true}))})()`);
+  await clearTheQueue();
+  out.stepCleared = await microcodeUploadOnce("!shown.locked", "free once the queue is empty");
+  await ev(`(()=>{const input=document.getElementById("mc-file"),picked=new DataTransfer();
+    picked.items.add(${SYNTHETIC_MICROCODE_FILE});input.files=picked.files;input.dispatchEvent(new Event("change"))})()`);
+  await until('document.querySelector(".mc-risk input")', "the risk is asked");
+  await ev('(()=>{const typed=document.querySelector(".mc-risk input");typed.value=document.querySelector(".mc-risk code").textContent;typed.oninput()})()');
+  out.riskFree = await microcodeUploadOnce("shown.unverifiedOffered", "the unverified upload is offered");
+  await queueAPreview();
+  out.riskQueued = await microcodeUploadOnce('shown.locked && shown.why.includes("queued")', "locked again");
+  await clearTheQueue();
+  await microcodeUploadOnce("!shown.locked && shown.unverifiedOffered", "offered again");
+  await ev('document.querySelector(".mc-risk button").click()');
+  out.sending = await microcodeUploadOnce("shown.locked", "locked while the file is on its way");
+  await ev('fetch("/_proxy/let-the-microcode-through")');
+  await until("!mcStepShowing", "the scanner runs its microcode");
+  await ev('location.hash="#settings"');
+  await until('!document.getElementById("settings").hidden', "setup screen");
+  out.setupFree = await microcodeUploadOnce("!shown.locked", "setup takes a file");
+  await scanOneWindow("w01", 60000, 1);
+  out.setupScanning = await microcodeUploadOnce("shown.locked", "locked while a scan runs");
+  out.setupScanned = await microcodeUploadOnce("!shown.locked", "free once the scan ended", 120000);
+  await ev('fetch("/_proxy/scanner-takes-a-microcode")');
+  out.serverWhileFree = await postMicrocodePastThePagesLock();
+  out.setupUploading = await microcodeUploadOnce("shown.locked", "locked while the scanner takes a microcode");
+  await ev('fetch("/_proxy/scanner-took-the-microcode").then(()=>watchQ())');
+  out.setupUploaded = await microcodeUploadOnce("!shown.locked", "free once the scanner took it");
+}
 async function nogpu(out) {
   out.scanFile = await ev(SCAN_JSON);
   await previewEnd();
@@ -8766,9 +8814,9 @@ async function singlepassjoined(out) {
   out.measured = await ev("__measured");
 }
 
-const MODES = { singlepass, singlepassreload, singlepassolder, singlepassstop, singlepasscancel, singlepassfails, singlepassjoined, whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, stuckfolder, blocksitself, sliders };
+const MODES = { singlepass, singlepassreload, singlepassolder, singlepassstop, singlepasscancel, singlepassfails, singlepassjoined, whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, microcodelock, stuckfolder, blocksitself, sliders };
 async function run(out) {
-  if (!["singlepass", "singlepassreload", "singlepassolder", "singlepassstop", "singlepasscancel", "singlepassfails", "singlepassjoined", "editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks"].includes(R().mode))
+  if (!["singlepass", "singlepassreload", "singlepassolder", "singlepassstop", "singlepasscancel", "singlepassfails", "singlepassjoined", "editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks", "microcodelock"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }
