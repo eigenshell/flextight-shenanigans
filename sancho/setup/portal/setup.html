@@ -77,7 +77,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
       spellcheck="false"></label>
   <label id="show-label"><input id="show" type="checkbox"> Show password</label>
   <label>Scanner name (optional)
-    <input id="name" type="text" maxlength="32"></label>
+    <input id="name" type="text"></label>
   <p id="form-error" class="err"></p>
   <button id="back" type="button">Back</button>
   <button id="join" class="main" type="submit">Join</button>
@@ -147,6 +147,7 @@ a{color:inherit;font-weight:700;word-break:break-all}
   var GIVE_UP_ON_A_REQUEST_LOST_IN_THE_JOINS_CHANNEL_SWITCH_MS = 4000;
   var SWITCHING = "Scanner's radio is moving to that network's channel;" +
     " this device may drop off its Wi-Fi for a moment and rejoin.";
+  var NAME_LIMIT_BYTES = 32;
   var networkBeingSetUp = {ssid: "", auth: null};
   var scanTimer = 0;
   var statusTimer = 0;
@@ -255,22 +256,46 @@ a{color:inherit;font-weight:700;word-break:break-all}
     (isTyped ? $("ssid") : $("psk")).focus();
   }
 
+  function chosenOrTypedSsid() {
+    return networkBeingSetUp.auth === null ? $("ssid").value :
+      networkBeingSetUp.ssid;
+  }
+
+  function typedScannerName() { return $("name").value.trim(); }
+
+  function tooLongOrEmpty(whose, name) {
+    var excess = utf8ByteLength(name) - NAME_LIMIT_BYTES;
+    if (excess <= 0) return "";
+    return "The " + whose + " name is " + excess + " over the limit of " +
+      NAME_LIMIT_BYTES + ". Accented letters, other alphabets and emoji" +
+      " count as 2 or more.";
+  }
+
+  function nameTooLongOrEmpty(ssid, name) {
+    return tooLongOrEmpty("network", ssid) || tooLongOrEmpty("scanner", name);
+  }
+
+  function showNameTooLongWhileTyping() {
+    $("form-error").textContent = nameTooLongOrEmpty(chosenOrTypedSsid(),
+      typedScannerName());
+  }
+
   function formProblemOrEmpty(ssid, psk, name) {
-    if (utf8ByteLength(ssid) < 1 || utf8ByteLength(ssid) > 32)
-      return "The network name is 1 to 32 characters long.";
+    if (ssid === "") return "Enter the network name.";
+    var tooLong = nameTooLongOrEmpty(ssid, name);
+    if (tooLong) return tooLong;
     if (psk.length > 0 &&
         (psk.length < 8 || psk.length > 63 || /[^\x20-\x7e]/.test(psk)))
       return "A Wi-Fi password is 8 to 63 letters, digits or symbols" +
         " (empty for an open network).";
-    if (utf8ByteLength(name) > 32) return "The name is at most 32 characters long.";
     return "";
   }
 
   function join(event) {
     if (event) event.preventDefault();
-    var ssid = networkBeingSetUp.auth === null ? $("ssid").value : networkBeingSetUp.ssid;
+    var ssid = chosenOrTypedSsid();
     var psk = networkBeingSetUp.auth === "open" ? "" : $("psk").value;
-    var name = $("name").value.trim();
+    var name = typedScannerName();
     var problem = formProblemOrEmpty(ssid, psk, name);
     $("form-error").textContent = problem;
     if (problem) return;
@@ -363,6 +388,8 @@ a{color:inherit;font-weight:700;word-break:break-all}
   $("other").onclick = function () { choose("", null); };
   $("back").onclick = scan;
   $("form").onsubmit = join;
+  $("ssid").oninput = showNameTooLongWhileTyping;
+  $("name").oninput = showNameTooLongWhileTyping;
   $("show").onchange = function () {
     $("psk").type = $("show").checked ? "text" : "password";
   };

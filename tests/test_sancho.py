@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import argparse
 import importlib.util
+import json
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -34,6 +36,69 @@ def test_portal_scripts_are_es5_for_old_captive_web_views():
     for page in PORTAL_PAGES:
         found = ES2015_AND_LATER.search(script_of(page))
         assert found is None, (page, found)
+
+
+PAGE_STAND_IN = """
+const elements = {};
+globalThis.window = globalThis;
+globalThis.document = {getElementById: (id) => elements[id] ||
+  (elements[id] = {value: "", textContent: "", focus() {}})};
+const requested = [];
+globalThis.fetch = (path) => {
+  requested.push(path);
+  return new Promise(() => {});
+};
+"""
+TYPE_AND_JOIN = """
+const typed = JSON.parse(process.argv[1]);
+elements.other.onclick();
+for (const field of ["ssid", "name"]) {
+  elements[field].value = typed[field];
+  elements[field].oninput();
+}
+const while_typing = elements["form-error"].textContent;
+elements.form.onsubmit();
+console.log(JSON.stringify({while_typing,
+  on_join: elements["form-error"].textContent,
+  is_sent: requested.includes("/setup/join")}));
+process.stdout.write("", () => process.exit(0));
+"""
+
+
+def type_and_join(ssid, name):
+    r = subprocess.run(
+        ["node", "-e", PAGE_STAND_IN + script_of(PORTAL_PAGES[0]) +
+         TYPE_AND_JOIN, json.dumps({"ssid": ssid, "name": name})],
+        capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def over_the_limit(whose, excess):
+    return ("The %s name is %d over the limit of 32. Accented letters, other "
+            "alphabets and emoji count as 2 or more." % (whose, excess))
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+@pytest.mark.parametrize("ssid, name, while_typing, on_join", [
+    ("a" * 32, "é" * 16, "", ""),
+    ("Café Wohnzimmer Ünterstraße 12ä", "",
+     over_the_limit("network", 3), over_the_limit("network", 3)),
+    ("😀" * 9, "", over_the_limit("network", 4), over_the_limit("network", 4)),
+    ("Home", "€" * 11, over_the_limit("scanner", 1),
+     over_the_limit("scanner", 1)),
+    ("", "", "", "Enter the network name."),
+])
+def test_the_portal_says_how_far_a_name_is_over_the_limit(
+        ssid, name, while_typing, on_join):
+    assert type_and_join(ssid, name) == {
+        "while_typing": while_typing, "on_join": on_join,
+        "is_sent": on_join == ""}
+
+
+def test_no_portal_field_cuts_a_name_by_another_measure_than_the_check():
+    for page in PORTAL_PAGES:
+        assert "maxlength" not in page.read_text(), page
 
 
 def define_value(header, name):

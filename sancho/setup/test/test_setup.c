@@ -312,11 +312,14 @@ static void refuse_join(const char* body, const char* error) {
 static void test_join_refusals(void) {
   static const char bad_json[] =
     "bad JSON: {\\\"ssid\\\":..,\\\"psk\\\":..[,\\\"name\\\":..]}";
-  static const char bad_ssid[] = "ssid: 1 to 32 bytes";
+  static const char ssid_too_long[] =
+    "ssid: over the limit of 32; accented letters, other alphabets and emoji "
+    "count as 2 or more";
   static const char bad_psk[] =
     "psk: 8 to 63 printable ASCII characters, or empty for an open network";
-  static const char bad_name[] =
-    "name: at most 32 bytes, no control characters";
+  static const char name_too_long[] =
+    "name: over the limit of 32; accented letters, other alphabets and emoji "
+    "count as 2 or more";
   fresh();
   refuse_join("", bad_json);
   refuse_join(NULL, bad_json);
@@ -337,13 +340,13 @@ static void test_join_refusals(void) {
               "psk missing (\\\"\\\" for an open network)");
   refuse_join("{\"psk\":\"12345678\"}", "ssid missing");
   refuse_join("{}", "ssid missing");
-  refuse_join("{\"ssid\":\"\",\"psk\":\"\"}", bad_ssid);
+  refuse_join("{\"ssid\":\"\",\"psk\":\"\"}", "ssid: empty");
   refuse_join("{\"ssid\":\"123456789012345678901234567890123\",\"psk\":\"\"}",
-              bad_ssid);
+              ssid_too_long);
   static const char eleven_euro_signs_33_bytes[] =
     "{\"ssid\":\"\\u20ac\\u20ac\\u20ac\\u20ac\\u20ac\\u20ac\\u20ac"
     "\\u20ac\\u20ac\\u20ac\\u20ac\",\"psk\":\"\"}";
-  refuse_join(eleven_euro_signs_33_bytes, bad_ssid);
+  refuse_join(eleven_euro_signs_33_bytes, ssid_too_long);
   refuse_join("{\"ssid\":\"Home\",\"psk\":\"1234567\"}", bad_psk);
   refuse_join(
     "{\"ssid\":\"Home\",\"psk\":\"123456789012345678901234567890"
@@ -354,9 +357,9 @@ static void test_join_refusals(void) {
   refuse_join(
     "{\"ssid\":\"Home\",\"psk\":\"\",\"name\":"
     "\"123456789012345678901234567890123\"}",
-    bad_name);
+    name_too_long);
   refuse_join("{\"ssid\":\"Home\",\"psk\":\"\",\"name\":\"two\\nlines\"}",
-              bad_name);
+              "name: no control characters");
   refuse_join("{\"ssid\":\"Home\",\"psk\":\"\",\"mode\":\"x\"}",
               "unknown key: ssid, psk and name only");
   refuse_join("{\"ssid\":\"Home\",\"psk\":\"\",\"averyveryverylongkey\":\"x\"}",
