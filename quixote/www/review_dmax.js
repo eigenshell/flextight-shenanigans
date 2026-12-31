@@ -4,6 +4,7 @@
 async function dmaxFromFreshScan(cal, head) {
   if (!ctl()) return;
   try {
+    await scannerSettingsReadAgainForAnotherScanner();
     const fresh = await ft("dmaxFresh", cal, head || "", liveBar.px, today());
     const hasNothingToMeasure = fresh.put === null && !fresh.why;
     if (hasNothingToMeasure) return;

@@ -336,14 +336,12 @@ static bool is_the_stored_list_of_another_scanner(const scan_stream* stream) {
     &g_stored_faulty_pixels.of_the_running_task;
   char connected[SC_SCANNER_ID_LENGTH + 1];
   if(stored->pixels.count == 0 ||
-     stored->scanner_id_or_empty[0] == '\0' ||
-     sc_copy_kept_scanner_id(connected) == false ||
-     strcmp(stored->scanner_id_or_empty, connected) == 0) {
+     sc_is_another_scanner_connected(stored->scanner_id_or_empty, connected) ==
+       false) {
     return false;
   }
   char text[128];
-  snprintf(text, sizeof text,
-           "faulty.txt: not used: it belongs to scanner %s, not to %s\n",
+  snprintf(text, sizeof text, SC_OF_ANOTHER_SCANNER_FORMAT "\n", "faulty.txt",
            stored->scanner_id_or_empty, connected);
   say_for_stream(stream, SC_MESSAGE_OUT, text);
   return true;

@@ -2312,6 +2312,7 @@ CONNECTED_SCANNER_ID = "FP00000001"
 motorpositions = run_fixture(
     "motorpositions", "motorpositions",
     env={"FTIO_FAKE_SCANNER_ID": CONNECTED_SCANNER_ID})
+SCANNER_MARK = "# scanner %s\n" % CONNECTED_SCANNER_ID
 MOTOR_POSITIONS_FILE = (ROOT / "tests" / "fixtures" / "motor_positions" /
                         "FP00804010.txt")
 
@@ -2326,6 +2327,8 @@ def test_page_setup_imports_a_motor_positions_file_as_the_focus_curve(
     assert out["warning"] == "This overrides learned settings."
     assert out["seeded"] == {"ok": True, "changed": 1}
     assert out["refused"] == "motor positions file: focus point 3 has no CCD"
+    out["cancelled"]["focusTxt"] = \
+        out["cancelled"]["focusTxt"].removesuffix(SCANNER_MARK)
     assert out["cancelled"] == {
         "asked": "This motor positions file is for scanner FP00804010, but"
                  " scanner %s is connected. Import it anyway?"
@@ -2344,7 +2347,7 @@ def test_page_setup_imports_a_motor_positions_file_as_the_focus_curve(
                        text=True)
     assert r.returncode == 0, r.stderr
     assert (box / "focus.txt").read_text() == \
-        json.loads(r.stdout)["focus_txt"]
+        json.loads(r.stdout)["focus_txt"] + SCANNER_MARK
     assert out["focusmapAfter"].startswith("# focusmap 3\n")
     assert [line for line in out["focusmapAfter"].splitlines()
             if not line.startswith("#")] == []
@@ -2362,7 +2365,8 @@ def test_page_setup_imports_a_motor_positions_file_as_the_focus_curve(
     assert out["after"] == out["before"]
     assert out["afterStatus"]["dirty"] is False
     assert out["afterStatus"]["store_failed"] is False
-    assert (box / "focusmap.txt").read_text() == out["after"]["focusmap"]
+    assert (box / "focusmap.txt").read_text() == \
+        out["after"]["focusmap"] + SCANNER_MARK
 
 
 FLICKERING_CCD_PIXEL = 2600

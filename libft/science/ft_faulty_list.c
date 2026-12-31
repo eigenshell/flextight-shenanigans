@@ -5,7 +5,6 @@
 
 #include "ft_format.h"
 
-#define SCANNER_MARK "# scanner "
 #define IGNORED_MARK "# ignored "
 #define LINE_READ_BYTES 128
 
@@ -30,26 +29,8 @@ typedef struct list_reader {
   size_t position;
 } list_reader;
 
-static bool is_id_character(char character) {
-  return (character >= '0' && character <= '9') ||
-         (character >= 'A' && character <= 'Z') ||
-         (character >= 'a' && character <= 'z');
-}
-
 static bool starts_with(const char* text, const char* start) {
   return strncmp(text, start, strlen(start)) == 0;
-}
-
-static bool is_scanner_id_read(const char* text,
-                               char scanner_id[FT_SCANNER_ID_BYTES + 1]) {
-  size_t length = 0;
-  while(length < FT_SCANNER_ID_BYTES && is_id_character(text[length])) length++;
-  if(length != FT_SCANNER_ID_BYTES || is_id_character(text[length])) {
-    return false;
-  }
-  memcpy(scanner_id, text, length);
-  scanner_id[length] = '\0';
-  return true;
 }
 
 static bool is_pixel_read(const char* text, ft_defects* pixel) {
@@ -59,8 +40,7 @@ static bool is_pixel_read(const char* text, ft_defects* pixel) {
 }
 
 static list_line_kind find_line_kind(const char* text, list_line* line) {
-  if(starts_with(text, SCANNER_MARK) &&
-     is_scanner_id_read(text + strlen(SCANNER_MARK), line->scanner_id)) {
+  if(ft_is_scanner_mark(text, strlen(text), line->scanner_id)) {
     return LINE_NAMING_THE_SCANNER;
   }
   if(starts_with(text, IGNORED_MARK) &&
@@ -239,13 +219,6 @@ static int32_t append_new_pixel(ft_faulty_list_text* out,
   return 0;
 }
 
-static int32_t append_scanner(ft_faulty_list_text* out, const char* scanner_id,
-                              ft_err* error) {
-  if(append(out, SCANNER_MARK, strlen(SCANNER_MARK), error) != 0) return -1;
-  if(append(out, scanner_id, strlen(scanner_id), error) != 0) return -1;
-  return append(out, "\n", 1, error);
-}
-
 static int32_t append_edited_lines(const char* text, size_t length,
                                    line_editor* editor,
                                    ft_faulty_list_text* out, ft_err* error) {
@@ -306,16 +279,10 @@ int32_t ft_change_faulty_list(const char* text, size_t length,
                         ? before.scanner_id_or_empty
                         : connected_or_empty;
   if(is_empty(&after) || owner[0] == '\0') return 0;
-  return append_scanner(out, owner, error);
-}
-
-size_t ft_append_scanner_to_faulty_list(const char* text, size_t length,
-                                        const char* scanner_id,
-                                        char* named_out) {
-  if(length > 0) memcpy(named_out, text, length);
-  bool is_last_line_ended = length == 0 || text[length - 1] == '\n';
-  ft_format(named_out + length, FT_FAULTY_LIST_SCANNER_MARK_BYTES,
-            "%s" SCANNER_MARK "%s\n", is_last_line_ended ? "" : "\n",
-            scanner_id);
-  return length + strlen(named_out + length);
+  if(out->length + FT_SCANNER_MARK_BYTES > sizeof out->text) {
+    return ft_fail(error, "the list is longer than %d bytes",
+                   FT_FAULTY_LIST_BYTES_MAX);
+  }
+  out->length = ft_replace_scanner_mark(out->text, out->length, owner);
+  return 0;
 }

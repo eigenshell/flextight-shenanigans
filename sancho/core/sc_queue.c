@@ -90,7 +90,8 @@ static bool is_window_safe_on(const ft_lens* lens, const sc_task* task,
   reason[0] = 0;
   const ft_holder* holder = ft_find_holder(task->holder);
   if(holder == NULL) return true;
-  if(sc_plan_window(window, lens, holder, &fields, &refusal) == 0) {
+  const ft_lens* own = sc_get_lens_of_the_connected_scanner(lens, NULL);
+  if(sc_plan_window(window, own, holder, &fields, &refusal) == 0) {
     reason[0] = 0;
     return true;
   }

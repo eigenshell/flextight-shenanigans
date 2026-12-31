@@ -319,6 +319,14 @@ static bool is_data_segment_read(const uint8_t* cdb) {
 #define FACTORY_PAGE_SEGMENT_HIGH_BYTE 0xd8
 #define FACTORY_PAGE_SCANNER_ID_OFFSET 0x37
 
+static uint32_t g_scanner_id_reads;
+
+static bool is_this_scanner_id_read_misread(void) {
+  const char* misread = getenv("FTIO_FAKE_SCANNER_ID_READ_MISREAD");
+  g_scanner_id_reads++;
+  return misread != NULL && strtoul(misread, NULL, 10) == g_scanner_id_reads;
+}
+
 static void put_the_scanner_id_into_a_factory_page_read(const uint8_t* cdb,
                                                         uint8_t* data,
                                                         uint32_t data_len) {
@@ -334,6 +342,10 @@ static void put_the_scanner_id_into_a_factory_page_read(const uint8_t* cdb,
     if(at >= address && at - address < data_len) {
       data[at - address] = (uint8_t)scanner_id[i];
     }
+  }
+  if(is_this_scanner_id_read_misread() &&
+     FACTORY_PAGE_SCANNER_ID_OFFSET >= address) {
+    data[FACTORY_PAGE_SCANNER_ID_OFFSET - address] = 'q';
   }
 }
 

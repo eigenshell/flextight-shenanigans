@@ -674,9 +674,12 @@ static qx_cli_exit judge_the_preview(scan_run* run,
   return QX_CLI_EXIT_OK;
 }
 
-static void measure_the_previews_dmax(void* context, const qx_cli_parts* parts,
-                                      const qx_cli_part* part) {
+static void load_the_scanners_files_then_measure_dmax(void* context,
+                                                      const qx_cli_parts* parts,
+                                                      const qx_cli_part* part) {
   scan_run* run = context;
+  load_scanner_file(run, "/api/focus.txt", ftw_lens);
+  load_scanner_file(run, "/api/dmax.txt", ftw_dmax_load);
   qx_cli_dmax_measure_fresh(run->client, run->session.token, run->engine, parts,
                             part);
 }
@@ -717,7 +720,8 @@ static qx_cli_exit stream_the_preview(scan_run* run) {
   qx_cli_parts_check_dark_lines_of_new_scan(&preview.parts, run->boot,
                                             run->preview_task_id);
   qx_cli_preview_set_holder(&preview, run->options->holder);
-  qx_cli_preview_on_first_image(&preview, measure_the_previews_dmax, run);
+  qx_cli_preview_on_first_image(&preview,
+                                load_the_scanners_files_then_measure_dmax, run);
   preview.test_stall_before_the_image_ms = run->options->test_engine_stall_ms;
   qx_cli_replay_outcome outcome = qx_cli_preview_replay(
     &preview, &spool, run->strip_spool_path, run->options->stop, &error);
@@ -987,8 +991,6 @@ static qx_cli_exit render_the_frames_left_for_dust_removal(scan_run* run) {
 }
 
 static qx_cli_exit scan_in_control(scan_run* run) {
-  load_scanner_file(run, "/api/focus.txt", ftw_lens);
-  load_scanner_file(run, "/api/dmax.txt", ftw_dmax_load);
   qx_cli_exit result = check_scanner_free(run);
   if(result != QX_CLI_EXIT_OK) return result;
   ft_err error = {""};

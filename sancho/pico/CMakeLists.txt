@@ -185,6 +185,7 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_label.c
   ${LIBFT_DIR}/core/ft_progress.c
   ${LIBFT_DIR}/core/ft_focus_text.c
+  ${LIBFT_DIR}/core/ft_scanner_mark.c
   ${LIBFT_DIR}/core/ft_text.c
   ${LIBFT_DIR}/science/ft_faulty_pixels.c
   ${LIBFT_DIR}/science/ft_faulty_list.c

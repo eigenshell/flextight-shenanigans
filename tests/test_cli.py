@@ -1730,6 +1730,22 @@ def test_every_scan_of_qx_has_its_dark_lines_checked(tools, tmp_path):
         s.close()
 
 
+def test_qx_leaves_out_the_light_measured_on_another_scanner(tools, tmp_path):
+    another_scanners = "6200 185 53 330 340 350 14000 14100 14200 5 5 5 -\n"
+    (tmp_path / "dmax.txt").write_text(
+        another_scanners + "# scanner ZZ00000001\n")
+    s, r, _ = one_frame_scan(tools, tmp_path,
+                             {"FTIO_FAKE_SCANNER_ID": "AB12345678",
+                              "FTIO_FAKE_DARK_NOISE": "1"})
+    s.close()
+    assert r.returncode == 0, r.stderr
+    *rows, mark = [line for line in
+                   (tmp_path / "dmax.txt").read_text().splitlines()
+                   if line[:1].isdigit() or line.startswith("# scanner ")]
+    assert mark == "# scanner AB12345678"
+    assert rows and not [row for row in rows if row.startswith("6200 ")]
+
+
 def test_scan_window_refused_as_unsafe_says_why(tools, srv, tmp_path):
     r, out = scan_a_window(tools, srv, tmp_path,
                            WINDOW_PAST_THE_HOLDERS_WIDTH_UM)

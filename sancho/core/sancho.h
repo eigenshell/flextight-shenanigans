@@ -41,6 +41,16 @@ int32_t sc_copy_kept_inquiry(uint8_t response_out[SC_KEPT_INQUIRY_LENGTH]);
 
 bool sc_copy_kept_scanner_id(char scanner_id_out[SC_SCANNER_ID_LENGTH + 1]);
 
+bool sc_copy_scanner_id_read_twice(
+  char scanner_id_or_empty_out[SC_SCANNER_ID_LENGTH + 1]);
+
+bool sc_is_another_scanner_connected(
+  const char* owner_id_or_empty,
+  char connected_id_out[SC_SCANNER_ID_LENGTH + 1]);
+
+#define SC_OF_ANOTHER_SCANNER_FORMAT \
+  "%s: not used: it belongs to scanner %s, not to %s"
+
 void sc_close_scanner(scanner_info* info);
 
 #endif

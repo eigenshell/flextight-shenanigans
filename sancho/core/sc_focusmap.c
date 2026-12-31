@@ -8,6 +8,7 @@
 
 #include "ft.h"
 #include "ft_focusmap.h"
+#include "ft_scanner_mark.h"
 #include "sc_thread.h"
 
 typedef char reason_holds_an_ft_err_whole_message
@@ -16,6 +17,7 @@ typedef char reason_holds_an_ft_err_whole_message
 void sc_focusmap_init(sc_focusmap* focusmap, sc_focusmap_store* store,
                       void* store_context) {
   ft_clear_focusmap(&focusmap->map);
+  focusmap->scanner_id_or_empty[0] = 0;
   focusmap->origin = SC_FOCUSMAP_MISSING;
   focusmap->is_dirty = false;
   focusmap->is_store_failed = false;
@@ -52,8 +54,31 @@ sc_focusmap_origin sc_focusmap_load(sc_focusmap* focusmap, const char* text,
     focusmap->origin = SC_FOCUSMAP_LOADED;
   }
   sc_focusmap_origin origin = focusmap->origin;
+  focusmap->scanner_id_or_empty[0] = 0;
+  if(origin == SC_FOCUSMAP_LOADED) {
+    ft_find_scanner_mark(text, length, focusmap->scanner_id_or_empty);
+  }
   sc_lock_give(&focusmap->lock);
   return origin;
+}
+
+void sc_focusmap_copy_scanner_id(
+  sc_focusmap* focusmap,
+  char scanner_id_or_empty_out[FT_SCANNER_ID_BYTES + 1]) {
+  sc_lock_take(&focusmap->lock);
+  memcpy(scanner_id_or_empty_out, focusmap->scanner_id_or_empty,
+         sizeof focusmap->scanner_id_or_empty);
+  sc_lock_give(&focusmap->lock);
+}
+
+void sc_focusmap_claim_for(sc_focusmap* focusmap, const char* scanner_id) {
+  sc_lock_take(&focusmap->lock);
+  if(focusmap->scanner_id_or_empty[0] == 0) {
+    memcpy(focusmap->scanner_id_or_empty, scanner_id,
+           sizeof focusmap->scanner_id_or_empty);
+    if(focusmap->map.trust_count > 0) focusmap->is_dirty = true;
+  }
+  sc_lock_give(&focusmap->lock);
 }
 
 ft_focusmap_result sc_focusmap_merge(sc_focusmap* focusmap, const char* text,
@@ -81,13 +106,18 @@ static size_t measure_the_text(const ft_focusmap* map) {
   return length;
 }
 
-static char* format_the_text_or_null(const ft_focusmap* map,
+static char* format_the_text_or_null(const sc_focusmap* focusmap,
                                      const sc_focusmap_buffer* buffer,
                                      size_t* length) {
-  size_t capacity = measure_the_text(map) + 1;
+  const ft_focusmap* map = &focusmap->map;
+  bool is_owned = focusmap->scanner_id_or_empty[0] != 0;
+  size_t capacity =
+    measure_the_text(map) + 1 + (is_owned ? FT_SCANNER_MARK_BYTES : 0);
   char* text = buffer->allocate_or_null(buffer->context, capacity);
   if(text == NULL) return NULL;
   *length = ft_format_focusmap(map, text, capacity);
+  *length =
+    ft_replace_scanner_mark(text, *length, focusmap->scanner_id_or_empty);
   return text;
 }
 
@@ -130,7 +160,7 @@ int32_t sc_focusmap_flush(sc_focusmap* focusmap,
     return 0;
   }
   size_t length = 0;
-  char* text = format_the_text_or_null(&focusmap->map, buffer, &length);
+  char* text = format_the_text_or_null(focusmap, buffer, &length);
   if(text == NULL) {
     focusmap->is_store_failed = true;
     sc_lock_give(&focusmap->lock);
@@ -146,6 +176,7 @@ int32_t sc_focusmap_empty_and_store(sc_focusmap* focusmap) {
   sc_lock_take(&focusmap->lock);
   wait_while_flushing(focusmap);
   ft_clear_focusmap(&focusmap->map);
+  focusmap->scanner_id_or_empty[0] = 0;
   if(focusmap->store == NULL) {
     focusmap->is_dirty = false;
     sc_lock_give(&focusmap->lock);

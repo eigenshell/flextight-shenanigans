@@ -79,6 +79,9 @@ typedef struct sc_fields_scan {
 ft_line_period_setting sc_get_window_line_period_setting(
   const sc_window_fields* fields);
 
+const ft_lens* sc_get_lens_of_the_connected_scanner(
+  const ft_lens* stored, const sc_message_target* message_or_null);
+
 int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
                        const ft_holder* holder, sc_window_fields* fields,
                        const sc_message_target* message);

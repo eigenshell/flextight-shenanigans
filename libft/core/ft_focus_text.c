@@ -212,6 +212,7 @@ int32_t ft_parse_lens_and_kept_motor_positions(ft_lens* lens,
 
     const char* cursor = line;
     while(*cursor == ' ' || *cursor == '\t') cursor++;
+    ft_is_scanner_mark(line, strlen(line), parsed.scanner_id_or_empty);
     if(*cursor == '#' || *cursor == '\0' || *cursor == '\r') continue;
     if(is_too_long) {
       return ft_fail(error, "focus file line %u: too long",

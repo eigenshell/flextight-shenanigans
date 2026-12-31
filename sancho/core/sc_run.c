@@ -161,26 +161,37 @@ void sc_copy_scan_template(sc_scan_template which,
 }
 
 static SC_NOT_INLINED_SO_ITS_BUFFERS_LEAVE_THE_STACK_WITH_IT int32_t
-read_page_keeping_a_scanner_id(io_scanner_handle scanner,
-                               const sc_read_buffer_page* page) {
+read_page_copying_a_scanner_id(io_scanner_handle scanner,
+                               const sc_read_buffer_page* page,
+                               uint8_t scanner_id_out[SC_SCANNER_ID_LENGTH],
+                               uint32_t* scanner_id_reads) {
   uint8_t buffer[PAGE_BUFFER_LENGTH];
   int32_t response = sc_read_page(scanner, page, buffer);
-  if(page->offset == SC_SCANNER_ID_FLASH_OFFSET &&
-     response >= SC_SCANNER_ID_LENGTH) {
-    sc_keep_scanner_id_from_flash(buffer);
+  if(page->segment_high_byte == SC_FACTORY_PAGE_SEGMENT_HIGH_BYTE) {
+    uint32_t at = SC_SCANNER_ID_FLASH_OFFSET - page->offset;
+    if(response >= (int32_t)(at + SC_SCANNER_ID_LENGTH)) {
+      memcpy(scanner_id_out, buffer + at, SC_SCANNER_ID_LENGTH);
+      (*scanner_id_reads)++;
+    }
   }
   return response;
 }
 
 static void read_page_burst(io_scanner_handle scanner,
                             const sc_message_target* message) {
+  uint8_t scanner_ids[2][SC_SCANNER_ID_LENGTH];
+  uint32_t scanner_id_reads = 0;
   for(uint32_t i = 0; i < SC_FLEXCOLOR_PAGE_BURST_COUNT; i++) {
     const sc_read_buffer_page* page = &sc_flexcolor_page_burst[i];
-    int32_t response = read_page_keeping_a_scanner_id(scanner, page);
+    int32_t response = read_page_copying_a_scanner_id(
+      scanner, page, scanner_ids[scanner_id_reads % 2], &scanner_id_reads);
     if(response < 0) {
       sc_say(message, SC_MESSAGE_OUT, "%s: %s\n", page->name,
              io_describe_last_failure(response));
     }
+  }
+  if(scanner_id_reads == 2) {
+    sc_keep_scanner_id_if_both_reads_agree(scanner_ids[0], scanner_ids[1]);
   }
 }
 

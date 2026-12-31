@@ -25,6 +25,9 @@
 typedef int32_t sc_api_check_file_function(void* context, const char* file_name,
                                            const char* text, size_t text_length,
                                            char reason[SC_API_REASON_MAX]);
+typedef int32_t sc_api_store_file_function(void* context, const char* file_name,
+                                           const char* text,
+                                           size_t text_length);
 typedef void sc_api_file_stored_function(void* context, const char* file_name);
 
 typedef struct sc_api_config {
@@ -38,6 +41,7 @@ typedef struct sc_api_config {
   const char* version;
   sc_api_check_file_function* check_file;
   void* check_context;
+  sc_api_store_file_function* store_for_the_connected_scanner_or_null;
   sc_api_file_stored_function* after_storing_file_or_null;
   sc_data* data_ring;
   uint32_t data_socket_ping_ms;
