@@ -10,8 +10,7 @@
 #include "ft_format.h"
 
 #define CHANNELS 3
-#define CHANNEL_MARKER_PIXEL 100
-#define CHANNEL_MARKER_VALUE "0"
+#define CHANNEL_START_BYTES_MAX 8
 #define FAULTY_PIXEL_VALUE "+999"
 #define ADDED_TO_THE_SCANNERS_OWN "added"
 #define NO_CHANNEL_YET -1
@@ -62,10 +61,34 @@ static bool read_number_and_word(const char* line, long* number,
   return length > 0;
 }
 
+static bool is_digit(char character) {
+  return character >= '0' && character <= '9';
+}
+
+static size_t find_farthest_line_end(const table_reader* reader) {
+  size_t bytes_left = reader->length - reader->position;
+  size_t channel_end = reader->position + (bytes_left < CHANNEL_START_BYTES_MAX
+                                             ? bytes_left
+                                             : CHANNEL_START_BYTES_MAX);
+  size_t at = reader->position;
+  while(at < channel_end && reader->text[at] == ' ') at++;
+  size_t first_digit = at;
+  while(at < channel_end && is_digit(reader->text[at])) at++;
+  if(at == first_digit || at == channel_end || reader->text[at] != '\t') {
+    return reader->length;
+  }
+  at++;
+  while(at < channel_end && reader->text[at] == ' ') at++;
+  bool is_second_number_unsigned =
+    at < channel_end && is_digit(reader->text[at]);
+  return is_second_number_unsigned ? channel_end : reader->length;
+}
+
 static void copy_table_line_cut_to_fit(table_reader* reader, char* line,
                                        size_t line_capacity) {
   size_t line_length = 0;
-  while(reader->position < reader->length &&
+  size_t farthest_end = find_farthest_line_end(reader);
+  while(reader->position < farthest_end &&
         reader->text[reader->position] != '\n' &&
         reader->text[reader->position] != '\r' &&
         reader->text[reader->position] != '\0') {
@@ -75,7 +98,7 @@ static void copy_table_line_cut_to_fit(table_reader* reader, char* line,
     }
     reader->position++;
   }
-  if(reader->position < reader->length) reader->position++;
+  if(reader->position < farthest_end) reader->position++;
   line[line_length] = '\0';
 }
 
@@ -86,11 +109,6 @@ static table_reader start_reading(const char* text, size_t length) {
 
 static bool is_table_left(const table_reader* reader) {
   return reader->position < reader->length;
-}
-
-static bool is_line_ended(const table_reader* reader) {
-  char last = reader->text[reader->position - 1];
-  return last == '\n' || last == '\r' || last == '\0';
 }
 
 static table_line read_table_line(table_reader* reader) {
@@ -105,8 +123,8 @@ static table_line read_table_line(table_reader* reader) {
   if(read_number_and_word(line, &pixel, word) == false) {
     return LINE_WITHOUT_A_FAULTY_PIXEL;
   }
-  if(pixel == CHANNEL_MARKER_PIXEL && strcmp(word, CHANNEL_MARKER_VALUE) == 0) {
-    reader->channel++;
+  if(is_digit(word[0])) {
+    if(reader->channel < CHANNELS) reader->channel++;
     return LINE_STARTING_A_CHANNEL;
   }
   bool is_faulty = reader->channel >= 0 &&
@@ -248,6 +266,11 @@ static void append_text(table_writer* table, const char* text) {
   append_bytes(table, text, strlen(text));
 }
 
+static bool is_line_ended(const table_writer* table) {
+  char last = table->text[table->length - 1];
+  return last == '\n' || last == '\r' || last == '\0';
+}
+
 static bool is_listed(const ft_faulty_pixels* faulty, uint32_t channel,
                       int32_t ccd_pixel) {
   for(uint32_t index = 0; index < faulty->count_per_channel[channel]; index++) {
@@ -276,6 +299,7 @@ static uint32_t append_defects_of_channel(table_writer* table,
     ft_format(entry, sizeof entry,
               "%d\t" FAULTY_PIXEL_VALUE "\t" ADDED_TO_THE_SCANNERS_OWN "\n",
               (int)ccd_pixel);
+    if(is_line_ended(table) == false) append_text(table, "\n");
     append_text(table, entry);
   }
   return without_room;
@@ -299,7 +323,6 @@ uint32_t ft_add_defects_to_faulty_table(const char* faul_pixs_text_or_null,
     append_bytes(&table, reader.text + line_start,
                  reader.position - line_start);
     if(line == LINE_STARTING_A_CHANNEL && channels_done < CHANNELS) {
-      if(is_line_ended(&reader) == false) append_text(&table, "\n");
       without_room += append_defects_of_channel(
         &table, defects, (uint32_t)channels_done, &listed);
       channels_done++;
