@@ -1609,8 +1609,8 @@ def test_sweep_waiting_answer(ctl):
     t = ctl.wait_for(lambda: (lambda t: t["state"] == "waiting" and
                               t["crops"] == 5 and t)(ctl.task(tid)))
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid,
-                   {"sweep": [1, 2, 3, 4]}) == \
-        (422, {"error": "focus: more than 8 crops in all"})
+                   {"sweep": [1, 2, 3, 4, 5, 6, 7, 8]}) == \
+        (422, {"error": "focus: more than 12 crops in all"})
     assert ctl.req("PUT", "/api/tasks/%d/focus" % tid, {"offset": -250}) == \
         (200, {"ok": True})
     assert ctl.wait(tid)["state"] == "done"

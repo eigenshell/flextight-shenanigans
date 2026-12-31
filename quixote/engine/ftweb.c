@@ -60,6 +60,7 @@
 #include "qx_film_shift.h"
 #include "qx_flat.h"
 #include "qx_focus.h"
+#include "qx_focus_sweep.h"
 #include "qx_frame_print.h"
 #include "qx_frames.h"
 #include "qx_job_text.h"
@@ -175,6 +176,7 @@ struct ftw {
   ft_print_frame strip_frame;
   ft_image strip_balance_image;
   qx_focus focus;
+  qx_focus_sweep focus_sweep;
   edge_joined_strips edge_joined;
   qx_output output;
   editor_look* look;
@@ -291,6 +293,7 @@ void ftw_free(ftw* w) {
   preview_free(w);
   stream_free(w);
   qx_focus_free(&w->focus);
+  qx_focus_sweep_free(&w->focus_sweep);
   qx_flat_free(&w->live_bar_flat);
   qx_output_free(&w->output);
   look_free(w->look);
@@ -2264,6 +2267,61 @@ int ftw_probe_add(ftw* w, double offset, const unsigned short* raw,
   if(qx_focus_measure_whole_width_sharpness(&scan, &sharpness, &error) != 0)
     return fail_e(w, &error);
   return ftw_probe_point(w, offset, sharpness);
+}
+
+int ftw_focus_sweep_begin(ftw* w, const char* focus_txt, size_t length,
+                          const char* connected_scanner_id_or_empty) {
+  ft_err error = {""};
+  return status_or_fail(
+    w,
+    qx_focus_sweep_begin(&w->focus_sweep, focus_txt, length,
+                         connected_scanner_id_or_empty, &error),
+    &error);
+}
+
+int ftw_focus_sweep_preview_begin(ftw* w, const unsigned short* cal,
+                                  size_t cal_n, const char* faul, size_t faul_n,
+                                  const char* meta, size_t meta_n, int slide) {
+  ft_err error = {""};
+  return status_or_fail(
+    w,
+    qx_focus_sweep_begin_preview(
+      &w->focus_sweep, cal, cal_n, faul, faul_n, meta, meta_n,
+      slide ? FT_FILM_SLIDE : FT_FILM_NEGATIVE, &error),
+    &error);
+}
+
+int ftw_focus_sweep_preview_feed(ftw* w, const unsigned short* raw,
+                                 size_t raw_n) {
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_focus_sweep_feed_preview(&w->focus_sweep, raw, raw_n, &error),
+    &error);
+}
+
+int ftw_focus_sweep_preview_end(ftw* w) {
+  ft_err error = {""};
+  return status_or_fail(w, qx_focus_sweep_end_preview(&w->focus_sweep, &error),
+                        &error);
+}
+
+int ftw_focus_sweep_next(ftw* w) {
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_focus_sweep_next(&w->focus_sweep, &w->out, &error), &error);
+}
+
+int ftw_focus_sweep_add(ftw* w, double offset, const unsigned short* raw,
+                        size_t raw_n, const unsigned short* cal, size_t cal_n,
+                        const char* faul, size_t faul_n, const char* meta,
+                        size_t meta_n) {
+  qx_focus_raw_scan scan = {raw, raw_n, cal, cal_n, faul, faul_n, meta, meta_n};
+  ft_err error = {""};
+  double sharpness;
+  if(qx_focus_measure_whole_width_sharpness(&scan, &sharpness, &error) != 0 ||
+     qx_focus_sweep_add_crop(&w->focus_sweep, offset, sharpness, &error) != 0)
+    return fail_e(w, &error);
+  return 0;
 }
 
 int ftw_probe_judge(ftw* w, double ppi, int bin, double centre, double width,

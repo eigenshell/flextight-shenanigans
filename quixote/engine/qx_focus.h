@@ -202,6 +202,8 @@ qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
                                           const ft_crop_request* request,
                                           int64_t window_ppi);
 
+double qx_focus_band_height_mm(double ppi, int32_t bin);
+
 int32_t qx_focus_strip_load(qx_focus* focus, const char* text, size_t length);
 
 int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,

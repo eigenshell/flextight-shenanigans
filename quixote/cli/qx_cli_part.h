@@ -12,7 +12,7 @@
 #include "ftweb.h"
 #include "qx_cli_record.h"
 
-#define QX_CLI_PART_CROPS 9
+#define QX_CLI_PART_CROPS 13
 #define QX_CLI_PART_WINDOW_CROP 0
 
 typedef struct qx_cli_part {

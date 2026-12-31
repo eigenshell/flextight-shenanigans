@@ -121,6 +121,21 @@
       "withinMs": 2500
     },
     {
+      "name": "determine-focus",
+      "user": "finds the button that determines the focus in setup",
+      "reach": [
+        {
+          "open": "#settings"
+        }
+      ],
+      "proves": [
+        {
+          "shown": "#df-start"
+        }
+      ],
+      "withinMs": 2500
+    },
+    {
       "name": "faulty-pixel-added",
       "user": "adds a faulty CCD pixel to the list in setup",
       "reach": [

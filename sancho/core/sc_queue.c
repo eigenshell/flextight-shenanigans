@@ -428,7 +428,7 @@ sc_answer_result sc_queue_answer_focus(sc_queue* queue, uint32_t id,
   } else if(answer->form == SC_FOCUS_SWEEP &&
             answer->sweep_count >= 1 &&
             answer->sweep_count <= SC_FOCUS_CROPS_MAX) {
-    if(slot->crops_done + answer->sweep_count > SC_FOCUS_CROPS_MAX) {
+    if(slot->crops_done + answer->sweep_count > SC_FOCUS_CROPS_IN_ALL_MAX) {
       result = SC_ANSWER_TOO_MANY_CROPS;
     }
     for(uint32_t index = 0;

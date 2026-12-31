@@ -835,7 +835,7 @@ def run_page(pages, tmp_path, mode, rule=None, crops=True, env=None,
     if gate:
         gf.write_text("")
     srv = Server(ROOT / "sancho" / "posix" / "ftwebd_simulated", box,
-                 env=dict(env or {}, FTIO_FAKE_IMAGE=str(raw),
+                 env=dict({"FTIO_FAKE_IMAGE": str(raw)}, **(env or {}),
                           FTWEBD_SIMULATED_PAGE_CLOCK=str(pages.clock.path)),
                  alive_ms=alive_ms, now_s=pages.clock.now_s, devs=devs,
                  args=args(tmp_path) if callable(args) else args)
@@ -2446,6 +2446,59 @@ def test_page_setup_locks_the_microcode_upload_while_the_scanner_is_busy(
     assert button_and_words(out["setupUploading"]) == \
         upload_locked(UPLOAD_LOCKS_THE_UPLOAD)
     assert button_and_words(out["setupUploaded"]) == UPLOAD_FREE
+
+
+FAKE_SHARPEST_CCD_OFFSET_STEPS = 700
+determinefocus = run_fixture(
+    "determinefocus", "determinefocus", crops=False,
+    env={"FTIO_FAKE_SCANNER_ID": CONNECTED_SCANNER_ID,
+         "FTIO_FAKE_IMAGE": "", "FTIO_FAKE_FILM": "strip",
+         "FTIO_FAKE_FOCUS_STEPS": str(FAKE_SHARPEST_CCD_OFFSET_STEPS)})
+BUILT_IN_CORRECTION_STEPS_BY_PPI = {
+    1200: -11278, 1500: -4778, 2000: -1358, 3000: 0, 6300: 0}
+DEPTH_OF_FIELD_STEPS_BY_PPI = {1500: 5474, 3000: 1838, 6300: 651}
+NOTHING_LEFT_BEHIND = {"live": 0, "scans": 0, "spools": False, "library": []}
+
+
+@needs_chrome
+def test_page_determine_focus_that_stops_leaves_the_focus_curve(
+        determinefocus):
+    out, _, _ = determinefocus
+    unchanged = out["before"]
+    assert "24x217 4000" in unchanged["focusmap"]
+    assert out["whileItRuns"] == {"start": True, "cancel": False,
+                                  "mayQueue": False}
+    assert out["cancelled"] == dict(
+        unchanged, said="Cancelled: the focus curve is unchanged.",
+        err=False, left=NOTHING_LEFT_BEHIND)
+    assert out["failed"] == dict(
+        unchanged, said="Focus not determined: refused by the test."
+        " The focus curve is unchanged.",
+        err=True, left=NOTHING_LEFT_BEHIND)
+
+
+@needs_chrome
+def test_page_determine_focus_corrects_the_focus_curve(determinefocus):
+    out, _, _ = determinefocus
+    determined = out["determined"]
+    assert (determined["said"], determined["err"]) == (
+        "Focus determined: the new focus curve is in use.", False)
+    assert determined["left"] == NOTHING_LEFT_BEHIND
+    assert "24x217 4000" not in determined["focusmap"]
+    corrections = dict(
+        tuple(map(float, line.split("=")[1].split()))
+        for line in determined["focusTxt"].splitlines()
+        if line.startswith("correct"))
+    assert set(corrections) == set(BUILT_IN_CORRECTION_STEPS_BY_PPI)
+    for ppi, depth_of_field_steps in DEPTH_OF_FIELD_STEPS_BY_PPI.items():
+        sharpest = (BUILT_IN_CORRECTION_STEPS_BY_PPI[ppi] +
+                    FAKE_SHARPEST_CCD_OFFSET_STEPS)
+        off = abs(corrections[ppi] - sharpest)
+        assert off < depth_of_field_steps / 4, corrections
+    assert determined["focusTxt"].endswith(SCANNER_MARK)
+    sweeps = [t for t in out["posted"] if t["kind"] == "scan"]
+    assert [t["window"]["ppi"] for t in sweeps] == [1500, 3000, 6300]
+    assert all(t["window"]["bin"] == 1 for t in sweeps)
 
 
 FLICKERING_CCD_PIXEL = 2600

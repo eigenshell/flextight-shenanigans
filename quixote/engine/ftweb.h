@@ -160,6 +160,23 @@ int ftw_probe_add(ftw* w, double offset, const unsigned short* raw,
                   const char* crop_txt, size_t crop_txt_bytes);
 int ftw_probe_point(ftw* w, double offset, double sharpness);
 
+int ftw_focus_sweep_begin(ftw* w, const char* focus_txt_or_empty,
+                          size_t focus_txt_bytes,
+                          const char* connected_scanner_id_or_empty);
+int ftw_focus_sweep_preview_begin(ftw* w, const unsigned short* cal,
+                                  size_t cal_bytes, const char* faul_or_null,
+                                  size_t faul_bytes, const char* preview_txt,
+                                  size_t preview_txt_bytes, int slide);
+int ftw_focus_sweep_preview_feed(ftw* w, const unsigned short* raw,
+                                 size_t raw_bytes);
+int ftw_focus_sweep_preview_end(ftw* w);
+int ftw_focus_sweep_next(ftw* w);
+int ftw_focus_sweep_add(ftw* w, double offset, const unsigned short* raw,
+                        size_t raw_bytes, const unsigned short* cal,
+                        size_t cal_bytes, const char* faul_or_null,
+                        size_t faul_bytes, const char* crop_txt,
+                        size_t crop_txt_bytes);
+
 int ftw_probe_judge(ftw* w, double ppi, int bin, double centre, double width,
                     double reference, int lean);
 int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,

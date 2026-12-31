@@ -92,6 +92,10 @@ _Avoid_: lens curve, focus baseline, optics positions
 How far the lens and the CCD, moved together, sit from the focus curve at a scale, in motor steps.
 _Avoid_: tandem offset, focus shift
 
+**Determine focus**:
+The one-off run in Setup that measures the sharpest focus offset at three scales on a frame in a 35 mm holder and corrects the focus curve by it.
+_Avoid_: focus calibration, lens fit, autofocus
+
 **Motor positions file**:
 FlexColor's export of the scanner's current motor positions: twenty numbered slots of CCD, lens and drum positions. Importing one sets the focus curve; exporting one carries the focus curve and focus map out.
 _Avoid_: positions file, FlexColor focus file, motor table

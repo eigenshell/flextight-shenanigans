@@ -330,7 +330,7 @@ async function scan(out) {
 }
 const KEEP_THE_TASKS_POSTED = '(()=>{window.tasksPosted=[];const f0=window.fetch;window.fetch=(u,o)=>{' +
   'if(String(u)==="/api/tasks"&&o&&o.method==="POST")tasksPosted.push(JSON.parse(o.body));return f0(u,o)}})()';
-async function landAndPick(out) {
+async function landWithALibrary() {
   await stubFileSystemAccessAsHeadlessChromiumShowsNoPicker("granted", "granted", "", R().sid, false);
   await cdp("Page.navigate", { url: R().url }, R().sid);
   await until('document.getElementById("em").options.length > 0', "landing");
@@ -342,6 +342,9 @@ async function landAndPick(out) {
   if (!(await ev("outReady()"))) await ev('document.getElementById("oq-create").click()');
   await until('outReady() && !document.getElementById("scan").disabled', "library created");
   await until('document.getElementById("holder").options.length > 1', "holders");
+}
+async function landAndPick(out) {
+  await landWithALibrary();
   out.holder = await ev('document.getElementById("holder").selectedOptions[0].textContent');
   await until('/no scans yet/.test(document.getElementById("recent").textContent)', "recent scans", 30000);
   out.recent = await ev('document.getElementById("recent").textContent');
@@ -4586,6 +4589,39 @@ async function motorpositions(out) {
 const serverFocusTxtAndMap = () => ev(`(async()=>({focusTxt:await fetch("/api/focus.txt",{headers:H()}).then(r=>r.text()),
   focusmap:await fetch("/api/focusmap",{headers:H()}).then(r=>r.text())}))()`);
 
+const DF_SAY = 'document.getElementById("df-say")';
+const clickInDetermineFocus = id => ev(`document.getElementById("${id}").click()`);
+const REFUSE_THE_SWEEP_AT_6300_PPI = `(()=>{const f0=window.fetch;
+  window.fetch=(u,o)=>String(u)==="/api/tasks"&&o&&o.method==="POST"&&/"ppi":6300/.test(o.body)
+    ?Promise.resolve(new Response('{"error":"refused by the test"}',{status:500})):f0(u,o)})()`;
+const LEFT_BEHIND = `(async()=>({live:(await api("/api/tasks")).tasks.filter(t=>!ended(t.state)).length,
+  scans:(await api("/api/tasks")).tasks.filter(t=>t.kind==="scan").length,
+  spools:(await SD.strips()).includes(DF_STRIP),library:(await libFoldersLastNameFirst()).folders.map(f=>f.name)}))()`;
+async function determineFocusEnds() {
+  await until("!dfRun", "determine focus ended", 240000);
+  return { said: await ev(DF_SAY + ".textContent"), err: await ev(DF_SAY + '.classList.contains("err")'),
+    ...(await serverFocusTxtAndMap()), left: await ev(LEFT_BEHIND) };
+}
+async function determinefocus(out) {
+  await landWithALibrary();
+  await ev('location.hash="#settings"');
+  await until('!document.getElementById("settings").hidden && !document.getElementById("df-start").disabled', "setup screen");
+  await ev('api("/api/focusmap",{method:"PUT",body:"24x217 4000 offset -350 3 20261114\\n"})');
+  await clickInDetermineFocus("df-start");
+  out.determined = await determineFocusEnds();
+  out.posted = await ev("tasksPosted");
+  await ev('api("/api/focusmap",{method:"PUT",body:"24x217 4000 offset -350 3 20261114\\n"})');
+  out.before = await serverFocusTxtAndMap();
+  await clickInDetermineFocus("df-start");
+  await until('/at 1500 ppi/.test(' + DF_SAY + ".textContent)", "the first sweep", 120000);
+  out.whileItRuns = await ev('({start:document.getElementById("df-start").disabled,cancel:document.getElementById("df-cancel").hidden,mayQueue:mayQueueFrames()})');
+  await clickInDetermineFocus("df-cancel");
+  out.cancelled = await determineFocusEnds();
+  await ev(REFUSE_THE_SWEEP_AT_6300_PPI);
+  await clickInDetermineFocus("df-start");
+  out.failed = await determineFocusEnds();
+}
+
 const FAULTY_PIXELS_SHOWN = `(()=>{const text=id=>document.getElementById(id).textContent,rows=id=>[...document.querySelectorAll("#"+id+" .row")].map(row=>row.querySelector("span").textContent);
   return {suggested:rows("fp-suggested"),added:rows("fp-added"),own:text("fp-own"),other:text("fp-other"),when:text("fp-when"),said:text("fp-say"),isError:document.getElementById("fp-say").classList.contains("err"),
     disabled:[...document.querySelectorAll("#fp-set button")].filter(b=>b.disabled).map(b=>b.textContent),
@@ -8814,9 +8850,9 @@ async function singlepassjoined(out) {
   out.measured = await ev("__measured");
 }
 
-const MODES = { singlepass, singlepassreload, singlepassolder, singlepassstop, singlepasscancel, singlepassfails, singlepassjoined, whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, microcodelock, stuckfolder, blocksitself, sliders };
+const MODES = { determinefocus, singlepass, singlepassreload, singlepassolder, singlepassstop, singlepasscancel, singlepassfails, singlepassjoined, whiteclipped, retryframes, retryfailed, rescanframe, reloadmidrescan, previewretry, previewretrystopped, retrygreyed, scanlogagain, librarygrid, recentorder, scanlogsliders, cropleft, crophalfheld, scanlogscan, scanlogactions, scanlogcontrols, editoroverlaps, editorlog, scanlogframes, scanlogstart, scanlogdiscard, scanlogwriter, scanlogtrouble, scanlog, wideframe, landingasksnoresolution, frameresolution, dmaxoff, dmaxoffstart, holderland, oldserver, oldserverreview, oldpreview, holderrefused, again: againMode, oldscan, orient, nogpu, softgpu, motorpositions, panel, dustpv, full, replay, reopen, jobQueue, fail, viewer, live, landing, library, libviewer, mixedfolder, unreadablerecord, secondpreview, addscan, scanscreen, stopthenadd, stopthenscan, scanincountdown, stopsaving, stopended, emptypreview, stoppreview, leftunread, nextscan, strandedsave, takeoverleft, leftforanother, newerunread, takeoverlibraries, olderrecent, reloadmidscan, reloadstepheld, tasksunread, takenwhileopening, takeoversaving, idlecontrol, readonlyscan, addbuttons, addtoold, addrefused, folderfull, watchfolder, refusedstart, unanswered, twolibraries, leftpreview, noframes, passingfailure, recordsgone, unreadableheader, abandonedrun, tworuns, swappedpreview, latechunk, lateframes, mapok, mapsearch, mapnear, probeoff, edge, speed, cropheld, edits: framesMode, edits2: frames2Mode, races, folder, livestop, qsswitch, short, recover, broken, cutnext, goneunseen, gonebackoff, cropsunsaved, deletedscan, probereload, answerrefused: probefails, failsafterthechoice: probefails, failsatthestream, probestoppedunseen, windowendedunseen, probelistunread, probelistunreadnopreview: probelistunread, stepfails, leftoverwindow, sweptwhileswitching, switchedwhiledeciding: sweptwhileswitching, numberusedagain, deleteasks, deletewhilestarting, deletewhilestarted: deletewhilestarting, deletewhilesavingno: deletewhilesaving, deletewhilesavingyes: deletewhilesaving, deletewhilesavingfails: deletewhilesaving, fileerror, faultypixels, microcodelock, stuckfolder, blocksitself, sliders };
 async function run(out) {
-  if (!["singlepass", "singlepassreload", "singlepassolder", "singlepassstop", "singlepasscancel", "singlepassfails", "singlepassjoined", "editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks", "microcodelock"].includes(R().mode))
+  if (!["determinefocus", "singlepass", "singlepassreload", "singlepassolder", "singlepassstop", "singlepasscancel", "singlepassfails", "singlepassjoined", "editoroverlaps", "editorlog", "scanlogframes", "scanlogstart", "scanlogdiscard", "scanlogwriter", "scanlogtrouble", "landing", "library", "libviewer", "librarygrid", "recentorder", "scanlog", "mixedfolder", "unreadablerecord", "newerunread", "addbuttons", "scanscreen", "addtoold", "folderfull", "noframes", "passingfailure", "recordsgone", "unreadableheader", "softgpu", "holderland", "landingasksnoresolution", "frameresolution", "wideframe", "dmaxoff", "dmaxoffstart", "oldserver", "oldserverreview", "oldpreview", "holderrefused", "deletedscan", "deleteasks", "microcodelock"].includes(R().mode))
     await scan(out);
   await MODES[R().mode](out);
 }
