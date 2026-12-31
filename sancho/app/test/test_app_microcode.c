@@ -369,6 +369,73 @@ static void test_a_bring_up_that_finds_no_scanner_ends_with_an_event(void) {
   finish();
 }
 
+static reply_seen send_to_the_scanner(bool has_job) {
+  static sc_api_reply reply;
+  memset(&reply, 0, sizeof reply);
+  sc_microcode_send(&reply, has_job);
+  return copy_reply(&reply);
+}
+
+static void check_send_is_refused(bool has_job, const char* error) {
+  char expected[EXPECTED_TEXT_BYTES];
+  snprintf(expected, sizeof expected, "{\"error\":\"%s\"}", error);
+  reply_seen sent = send_to_the_scanner(has_job);
+  CHECK(sent.code == 409);
+  CHECK(strcmp(sent.body, expected) == 0);
+  CHECK(sc_queue_step(&g_queue) != SC_STEP_QUEUED_CALL);
+}
+
+static void test_a_send_is_refused_unless_idle_stored_and_running(void) {
+  start("micro", false);
+  note_seen(SC_SCANNER_SEEN_RUNNING);
+  check_send_is_refused(false, "no microcode is stored");
+  CHECK(post(g_first_image, FT_MICROCODE_BYTES, false).code == 202);
+  check_send_is_refused(true, "busy: a task is queued or running");
+  note_seen(SC_SCANNER_SEEN_LOADER);
+  check_send_is_refused(false, "the scanner does not run its microcode");
+  note_seen(SC_SCANNER_SEEN_RUNNING);
+  note_upload(SC_SCANNER_UPLOAD_RUNNING, NULL);
+  check_send_is_refused(false,
+                        "busy: the microcode is being sent to the scanner");
+  finish();
+}
+
+static void test_a_send_restarts_the_scanner_and_uploads_the_stored_one(void) {
+  start("micro", false);
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  CHECK(sc_scanner_bring_up(reason) == 0);
+  CHECK(post(g_first_image, FT_MICROCODE_BYTES, false).code == 202);
+  reply_seen sent = send_to_the_scanner(false);
+  CHECK(sent.code == 202);
+  CHECK(strcmp(sent.body, "{\"uploading\":true}") == 0);
+  CHECK(strstr(get().body, "\"state\":\"uploading\"") != NULL);
+  uint64_t events_before_the_call = sc_events_top(&g_events);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL);
+  char expected[EXPECTED_TEXT_BYTES];
+  write_state_json(expected, sizeof expected, "microcode", g_first_sha256,
+                   "idle", "null");
+  CHECK(strcmp(get().body, expected) == 0);
+  CHECK(sc_events_top(&g_events) != events_before_the_call);
+  finish();
+}
+
+static void test_a_send_without_an_answer_ends_as_failed(void) {
+  start("micro", false);
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  CHECK(sc_scanner_bring_up(reason) == 0);
+  CHECK(post(g_first_image, FT_MICROCODE_BYTES, false).code == 202);
+  CHECK(setenv("FTIO_FAKE_RESTART", "no-answer", 1) == 0);
+  CHECK(send_to_the_scanner(false).code == 202);
+  CHECK(sc_queue_step(&g_queue) == SC_STEP_QUEUED_CALL);
+  CHECK(unsetenv("FTIO_FAKE_RESTART") == 0);
+  reply_seen state = get();
+  CHECK(strstr(state.body, "\"scanner\":\"none\"") != NULL);
+  CHECK(strstr(state.body, "\"state\":\"failed\"") != NULL);
+  CHECK(strstr(state.body, "switch it off, wait 10 s and switch it on") !=
+        NULL);
+  finish();
+}
+
 static void test_a_post_whose_store_fails_is_500_and_frees_the_next_post(void) {
   start("micro-scan", false);
   note_seen(SC_SCANNER_SEEN_RUNNING);
@@ -793,6 +860,9 @@ int main(void) {
   test_post_while_an_upload_runs_409();
   test_post_with_the_scanner_running_stores_without_upload();
   test_a_bring_up_that_finds_no_scanner_ends_with_an_event();
+  test_a_send_is_refused_unless_idle_stored_and_running();
+  test_a_send_restarts_the_scanner_and_uploads_the_stored_one();
+  test_a_send_without_an_answer_ends_as_failed();
   test_a_post_whose_store_fails_is_500_and_frees_the_next_post();
   test_what_the_scanner_notes_is_what_the_page_reads();
   test_image_borrow_returns_the_stored_bytes();

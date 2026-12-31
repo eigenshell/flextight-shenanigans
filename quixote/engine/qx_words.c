@@ -81,6 +81,16 @@ static void add_upload_failed(ft_text_buffer* buffer, const qx_json* error,
   add_text(buffer, way_on);
 }
 
+static const char* say_why_the_stored_one_cannot_be_sent(const qx_json* scanner,
+                                                         bool is_one_stored) {
+  if(is_one_stored == false)
+    return "No microcode is stored: choose one before sending it.";
+  if(qx_json_string_is(scanner, "microcode") == false)
+    return "The scanner does not run its microcode now: the next scan uploads "
+           "the stored one by itself.";
+  return "";
+}
+
 static int32_t write_microcode_status(const void* context,
                                       ft_text_buffer* buffer,
                                       ft_err* error_or_null) {
@@ -133,6 +143,11 @@ static int32_t write_microcode_status(const void* context,
   ft_append_text(buffer, "\",\"replace\":\"");
   add_text(buffer,
            qx_json_is_js_truthy(stored) ? "Replace" : "Choose" ELLIPSIS);
+  ft_append_text(buffer, "\",\"why_not_send\":\"");
+  add_text(buffer, say_why_the_stored_one_cannot_be_sent(
+                     scanner, qx_json_is_js_truthy(stored)));
+  ft_append_text(buffer, "\",\"last_failure\":\"");
+  if(is_failed) add_js_string_of_value(buffer, error);
   ft_append_text(buffer, "\"}");
   return 0;
 }

@@ -25,6 +25,14 @@
 #define INQUIRY_PRODUCT_OFFSET 16
 #define INQUIRY_VERSION_OFFSET 32
 #define CHUNK_FIRST_SEGMENT_HIGH_BYTE 0x30
+#define IDLE_POLLS_IN_A_ROW_BEFORE_A_RESTART 3
+#define IDLE_POLL_MS 1000
+#define IDLE_BEFORE_A_RESTART_TIMEOUT_MS 60000
+#define FORGET_SETTLE_MS 100
+#define QUIET_WHILE_THE_LOADER_SETS_UP_ITS_SCSI_CHIP_MS 3000
+#define LOADER_ANSWER_TIMEOUT_MS 30000
+#define LOADER_PROBE_MS 1000
+#define LAST_OPCODE_READ_BYTES_EVEN_FOR_THE_16_BIT_DMA 2
 
 bool sc_has_sent_scan_descriptor_since_the_microcode_started;
 static void reopen_where_the_microcode_answers(io_scanner_handle* scanner,
@@ -214,4 +222,105 @@ sc_upload_result sc_upload_microcode(io_scanner_handle* scanner,
          "upload complete. Don't upload again until a power cycle\n");
   sc_run_reset_session();
   return SC_UPLOAD_DONE;
+}
+
+static bool is_idle_poll_after_poll(io_scanner_handle scanner,
+                                    const sc_message_target* message) {
+  uint32_t start_ms = io_monotonic_ms();
+  uint32_t idle_polls = 0;
+  while(io_monotonic_ms() - start_ms <= IDLE_BEFORE_A_RESTART_TIMEOUT_MS) {
+    int32_t status = sc_poll_scanner_ready(scanner);
+    idle_polls = status == 0 ? idle_polls + 1 : 0;
+    if(idle_polls == IDLE_POLLS_IN_A_ROW_BEFORE_A_RESTART) return true;
+    io_sleep_ms(IDLE_POLL_MS);
+  }
+  sc_say(message, SC_MESSAGE_ERROR, "restart: the scanner is not idle\n");
+  return false;
+}
+
+static bool is_the_known_microcode_running(io_scanner_handle scanner,
+                                           const sc_message_target* message) {
+  uint8_t inquiry[SC_INQUIRY_LENGTH];
+  int32_t response = sc_send_inquiry(scanner, inquiry);
+  if(response >= 0 &&
+     ft_is_microcode_whose_restart_is_known(inquiry, (size_t)response))
+    return true;
+  sc_say(message, SC_MESSAGE_ERROR,
+         "restart: not known for what answers now\n");
+  return false;
+}
+
+static bool is_the_known_loader_in_the_mapped_flash(
+  io_scanner_handle scanner, const sc_message_target* message) {
+  static const sc_read_buffer_page inquiry_template = {
+    FT_LOADER_INQUIRY_TEMPLATE_SEGMENT >> 8, FT_LOADER_INQUIRY_TEMPLATE_OFFSET,
+    FT_LOADER_INQUIRY_TEMPLATE_BYTES, "loader inquiry"};
+  uint8_t loader[FT_LOADER_INQUIRY_TEMPLATE_BYTES];
+  int32_t response = sc_read_page(scanner, &inquiry_template, loader);
+  if(response >= 0 &&
+     ft_is_loader_whose_restart_is_known(loader, (size_t)response))
+    return true;
+  sc_say(message, SC_MESSAGE_ERROR,
+         "restart: the known loader is not in the scanner's flash\n");
+  return false;
+}
+
+static bool has_forgotten_the_opcode_that_replays_the_last_upload(
+  io_scanner_handle scanner, const sc_message_target* message) {
+  static const sc_read_buffer_page last_opcode = {
+    FT_LOADER_VARIABLES_SEGMENT >> 8, FT_LOADER_LAST_OPCODE_OFFSET,
+    LAST_OPCODE_READ_BYTES_EVEN_FOR_THE_16_BIT_DMA, "loader last opcode"};
+  uint8_t command[10];
+  uint8_t packet[FT_RESTART_PACKET_MAX_BYTES];
+  uint8_t read_back[LAST_OPCODE_READ_BYTES_EVEN_FOR_THE_16_BIT_DMA];
+  ft_err error;
+  int32_t length = ft_build_forget_the_loaders_last_opcode(
+    command, packet, sizeof packet, &error);
+  if(length > 0 &&
+     sc_write_and_let_the_main_loop_run_it(
+       scanner, command, packet, (uint32_t)length, SC_COMMAND_TIMEOUT_MS,
+       FORGET_SETTLE_MS) >= 0 &&
+     sc_read_page(scanner, &last_opcode, read_back) ==
+       (int32_t)sizeof read_back &&
+     read_back[0] == 0)
+    return true;
+  sc_say(message, SC_MESSAGE_ERROR,
+         "restart: the scanner did not take a write to its memory\n");
+  return false;
+}
+
+static sc_restart_result wait_for_the_loader(io_scanner_handle scanner) {
+  uint32_t start_ms = io_monotonic_ms();
+  io_sleep_ms(QUIET_WHILE_THE_LOADER_SETS_UP_ITS_SCSI_CHIP_MS);
+  while(io_monotonic_ms() - start_ms <= LOADER_ANSWER_TIMEOUT_MS) {
+    uint8_t inquiry[SC_INQUIRY_LENGTH];
+    int32_t response = sc_send_inquiry(scanner, inquiry);
+    if(response >= 0 && ft_is_loader(inquiry, (size_t)response))
+      return SC_RESTART_LOADER_ANSWERS;
+    if(response >= 0) return SC_RESTART_MICROCODE_KEPT_RUNNING;
+    io_sleep_ms(LOADER_PROBE_MS);
+  }
+  return SC_RESTART_NO_ANSWER;
+}
+
+sc_restart_result sc_restart_into_the_loader(io_scanner_handle scanner,
+                                             const sc_message_target* message) {
+  if(is_the_known_microcode_running(scanner, message) == false ||
+     is_idle_poll_after_poll(scanner, message) == false ||
+     is_the_known_loader_in_the_mapped_flash(scanner, message) == false ||
+     has_forgotten_the_opcode_that_replays_the_last_upload(scanner, message) ==
+       false)
+    return SC_RESTART_REFUSED_AND_NOTHING_CHANGED;
+  uint8_t command[10];
+  uint8_t packet[FT_RESTART_PACKET_MAX_BYTES];
+  ft_err error;
+  int32_t length =
+    ft_build_restart_into_the_loader(command, packet, sizeof packet, &error);
+  if(length < 0) return SC_RESTART_REFUSED_AND_NOTHING_CHANGED;
+  int32_t response =
+    io_send_command(scanner, command, 10, IO_TO_DEVICE, packet,
+                    (uint32_t)length, CHUNK_OR_TRAILER_TIMEOUT_MS);
+  sc_say(message, SC_MESSAGE_OUT, "restart into the loader: %s\n",
+         response < 0 ? io_describe_last_failure(response) : "ok");
+  return wait_for_the_loader(scanner);
 }

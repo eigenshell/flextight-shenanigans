@@ -295,6 +295,71 @@ static void test_aborted_failure_keeps_the_scanner(void) {
   sc_scanner_close();
 }
 
+static void use_restart(const char* outcome) {
+  CHECK(setenv("FTIO_FAKE_RESTART", outcome, 1) == 0);
+}
+
+static void bring_up_running_microcode(bool is_image_stored) {
+  use_restart("");
+  start_scanner("micro-scan", is_image_stored);
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  CHECK(sc_scanner_bring_up(reason) == 0);
+  g_call_count = 0;
+}
+
+static void test_the_stored_microcode_is_sent_without_a_power_cycle(void) {
+  bring_up_running_microcode(true);
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  CHECK(sc_scanner_send_the_stored_microcode(reason) == 0);
+  CHECK(reason[0] == '\0');
+  CHECK(g_call_count == 4);
+  CHECK(is_seen_call(0, SC_SCANNER_SEEN_LOADER));
+  CHECK(is_upload_call(1, SC_SCANNER_UPLOAD_RUNNING));
+  CHECK(is_upload_call(2, SC_SCANNER_UPLOAD_IDLE));
+  CHECK(is_seen_call(3, SC_SCANNER_SEEN_RUNNING));
+  CHECK(g_images_lent == 0);
+  CHECK(preview(false) == SC_WINDOW_SCANNED);
+  sc_scanner_close();
+}
+
+static void test_a_restart_without_an_answer_asks_for_the_power_switch(void) {
+  bring_up_running_microcode(true);
+  use_restart("no-answer");
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  CHECK(sc_scanner_send_the_stored_microcode(reason) == -1);
+  CHECK(strstr(reason, "switch it off, wait 10 s and switch it on") != NULL);
+  CHECK(g_call_count == 1);
+  CHECK(is_seen_call(0, SC_SCANNER_SEEN_NONE));
+  use_restart("");
+  CHECK(preview(false) == SC_WINDOW_SCANNED);
+  CHECK(find_last_call(CALL_SEEN)->seen == SC_SCANNER_SEEN_RUNNING);
+  CHECK(find_last_call(CALL_UPLOAD)->upload == SC_SCANNER_UPLOAD_IDLE);
+  sc_scanner_close();
+}
+
+static void check_the_scanner_keeps_its_microcode(const char* restart,
+                                                  bool is_image_stored,
+                                                  const char* expected) {
+  bring_up_running_microcode(is_image_stored);
+  use_restart(restart);
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  CHECK(sc_scanner_send_the_stored_microcode(reason) == -1);
+  CHECK(strstr(reason, expected) != NULL);
+  CHECK(g_call_count == 0);
+  CHECK(preview(false) == SC_WINDOW_SCANNED);
+  CHECK(count_opens() == 1);
+  sc_scanner_close();
+  use_restart("");
+}
+
+static void test_the_scanner_keeps_its_microcode_when_it_cannot_restart(void) {
+  check_the_scanner_keeps_its_microcode("another-loader", true,
+                                        "keeps its microcode");
+  check_the_scanner_keeps_its_microcode("ignored", true,
+                                        "kept running its microcode");
+  check_the_scanner_keeps_its_microcode("", false, NO_STORED_IMAGE_REASON);
+}
+
 int main(void) {
   CHECK(ft_load_holders(sc_embedded_holder_files,
                         sc_embedded_holder_file_count) == 0);
@@ -305,5 +370,8 @@ int main(void) {
   test_the_first_open_is_a_job_that_says_each_task_tries_again();
   test_unaborted_failure_loses_the_scanner_then_reopens();
   test_aborted_failure_keeps_the_scanner();
+  test_the_stored_microcode_is_sent_without_a_power_cycle();
+  test_a_restart_without_an_answer_asks_for_the_power_switch();
+  test_the_scanner_keeps_its_microcode_when_it_cannot_restart();
   return TEST_DONE();
 }

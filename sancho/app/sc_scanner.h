@@ -52,6 +52,9 @@ bool sc_scanner_post_first_open(sc_queue* queue);
 
 int32_t sc_scanner_bring_up(char reason[SC_SCANNER_REASON_BYTES]);
 
+int32_t sc_scanner_send_the_stored_microcode(
+  char reason[SC_SCANNER_REASON_BYTES]);
+
 void sc_scanner_close(void);
 
 #endif

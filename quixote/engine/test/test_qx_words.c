@@ -114,6 +114,37 @@ static void test_microcode_runs_when_the_scanner_answers_with_it(void) {
   free(s);
 }
 
+static void test_the_stored_microcode_can_be_sent_to_a_running_scanner(void) {
+  const char* t =
+    "{\"scanner\":\"microcode\",\"stored\":{\"version\":\"3.06\"},"
+    "\"state\":\"idle\",\"error\":null}";
+  char* s = qx_words_microcode_status(t, strlen(t));
+  CHECK(said(s, "why_not_send", ""));
+  CHECK(said(s, "last_failure", ""));
+  free(s);
+  t =
+    "{\"scanner\":\"microcode\",\"stored\":{\"version\":\"3.06\"},"
+    "\"state\":\"failed\",\"error\":\"it kept running\"}";
+  s = qx_words_microcode_status(t, strlen(t));
+  CHECK(said(s, "outcome", "runs"));
+  CHECK(said(s, "last_failure", "it kept running"));
+  free(s);
+}
+
+static void test_why_the_microcode_cannot_be_sent(void) {
+  const char* t = "{\"scanner\":\"microcode\",\"stored\":null}";
+  char* s = qx_words_microcode_status(t, strlen(t));
+  CHECK(said(s, "why_not_send",
+             "No microcode is stored: choose one before sending it."));
+  free(s);
+  t = "{\"scanner\":\"none\",\"stored\":{\"version\":\"3.06\"}}";
+  s = qx_words_microcode_status(t, strlen(t));
+  CHECK(said(s, "why_not_send",
+             "The scanner does not run its microcode now: the next scan "
+             "uploads the stored one by itself."));
+  free(s);
+}
+
 static void test_microcode_sent_refusals_by_http_status(void) {
   char* s =
     qx_words_microcode_sent(400, "{\"error\":\"size\",\"size\":12}", 26);
@@ -221,6 +252,8 @@ int main(void) {
   test_microcode_stored_version_null_shows_nothing();
   test_microcode_uploading_is_needed_and_waits();
   test_microcode_runs_when_the_scanner_answers_with_it();
+  test_the_stored_microcode_can_be_sent_to_a_running_scanner();
+  test_why_the_microcode_cannot_be_sent();
   test_microcode_sent_refusals_by_http_status();
   test_microcode_sent_202_is_accepted();
   test_microcode_picked_refusals_name_the_file_and_sha256();

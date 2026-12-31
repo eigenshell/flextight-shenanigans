@@ -53,6 +53,46 @@ static void test_loader_is_scsi_loader_at_inquiry_product_byte_16(void) {
   CHECK(ft_is_loader(buf, 20) == 0);
 }
 
+static void test_restart_packets_match_what_the_emulated_scanner_took(void) {
+  static const unsigned char want_forget_cdb[10] = {0x3b, 0x01, 0,    0,    0,
+                                                    0,    0x00, 0x00, 0x0b, 0};
+  static const unsigned char want_forget[11] = {0x01, 0x21, 0x00, 0x00, 0x79, 0,
+                                                0,    0,    0,    0,    0};
+  static const unsigned char want_restart_cdb[10] = {0x3b, 0x01, 0,    0,    0,
+                                                     0,    0x00, 0x00, 0x0a, 0};
+  static const unsigned char want_restart[10] = {0x00, 0xf0, 0x00, 0xff, 0xf0,
+                                                 0,    0,    0,    0,    0};
+  unsigned char cdb[10];
+  ft_err e;
+  memset(buf, 0xee, sizeof buf);
+  CHECK(ft_build_forget_the_loaders_last_opcode(cdb, buf, sizeof buf, &e) ==
+        11);
+  CHECK(memcmp(cdb, want_forget_cdb, 10) == 0);
+  CHECK(memcmp(buf, want_forget, 11) == 0);
+  CHECK(ft_build_forget_the_loaders_last_opcode(cdb, buf, 10, &e) == -1);
+  memset(buf, 0xee, sizeof buf);
+  CHECK(ft_build_restart_into_the_loader(cdb, buf, sizeof buf, &e) == 10);
+  CHECK(memcmp(cdb, want_restart_cdb, 10) == 0);
+  CHECK(memcmp(buf, want_restart, 10) == 0);
+  CHECK(ft_build_restart_into_the_loader(cdb, buf, 9, &e) == -1);
+}
+
+static void test_restart_is_known_from_m333_to_l302_only(void) {
+  memset(buf, ' ', 36);
+  memcpy(buf + 8, "Imacon  FlexTight II    M333", 28);
+  CHECK(ft_is_microcode_whose_restart_is_known(buf, 36));
+  CHECK(ft_is_microcode_whose_restart_is_known(buf, 35) == false);
+  CHECK(ft_is_loader_whose_restart_is_known(buf, 36) == false);
+  memcpy(buf + 32, "M334", 4);
+  CHECK(ft_is_microcode_whose_restart_is_known(buf, 36) == false);
+  memcpy(buf + 8, "Imacon  SCSI Loader     L302", 28);
+  CHECK(ft_is_loader_whose_restart_is_known(buf, 36));
+  CHECK(ft_is_loader_whose_restart_is_known(buf, 35) == false);
+  CHECK(ft_is_microcode_whose_restart_is_known(buf, 36) == false);
+  memcpy(buf + 32, "L303", 4);
+  CHECK(ft_is_loader_whose_restart_is_known(buf, 36) == false);
+}
+
 static char p[2][FT_UPLOAD_PATH_BYTES];
 
 static void test_microcode_given_alone_else_beside_program_then_current(void) {
@@ -105,6 +145,8 @@ static void test_program_directory_plus_name_of_519_fits(void) {
 int main(void) {
   test_chunks_and_trailer_match_flexcolor_traces();
   test_loader_is_scsi_loader_at_inquiry_product_byte_16();
+  test_restart_packets_match_what_the_emulated_scanner_took();
+  test_restart_is_known_from_m333_to_l302_only();
   test_microcode_given_alone_else_beside_program_then_current();
   test_too_long_given_path_is_left_out_never_replaced();
   test_given_path_of_519_characters_fits();

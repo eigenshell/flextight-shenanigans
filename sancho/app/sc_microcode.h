@@ -39,6 +39,8 @@ sc_conn_body_destination sc_microcode_upload_destination(
   sc_api_reply* refusal, uint64_t declared_length_bytes,
   bool has_job_read_before_the_call, const char* unverified_phrase_or_empty);
 
+void sc_microcode_send(sc_api_reply* reply, bool has_job_read_before_the_call);
+
 bool sc_microcode_is_stored(void);
 
 int32_t sc_microcode_import_if_none_stored(

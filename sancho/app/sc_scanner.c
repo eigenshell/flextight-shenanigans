@@ -29,6 +29,15 @@
 #define NO_MICROCODE_ANSWER_REASON                           \
   "the microcode did not answer within 30 s of the upload: " \
   "power the scanner off (10 s or more) and on"
+#define RESTART_REFUSED_REASON                              \
+  "the scanner keeps its microcode: restarting it is only " \
+  "known for microcode M333 on loader L302, with the scanner idle"
+#define MICROCODE_KEPT_RUNNING_REASON \
+  "the scanner kept running its microcode: nothing was uploaded"
+#define NO_LOADER_ANSWER_REASON                                  \
+  "the scanner did not come back from its restart: switch it "   \
+  "off, wait 10 s and switch it on; the next scan then uploads " \
+  "the stored microcode"
 
 typedef enum {
   OPEN_ANSWERED,
@@ -48,6 +57,7 @@ typedef struct executor_only_state {
   bool is_lost;
   bool is_cold;
   bool is_quiet;
+  bool has_the_last_open_uploaded;
   open_outcome last_open;
   char reason[SC_SCANNER_REASON_BYTES];
 } executor_only_state;
@@ -170,11 +180,13 @@ static int32_t upload_to_the_loader_leaving_the_lamp_cold(void) {
     return -1;
   }
   g_executor.is_cold = true;
+  g_executor.has_the_last_open_uploaded = true;
   return 0;
 }
 
 static int32_t reopen_uploading_to_a_loader(void) {
   close_scanner();
+  g_executor.has_the_last_open_uploaded = false;
   g_executor.is_quiet = g_executor.last_open == OPEN_NOT_ANSWERED;
   g_executor.scanner =
     sc_find_and_open_scanner(SC_PREFER_MICROCODE, NULL, words()).device_handle;
@@ -312,6 +324,53 @@ int32_t sc_scanner_bring_up(char reason[SC_SCANNER_REASON_BYTES]) {
   if(reopen_uploading_to_a_loader() == 0) return 0;
   snprintf(reason, SC_SCANNER_REASON_BYTES, "%s", g_executor.reason);
   return -1;
+}
+
+static int32_t check_an_image_is_stored_before_the_scanner_needs_it(
+  char reason[SC_SCANNER_REASON_BYTES]) {
+  const sc_scanner_image* source = &g_executor.config->image;
+  reason[0] = '\0';
+  const uint8_t* image = source->borrow_or_null(source->context, reason);
+  if(image != NULL) {
+    source->give_back(source->context, image);
+    return 0;
+  }
+  if(reason[0] == '\0')
+    snprintf(reason, SC_SCANNER_REASON_BYTES, "%s", NO_STORED_IMAGE_REASON);
+  return -1;
+}
+
+static int32_t restart_then_upload(char reason[SC_SCANNER_REASON_BYTES]) {
+  switch(sc_restart_into_the_loader(g_executor.scanner,
+                                    &g_executor.config->message)) {
+    case SC_RESTART_LOADER_ANSWERS:
+      g_executor.is_lost = true;
+      return sc_scanner_bring_up(reason);
+    case SC_RESTART_REFUSED_AND_NOTHING_CHANGED:
+      snprintf(reason, SC_SCANNER_REASON_BYTES, "%s", RESTART_REFUSED_REASON);
+      return -1;
+    case SC_RESTART_MICROCODE_KEPT_RUNNING:
+      snprintf(reason, SC_SCANNER_REASON_BYTES, "%s",
+               MICROCODE_KEPT_RUNNING_REASON);
+      return -1;
+    case SC_RESTART_NO_ANSWER:
+      break;
+  }
+  g_executor.is_lost = true;
+  lose_the_scanner_none_answered();
+  snprintf(reason, SC_SCANNER_REASON_BYTES, "%s", NO_LOADER_ANSWER_REASON);
+  return -1;
+}
+
+int32_t sc_scanner_send_the_stored_microcode(
+  char reason[SC_SCANNER_REASON_BYTES]) {
+  if(check_an_image_is_stored_before_the_scanner_needs_it(reason) != 0)
+    return -1;
+  if(g_executor.is_lost) {
+    if(sc_scanner_bring_up(reason) != 0) return -1;
+    if(g_executor.has_the_last_open_uploaded) return 0;
+  }
+  return restart_then_upload(reason);
 }
 
 void sc_scanner_close(void) {

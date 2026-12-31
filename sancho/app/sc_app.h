@@ -30,6 +30,7 @@
 #define SC_APP_NAMES_LOOK_PERIOD_MS 1000
 #define SC_APP_NAMES_LOOK_PERIOD_AFTER_FAILED_REMAKES_MAX_MS 60000
 #define SC_APP_MICROCODE_PATH "/setup/microcode"
+#define SC_APP_MICROCODE_SEND_PATH "/setup/microcode/send"
 #define SC_APP_MICROCODE_END SC_MICROCODE_STORE_END
 #define SC_APP_NO_HOST_ERROR "no Host: use https://"
 #define SC_APP_NOT_A_PATH_ERROR "the address is not a path"
