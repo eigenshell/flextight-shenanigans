@@ -66,7 +66,9 @@ async function load() {
   if (first) await pick(first.n);
 }
 async function spoolSweep(s, ws, opened) {
-  const isStillOpen = () => cur === s && openScanId === s && openScan === opened;
+  const isStillOpen = () => cur === s && openScanId === s && openScan === opened,
+    isUnderWay = (name) => [...writersByWindowTask.values()].some((q) => q.s === s && q.name === name) ||
+      [...stripTasksById.values()].some((j) => !j.closed && j.name === name);
   const spools = (await SD.list(s)).map(([name, id, boot]) => [name, id, boot]);
   if (!isStillOpen()) return new Set();
   return queueCallUntilInputHolds(
@@ -82,7 +84,8 @@ async function spoolSweep(s, ws, opened) {
     (r) => {
       if (!isStillOpen()) return new Set();
       const namesWithCropsToRead = new Set(focusCropsScored().filter((crop) => crop.scanId === s).map((crop) => crop.name));
-      if (!keepSpoolsForTests) for (const n of r.gone) if (!namesWithCropsToRead.has(n)) SD.remove(s, n);
+      const mayRemove = isTaskListRead() && !keepSpoolsForTests;
+      if (mayRemove) for (const n of r.gone) if (!namesWithCropsToRead.has(n) && !isUnderWay(n)) SD.remove(s, n);
       return new Set(r.have);
     },
   );

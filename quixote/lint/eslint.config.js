@@ -6,6 +6,7 @@ import * as espree from "espree";
 import globals from "globals";
 
 const WWW = path.resolve(import.meta.dirname, "../www");
+const CHECKS = path.resolve(import.meta.dirname, "../checks");
 const PARSE = { ecmaVersion: "latest", sourceType: "script" };
 
 function read_top_level_names_or_none_when_unparsable(source) {
@@ -101,6 +102,13 @@ export default [
         message: NATIVE_TICK_BOX,
       }],
     },
+  },
+  { ...js.configs.recommended, basePath: CHECKS, files: ["**/*.mjs"] },
+  {
+    basePath: CHECKS,
+    files: ["**/*.mjs"],
+    languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: { ...globals.node, EventSource: "readonly" } },
+    rules: { "no-unused-vars": UNUSED_VARS_EXCEPT_SHARED_TOP_LEVEL },
   },
   ...SCRIPTS.map((file) => ({
     basePath: WWW,

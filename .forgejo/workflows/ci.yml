@@ -115,6 +115,8 @@ jobs:
         run: make -C tools/page check WASI_SDK="$WASI_SDK"
       - name: A broken feature map still fails, so the check is not blind
         run: make -C tools/page check-fails-on-a-broken-map WASI_SDK="$WASI_SDK"
+      - name: The page's own checks pass without a browser
+        run: make -C quixote/checks node WASI_SDK="$WASI_SDK"
 
   model:
     runs-on: docker

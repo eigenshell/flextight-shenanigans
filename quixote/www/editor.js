@@ -540,18 +540,19 @@ function edSaveAs(opened, want) {
   if (!edPendingWrite) {
     let resolveWritten;
     const pending = (edPendingWrite = { p: new Promise((r) => (resolveWritten = r)), resolveWritten, want });
-    (edWriteInFlight || Promise.resolve()).then(() => edPendingWrite === pending && edFlush());
+    (edWriteInFlight ? edWriteInFlight.p : Promise.resolve()).then(() => edPendingWrite === pending && edFlush());
   }
   edPendingWrite.want = want;
   return edPendingWrite;
 }
 function edFlush() {
   const pending = edPendingWrite;
-  if (!pending) return Promise.resolve(true);
+  const writtenBefore = edWriteInFlight ? edWriteInFlight.p : Promise.resolve(true);
+  if (!pending) return writtenBefore;
   edPendingWrite = null;
-  edWriteInFlight = pending.p;
-  pending.p.then(() => edWriteInFlight === pending.p && (edWriteInFlight = null));
-  edWrite(pending.want).then(() => pending.resolveWritten(true), (e) => {
+  edWriteInFlight = pending;
+  pending.p.then(() => edWriteInFlight === pending && (edWriteInFlight = null));
+  writtenBefore.then(() => edWrite(pending.want)).then(() => pending.resolveWritten(true), (e) => {
     pending.whyNotWritten = (e && e.message) || String(e);
     edSay("not kept: " + textForUser(e, "this frame's settings could not be saved"), e, pending.want.id);
     pending.resolveWritten(false);
@@ -571,7 +572,7 @@ async function edRender() {
   const { id, n, openGeneration, ready } = ed,
     asked = edLog(ed, "develop.asked", actedBy(), { frame: n, changed: ready ? undefined : false });
   if (!ready) return;
-  const settingsToWrite = edPendingWrite;
+  const settingsToWrite = edPendingWrite || edWriteInFlight;
   if (!(await edFlush())) {
     scanLog(id, "develop.failed", { frame: n, why: settingsToWrite.whyNotWritten }, [asked]);
     return;
