@@ -268,9 +268,10 @@ const ops = {
   version: () => (ok(X.ftw_version(w)), text()),
   emulsions: () => (ok(X.ftw_emulsions(w)), JSON.parse(text())),
   papers: () => (ok(X.ftw_papers(w)), JSON.parse(text())),
-  frameEstimate: (plannedJobText, n, isSinglePass) => {
+  frameEstimate: (plannedJobText, n, isSinglePass, strip) => {
     X.ftw_single_pass(w, isSinglePass ? 1 : 0);
-    return withPut([plannedJobText], (p, k) => (ok(X.ftw_frame_estimate(w, p, k, n)), JSON.parse(text())));
+    return withPut([plannedJobText, strip || ""], (p, k, s) =>
+      (ok(X.ftw_frame_estimate(w, p, k, n, s)), JSON.parse(text())));
   },
   resolutions: (ppis, holder) => withF64(ppis, (p, n) =>
     withPut([holder || ""], (h, k) => (ok(X.ftw_resolutions(w, p, n, h, k)), JSON.parse(text())))),
@@ -650,9 +651,9 @@ const ops = {
   logIndex: bytes => withPut([bytes], (...a) => (ok(X.ftw_log_index(w, ...a)), JSON.parse(text()))),
   thumbPx: () => X.ftw_thumb_long_side_px(),
   printOpen: scan => withPut([JSON.stringify(scan)], (...p) => (ok(X.ftw_print_open(w, ...p)), JSON.parse(text()))),
-  dmaxFresh: (calBytes, partHead, previewPx, takenDate) =>
-    withPut([calBytes, partHead, takenDate], (pc, nc, ph, nh, pt, nt) =>
-      (ok(X.ftw_dmax_fresh(w, pc, nc, ph, nh, previewPx, pt, nt)), JSON.parse(text()))),
+  dmaxFresh: (calBytes, partHead, previewPx, takenDate, strip) =>
+    withPut([calBytes, partHead, takenDate, strip || ""], (pc, nc, ph, nh, pt, nt, s) =>
+      (ok(X.ftw_dmax_fresh(w, pc, nc, ph, nh, previewPx, pt, nt, s)), JSON.parse(text()))),
   whiteCheck: (calBytes, partHead) =>
     withPut([calBytes, partHead], (...p) => (ok(X.ftw_white_check(w, ...p)), text())),
   focusmapFound: (task, date) =>

@@ -681,7 +681,7 @@ static void load_the_scanners_files_then_measure_dmax(void* context,
   load_scanner_file(run, "/api/focus.txt", ftw_lens);
   load_scanner_file(run, "/api/dmax.txt", ftw_dmax_load);
   qx_cli_dmax_measure_fresh(run->client, run->session.token, run->engine, parts,
-                            part);
+                            part, strip_of(run));
 }
 
 static qx_cli_exit stream_the_preview(scan_run* run) {

@@ -82,6 +82,18 @@ static void test_the_mean_over_the_lines_counts_not_one_line(void) {
   CHECK(is_clipped());
 }
 
+static void test_the_brightest_white_leaves_out_one_percent(void) {
+  make_burst(NORMAL_WHITE_DN);
+  set_white(0, BLUE, 12000, 12000);
+  set_white(1, BLUE, 12000, 12000);
+  set_white(2, BLUE, 11000, 11002);
+  uint32_t white_dn[3];
+  ft_err error;
+  CHECK(ft_measure_brightest_white(burst, LINES, PIXELS, white_dn, &error) ==
+        0);
+  CHECK(white_dn[GREEN] == NORMAL_WHITE_DN && white_dn[BLUE] == 11001);
+}
+
 static void expect_no_answer(uint32_t lines, uint32_t pixels) {
   bool clipped = false;
   ft_err error = {""};
@@ -106,6 +118,7 @@ int main(void) {
   test_a_white_where_the_sensor_stops_is_clipped();
   test_one_colour_over_one_percent_of_the_pixels_is_enough();
   test_the_mean_over_the_lines_counts_not_one_line();
+  test_the_brightest_white_leaves_out_one_percent();
   test_a_calibration_without_whites_gives_no_answer();
   return TEST_DONE();
 }

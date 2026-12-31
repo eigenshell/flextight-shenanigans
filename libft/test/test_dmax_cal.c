@@ -287,6 +287,35 @@ static void test_bad_table_text_is_refused_and_leaves_the_table(void) {
   }
 }
 
+static void test_the_white_that_clipped_is_kept_as_a_comment(void) {
+  ft_dmax_measure m = measure_clean_burst();
+  ft_dmax_table table = make_small_table(&m);
+  ft_clipping_white white = {"2026-12-31_001.preview2", 10412, 9800};
+  table.clipping_white = white;
+  char text[2048];
+  size_t length = ft_format_dmax_table(&table, text, sizeof text);
+  CHECK(
+    strstr(text, "\n# clipping white 10412 9800 2026-12-31_001.preview2\n") !=
+    NULL);
+  ft_dmax_table read_back = {0};
+  ft_err e;
+  CHECK(ft_parse_dmax_table(&read_back, text, length, &e) == 0);
+  CHECK(read_back.count == 2);
+  CHECK(strcmp(read_back.clipping_white.learned_on_strip,
+               white.learned_on_strip) == 0);
+  CHECK(read_back.clipping_white.dn_or_0 == 10412);
+  CHECK(read_back.clipping_white.dn_or_0_for_that_strip == 9800);
+  static const char spaced[] =
+    "# clipping white 10412 9800 2025 Brazil Fuji 200.preview2\r\n";
+  CHECK(ft_parse_dmax_table(&read_back, spaced, strlen(spaced), &e) == 0);
+  CHECK(strcmp(read_back.clipping_white.learned_on_strip,
+               "2025 Brazil Fuji 200.preview2") == 0);
+  CHECK(read_back.clipping_white.dn_or_0_for_that_strip == 9800);
+  static const char broken[] = "# clipping white 10412 9800\n";
+  CHECK(ft_parse_dmax_table(&read_back, broken, strlen(broken), &e) == 0);
+  CHECK(read_back.clipping_white.dn_or_0 == 0);
+}
+
 static void test_table_rows_take_any_spacing_and_a_date_of_31_bytes(void) {
   ft_dmax_table read_back = {0};
   ft_err e;
@@ -344,5 +373,6 @@ int main(void) {
   test_bad_table_text_is_refused_and_leaves_the_table();
   test_more_rows_than_the_table_holds_are_refused();
   test_table_rows_take_any_spacing_and_a_date_of_31_bytes();
+  test_the_white_that_clipped_is_kept_as_a_comment();
   return TEST_DONE();
 }
