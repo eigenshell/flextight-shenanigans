@@ -35,6 +35,8 @@ static const uint32_t FOCUS_POINT_SLOTS_PIVOT_SECOND[] = {3, 16, 7, 18};
 static const double FLEXCOLOR_FOCUS_POINT_SCALES_PPI[FOCUS_POINT_COUNT] = {
   5760, 2800, 1440, 960};
 #define FLEXCOLOR_DRUM_PER_PPI 100
+#define FOCUS_POINT_CCD_MIN_STEPS 50000
+#define FOCUS_POINT_LENS_MIN_STEPS 208000
 
 static const int32_t
   FLEXCOLOR_DEFAULT_SLOTS_FOR_MODEL_MASK_000C[SLOT_COUNT][COLUMN_COUNT] = {
@@ -331,6 +333,14 @@ static int32_t read_file(motor_positions_file* file, const char* text,
   return 0;
 }
 
+static bool is_focus_point_plausible(int64_t ccd_steps, int64_t lens_steps) {
+  return ccd_steps >= FOCUS_POINT_CCD_MIN_STEPS &&
+         ccd_steps <= FT_SCAN_CCD_MAX_STEPS &&
+         lens_steps >= FOCUS_POINT_LENS_MIN_STEPS &&
+         lens_steps <= FT_SCAN_LENS_MAX_STEPS &&
+         lens_steps - ccd_steps >= FT_SCAN_GAP_MIN_STEPS;
+}
+
 static int32_t check_focus_points(const motor_positions_file* file,
                                   ft_err* error) {
   for(uint32_t point = 0; point < FOCUS_POINT_COUNT; point++) {
@@ -343,7 +353,7 @@ static int32_t check_focus_points(const motor_positions_file* file,
     }
     int64_t ccd_steps = file->slot_values[slot][COLUMN_CCD];
     int64_t lens_steps = file->slot_values[slot][COLUMN_OPTIC];
-    if(ft_are_positions_safe(ccd_steps, lens_steps) == false) {
+    if(is_focus_point_plausible(ccd_steps, lens_steps) == false) {
       return ft_fail(error,
                      "motor positions file: focus point %u (CCD %lld, "
                      "OPTIC %lld) is outside the safe motor range",

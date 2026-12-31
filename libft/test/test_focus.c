@@ -70,19 +70,21 @@ static void test_lens_correction_is_linear_and_held_flat_past_the_ends(void) {
   CHECK(ft_find_optics_positions(&ft_lens_default, 1499, &c, &o) == -1);
 }
 
-static void test_safe_positions_are_the_fp_table_scanning_envelope(void) {
+static void test_safe_positions_hold_every_scan_and_stay_short_of_the_park(
+  void) {
   int64_t c, o;
-  CHECK(FT_SCAN_CCD_MIN_STEPS == 56674 && FT_SCAN_CCD_MAX_STEPS == 466453);
-  CHECK(FT_SCAN_LENS_MIN_STEPS == 217000 && FT_SCAN_LENS_MAX_STEPS == 1010000);
+  CHECK(FT_SCAN_CCD_MIN_STEPS == 56674 && FT_SCAN_CCD_MAX_STEPS == 476000);
+  CHECK(FT_SCAN_LENS_MIN_STEPS == 217000 && FT_SCAN_LENS_MAX_STEPS == 1018000);
   CHECK(FT_EXPLICIT_POSITIONS_MIN_SCALE_PPI == 980.0);
   CHECK(ft_are_positions_safe(317523, 530820));
   CHECK(ft_are_positions_safe(56674, 217000));
   CHECK(ft_are_positions_safe(466453, 833910));
   CHECK(!ft_are_positions_safe(56673, 217000));
   CHECK(!ft_are_positions_safe(56674, 216999));
-  CHECK(!ft_are_positions_safe(466454, 833910));
-  CHECK(ft_are_positions_safe(259254, 1010000));
-  CHECK(!ft_are_positions_safe(259254, 1010001));
+  CHECK(ft_are_positions_safe(476000, 833910));
+  CHECK(!ft_are_positions_safe(476001, 833910));
+  CHECK(ft_are_positions_safe(259254, 1018000));
+  CHECK(!ft_are_positions_safe(259254, 1018001));
   CHECK(ft_find_optics_positions(&ft_lens_default, 6400, &c, &o) == -1);
   CHECK(ft_are_positions_safe(285187, 998540));
   CHECK(ft_are_positions_safe(200000, 998540));
@@ -96,6 +98,9 @@ static void test_carrier_gap_must_be_at_least_150000_while_scanning(void) {
   CHECK(FT_PARK_GAP_STEPS == 1000 && FT_SCAN_GAP_MIN_STEPS == 150000);
   CHECK(ft_are_positions_safe(300000, 450000));
   CHECK(!ft_are_positions_safe(300001, 450000));
+  CHECK(ft_are_positions_safe(476000, 626000));
+  CHECK(!ft_are_positions_safe(476000, 625999));
+  CHECK(ft_are_positions_safe(476000, 1018000));
   CHECK(!ft_are_positions_safe(1020000, 1021000));
 }
 
@@ -461,7 +466,7 @@ int main(void) {
   test_optics_positions_match_the_2026_10_12_fit();
   test_low_scales_add_the_survey_correction_in_tandem();
   test_lens_correction_is_linear_and_held_flat_past_the_ends();
-  test_safe_positions_are_the_fp_table_scanning_envelope();
+  test_safe_positions_hold_every_scan_and_stay_short_of_the_park();
   test_crossed_carriers_are_unsafe();
   test_carrier_gap_must_be_at_least_150000_while_scanning();
   test_tandem_focus_moves_ccd_and_lens_together();
