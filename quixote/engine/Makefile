@@ -142,7 +142,9 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_library_view_frame ftw_library_view_editor ftw_library_view_fit \
 	ftw_library_view_canvas ftw_library_view_merge ftw_library_view_name \
 	ftw_plan_frames ftw_plan_dofs ftw_plan_task ftw_probe_band \
-	ftw_probe_replay ftw_probe_check ftw_probe_step ftw_probe_answer \
+	ftw_probe_replay ftw_focus_sweep_begin ftw_focus_sweep_preview_begin \
+	ftw_focus_sweep_preview_feed ftw_focus_sweep_preview_end \
+	ftw_focus_sweep_next ftw_focus_sweep_add ftw_probe_check ftw_probe_step ftw_probe_answer \
 	ftw_single_pass \
 	ftw_frame_names ftw_split_cut \
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \

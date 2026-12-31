@@ -257,7 +257,7 @@ A record, little-endian:
 ```
 
 `index` counts every record of the task from 0, one number over all its
-scans (crop 0 the window or preview, 1..8 the focus crops in order), so
+scans (crop 0 the window or preview, 1..12 the focus crops in order), so
 a reconnect at `from=N` loses nothing and repeats nothing. Each scan:
 
 | type | | index | bytes |
@@ -378,7 +378,7 @@ TLS runs on the loop only.
 | `DELETE /api/session` | release; 409 `busy` during a job |
 | `GET /api/tasks` | *viewer*; `{rev, boot, is_park_failed, tasks: [{id, strip, kind, name, frames, state, reason, crops}]}`, state `queued\|running\|waiting\|done\|failed\|stopped` |
 | `POST /api/tasks` | a task, e.g. `{"strip":"a","kind":"scan","name":"w03","window":{"x":1200,"y":38500,"w":24600,"h":37000,"ppi":3200,"bin":1},"focus":{"offset":-1180},"frames":[3,4],"then":"wait","holder":"24x217"}` (`holder` is a holder id from `GET /api/holders`; a preview may say `"auto"`: a first pass reads the holder code off the lead (658 lines at 525 ppi), and a code that is missing, unclear or paired with no holder ends the task `unrecognized holder`, the holder parked; the holder's definition sets the preview's ppi and length and ends every pass, a window past its end is a 422, and a definition that fails its rules ends the task `invalid holder definition` before the scanner moves (on `"auto"`, after the barcode pass, the holder parked); a sweep: `"focus":{"sweep":[-500,0,500],"crop":{"x":..,"y":..,"w":..,"h":..}}`; a preview: no window, no focus; `"exposure":200` asks a scan for 2x the light per line at 2x the time, 100..225, by a longer line period with the drum slowed to match; `"single_pass":true` and `"calibration":<id>`: see Tasks): 202 `{id}` (ids start at 1 each run); `strip` is the page's scan id, a label (`[A-Za-z0-9._-]`, 1..63, not starting with `.`); 422 a bad body or an unsafe window or offset; 409 the name exists; 507 the queue is full |
-| `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 8 in all): 200; 404; 409 not waiting; 422 |
+| `PUT /api/tasks/{id}/focus` | a waiting task's answer, `{"offset":N}` (the window follows) or `{"sweep":[..]}` (more crops, 12 in all): 200; 404; 409 not waiting; 422 |
 | `GET /api/data` | *viewer* at the HTTP level (its `hello` carries the token); the data socket, a WebSocket (Data stream, above); 400 without `Upgrade`; 503 while two are not yet greeted |
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |

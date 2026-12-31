@@ -382,6 +382,15 @@ const ops = {
       (ok(X.ftw_scan_keys(w, p, n, targetPx, ...header)), text()))),
   probeAdd: (offset, raw, cal, meta, faul) =>
     withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_probe_add(w, offset, ...a)), JSON.parse(text()))),
+  focusSweepBegin: (focusTxtOrEmpty, scannerIdOrEmpty) =>
+    withPut([focusTxtOrEmpty, scannerIdOrEmpty], (p, n, id) => (ok(X.ftw_focus_sweep_begin(w, p, n, id)), null)),
+  focusSweepPreviewBegin: (cal, meta, faul, isSlide) =>
+    withPut([cal, faul, meta], (...a) => (ok(X.ftw_focus_sweep_preview_begin(w, ...a, isSlide ? 1 : 0)), null)),
+  focusSweepPreviewFeed: (raw) => withPut([raw], (...a) => (ok(X.ftw_focus_sweep_preview_feed(w, ...a)), null)),
+  focusSweepPreviewEnd: () => (ok(X.ftw_focus_sweep_preview_end(w)), null),
+  focusSweepNext: () => (ok(X.ftw_focus_sweep_next(w)), JSON.parse(text())),
+  focusSweepAdd: (offset, raw, cal, meta, faul) =>
+    withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_focus_sweep_add(w, offset, ...a)), null)),
   focusmapUse: (holder) =>
     withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
   focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>

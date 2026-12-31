@@ -20,7 +20,7 @@ SCIENCE = science/ft_faulty_pixels.c science/ft_faulty_list.c science/ft_dark_hi
   science/ft_dmax_cal.c science/ft_white_check.c science/ft_dmax_text.c science/ft_flatfield.c \
   science/ft_print_heap.c
 PLAN = plan/ft_dmax.c plan/ft_exposure.c plan/ft_scan_plan.c plan/ft_scan_cut.c \
-  plan/ft_frame_print.c plan/ft_scan_request.c plan/ft_focus_probe.c \
+  plan/ft_frame_print.c plan/ft_scan_request.c plan/ft_focus_probe.c plan/ft_focus_sweep.c \
   plan/ft_scan_time.c
 
 PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
@@ -50,7 +50,7 @@ WEB = $(PURE) core/ft_image.o core/ft_job.o \
       codec/ft_jpeg.o plan/ft_scan_cut.o codec/ft_dng.o \
       science/ft_faulty_pixels.o science/ft_faulty_list.o science/ft_dark_history.o science/ft_calib.o science/ft_develop.o \
       core/ft_preview.o plan/ft_frame_print.o science/ft_stream_detect.o \
-      plan/ft_scan_request.o \
+      plan/ft_scan_request.o plan/ft_focus_sweep.o \
       science/ft_sharpness.o core/ft_focusmap.o \
       core/ft_edgeband.o science/ft_dmax_text.o science/ft_flatfield.o \
       codec/ft_dng_stream.o core/ft_holder_code.o codec/ft_output_heap.o \

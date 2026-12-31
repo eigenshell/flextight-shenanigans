@@ -236,7 +236,7 @@ static void task_focus(sc_api* api, uint32_t id, const sc_api_request* request,
       sc_api_reply_error(reply, 422, "focus: an offset or 1..8 offsets");
       break;
     case SC_ANSWER_TOO_MANY_CROPS:
-      sc_api_reply_error(reply, 422, "focus: more than 8 crops in all");
+      sc_api_reply_error(reply, 422, "focus: more than 12 crops in all");
       break;
     case SC_ANSWER_UNSAFE_OFFSET:
       sc_api_reply_error(reply, 422, reason);

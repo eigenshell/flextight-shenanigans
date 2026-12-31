@@ -133,7 +133,7 @@ async function landing() {
   }
   let runningFolder = "";
   try {
-    const running = (await api("/api/tasks")).tasks.find((x) => x.state === "running");
+    const running = (await api("/api/tasks")).tasks.find((x) => x.state === "running" && x.strip !== DF_STRIP);
     if (running) runningFolder = (await libPlace(running.strip).catch(() => ({ folder: running.strip }))).folder;
   } catch (e) {
     runningFolder = "";

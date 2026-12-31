@@ -320,7 +320,7 @@ int32_t qx_focus_reply_calibration_verdict(
     verdict->needs_calibration ? 1 : 0);
 }
 
-static double focus_band_height_mm(double ppi, int32_t bin) {
+double qx_focus_band_height_mm(double ppi, int32_t bin) {
   double lines = FOCUS_BAND_SCORED_LINES +
                  FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / (bin > 0 ? bin : 1) +
                  FOCUS_BAND_EDGE_LINES;
@@ -354,7 +354,7 @@ static bool find_focus_crop(const qx_strip_view* strip,
       if(score > 0) middle = textured;
     }
     double height =
-      focus_band_height_mm(request->ppi, request->bin_or_0_fastest);
+      qx_focus_band_height_mm(request->ppi, request->bin_or_0_fastest);
     verdict->crop_mm[0] = low;
     verdict->crop_mm[1] = middle - height / 2;
     verdict->crop_mm[2] = high - low;

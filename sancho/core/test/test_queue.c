@@ -1198,7 +1198,7 @@ static void test_answered_sweep_scans_more_crops_on_the_same_band(void) {
   finish_queue();
 }
 
-static void test_answer_past_8_crops_in_all_is_refused(void) {
+static void test_answer_past_12_crops_in_all_is_refused(void) {
   start_queue();
   static const int64_t SWEEP[] = {-1000, -500, 0, 500, 1000};
   sc_task task = make_sweep_task("w01", SWEEP, 5);
@@ -1207,15 +1207,14 @@ static void test_answer_past_8_crops_in_all_is_refused(void) {
   sc_focus answer;
   memset(&answer, 0, sizeof answer);
   answer.form = SC_FOCUS_SWEEP;
-  answer.sweep[0] = 1500;
-  answer.sweep[1] = 2000;
-  answer.sweep[2] = 2500;
-  answer.sweep[3] = 3000;
-  answer.sweep_count = 4;
+  for(int32_t crop = 0; crop < SC_FOCUS_CROPS_MAX; crop++) {
+    answer.sweep[crop] = 1500 + 500 * crop;
+  }
+  answer.sweep_count = SC_FOCUS_CROPS_IN_ALL_MAX - 5 + 1;
   char reason[SC_REASON_TEXT_BYTES];
   CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
         SC_ANSWER_TOO_MANY_CROPS);
-  answer.sweep_count = 3;
+  answer.sweep_count = SC_FOCUS_CROPS_IN_ALL_MAX - 5;
   CHECK(sc_queue_answer_focus(&g_queue, id, &answer, reason) ==
         SC_ANSWER_ACCEPTED);
   answer.sweep_count = 0;
@@ -1953,7 +1952,7 @@ int main(void) {
   test_snapshot_counts_the_crops_done();
   test_status_after_reads_the_next_task_by_id();
   test_answered_sweep_scans_more_crops_on_the_same_band();
-  test_answer_past_8_crops_in_all_is_refused();
+  test_answer_past_12_crops_in_all_is_refused();
   test_waiting_task_holds_the_queue_then_fails_no_answer();
   test_unsafe_answer_keeps_the_task_waiting();
   test_end_job_stops_running_and_queued_and_frees_names();
