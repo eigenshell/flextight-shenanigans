@@ -12,7 +12,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib` and one folder of it
 | Feature | How to reach it | Works when |
 |---|---|---|
 | Wi-Fi setup | the scanner's own access point (Scanner-XXXX), captive portal page "Scanner setup": choose network, password, optional name, Join | "Scanner is on your Wi-Fi", Finish; the page then loads from the home network |
-| Microcode step | Shown instead of every screen while the scanner has no microcode: "Choose MICROCOD.3XX…" (`#mc-pick`) | the file is accepted, the step closes and the Scan screen opens |
+| Microcode step | Shown instead of every screen while the scanner has no microcode: "Choose MICROCOD.3XX…" (`#mc-pick`) | the file is accepted, the step closes and the Scan screen opens. Greyed, with the reason below it, as in Setup |
 | One controller | The first page to open controls the scanner; any other is a viewer ("viewer" in the header) | a viewer's "Take over" (`#tko`) makes it the controller; the other page turns viewer |
 | Control of a scanner not in use | A viewer's SCAN, or Confirm in its review; a page opened anew; another program | control is given once nothing was queued, scanning or being saved for 30 s; before that the page says "another device controls the scanner (Take over)". Confirm brings the scan's frames back, to be confirmed. If nobody asks, the page keeps control however long it is idle |
 
@@ -65,6 +65,7 @@ Scan `#`, Review `#s=<scan id>`, Library `#lib` and one folder of it
 | Feature | How to reach it | Works when |
 |---|---|---|
 | Settings & maintenance | Rail "Setup" | under construction |
+| Scanner microcode | The stored version, and "Replace" or "Choose…" (`#mc-replace`) | the scan server stores the picked file. Greyed, with the reason below it, while a scan or another scanner job is queued or running or a microcode is being uploaded |
 | Single-pass multi-frame scanning (experimental) | "Experimental features": tick "Single-pass multi-frame scanning" (`#single-pass`), off by default | scans the full job queue in a single pass, without restarting from the parking position and calibrating again for each frame; a frame with another resolution, width, sideways position or exposure than the one before it starts a new pass, and one at the very end of the holder gets its own. A change applies to frames queued after it |
 | Faulty CCD pixels | "Added by you": type a CCD pixel's number, pick red, green, blue, Add; Remove beside each (`#fp-set`); below it, the scanner's own table, read-only | the page controls the scanner and no scan runs (else the buttons are off and the line beside them says why); a change applies from the next scan. With another scanner connected the list is not used and Setup says so |
 | Suggested faulty pixels | A red dot on "Setup", and there a line for each pixel with Add and Ignore | the pixel flickered, or its dark level changed by more than 10 units, in the dark calibration lines of two scans (binned scans are not checked); nothing is repaired until it is added, and an ignored pixel is not suggested again |

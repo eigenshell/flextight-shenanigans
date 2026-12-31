@@ -4,12 +4,18 @@
 const MC_FLEXCOLOR_NAMED_WITHOUT_A_LINK_AS_NO_DOWNLOAD_URL_IS_VERIFIED =
   "No FlexColor? Hasselblad gives it away free; every FlexColor from " +
   "3.6.6 to 4.8.13 carries the same MICROCOD.3XX.";
+const MC_LOCKED_BY_A_JOB = "A scan or another scanner job is queued or running: a microcode can be uploaded once none is left.";
+const MC_LOCKED_BY_AN_UPLOAD = "A microcode is being uploaded: another one can be uploaded once that ends.";
 
 let mcLastStatusOrNull = null;
 let mcStepShowing = false;
 let mcFinishStep = () => {};
 let mcLastCheckedBytes = null;
 let mcLastPhrase = "";
+let mcIsSending = false;
+let mcRiskPhraseCheck = () => {};
+let mcAsksStarted = 0;
+let mcNewestAskAnswered = 0;
 
 function mcHold() {
   return mcStepShowing;
@@ -23,14 +29,41 @@ function mcSayer(element) {
   };
 }
 
+function mcWhyLocked() {
+  const isScannerTakingOne = !!mcLastStatusOrNull && mcLastStatusOrNull.outcome === "wait";
+  if (mcIsSending || isScannerTakingOne) return MC_LOCKED_BY_AN_UPLOAD;
+  return fpIsScanRunning() ? MC_LOCKED_BY_A_JOB : "";
+}
+
+function mcLockShow() {
+  const why = mcWhyLocked();
+  for (const button of document.querySelectorAll("#mc-pick,#mc-again,#mc-replace")) {
+    button.disabled = !!why;
+    button.title = why;
+  }
+  for (const note of document.querySelectorAll(".mc-why")) note.textContent = why;
+  mcRiskPhraseCheck();
+}
+
+function mcSendingIs(isSending) {
+  mcIsSending = isSending;
+  mcLockShow();
+}
+
 const MC_STATUS_NOT_READ = "the scanner's microcode state could not be read: reload the page";
 async function mcAsk() {
+  const ask = ++mcAsksStarted;
   const r = await fetch("/setup/microcode", { headers: H() });
   if (!r.ok) throw new Error("scanner microcode: Scanner said " + r.status);
   const m = await r.json();
-  mcLastStatusOrNull = await ft("microcodeStatus", JSON.stringify(m));
-  mcSettingsShow();
-  return mcLastStatusOrNull;
+  const status = await ft("microcodeStatus", JSON.stringify(m));
+  if (ask > mcNewestAskAnswered) {
+    mcNewestAskAnswered = ask;
+    mcLastStatusOrNull = status;
+    mcSettingsShow();
+    mcLockShow();
+  }
+  return status;
 }
 
 function mcNextMicrocodeChange() {
@@ -60,6 +93,15 @@ async function mcSettled(sayOrNull) {
 }
 
 async function mcSend(bytes, say, phrase) {
+  mcSendingIs(true);
+  try {
+    return await mcSendAndFollow(bytes, say, phrase);
+  } finally {
+    mcSendingIs(false);
+  }
+}
+
+async function mcSendAndFollow(bytes, say, phrase) {
   say("sending it to Scanner…");
   const url = "/setup/microcode" + (phrase ? "?unverified=" + encodeURIComponent(phrase) : "");
   let r, j;
@@ -111,8 +153,12 @@ function mcAskTheRisk(where, check) {
     phrase.querySelector("code").textContent = check.phrase;
     const typed = box.querySelector("input");
     const [send, cancel] = box.querySelectorAll("button");
-    typed.oninput = () => (send.disabled = typed.value !== check.phrase);
+    typed.oninput = mcRiskPhraseCheck = () => {
+      send.title = mcWhyLocked();
+      send.disabled = !!send.title || typed.value !== check.phrase;
+    };
     const end = (isSent) => {
+      mcRiskPhraseCheck = () => {};
       box.remove();
       answer(isSent);
     };
@@ -163,7 +209,7 @@ function mcBuild() {
     '<p class="note" id="mc-get"></p>' +
     '<div class="row"><button id="mc-pick">Choose MICROCOD.3XX…</button>' +
     '<button id="mc-again" hidden>Try again</button>' +
-    '<input type="file" id="mc-file" hidden></div>' +
+    '<input type="file" id="mc-file" hidden></div><p class="note mc-why"></p>' +
     '<p id="mc-say" class="note"></p></section>';
   $("landing").before(m);
   $("mc-get").textContent = MC_FLEXCOLOR_NAMED_WITHOUT_A_LINK_AS_NO_DOWNLOAD_URL_IS_VERIFIED;
@@ -185,8 +231,9 @@ function mcBuild() {
   m.addEventListener("drop", (e) => {
     e.preventDefault();
     const f = e.dataTransfer.files[0];
-    if (f) take(f);
+    if (f && !mcWhyLocked()) take(f);
   });
+  mcLockShow();
 }
 
 async function mcGate() {
@@ -228,7 +275,7 @@ function mcSettingsBuild() {
   d.id = "mc-set";
   d.innerHTML =
     '<div class="row"><b>Scanner microcode:</b><span id="mc-ver" class="note">…</span>' +
-    '<button id="mc-replace">Replace</button><input type="file" id="mc-refile" hidden></div>' +
+    '<button id="mc-replace">Replace</button><input type="file" id="mc-refile" hidden></div><p class="note mc-why"></p>' +
     '<p id="mc-rsay" class="note"></p>';
   host.append(d);
   const say = mcSayer($("mc-rsay"));
@@ -238,6 +285,7 @@ function mcSettingsBuild() {
     $("mc-refile").value = "";
     if (f) await mcPicked(f, say, $("mc-rsay").parentElement);
   };
+  mcLockShow();
 }
 function mcSettingsShow() {
   const v = $("mc-ver");
@@ -247,8 +295,10 @@ function mcSettingsShow() {
 }
 
 mcSettingsBuild();
-const mcSettingsAsk = () => {
-  if (location.hash === "#settings") mcAsk().catch((e) => st(textForUser(e, MC_STATUS_NOT_READ), 1));
+const mcAskWhereShown = () => {
+  if (mcStepShowing || location.hash === "#settings") mcAsk().catch((e) => st(textForUser(e, MC_STATUS_NOT_READ), 1));
 };
-addEventListener("hashchange", mcSettingsAsk);
-addEventListener("scanner:changed", (e) => e.detail === "microcode" && !mcStepShowing && mcSettingsAsk());
+addEventListener("hashchange", mcAskWhereShown);
+addEventListener("scanner:changed", (e) => e.detail === "microcode" && mcAskWhereShown());
+addEventListener(SANCHO_STREAM_OPENED_ASK_AGAIN, mcAskWhereShown);
+addEventListener(SANCHO_STATE_HANDLED, mcLockShow);
