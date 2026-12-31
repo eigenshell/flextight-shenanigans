@@ -351,6 +351,10 @@ async function goOnOnceTheTaskListIsRead(id, touched) {
   waitForTheTaskList = null;
   if ($("rst").textContent === TASK_LIST_NOT_READ) st("");
   if (wait.isRecoverHeld) await load();
+  else {
+    await onQueue(queue);
+    await spoolSweep(id, await winFiles(id), openScan).catch(() => {});
+  }
   if (cur !== id) return;
   await recoverQueueThenSayOtherFilm(id, touched);
   if (cur === id) maybeStart();

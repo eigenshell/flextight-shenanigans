@@ -57,7 +57,10 @@ async function mayChangeTheScanOf(n, action) {
   await orNotDone(action, QUEUE_NOT_READ, async () => {
     while (qStale()) await qSync();
   });
-  if (!action.isOfTheOpenScan()) action.notDone();
+  if (!action.isOfTheOpenScan()) {
+    action.notDone();
+    return false;
+  }
   const f = frame(n);
   return !!f && !started(f);
 }

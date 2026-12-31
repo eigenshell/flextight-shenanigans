@@ -19,7 +19,7 @@ function decide(d) {
 const decisionNow = (n) => ({ frame: n, from: dec[n] || "pending", box: frame(n) && frameBox(frame(n)) });
 function decideNow(d, decision) {
   const f = frame(sel);
-  if (!decision.isOfTheOpenScan()) decision.notDone();
+  if (!decision.isOfTheOpenScan()) return decision.notDone();
   const fields = decisionNow(sel),
     causes = [latestBoxLine(sel)];
   if (!f || !mayQueueFrames()) {

@@ -2,7 +2,7 @@
 ESLINT = node_modules/.bin/eslint
 
 lint: $(ESLINT) no-tick-box-in-the-shell
-	cd .. && lint/$(ESLINT) -c lint/eslint.config.js www
+	cd .. && lint/$(ESLINT) -c lint/eslint.config.js www checks
 
 no-tick-box-in-the-shell:
 	@if grep -inE 'type=.?(checkbox|radio)' $(PAGE_SHELL); then \

@@ -225,7 +225,7 @@ async function setName() {
   let nameRightBefore = nameNow(n);
   try {
     const named = await printRule("name", { strip: (await libPlace(cur)).folder, n, typed });
-    if (!naming.isOfTheOpenScan()) naming.notDone();
+    if (!naming.isOfTheOpenScan()) return naming.notDone();
     nameRightBefore = readRightBefore("printState", (state) => (state.find((p) => p.n === n) || { name: "" }).name);
     await ft("setName", n, named.name);
     naming.done({ from: await nameRightBefore, kept: named.name === typed ? undefined : named.name });
