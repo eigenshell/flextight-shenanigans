@@ -131,7 +131,7 @@ static int32_t call_reset(ft_text_buffer* out) {
   ft_append_text(out, "{\"cmyd\":" QX_PRINT_RULES_CLICKS_RESET
                       ",\"tone\":" QX_PRINT_RULES_TONE_RESET
                       ",\"detail\":" QX_PRINT_RULES_NOISE_REDUCTION_ON
-                      ",\"dust\":false}");
+                      ",\"dust\":true}");
   return 0;
 }
 

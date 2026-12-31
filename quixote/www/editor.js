@@ -246,9 +246,10 @@ async function edOpen(id, n) {
         if (!(await edClean(openGeneration))) return;
         ed.dustState = "ok";
       } catch (e) {
+        const mayDustRemovalRunHere = await developAsk();
         if (openGeneration !== edLatestOpen) return;
         ed.dustState = textForUser(e, ED_DUST_FAILED);
-        ed.dustError = e;
+        ed.dustError = mayDustRemovalRunHere ? e : null;
       }
     }
     ed.printChoicesAccepted = edPrintChoices();

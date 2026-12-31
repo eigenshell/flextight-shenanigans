@@ -1412,7 +1412,7 @@ def test_look_turns_noise_reduction_and_resets_as_the_editor_does(
     assert r.returncode == 0 and "noise reduction: on" in r.stdout, r.stderr
     two = frame_two()
     assert (two["cmyd"], two["detail"], two["dust"]) == \
-        ([0, 0, 0, 0], {"nr_sensor": 1, "nr_chroma": 2}, False)
+        ([0, 0, 0, 0], {"nr_sensor": 1, "nr_chroma": 2}, True)
     assert two["tone"] == [0, 0, 0, 0]
 
 

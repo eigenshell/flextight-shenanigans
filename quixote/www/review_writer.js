@@ -311,8 +311,9 @@ function wrDone(q, f) {
   scanning.delete(f.n);
   const out = f.jpg && f.jpg.done && f.jpg.out;
   if ((out || f.jpegOnlyFromWholeDng) && openScan && openScanId === q.s) {
-    if (out) deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out }));
-    if (!outMadeAsAsked(out, f.n)) outRender(q.s, f.n);
+    const outOfThisDngOrNull = out || null;
+    deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out: outOfThisDngOrNull }));
+    if (!outMadeAsAsked(out, f.n)) outRender(q.s, f.n, !out);
   }
   wrLog(q, "frame " + f.n + ": done " + q.s + "/raw/" + f.base + ".dng" +
     (out ? " out/" + f.base + ".jpg thumbs/" + f.base + ".jpg" : ""));

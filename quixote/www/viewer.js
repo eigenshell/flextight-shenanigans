@@ -454,14 +454,18 @@ function vwButtons() {
 }
 
 let vwRenderQueue = Promise.resolve();
-function vwRender(id, n, tell, stillWantedOrNull, askedLineOrNull = null) {
+function vwRender(id, n, tell, stillWantedOrNull, askedLineOrNull = null, isDustOptional = false) {
   if (!vw.renderingFrameKey) {
     vw.renderingFrameKey = id + "/" + n;
     vwButtons();
   }
   const { dir } = lib;
+  const renderWithoutDustRemovalWhereItFails = async () => {
+    const whyDustFailed = await vwRenderNow(id, n, tell, dir, askedLineOrNull, { isDustOptional });
+    if (whyDustFailed) await vwRenderNow(id, n, tell, dir, askedLineOrNull, { whyDustIsLeftOut: whyDustFailed });
+  };
   const renderUnlessMadeMeanwhile = () => {
-    if (!stillWantedOrNull || stillWantedOrNull()) return vwRenderNow(id, n, tell, dir, askedLineOrNull);
+    if (!stillWantedOrNull || stillWantedOrNull()) return renderWithoutDustRemovalWhereItFails();
     if (tell) tell("its JPEG is already made this way: not developed again");
     return vwRedrawThenEndTheRender(id);
   };
@@ -473,7 +477,7 @@ async function vwCheck(scanReadAnswer, n, rawSizeBytesOrNull, outFolderNames) {
   if (v.why) throw new Error(v.why);
   return v;
 }
-async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
+async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOptional = false, whyDustIsLeftOut = "" }) {
   const key = id + "/" + n,
     say = (m, bad) => {
       vwSay(key, m, bad);
@@ -487,7 +491,14 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
   };
   let rendering = false,
     cleaner = null,
+    isRemovingDust = false,
     written = "";
+  const removingDust = async (step) => {
+    isRemovingDust = true;
+    const done = await step();
+    isRemovingDust = false;
+    return done;
+  };
   vw.renderingFrameKey = key;
   vwButtons();
   try {
@@ -500,6 +511,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
       s = r.scan,
       f = s.frames.find((answer) => answer.n === n),
       rowsPerBand = (await libSizes()).render_band_rows;
+    if (whyDustIsLeftOut) f.dust = false;
     const file = async (path) => {
         try {
           return await libScanFile(id, dir, path);
@@ -541,11 +553,13 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
     }
     log("frame " + n + ": measure pass done in " + Math.round(performance.now() - renderStartedAt) + " ms");
     if (f.dust) {
-      if (layout.rowBytes !== layout.columns * 6) {
-        log(f.raw.file + ": rows of " + layout.rowBytes + " bytes, dust needs " + layout.columns * 6 + " (16-bit RGB)");
-        throw new Error("dust removal cannot read this frame's raw file");
-      }
-      cleaner = await dustCleaner(layout.columns, layout.rows, f.ppi || s.ppi, id);
+      cleaner = await removingDust(() => {
+        if (layout.rowBytes !== layout.columns * 6) {
+          log(f.raw.file + ": rows of " + layout.rowBytes + " bytes, dust needs " + layout.columns * 6 + " (16-bit RGB)");
+          throw new Error("dust removal cannot read this frame's raw file");
+        }
+        return dustCleaner(layout.columns, layout.rows, f.ppi || s.ppi, id);
+      });
     }
     let left = layout.rows;
     for (let row = 0; row < layout.rows; row += rowsPerBand) {
@@ -553,7 +567,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
         want = Math.min(rowsPerBand, layout.rows - row) * layout.rowBytes,
         band = new Uint8Array(await raw.slice(at, at + want).arrayBuffer());
       if (band.length !== want) throw shortRead(row, band.length, want);
-      const rows = cleaner ? await cleaner.pushCopyOf(band) : band;
+      const rows = cleaner ? await removingDust(() => cleaner.pushCopyOf(band)) : band;
       if (rows.length) {
         const answer = await ft.t("renderRows", [rows.buffer], rows);
         if (answer.jpg.length) await jpg.put(answer.jpg);
@@ -561,7 +575,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
       }
       say("developing " + (50 + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows)) + " %");
     }
-    if (cleaner) await cleaner.end();
+    if (cleaner) await removingDust(() => cleaner.end());
     if (left) {
       log("engine still waits for " + left + " rows of " + f.raw.file);
       throw new Error("this frame's raw file is incomplete");
@@ -586,11 +600,15 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull) {
     log("frame " + n + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
       " in " + Math.round(performance.now() - renderStartedAt) + " ms");
     develop("develop.done", { file: jpgPath, ms: Math.round(performance.now() - renderStartedAt) });
-    say(VW_DEVELOPED);
+    say(whyDustIsLeftOut ? "developed without dust removal: " + whyDustIsLeftOut : VW_DEVELOPED);
   } catch (e) {
     if (rendering) await ft("renderAbort").catch(() => {});
     for (const stagedFile of open) await stagedFile.abort();
     const why = (e && e.message) || String(e);
+    if (isRemovingDust && isDustOptional) {
+      log("frame " + n + ": dust removal failed: " + why + ": developed again without it");
+      return textForUser(e, "it could not run");
+    }
     develop("develop.failed", { why });
     log("frame " + n + ": failed: " + why + (written ? " (" + written + ", scan.json not updated)" : ""));
     say((written ? "developed, but not recorded in the library: " : "not developed: ") +

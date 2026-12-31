@@ -14,8 +14,7 @@ function dustSet(n, on) {
     return;
   }
   setting.done();
-  if (on) dusts[n] = true;
-  else delete dusts[n];
+  dusts[n] = on;
   pvDustErr.delete(n);
   scanSave();
   frameCtrls(n);
@@ -39,9 +38,9 @@ function nrSet(n, on) {
   frameCtrls(n);
   redraw();
   const jpegMadeTheOtherWay = e && e.raw && e.out && !outMadeAsAsked(e.out, n);
-  if (jpegMadeTheOtherWay) outRender(openScanId, n);
+  if (jpegMadeTheOtherWay) outRender(openScanId, n, !e.out.dust);
 }
-function outRender(id, n) {
+function outRender(id, n, isDustOptional = false) {
   const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad, id);
   logSay("render", "frame " + n + ": queued, dust " + (dustOf(n) ? "on" : "off") + ", nr " + (nrOn(n) ? "on" : "off"), id);
   say("its JPEG will be redone");
@@ -49,5 +48,5 @@ function outRender(id, n) {
     const e = openScanId === id && openScan && openScan.frames.find((x) => x.n === n);
     return !e || !outMadeAsAsked(e.out, n);
   };
-  untilDone(scanSave().then(async () => (await isOpenFromThisLibrary(id)) && vwRender(id, n, say, stillMadeTheOtherWay)), DEVELOPING, id);
+  untilDone(scanSave().then(async () => (await isOpenFromThisLibrary(id)) && vwRender(id, n, say, stillMadeTheOtherWay, null, isDustOptional)), DEVELOPING, id);
 }
