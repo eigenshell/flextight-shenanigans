@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { FOLDER, FRAMES, RECORD, SPOOLS } from "../film.mjs";
 import { until } from "../page.mjs";
-import { addSecondScan, confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, hold, openEditor, openReview, startScansAtOnce,
-  theReviewIsAtRest } from "../review.mjs";
+import { addSecondScan, confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, hold, NOTE_OF_FRAME_ONE, openEditor,
+  openReview, pressRescan, startScansAtOnce, theReviewIsAtRest } from "../review.mjs";
 
 const SECOND = "2026-12-02_001";
 const SECOND_ID = SECOND + ".preview1";
@@ -20,8 +20,6 @@ function assertTheDngIsWhole(disk, n) {
   assert.equal(bytes.length, raw.bytes);
   assert.equal(createHash("sha256").update(bytes).digest("hex"), raw.sha256);
 }
-const pressRescan = (page) => page.$("jobs").querySelectorAll("button").find((button) => button.textContent === "Rescan").click();
-
 async function editorOnAFrameWithDust(t) {
   const film = await t.landed({ frames: { 1: { dust: true } } }),
     page = await openReview(t, { film });
@@ -157,6 +155,7 @@ export const checks = {
     page.onSocket = () => ({ send: (message) => !message.startsWith("ack ") || acknowledged++ < ACKNOWLEDGED_BEFORE_THE_RELOAD });
     pressRescan(page);
     await page.until(() => acknowledged > ACKNOWLEDGED_BEFORE_THE_RELOAD, "half a rescan");
+    delete disk.local[NOTE_OF_FRAME_ONE];
     const { held, letGo } = hold();
     disk.before = async (what, path) => {
       if (what !== "close" || !path.endsWith(".dng")) return;

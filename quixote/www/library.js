@@ -471,9 +471,10 @@ async function scanRead(id, dir = lib.dir) {
 }
 const markRejectionHandledLater = (promise) => promise.catch(() => {});
 const scanWriteQueues = new Map();
-async function scanReadAfterItsWrites(id) {
-  await (scanWriteQueues.get(id) || Promise.resolve()).catch(() => {});
-  return scanRead(id);
+function scanReadAfterItsWrites(id, dir = lib.dir) {
+  const read = (scanWriteQueues.get(id) || Promise.resolve()).catch(() => {}).then(() => scanRead(id, dir));
+  scanWriteQueues.set(id, read);
+  return read;
 }
 const UNDECIDE_ONCE_OPENED = "undecideOnceOpened";
 function idsToUndecideOnceOpened() {

@@ -52,6 +52,8 @@ async function load() {
   const ws = await winFiles(s);
   if (s !== cur) return;
   for (const [n] of ws) windowsScannedWhole.add(n);
+  await finishTheCleanUpOfNamedDngs(s).catch(() => {});
+  if (s !== cur) return;
   const have = await spoolSweep(s, ws, opened).catch(() => new Set());
   if (s !== cur) return;
   for (const [n, id, b] of ws) {
@@ -70,6 +72,8 @@ async function spoolSweep(s, ws, opened) {
     isUnderWay = (name) => [...writersByWindowTask.values()].some((q) => q.s === s && q.name === name) ||
       [...stripTasksById.values()].some((j) => !j.closed && j.name === name);
   const spools = (await SD.list(s)).map(([name, id, boot]) => [name, id, boot]);
+  const wholes = [];
+  for (const whole of ws) if ((await framesOfACopy(s, ...whole)).some((f) => f.isNeeded)) wholes.push(whole);
   if (!isStillOpen()) return new Set();
   return queueCallUntilInputHolds(
     "spoolSweep",
@@ -78,22 +82,24 @@ async function spoolSweep(s, ws, opened) {
         spools,
         boot: lastQ.boot,
         tasks: lastQ.tasks.map((x) => [x.id, x.state]),
-        wholes: ws,
-        landed: framesWithDngInLibrary,
+        wholes,
+        landed: [],
       }),
     (r) => {
       if (!isStillOpen()) return new Set();
       const namesWithCropsToRead = new Set(focusCropsScored().filter((crop) => crop.scanId === s).map((crop) => crop.name));
       const mayRemove = isTaskListRead() && !keepSpoolsForTests;
-      if (mayRemove) for (const n of r.gone) if (!namesWithCropsToRead.has(n) && !isUnderWay(n)) SD.remove(s, n);
+      const isKept = (n) => namesWithCropsToRead.has(n) || isUnderWay(n) || r.have.includes(n);
+      if (mayRemove) for (const n of r.gone) if (!isKept(n)) SD.remove(s, n);
       return new Set(r.have);
     },
   );
 }
 async function spoolWrite(s, name, id, boot) {
-  const fr = (await windowFrames(name)).filter((n) => !framesWithDngInLibrary.includes(n));
-  if (s !== cur || !fr.length) return;
-  const td = SD.open(Object.assign(sdOpen(s, name), { keep: false }));
+  const fr = (await framesOfACopy(s, name, id, boot)).filter((f) => f.maySave).map((f) => f.n);
+  if (s !== cur) return;
+  if (!fr.length) return void windowsScannedWhole.delete(name);
+  const td = SD.open({ strip: s, name, id, boot, live: 1, keep: false });
   wrFollow(s, name, id, fr, td, boot);
   for (const crop of focusCropsTakenIntoCare(s, (c) => c.task === id && c.boot === boot)) focusCropFromItsStreamKeep(crop, td);
   const fin = writerFinishedByKey.get(wrKey(name, boot, id));
@@ -105,8 +111,17 @@ async function spoolWrite(s, name, id, boot) {
       jobs();
     });
 }
+async function copiesTheServerCanComplete(s) {
+  const copies = [];
+  for (const [name, id, boot] of await SD.list(s)) {
+    const isListed = boot === lastQ.boot && lastQ.tasks.some((x) => x.id === id && !/^(failed|stopped)$/.test(x.state)),
+      isNoted = ((await windowFrames(name)) || []).some((n) => copyNoteOrNull(s, n, taskKey(boot, id)));
+    if (isListed && isNoted) copies.push([name, id, boot]);
+  }
+  return copies;
+}
 async function winFiles(s) {
-  const wholes = await SD.wholes(s).catch(() => []);
+  const wholes = [...(await SD.wholes(s).catch(() => [])), ...(await copiesTheServerCanComplete(s))];
   return queueCallUntilInputHolds(
     "winFiles",
     () => JSON.stringify({ wholes, boot: lastQ.boot }),

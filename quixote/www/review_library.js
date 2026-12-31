@@ -17,10 +17,12 @@ async function scanDirs(s) {
   await scanOpened;
   if (!(await isOpenFromThisLibrary(s))) throw new Error("scan " + (await scanInWords(s)) + " is not open on this page");
   try {
-    const { folder, prefix } = await libPlace(s),
-      d = await libFolder(folder),
+    const library = lib.dir,
+      { folder, prefix } = await libPlace(s, library),
+      d = await libFolder(folder, library),
       out = await d.getDirectoryHandle("out", { create: true });
     return {
+      library,
       prefix,
       raw: await d.getDirectoryHandle("raw", { create: true }),
       out,
@@ -47,6 +49,50 @@ async function frameBase(d, n, withJpeg) {
 async function emptyLeftoverOfAReloadGone(dir, name) {
   const g = await dir.getFileHandle(name).then((h) => h.getFile()).catch(() => null);
   if (g && !g.size) await dir.removeEntry(name).catch(() => {});
+}
+const copyNoteKey = (scanId, n) => "copy:" + scanId + ":" + n;
+const copyNoteKeep = (scanId, n, note) => ls(copyNoteKey(scanId, n), JSON.stringify(note));
+const newestCopyNoteOrNull = (scanId, n) => JSON.parse(ls(copyNoteKey(scanId, n)) || "null");
+function copyNoteOrNull(scanId, n, task) {
+  const note = newestCopyNoteOrNull(scanId, n);
+  return note && note.task === task ? note : null;
+}
+function noteWhatTheTaskScans(scanId, { id, frames: numbers }) {
+  if (openScanId !== scanId) return;
+  for (const n of numbers) {
+    const { file, sha256 } = (openScan.frames.find((f) => f.n === n) || {}).raw || {};
+    copyNoteKeep(scanId, n, { task: taskKey(lastQ.boot, id), box: frameBox(frame(n)), ppi: ppiOf(n), file, sha256, unnamed: [] });
+  }
+}
+async function scanOnTheDisk(scanId, library) {
+  const { state, why, scan } = await scanReadAfterItsWrites(scanId, library);
+  if (state !== "ok") throw new Error(why);
+  return scan;
+}
+async function framesOfACopy(scanId, name, id, boot) {
+  const scan = await scanOnTheDisk(scanId);
+  return (await windowFrames(name)).map((n) => {
+    const { raw } = scan.frames.find((f) => f.n === n) || {},
+      note = copyNoteOrNull(scanId, n, taskKey(boot, id)),
+      isTheDngToReplace = !!note && !!raw && note.file === raw.file && note.sha256 === raw.sha256,
+      { box, from } = decisionNow(n),
+      isSentWithoutANote = !newestCopyNoteOrNull(scanId, n),
+      isAskedAsScanned = !!note && from !== "skipped" && ppiOf(n) === note.ppi && isSameBox(box, note.box);
+    return { n, isNeeded: !raw || isTheDngToReplace, maySave: raw ? isTheDngToReplace : isSentWithoutANote || isAskedAsScanned };
+  });
+}
+async function deleteWhatScanJsonDoesNotName(dirs, scan, files) {
+  const named = pathsScanJsonNames(scan);
+  for (const file of files) if (file && !named.includes(file)) await scanGone(dirs, file);
+}
+async function finishTheCleanUpOfNamedDngs(scanId) {
+  const scan = await scanOnTheDisk(scanId);
+  for (const { n, raw } of scan.frames) {
+    const note = raw && copyNoteOrNull(scanId, n, taskKey(raw.boot, raw.task));
+    if (!note) continue;
+    await deleteWhatScanJsonDoesNotName(await scanDirs(scanId), scan, [note.file, ...note.unnamed]);
+    localStorage.removeItem(copyNoteKey(scanId, n));
+  }
 }
 function scanGone(d, path) {
   const i = path.lastIndexOf("/"),
