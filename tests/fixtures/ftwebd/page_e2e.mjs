@@ -4864,6 +4864,37 @@ async function holderrefused(out) {
   out.err = await ev('document.getElementById("rst").classList.contains("err")');
   out.log = await ev('logLines.join("\\n")');
   out.tasksPosted = await ev("tasksPosted");
+  out.isHolderOffered = await ev(HOLDER_OFFERED_TO_PREVIEW_AGAIN);
+  if (R().holder === "auto") await previewAgainWithAPickedHolder(out);
+}
+const HOLDER_OFFERED_TO_PREVIEW_AGAIN = '(e=>!!e&&e.checkVisibility()&&e.options.length>1)(document.getElementById("againholder"))';
+const pickHolderToPreviewAgain = (holder) =>
+  ev(`(()=>{const e=document.getElementById("againholder");e.value=${JSON.stringify(holder)};e.dispatchEvent(new Event("change"))})()`);
+async function previewAgainWithAPickedHolder(out) {
+  await until(HOLDER_OFFERED_TO_PREVIEW_AGAIN, "the holders offered", 30000);
+  out.offered = await ev('[...document.getElementById("againholder").options].map(o=>[o.value,o.textContent])');
+  out.pickedFirst = await ev('document.getElementById("againholder").value');
+  out.folder = await ev("location.hash.slice(3)");
+  out.ppiOnTheRefusal = (await scanNow()).ppi;
+  await pickHolderToPreviewAgain("24x217");
+  await until(scanHas('s.holder.choice==="24x217"'), "the pick saved");
+  await ev("scanLogFlushAll()");
+  await reload();
+  await until(HOLDER_OFFERED_TO_PREVIEW_AGAIN + "&&" + AGAIN_OFFERED, "the holders offered after a reload", 90000);
+  await ev(KEEP_THE_TASKS_POSTED);
+  out.pickedAfterAReload = await ev('document.getElementById("againholder").value');
+  await pickHolderToPreviewAgain("3x6x6");
+  await pickHolderToPreviewAgain("24x217");
+  await ev('document.getElementById("again").click()');
+  await previewEnd();
+  await until(scanHas('s.holder.type==="24x217"'), "the holder saved");
+  await quiet();
+  out.isHolderOfferedAfterThePreview = await ev(HOLDER_OFFERED_TO_PREVIEW_AGAIN);
+  out.focusMapHolder = await ev("focusMapHolderType");
+  out.tasksPosted = await ev("tasksPosted");
+  out.scanFile = await scanNow();
+  await ev("scanLogFlushAll()");
+  out.scanLog = await linesOfTheScanLog(out.folder);
 }
 const SHA_OF_PREVIEW_FILES = (folder) => `(async()=>{const r={},raw=await (await libFolder(${JSON.stringify(folder)})).getDirectoryHandle("raw");
   for await(const [n,h] of raw.entries())if(n.startsWith("preview"))r[n]=[...new Uint8Array(await crypto.subtle.digest("SHA-256",
@@ -7847,6 +7878,9 @@ async function scanlogcontrols(out) {
   await ev("endCountdown()");
   await until(AGAIN_OFFERED, "Retry preview offered", 30000);
   const previewId = await ev('Math.max(...[...stripTasksById.values()].filter(j=>j.kind==="preview").map(j=>j.id))');
+  await ev('lastQ={...lastQ,tasks:lastQ.tasks.map(t=>t.kind==="preview"?{...t,state:"failed",reason:"unrecognized holder"}:t)};addButtonShow()');
+  await until(HOLDER_OFFERED_TO_PREVIEW_AGAIN, "the holders offered");
+  await change("againholder", another("againholder"));
   await press("again");
   await until('[...stripTasksById.values()].some(j=>j.kind==="preview"&&j.id>' + previewId + ")", "previewed again", 30000);
   await previewEnd();

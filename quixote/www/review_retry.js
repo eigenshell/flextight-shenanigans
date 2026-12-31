@@ -31,8 +31,14 @@ function greyWithItsReason(button, why) {
 function retryButtonsShow() {
   if (!$("live")) return;
   if (openScan) qLate(STALE_JOBS);
+  const whyNoPreview = whyThePreviewIsNotRepeated() || (isPreviewAgainAsked ? PREVIEW_IS_STARTING : ""),
+    holder = $("againholder"),
+    wasHolderHidden = holder.hidden;
   $("again").hidden = !mayPreviewAgain();
-  greyWithItsReason($("again"), whyThePreviewIsNotRepeated() || (isPreviewAgainAsked ? PREVIEW_IS_STARTING : ""));
+  greyWithItsReason($("again"), whyNoPreview);
+  holder.hidden = $("again").hidden || !isTheHolderUnrecognized();
+  greyWithItsReason(holder, whyNoPreview);
+  if (wasHolderHidden && !holder.hidden) holdersShowToPreviewAgain();
   const why = whyNoFrameIsScannedAgain();
   $("retryall").hidden = !openScan || queueTable.retry.length < 2;
   greyWithItsReason($("retryall"), why);

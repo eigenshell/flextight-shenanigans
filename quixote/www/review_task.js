@@ -63,7 +63,7 @@ function onLine(t, id) {
 }
 const whyTheServerFailed = (j) => (j.srv === "failed" ? j.reason || "failed" : ""),
   HOLDER_REFUSALS_SAID_ALONE = [
-    "unrecognized holder",
+    UNRECOGNIZED_HOLDER,
     "invalid holder definition",
   ],
   failureSaid = (j) => {

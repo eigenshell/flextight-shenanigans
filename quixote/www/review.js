@@ -64,7 +64,7 @@ async function review(s) {
   $("fmw").textContent = "";
   edgeMarks.length = 0;
   $("pb").style.width = "0";
-  $("again").hidden = true;
+  $("again").hidden = $("againholder").hidden = true;
   drawBig();
   const touched = qTouch,
     snapOrNull = await api("/api/tasks").catch(() => null);
@@ -201,6 +201,7 @@ function wire() {
       st(e.message, 1);
     }
   };
+  $("againholder").onchange = () => holderPick($("againholder").value);
   $("again").onclick = async () => {
     const s = cur,
       isTooLate = () => startingScan || s !== cur;
@@ -212,6 +213,7 @@ function wire() {
     isPreviewAgainAsked = true;
     retryButtonsShow();
     try {
+      await holderPicksInTurn;
       while (qStale()) await qSync();
       const refused = whyThePreviewIsNotRepeated() || (mayPreviewAgain() ? "" : "the preview stays: a frame was confirmed. Press Add scan");
       if (isTooLate() || refused) {
