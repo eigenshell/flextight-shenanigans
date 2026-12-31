@@ -494,7 +494,7 @@ static void test_unsafe_or_malformed_task_is_refused_before_motion(void) {
   CHECK(id == SC_NO_TASK);
   CHECK(strcmp(reason,
                "CCD/lens 561681/965344 outside the safe range (CCD "
-               "56674..466453, lens 217000..1010000, lens - CCD >= "
+               "56674..476000, lens 217000..1018000, lens - CCD >= "
                "150000)") == 0);
   static const int64_t SWEEP[] = {-500, 0, 500};
   task = make_sweep_task("w02", SWEEP, 3);
@@ -558,7 +558,7 @@ static void test_two_queues_on_two_threads_each_keep_their_own_refusal(void) {
   task.focus.offset_from_curve_steps = 100000;
   start_refusing_queue(&far_off_focus, &task,
                        "CCD/lens 561681/965344 outside the safe range (CCD "
-                       "56674..466453, lens 217000..1010000, lens - CCD >= "
+                       "56674..476000, lens 217000..1018000, lens - CCD >= "
                        "150000)");
   static const int64_t SWEEP[] = {-500, 0, 500};
   task = make_sweep_task("w02", SWEEP, 3);
@@ -1261,7 +1261,7 @@ static void test_unsafe_answer_keeps_the_task_waiting(void) {
         SC_ANSWER_UNSAFE_OFFSET);
   CHECK(strcmp(reason,
                "CCD/lens 478336/719301 outside the safe range (CCD "
-               "56674..466453, lens 217000..1010000, lens - CCD >= "
+               "56674..476000, lens 217000..1018000, lens - CCD >= "
                "150000)") == 0);
   expect_state(id, SC_TASK_WAITING, "");
   answer.offset_from_curve_steps = 0;

@@ -843,7 +843,7 @@ static void test_pins(void) {
                       "window: focus offset 2000000 out of range\n");
   expect_plan_refusal(make_window(1600, 21500, 24400, 1000, 1729, 1, 100000),
                       "CCD/lens 478336/719301 outside the safe range (CCD "
-                      "56674..466453, lens 217000..1010000, lens - CCD >= "
+                      "56674..476000, lens 217000..1018000, lens - CCD >= "
                       "150000)\n");
   expect_plan_refusal(make_window(0, 5000, 31900, 5000, 6300, 0, 0),
                       "window: runs off the CCD at this scale\n");
@@ -935,8 +935,8 @@ static void expect_fields_refused_unsent(sc_window_fields fields,
   "window: outside the holder area FlexColor scanned " \
   "(x+w <= 32000 um, y+h <= 232000 um)\n"
 #define SAFE_RANGE                               \
-  " outside the safe range (CCD 56674..466453, " \
-  "lens 217000..1010000, lens - CCD >= 150000)\n"
+  " outside the safe range (CCD 56674..476000, " \
+  "lens 217000..1018000, lens - CCD >= 150000)\n"
 
 static void check_lamp_above_255_is_refused_at_every_entry(
   const sc_window_fields* good) {
@@ -1103,17 +1103,17 @@ static void test_refused_window_sends_nothing(void) {
     "window: bin 5 not usable at 1000 ppi (the optics ppi x bin "
     "must be 1500..6300)\n");
   expect_window_refused_unsent(
-    make_window(5000, 5000, 5000, 5000, 1000, 0, 1010000),
-    "CCD/lens 1295187/2008540" SAFE_RANGE);
+    make_window(5000, 5000, 5000, 5000, 1000, 0, 1018000),
+    "CCD/lens 1303187/2016540" SAFE_RANGE);
   expect_window_refused_unsent(
-    make_window(5000, 5000, 5000, 5000, 1000, 0, -1010000),
-    "CCD/lens -724813/-11460" SAFE_RANGE);
+    make_window(5000, 5000, 5000, 5000, 1000, 0, -1018000),
+    "CCD/lens -732813/-19460" SAFE_RANGE);
   expect_window_refused_unsent(
-    make_window(5000, 5000, 5000, 5000, 1000, 0, 1010001),
-    "window: focus offset 1010001 out of range\n");
+    make_window(5000, 5000, 5000, 5000, 1000, 0, 1018001),
+    "window: focus offset 1018001 out of range\n");
   expect_window_refused_unsent(
-    make_window(5000, 5000, 5000, 5000, 1000, 0, -1010001),
-    "window: focus offset -1010001 out of range\n");
+    make_window(5000, 5000, 5000, 5000, 1000, 0, -1018001),
+    "window: focus offset -1018001 out of range\n");
 
   sc_window_fields good = plan(make_window(5000, 5000, 5000, 5000, 1000, 0, 0));
   sc_window_fields fields = good;
@@ -1895,7 +1895,7 @@ static void test_optics_near_their_limit_are_approached_from_as_far_as_is_safe(
   open_scanner_in_a_fresh_session();
   sc_task_context context = make_single_pass_context();
   sc_scan_result result;
-  sc_window window = make_window(4500, 5000, 20000, 5000, 3000, 1, 900);
+  sc_window window = make_window(4500, 5000, 20000, 5000, 3000, 1, 10500);
   uint32_t ccd = (uint32_t)plan(window).ccd;
   CHECK(ccd + SC_OPTICS_APPROACH_STEPS > FT_SCAN_CCD_MAX_STEPS);
   read_motion_then_forget_it();
@@ -1905,6 +1905,33 @@ static void test_optics_near_their_limit_are_approached_from_as_far_as_is_safe(
   snprintf(want, sizeof want, "stop\nccd %u\n",
            (unsigned)FT_SCAN_CCD_MAX_STEPS);
   CHECK(strstr(read_motion_then_forget_it(), want) != NULL);
+  sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
+}
+
+static void test_a_scanner_on_flexcolors_default_curve_scans_at_6300(void) {
+  static const ft_lens CURVE_THROUGH_FLEXCOLORS_DEFAULT_POINTS = {
+    .film_steps = 1475167.9,
+    .image_distance_offset_steps = 254973.4,
+    .focal_length_steps = 318646.4,
+    .pixel_pitch_inches = 0.0009 / 2.54,
+    .ccd_focal_length_steps_or_0_same_as_lens = 316023.9,
+  };
+  open_scanner_in_a_fresh_session();
+  sc_task_context context = make_single_pass_context();
+  context.lens = &CURVE_THROUGH_FLEXCOLORS_DEFAULT_POINTS;
+  sc_scan_result result;
+  CHECK(sc_scan_preview(g_scanner, 0, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  sc_window window = make_window(8000, 5000, 10000, 5000, 6300, 1,
+                                 FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS);
+  read_motion_then_forget_it();
+  CHECK(sc_read_window_focus(g_scanner, &window, 7000, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
+  char want[64];
+  snprintf(want, sizeof want, "lens %u\n", (unsigned)FT_SCAN_LENS_MAX_STEPS);
+  CHECK(strstr(read_motion_then_forget_it(), want) != NULL);
+  CHECK(sc_scan_window(g_scanner, &window, 3, 0, &context, &result) ==
+        SC_WINDOW_SCANNED);
   sc_run_end_held_window(g_scanner, &KEEP_MESSAGE);
 }
 
@@ -2401,6 +2428,7 @@ int main(int argc, char** argv) {
       test_a_held_dmax_window_reads_and_scans_at_its_line_time();
       test_a_held_window_never_leaves_the_drum_range();
       test_optics_near_their_limit_are_approached_from_as_far_as_is_safe();
+      test_a_scanner_on_flexcolors_default_curve_scans_at_6300();
       test_a_cancel_at_any_step_of_a_held_window_brings_it_home();
       test_line_period_byte_is_set_capped_and_restored_in_one_scan();
       test_exposure_slows_the_drum_in_the_descriptor();

@@ -158,12 +158,80 @@ static void test_value_that_is_not_a_whole_number_is_refused(void) {
                 "motor positions file line 1: DRUM12 is not a whole number");
 }
 
+static const char* write_focus_points(const int32_t slot_16[2],
+                                      const int32_t slot_18[2]) {
+  static char file[256];
+  snprintf(file, sizeof file,
+           "CCD3=299500\nOPTIC3=1000000\nCCD16=%d\nOPTIC16=%d\n"
+           "CCD7=316000\nOPTIC7=530000\nCCD18=%d\nOPTIC18=%d\n",
+           (int)slot_16[0], (int)slot_16[1], (int)slot_18[0], (int)slot_18[1]);
+  return file;
+}
+
+static const int32_t FLEXCOLOR_DEFAULT_SLOT_16[2] = {466000, 834000};
+static const int32_t FLEXCOLOR_DEFAULT_SLOT_18[2] = {60000, 218000};
+
+static void check_every_scale_is_safe_within(int64_t search_steps,
+                                             const char* file) {
+  ft_lens lens = parse_lens_or_fail(import_or_fail(file).focus_txt);
+  for(double ppi = FT_CURVE_TRUSTED_MIN_SCALE_PPI; ppi <= FT_SCALE_MAX_PPI;
+      ppi++) {
+    int64_t ccd = 0, lens_steps = 0;
+    CHECK(ft_find_optics_positions(&lens, ppi, &ccd, &lens_steps) == 0);
+    CHECK(ft_are_positions_safe(ccd - search_steps, lens_steps - search_steps));
+    CHECK(ft_are_positions_safe(ccd + search_steps, lens_steps + search_steps));
+  }
+}
+
+static void test_flexcolors_default_points_are_safe_at_every_scale(void) {
+  const char* file =
+    write_focus_points(FLEXCOLOR_DEFAULT_SLOT_16, FLEXCOLOR_DEFAULT_SLOT_18);
+  check_every_scale_is_safe_within(FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS,
+                                   file);
+  ft_lens lens = parse_lens_or_fail(import_or_fail(file).focus_txt);
+  int64_t ccd = 0, lens_steps = 0;
+  CHECK(ft_find_optics_positions(&lens, 6300, &ccd, &lens_steps) == 0);
+  CHECK(ccd == 251069 && lens_steps == 1013777);
+}
+
+static void test_points_a_little_off_flexcolors_defaults_import(void) {
+  static const int32_t higher_slot_16[2] = {467000, 834000};
+  static const int32_t lower_slot_18[2] = {56000, 215000};
+  check_every_scale_is_safe_within(
+    FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS,
+    write_focus_points(higher_slot_16, FLEXCOLOR_DEFAULT_SLOT_18));
+  check_every_scale_is_safe_within(
+    0, write_focus_points(FLEXCOLOR_DEFAULT_SLOT_16, lower_slot_18));
+}
+
+static void test_reference_points_are_safe_at_every_scale(void) {
+  check_every_scale_is_safe_within(FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS,
+                                   REFERENCE_FILE);
+}
+
 static void test_focus_point_outside_the_safe_motor_range_is_refused(void) {
-  check_refused(
-    "CCD3=273600\nOPTIC3=1000000\nCCD16=466454\nOPTIC16=833910\n"
-    "CCD7=316600\nOPTIC7=530000\nCCD18=57377\nOPTIC18=217608\n",
-    "motor positions file: focus point 16 (CCD 466454, OPTIC 833910) is "
-    "outside the safe motor range");
+  static const int32_t too_high_slot_16[2] = {476001, 834000};
+  static const int32_t too_high_lens_16[2] = {466000, 1018001};
+  static const int32_t lowest_slot_18[2] = {50000, 208000};
+  static const int32_t too_low_ccd_18[2] = {49999, 208000};
+  static const int32_t too_low_lens_18[2] = {50000, 207999};
+  static const int32_t too_close_18[2] = {68001, 218000};
+  check_refused(write_focus_points(too_high_slot_16, FLEXCOLOR_DEFAULT_SLOT_18),
+                "motor positions file: focus point 16 (CCD 476001, OPTIC "
+                "834000) is outside the safe motor range");
+  check_refused(write_focus_points(too_high_lens_16, FLEXCOLOR_DEFAULT_SLOT_18),
+                "motor positions file: focus point 16 (CCD 466000, OPTIC "
+                "1018001) is outside the safe motor range");
+  import_or_fail(write_focus_points(FLEXCOLOR_DEFAULT_SLOT_16, lowest_slot_18));
+  check_refused(write_focus_points(FLEXCOLOR_DEFAULT_SLOT_16, too_low_ccd_18),
+                "motor positions file: focus point 18 (CCD 49999, OPTIC "
+                "208000) is outside the safe motor range");
+  check_refused(write_focus_points(FLEXCOLOR_DEFAULT_SLOT_16, too_low_lens_18),
+                "motor positions file: focus point 18 (CCD 50000, OPTIC "
+                "207999) is outside the safe motor range");
+  check_refused(write_focus_points(FLEXCOLOR_DEFAULT_SLOT_16, too_close_18),
+                "motor positions file: focus point 18 (CCD 68001, OPTIC "
+                "218000) is outside the safe motor range");
 }
 
 static void test_focus_points_that_fit_no_lens_are_refused(void) {
@@ -574,6 +642,9 @@ int main(void) {
   test_missing_focus_point_is_refused();
   test_repeated_key_is_refused();
   test_value_that_is_not_a_whole_number_is_refused();
+  test_flexcolors_default_points_are_safe_at_every_scale();
+  test_points_a_little_off_flexcolors_defaults_import();
+  test_reference_points_are_safe_at_every_scale();
   test_focus_point_outside_the_safe_motor_range_is_refused();
   test_focus_points_that_fit_no_lens_are_refused();
   test_other_slots_hold_anything_flexcolor_wrote();
