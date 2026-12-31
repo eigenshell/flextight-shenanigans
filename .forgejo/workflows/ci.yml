@@ -301,8 +301,7 @@ jobs:
             tests/test_ftwebd.py tests/test_ftwebd_microcode.py tests/test_emulated.py
             tests/test_sancho.py tests/test_ci.py tests/test_comments.py
             tests/test_check_image_budget.py tests/test_flash_budget_issue.py
-            tests/test_focus_box.py tests/test_fwpatch.py tests/test_spti_logger.py
-            tests/test_xc4k_extract.py
+            tests/test_fwpatch.py tests/test_spti_logger.py tests/test_xc4k_extract.py
         run: &pytest_on_these_files |
           limit=$(cat /sys/fs/cgroup/memory.max)
           workers=2

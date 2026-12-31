@@ -9,7 +9,6 @@
 #include "sc_api_reply.h"
 #include "sc_data.h"
 #include "sc_events.h"
-#include "sc_focusmap.h"
 #include "sc_ledger.h"
 #include "sc_queue.h"
 
@@ -32,7 +31,6 @@ static uint32_t g_now_ms;
 static sc_api g_api;
 static sc_queue g_queue;
 static sc_ledger g_ledger;
-static sc_focusmap g_focusmap;
 static sc_events g_events;
 static sc_data g_data;
 static sc_api_reply g_reply;
@@ -77,13 +75,6 @@ static void fake_page(void* context, sc_api_reply* reply, const char* name,
   sc_api_reply_bytes(reply, 200, "text/html", "no-cache", name, strlen(name));
 }
 
-static int32_t keep_nothing(void* context, const char* text, size_t length) {
-  (void)context;
-  (void)text;
-  (void)length;
-  return 0;
-}
-
 static const sc_platform FAKE_PLATFORM = {
   .now_ms = fake_now,
   .random = fake_random,
@@ -114,14 +105,12 @@ static void start_api_with_a_session_a_task_and_its_data(void) {
   queue_config.ledger = &g_ledger;
   sc_ledger_init(&g_ledger, FIRST_RUN_BOOT_ID);
   sc_queue_init(&g_queue, &queue_config);
-  sc_focusmap_init(&g_focusmap, keep_nothing, NULL);
   sc_events_init(&g_events, FIRST_RUN_BOOT_ID);
   sc_data_init(&g_data);
   sc_api_config config;
   memset(&config, 0, sizeof config);
   config.queue = &g_queue;
   config.ledger = &g_ledger;
-  config.focusmap = &g_focusmap;
   config.events = &g_events;
   config.platform = &FAKE_PLATFORM;
   config.controller_alive_ms = CONTROLLER_ALIVE_MS;
@@ -140,7 +129,6 @@ static void start_api_with_a_session_a_task_and_its_data(void) {
 
 static void stop_api(void) {
   sc_data_destroy(&g_data);
-  sc_focusmap_destroy(&g_focusmap);
   sc_queue_destroy(&g_queue);
   sc_ledger_destroy(&g_ledger);
 }

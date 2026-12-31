@@ -412,3 +412,9 @@ int32_t sc_record_wipe(const sc_record* record) {
   if(flash->erase(flash->ctx, record->offset, both) != 0) return -1;
   return 0;
 }
+
+int32_t sc_record_wipe_if_stored(const sc_record* record) {
+  uint32_t at, length;
+  if(sc_record_locate(record, &at, &length) != SC_RECORD_FOUND) return 0;
+  return sc_record_wipe(record);
+}

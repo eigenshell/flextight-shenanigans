@@ -27,8 +27,10 @@ typedef struct record_in_memory {
 } record_in_memory;
 
 static record_in_memory g_records[] = {
-  {"focus.txt", NULL, 0}, {"dmax.txt", NULL, 0},   {"faulty.txt", NULL, 0},
-  {"focusmap", NULL, 0},  {"darklevels", NULL, 0},
+  {"focus.txt", NULL, 0},
+  {"dmax.txt", NULL, 0},
+  {"faulty.txt", NULL, 0},
+  {"darklevels", NULL, 0},
 };
 
 static const sc_server* g_server_or_null;
@@ -148,17 +150,6 @@ static void give_back_record(void* context, const char* bytes) {
   g_lent_copy_or_null = NULL;
 }
 
-static void set_record_aside(void* context, const char* name) {
-  record_in_memory* record = find_record_or_null(name);
-  if(record == NULL) return;
-  free(record->bytes_or_null);
-  record->bytes_or_null = NULL;
-  record->length_bytes = 0;
-  char line[LOG_LINE_BYTES];
-  snprintf(line, sizeof line, "%s: dropped (kept in memory only)", name);
-  log_line(context, line);
-}
-
 static void wake_every_fiber(void* context) {
   (void)context;
   g_is_woken = true;
@@ -189,7 +180,6 @@ static const sc_platform PLATFORM = {
   .reply_page_or_404 = reply_no_page_the_site_serves_it,
   .borrow_record_or_null = borrow_record,
   .give_back_record_or_null = give_back_record,
-  .set_aside_record_or_null = set_record_aside,
   .wake = wake_every_fiber,
   .append_status = append_status,
 };

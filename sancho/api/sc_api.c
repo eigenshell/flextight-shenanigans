@@ -16,7 +16,6 @@
 #include "sc_body.h"
 #include "sc_caps.h"
 #include "sc_events.h"
-#include "sc_focusmap.h"
 #include "sc_http.h"
 #include "sc_ledger.h"
 #include "sc_queue.h"
@@ -25,13 +24,9 @@
 
 static const char JSON[] = "application/json";
 static const char NO_STORE[] = "no-store";
-static const char TEXT[] = "text/plain; charset=utf-8";
 
 #define SEGMENTS_MAX 8
 #define PATH_MAX_BYTES 512
-
-static const char* const FOCUSMAP_STATE_BY_ORIGIN[] = {"missing", "loaded",
-                                                       "corrupt"};
 
 static uint32_t now_ms(const sc_api* api) {
   return api->config.platform->now_ms(api->config.platform->context);
@@ -386,93 +381,6 @@ static bool route_dark_levels(sc_api* api, const sc_api_request* request,
   return route_scanner_file(api, request, SC_API_DARK_LEVELS_NAME, m, reply);
 }
 
-typedef struct focusmap_text {
-  sc_focusmap* focusmap;
-  uint32_t next;
-  bool is_header_only;
-} focusmap_text;
-
-static int32_t next_focusmap_piece(void* state, char* out, size_t capacity) {
-  focusmap_text* text = state;
-  if(capacity < SC_FOCUSMAP_PIECE_MAX) return -1;
-  if(text->is_header_only && text->next > 0) return 0;
-  return sc_api_pulled_length_or_failed(
-    sc_focusmap_text_piece(text->focusmap, &text->next, out));
-}
-
-static bool is_focusmap_of_another_scanner(sc_focusmap* focusmap) {
-  char owner[FT_SCANNER_ID_BYTES + 1];
-  char connected[SC_SCANNER_ID_LENGTH + 1];
-  sc_focusmap_copy_scanner_id(focusmap, owner);
-  return sc_is_another_scanner_connected(owner, connected);
-}
-
-static bool is_store_asked(const sc_api_request* request) {
-  char store[4];
-  return sc_http_param(request->raw_query, "store", store, sizeof store) == 0 &&
-         strcmp(store, "1") == 0;
-}
-
-static void route_focusmap(sc_api* api, const sc_api_request* request, int n,
-                           char** seg, method m, sc_api_reply* reply) {
-  sc_focusmap* focusmap = api->config.focusmap;
-  if(n == 2 && m.is_get) {
-    focusmap_text* text = sc_api_reply_state(reply, sizeof *text);
-    text->focusmap = focusmap;
-    text->next = 0;
-    text->is_header_only = is_focusmap_of_another_scanner(focusmap);
-    sc_api_reply_pieces(reply, 200, TEXT, NO_STORE, SC_HTTP_NO_LENGTH,
-                        next_focusmap_piece, NULL, text);
-    return;
-  }
-  if(n == 2 && m.is_put) {
-    char reason[SC_FOCUSMAP_REASON_MAX];
-    uint32_t changed = 0;
-    switch(sc_focusmap_merge(focusmap, request->body, request->body_length,
-                             &changed, reason)) {
-      case FT_FOCUSMAP_OK:
-        if(is_store_asked(request) == true &&
-           api->config.store_the_focus_map_now() != 0) {
-          sc_api_reply_error(
-            reply, 500,
-            "the focus map is merged but not stored (the store failed)");
-          break;
-        }
-        sc_api_reply_json(reply, 200, "{\"ok\":true,\"changed\":%u}",
-                          (unsigned)changed);
-        break;
-      case FT_FOCUSMAP_BAD:
-        sc_api_reply_error(reply, 400, reason);
-        break;
-      case FT_FOCUSMAP_FULL:
-        sc_api_reply_error(reply, 507, reason);
-        break;
-    }
-    return;
-  }
-  if(n == 2 && m.is_delete) {
-    if(sc_focusmap_empty_and_store(focusmap) != 0) {
-      sc_api_reply_error(
-        reply, 500, "the focus map is empty but not stored (the store failed)");
-      return;
-    }
-    sc_api_reply_json(reply, 200, "{\"ok\":true}");
-    return;
-  }
-  if(n == 3 && strcmp(seg[2], "status") == 0 && m.is_get) {
-    sc_focusmap_status status = sc_focusmap_get_status(focusmap);
-    sc_api_reply_json(reply, 200,
-                      "{\"state\":\"%s\",\"records\":%u,\"dirty\":%s,"
-                      "\"store_failed\":%s}",
-                      FOCUSMAP_STATE_BY_ORIGIN[status.origin],
-                      (unsigned)status.holder_bucket_records,
-                      status.is_dirty ? "true" : "false",
-                      status.is_store_failed ? "true" : "false");
-    return;
-  }
-  sc_api_reply_error(reply, 404, "not found");
-}
-
 static void get_ledger(sc_api* api, sc_api_reply* reply) {
   sc_ledger_record records[SC_LEDGER_TASKS];
   char text[SC_BODY_LEDGER_MAX];
@@ -611,10 +519,6 @@ sc_api_route_result sc_api_route(sc_api* api, const sc_api_request* request,
       sc_api_reply_json(reply, 200, "{\"version\":\"%s\"}",
                         api->config.version);
     }
-    return SC_API_REPLIED;
-  }
-  if(strcmp(name, "focusmap") == 0) {
-    route_focusmap(api, request, n, seg, m, reply);
     return SC_API_REPLIED;
   }
   if(n == 2 && strcmp(name, "holders") == 0 && m.is_get) {

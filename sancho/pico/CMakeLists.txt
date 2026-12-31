@@ -137,7 +137,6 @@ set(SERVER_SANCHO_SOURCES
   ${SANCHO_DIR}/core/sc_queue.c
   ${SANCHO_DIR}/core/sc_ledger.c
   ${SANCHO_DIR}/core/sc_session.c
-  ${SANCHO_DIR}/core/sc_focusmap.c
   ${SANCHO_DIR}/core/sc_motor_positions.c
   ${SANCHO_DIR}/core/sc_data.c
   ${SANCHO_DIR}/api/sc_http.c
@@ -177,7 +176,6 @@ set(SERVER_LIBFT_SOURCES
   ${LIBFT_DIR}/core/ft_upload.c
   ${LIBFT_DIR}/core/ft_bus_watchdog.c
   ${LIBFT_DIR}/core/ft_line_period.c
-  ${LIBFT_DIR}/core/ft_focusmap.c
   ${LIBFT_DIR}/core/ft_companding.c
   ${LIBFT_DIR}/core/ft_holder_code.c
   ${LIBFT_DIR}/core/ft_holder.c

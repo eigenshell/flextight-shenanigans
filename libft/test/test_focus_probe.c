@@ -30,11 +30,11 @@ static double score_of(const curve* c, double x) {
 }
 
 static uint32_t run_probe(const curve* c, double dof, int64_t step,
-                          int64_t centre, double width_ratio, double noise,
+                          int64_t centre, double noise,
                           double* miss_steps_or_nan) {
   ft_focus_probe probe;
   int64_t first[2];
-  ft_begin_focus_probe(&probe, dof, step, centre, width_ratio, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, dof, step, centre, 0, 1, 16000);
   uint32_t n = ft_get_first_focus_crops(&probe, first);
   for(uint32_t i = 0; i < n; i++) {
     ft_add_focus_crop(&probe, first[i],
@@ -61,29 +61,23 @@ static uint32_t run_probe(const curve* c, double dof, int64_t step,
 
 static uint32_t seed_of_the_case_whatever_ran_before(double dof, double width,
                                                      double tail,
-                                                     double error_steps,
-                                                     int is_learned) {
-  return (uint32_t)(dof * 7 +
-                    width * 1000 +
-                    tail * 100 +
-                    error_steps +
-                    is_learned * 31);
+                                                     double error_steps) {
+  return (uint32_t)(dof * 7 + width * 1000 + tail * 100 + error_steps);
 }
 
-static void simulate_probes_with_the_prior_off_by(
-  double dof, int64_t step, double width, double tail, double error_steps,
-  int is_learned, double* mean_crops, double* worst_miss_in_dof95) {
+static void simulate_probes_with_the_prior_off_by(double dof, int64_t step,
+                                                  double width, double tail,
+                                                  double error_steps,
+                                                  double* mean_crops,
+                                                  double* worst_miss_in_dof95) {
   const int trials = 200;
-  g_seed = seed_of_the_case_whatever_ran_before(dof, width, tail, error_steps,
-                                                is_learned);
+  g_seed = seed_of_the_case_whatever_ran_before(dof, width, tail, error_steps);
   curve c = {ft_get_focus_width_k(dof) * width, tail};
   double total = 0, worst = 0;
   for(int t = 0; t < trials; t++) {
-    double ratio =
-      is_learned ? width * (0.8 + 0.4 * repeatable_uniform_0_to_1()) : 0;
     int64_t centre = (int64_t)((t % 2 ? 1 : -1) * error_steps);
     double miss;
-    total += run_probe(&c, dof, step, centre, ratio, 0.01, &miss);
+    total += run_probe(&c, dof, step, centre, 0.01, &miss);
     if(isnan(miss) || miss / dof > worst) worst = isnan(miss) ? 99 : miss / dof;
   }
   *mean_crops = total / trials;
@@ -116,16 +110,14 @@ static void test_probe_on_simulated_curves(void) {
     double dof = dof95_at_1700_2450_6300_ppi[r];
     int64_t step = steps_half_dof95_at_least_500[r];
     for(int w = 0; w < 4; w++) {
-      for(int is_learned = 0; is_learned < 2; is_learned++) {
+      {
         double mean, worst;
         simulate_probes_with_the_prior_off_by(dof, step, widths[w], tails[w],
-                                              step / 4.0, is_learned, &mean,
-                                              &worst);
+                                              step / 4.0, &mean, &worst);
         check_quarter_step_off_takes_3_crops(mean);
         if(worst > worst_all) worst_all = worst;
         simulate_probes_with_the_prior_off_by(dof, step, widths[w], tails[w],
-                                              2.0 * step, is_learned, &mean,
-                                              &worst);
+                                              2.0 * step, &mean, &worst);
         check_two_steps_off_takes_about_4_crops(mean);
         if(worst > worst_all) worst_all = worst;
         if(w == 0) check_model_width_misses_under_0_3_dof95(worst);
@@ -150,7 +142,7 @@ static void test_two_crops_go_on_toward_the_ledger_peaks_never_stop(void) {
     double dof =
       ft_estimate_depth_of_field95_steps(&ft_lens_default, probes[i].ppi, 1);
     ft_focus_probe probe;
-    ft_begin_focus_probe(&probe, dof, probes[i].step, 0, 1.0, 0, 1, 16000);
+    ft_begin_focus_probe(&probe, dof, probes[i].step, 0, 0, 1, 16000);
     ft_add_focus_crop(&probe, -probes[i].step, probes[i].score_at_minus_step);
     ft_add_focus_crop(&probe, probes[i].step, probes[i].score_at_plus_step);
     ft_focus_verdict d = ft_judge_focus_probe(&probe);
@@ -161,7 +153,7 @@ static void test_two_crops_go_on_toward_the_ledger_peaks_never_stop(void) {
 
 static void test_frame_4_of_2026_12_08_peaks_where_its_three_crops_say(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 2498, 1800, -900, 0, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, 2498, 1800, -900, 0, 1, 16000);
   ft_add_focus_crop(&probe, -2700, 0.0730);
   ft_add_focus_crop(&probe, -900, 0.1194);
   ft_add_focus_crop(&probe, 900, 0.0573);
@@ -178,12 +170,8 @@ static void test_every_peak_is_bracketed_by_three_crops(void) {
   const double dof = 651;
   curve c = {ft_get_focus_width_k(dof), 0};
   for(int64_t centre = -1000; centre <= 1000; centre += 125) {
-    for(int learned = 0; learned < 2; learned++) {
-      double miss;
-      uint32_t crops =
-        run_probe(&c, dof, 500, centre, learned ? 1.0 : 0, 0.0, &miss);
-      CHECK(crops >= 3);
-    }
+    double miss;
+    CHECK(run_probe(&c, dof, 500, centre, 0.0, &miss) >= 3);
   }
 }
 
@@ -197,7 +185,7 @@ static void test_in_focus_at_the_prior_takes_one_crop(void) {
   curve c = {ft_get_focus_width_k(dof), 0};
   ft_focus_probe probe;
   int64_t first[2];
-  ft_begin_focus_probe(&probe, dof, 500, 100, 1.0, 1.0, 1, 16000);
+  ft_begin_focus_probe(&probe, dof, 500, 100, 1.0, 1, 16000);
   CHECK(ft_get_first_focus_crops(&probe, first) == 1 && first[0] == 100);
   ft_add_focus_crop(&probe, 100, score_of(&c, 100) * 1.0);
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
@@ -208,7 +196,7 @@ static void test_400_off_goes_the_shortfall_to_the_agreeing_place(void) {
   const double dof = 651;
   curve c = {ft_get_focus_width_k(dof), 0};
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, dof, 500, -400, 1.0, 1.0, 1, 16000);
+  ft_begin_focus_probe(&probe, dof, 500, -400, 1.0, 1, 16000);
   ft_add_focus_crop(&probe, -400, score_of(&c, -400));
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
   CHECK(d.outcome == FT_PROBE_NEXT && d.next_crop_offset_steps == 0);
@@ -221,7 +209,7 @@ static void test_400_off_the_other_way_the_second_crop_finds_agreement(void) {
   const double dof = 651;
   curve c = {ft_get_focus_width_k(dof), 0};
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, dof, 500, 400, 1.0, 1.0, 1, 16000);
+  ft_begin_focus_probe(&probe, dof, 500, 400, 1.0, 1, 16000);
   ft_add_focus_crop(&probe, 400, score_of(&c, 400));
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
   CHECK(d.outcome == FT_PROBE_NEXT && d.next_crop_offset_steps == 800);
@@ -236,7 +224,7 @@ static void test_400_off_the_other_way_the_second_crop_finds_agreement(void) {
 
 static void test_a_crop_without_a_score_is_no_peak(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 1, 16000);
   ft_add_focus_crop(&probe, -500, 0.05);
   ft_add_focus_crop(&probe, 500, NAN);
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
@@ -245,7 +233,7 @@ static void test_a_crop_without_a_score_is_no_peak(void) {
 
 static void test_flat_over_three_crops_spanning_2_dof95_is_no_peak(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 1, 16000);
   ft_add_focus_crop(&probe, -500, 0.0500);
   ft_add_focus_crop(&probe, 500, 0.0501);
   ft_add_focus_crop(&probe, 1000, 0.0502);
@@ -255,7 +243,7 @@ static void test_flat_over_three_crops_spanning_2_dof95_is_no_peak(void) {
 
 static void test_two_crops_both_without_grain_are_flat(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, -1199, 0, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, 651, 500, -1199, 0, 1, 16000);
   ft_add_focus_crop(&probe, -1699, 0);
   ft_add_focus_crop(&probe, -699, 0);
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
@@ -264,7 +252,7 @@ static void test_two_crops_both_without_grain_are_flat(void) {
 
 static void test_one_zero_beside_a_sharper_crop_probes_on(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 1, 16000);
   ft_add_focus_crop(&probe, -500, 0);
   ft_add_focus_crop(&probe, 500, 0.05);
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
@@ -273,7 +261,7 @@ static void test_one_zero_beside_a_sharper_crop_probes_on(void) {
 
 static void test_rising_toward_the_reach_is_no_peak(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, 1000, 0, 0, 1, 1600);
+  ft_begin_focus_probe(&probe, 651, 500, 1000, 0, 1, 1600);
   ft_add_focus_crop(&probe, 500, 0.04);
   ft_add_focus_crop(&probe, 1500, 0.05);
   ft_focus_verdict d = ft_judge_focus_probe(&probe);
@@ -282,7 +270,7 @@ static void test_rising_toward_the_reach_is_no_peak(void) {
 
 static void test_still_rising_after_every_crop_allowed_is_no_peak(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 0, 1, 1000000);
+  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 1, 1000000);
   for(int i = 0; i < FT_PROBE_CROPS_MAX; i++) {
     ft_add_focus_crop(&probe, i * 500, 0.04 + 0.01 * i);
   }
@@ -293,7 +281,7 @@ static void test_still_rising_after_every_crop_allowed_is_no_peak(void) {
 }
 
 static void begin_single_pass(ft_focus_probe* probe, int64_t centre) {
-  ft_begin_single_pass_focus_probe(probe, 1700, 1200, centre, 0, 16000);
+  ft_begin_single_pass_focus_probe(probe, 1700, 1200, centre, 16000);
 }
 
 static ft_focus_verdict judge_single_pass_crops(int64_t centre, int64_t low,
@@ -366,14 +354,14 @@ static void test_focus_width_k_keeps_95_percent_at_half_the_dof95(void) {
 static void test_without_a_reference_the_first_crops_flank_the_centre(void) {
   ft_focus_probe probe;
   int64_t first[2];
-  ft_begin_focus_probe(&probe, 651, 500, 100, 1.0, 0, 1, 16000);
+  ft_begin_focus_probe(&probe, 651, 500, 100, 0, 1, 16000);
   CHECK(ft_get_first_focus_crops(&probe, first) == 2);
   CHECK(first[0] == -400 && first[1] == 600);
 }
 
 static void test_first_side_0_counts_as_plus_1(void) {
   ft_focus_probe probe;
-  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 0, 0, 16000);
+  ft_begin_focus_probe(&probe, 651, 500, 0, 0, 0, 16000);
   CHECK(probe.first_side_plus_or_minus_1 == 1);
 }
 

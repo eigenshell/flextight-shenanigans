@@ -13,7 +13,8 @@
 #define ONLY_THIS_USER_AND_SYSTEM "D:P(A;;FA;;;%s)(A;;FA;;;SY)"
 #define SDDL_BYTES 256
 
-int32_t file_write_windows_replace(const char* from_path, const char* to_path) {
+static int32_t file_write_windows_replace(const char* from_path,
+                                          const char* to_path) {
   return MoveFileExA(from_path, to_path,
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0
            ? 0

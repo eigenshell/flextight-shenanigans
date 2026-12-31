@@ -1225,8 +1225,6 @@ def test_force_takes_over_and_ends_the_job(ctl):
     ("PUT", "/api/faulty.txt", "junk\n"),
     ("GET", "/api/darklevels", None),
     ("PUT", "/api/darklevels", "junk\n"),
-    ("PUT", "/api/focusmap", "junk\n"),
-    ("DELETE", "/api/focusmap", None),
 ])
 def test_token_checks(ctl, method, path, body):
     assert ctl.req(method, path, body, raw=True, token="")[0] == 401
@@ -1595,13 +1593,13 @@ def test_delete_queued_and_waiting(ctl):
 
 
 def test_discard_leaves_other_files(ctl):
-    (ctl.cwd / "focusmap.txt").write_bytes(b"\x03" * 5)
+    (ctl.cwd / "other.txt").write_bytes(b"\x03" * 5)
     tid = ctl.add(sweep())
     ctl.wait(tid, ("waiting",))
     assert ctl.req("DELETE", "/api/tasks/%d" % tid)[1]["was"] == "stopping"
     assert ctl.wait(tid)["state"] == "stopped"
     assert_sancho_keeps_no_scan_file(ctl)
-    assert (ctl.cwd / "focusmap.txt").read_bytes() == b"\x03" * 5
+    assert (ctl.cwd / "other.txt").read_bytes() == b"\x03" * 5
 
 
 def test_failed_scan_sends_error(binary, tmp_path):
@@ -1960,7 +1958,7 @@ def test_faulty_txt_belongs_to_the_scanner_it_was_used_with(binary, tmp_path):
 
 GOOD_DMAX_TXT = ("6300 185 53 330.00 340.00 350.00 14000.00 14100.00 14200.00"
                  " 5.000 5.000 5.000 2026-11-16\n")
-FILE_NAMES = ("focus.txt", "dmax.txt", "focusmap.txt")
+FILE_NAMES = ("focus.txt", "dmax.txt")
 
 
 def stored_files(s):
@@ -1985,8 +1983,6 @@ def test_focus_and_light_belong_to_the_scanner_they_were_used_with(
                 for name in FILE_NAMES] == written_at
         assert s.req("GET", "/api/focus.txt", raw=True) == \
             (200, owned["focus.txt"].encode())
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_ONE.encode())
     finally:
         s.close()
     s = fake(binary, tmp_path, env={"FTIO_FAKE_SCANNER_ID": ANOTHER_SCANNER})
@@ -1998,17 +1994,13 @@ def test_focus_and_light_belong_to_the_scanner_they_were_used_with(
                 binary, tmp_path / "built-in", GOOD_FOCUS_TXT)
         assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
         assert s.req("GET", "/api/dmax.txt", raw=True)[0] == 404
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_HEAD.encode())
-        assert s.req("GET", "/api/focusmap/status")[1]["state"] == "missing"
         s.let_the_job_end()
         assert stored_files(s) == owned
-        for name in ("focus.txt", "dmax.txt", "the focus map"):
+        for name in FILE_NAMES:
             assert "%s: not used: it belongs to scanner %s, not to %s" % \
                 (name, THIS_SCANNER, ANOTHER_SCANNER) in s.output()
         assert s.req("PUT", "/api/focus.txt", owned["focus.txt"])[0] == 200
         assert s.req("PUT", "/api/dmax.txt", GOOD_DMAX_TXT)[0] == 200
-        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
         assert stored_files(s) == files_owned_by(ANOTHER_SCANNER)
         assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
     finally:
@@ -2029,11 +2021,10 @@ def write_motor_positions_page(path, scanner_id):
     path.write_bytes(page)
 
 
-def scanner_with_motor_positions(binary, cwd, page_of=THIS_SCANNER, files=None,
+def scanner_with_motor_positions(binary, cwd, page_of=THIS_SCANNER,
                                  scanner=THIS_SCANNER, **env):
     cwd.mkdir(exist_ok=True)
     write_motor_positions_page(cwd / "page", page_of)
-    store_beside_the_server(cwd, files or {})
     s = fake(binary, cwd, env={
         "FTIO_FAKE_SCANNER_ID": scanner,
         "FTIO_FAKE_MOTOR_POSITIONS_PAGE": str(cwd / "page"), **env})
@@ -2120,20 +2111,12 @@ def test_the_focus_curve_follows_the_motor_positions_in_the_scanner(
         s.close()
 
 
-@pytest.mark.parametrize("page_of, is_focus_learned, said", [
-    (ANOTHER_SCANNER, False, ""),
-    (THIS_SCANNER, True,
-     "the focus map was learned on the built-in curve, which stays"),
-], ids=["page of another scanner", "focus learned before"])
-def test_motor_positions_in_the_scanner_are_left_alone(
-        binary, tmp_path, page_of, is_focus_learned, said):
-    files = {"focusmap.txt": MAP_ONE} if is_focus_learned else {}
-    s = scanner_with_motor_positions(binary, tmp_path / "s", page_of, files)
+def test_motor_positions_of_another_scanner_are_left_alone(binary, tmp_path):
+    s = scanner_with_motor_positions(binary, tmp_path / "s", ANOTHER_SCANNER)
     try:
         s.wait(s.add(preview()))
         assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
         assert not (s.cwd / "focus.txt").exists()
-        assert said in s.output()
     finally:
         s.close()
 
@@ -2148,7 +2131,7 @@ def test_motor_positions_misread_once_wait_for_the_next_preview(
         assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
         s.wait(s.add(preview(name="pv2")))
         code, focus_txt = s.req("GET", "/api/focus.txt", raw=True)
-        assert code == 200 and b"316600 530000 143510" in focus_txt
+        assert code == 200 and focus_txt.startswith(b"# motor positions in ")
     finally:
         s.close()
 
@@ -2161,8 +2144,7 @@ def test_only_positions_read_from_another_scanner_are_replaced(
         s.wait(s.add(preview()))
         if not is_read_from_the_scanner:
             assert s.req("PUT", "/api/focus.txt", GOOD_FOCUS_TXT)[0] == 200
-        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
-        of_the_first = stored_focus(s)
+        of_the_first = (s.cwd / "focus.txt").read_text()
     finally:
         s.close()
     s = scanner_with_motor_positions(binary, tmp_path, ANOTHER_SCANNER,
@@ -2172,21 +2154,16 @@ def test_only_positions_read_from_another_scanner_are_replaced(
         code, focus_txt = s.req("GET", "/api/focus.txt", raw=True)
         if is_read_from_the_scanner:
             assert code == 200 and ANOTHER_SCANNER.encode() in focus_txt
-            assert LINE not in (s.cwd / "focusmap.txt").read_text()
         else:
             assert code == 404
-            assert stored_focus(s) == of_the_first
+            assert (s.cwd / "focus.txt").read_text() == of_the_first
     finally:
         s.close()
 
 
-def stored_focus(s):
-    return [(s.cwd / name).read_text() for name in ("focus.txt", "focusmap.txt")]
-
-
 def files_from_before():
     return {"focus.txt": FOCUS_TXT_WITH_THE_FILM_MOVED,
-            "dmax.txt": GOOD_DMAX_TXT, "focusmap.txt": MAP_ONE}
+            "dmax.txt": GOOD_DMAX_TXT}
 
 
 def files_owned_by(scanner_id):
@@ -2214,7 +2191,6 @@ def test_one_misread_scanner_id_changes_no_owner(binary, tmp_path,
             assert stored_files(s) == files_from_before()
             assert "scanner_id" not in s.req("GET", "/api/status")[1]
         assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
-        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
         s.wait_for(lambda: stored_files(s) == files_owned_by(THIS_SCANNER))
         assert s.req("GET", "/api/status")[1]["scanner_id"] == THIS_SCANNER
         assert "not used" not in s.output()
@@ -2241,11 +2217,8 @@ def test_a_scanner_id_the_loader_misread_changes_no_owner(binary, tmp_path):
     try:
         assert s.req("GET", "/api/status")[1]["scanner_id"] == \
             "q" + THIS_SCANNER[1:]
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_HEAD.encode())
+        assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
         ccd_and_lens_of_a_window_scanned(s, "w01")
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_ONE.encode())
         s.let_the_job_end()
         assert stored_files(s) == owned
         assert s.req("GET", "/api/focus.txt", raw=True) == \
@@ -2260,7 +2233,6 @@ def test_the_loaders_scanner_id_owns_nothing_until_a_scan_reads_it_again(
     try:
         assert s.req("PUT", "/api/focus.txt", GOOD_FOCUS_TXT)[0] == 200
         assert s.req("PUT", "/api/dmax.txt", GOOD_DMAX_TXT)[0] == 200
-        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
         assert stored_files(s) == {**files_from_before(),
                                    "focus.txt": GOOD_FOCUS_TXT}
         ccd_and_lens_of_a_window_scanned(s, "w01")
@@ -2280,14 +2252,10 @@ def test_files_of_another_scanner_put_before_the_scan_belong_to_this_one(
         s.claim()
         for name in ("focus.txt", "dmax.txt"):
             assert s.req("PUT", "/api/" + name, foreign[name])[0] == 200
-        assert s.req("DELETE", "/api/focusmap")[0] == 200
-        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
         assert stored_files(s) == files_from_before()
         on_its_curve = ccd_and_lens_of_a_window_scanned(s, "w01")
         s.wait_for(lambda: stored_files(s) == files_owned_by(THIS_SCANNER))
         assert ccd_and_lens_of_a_window_scanned(s, "w02") == on_its_curve
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_ONE.encode())
         assert "not used" not in s.output()
     finally:
         s.close()
@@ -2348,7 +2316,6 @@ def test_body_cap(ctl):
                       b"Content-Length: %d\r\n\r\n"
                       % (method, path.encode(), ctl.token.encode(), length))
             return int(c.recv(65536).split()[1])
-    assert code_for("/api/focusmap", 16 * 1024 + 1) == 413
     assert code_for("/api/dmax.txt", 64 * 1024) == 413
     assert code_for("/setup/microcode", 64 * 1024 + 1, b"POST") == 413
     assert code_for("/setup/microcode", 64 * 1024, b"PUT") == 405
@@ -2471,181 +2438,6 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code):
         s.close()
 
 
-MAP_HEAD = ("# focusmap 3\n"
-            "# holder scale peaks offset/date/crops/miss/width/top ...\n"
-            "# holder scale offset offset conf date\n"
-            "# holder scale edge strips blocks mean_nm m2_nm2\n")
-MAP_ONE = MAP_HEAD + "24x217 4000 offset -350 3 20261114\n"
-LINE = "24x217 4000 offset -350 3 20261114\n"
-
-
-def test_focusmap_starts_empty_and_merges(ctl):
-    assert ctl.req("GET", "/api/focusmap/status") == (200, {
-        "state": "missing", "records": 0, "dirty": False,
-        "store_failed": False})
-    assert ctl.req("GET", "/api/focusmap", raw=True) == \
-        (200, MAP_HEAD.encode())
-    assert ctl.req("PUT", "/api/focusmap", LINE) == \
-        (200, {"ok": True, "changed": 1})
-    assert ctl.req("GET", "/api/focusmap", raw=True) == (200, MAP_ONE.encode())
-    assert not (ctl.cwd / "focusmap.txt").exists()
-    assert ctl.req("GET", "/api/focusmap/status")[1]["dirty"] is True
-    assert ctl.req("GET", "/api/focusmap", raw=True, token="")[0] == 401
-
-
-def test_focusmap_bad_line_merges_nothing(ctl):
-    ctl.req("PUT", "/api/focusmap", LINE)
-    code, e = ctl.req("PUT", "/api/focusmap",
-                      "24x217 3000 offset -300 1 20261114\n"
-                      "24x217 4000 x -1 1 20261114\n")
-    assert code == 400
-    assert e == {"error":
-                 "focusmap line 2: the third word is peaks, offset or edge"}
-    assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_ONE.encode()
-    code, e = ctl.req("PUT", "/api/focusmap", "24x217 4000 12 -350 3 20261114\n")
-    assert (code, e) == (400, {"error":
-                               "focusmap line 1: the map keeps no cells"})
-    assert ctl.req("PUT", "/api/focusmap", "24x217 4000 offset -\n") == \
-        (200, {"ok": True, "changed": 1})
-    assert ctl.req("GET", "/api/focusmap", raw=True)[1] == MAP_HEAD.encode()
-
-
-def test_focusmap_store_failure_is_visible(ctl):
-    ctl.req("PUT", "/api/focusmap", LINE)
-    (ctl.cwd / "focusmap.txt.tmp").mkdir()
-    ctl.wait(ctl.add(preview()))
-    ctl.wait_for(lambda: ctl.req("GET", "/api/focusmap/status")[1]
-                 ["store_failed"])
-    assert ctl.req("GET", "/api/focusmap/status")[1]["dirty"] is True
-    assert "ftwebd: cannot write focusmap.txt" in ctl.output()
-    (ctl.cwd / "focusmap.txt.tmp").rmdir()
-    ctl.wait(ctl.add(preview(name="pv2")))
-    ctl.wait_for(lambda: (ctl.cwd / "focusmap.txt").exists())
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-    assert ctl.req("GET", "/api/focusmap/status")[1]["store_failed"] is False
-
-
-def test_focusmap_loaded_at_start(binary, tmp_path):
-    (tmp_path / "focusmap.txt").write_text(MAP_ONE)
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_ONE.encode())
-        assert s.req("GET", "/api/focusmap/status")[1] == {
-            "state": "loaded", "records": 1, "dirty": False,
-            "store_failed": False}
-    finally:
-        s.close()
-
-
-def test_focusmap_delete_empties_and_stores_it(binary, tmp_path):
-    (tmp_path / "focusmap.txt").write_text(MAP_ONE)
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("DELETE", "/api/focusmap") == (200, {"ok": True})
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_HEAD.encode())
-        assert (tmp_path / "focusmap.txt").read_text() == MAP_HEAD
-        assert s.req("GET", "/api/focusmap/status")[1] == {
-            "state": "loaded", "records": 0, "dirty": False,
-            "store_failed": False}
-    finally:
-        s.close()
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_HEAD.encode())
-    finally:
-        s.close()
-
-
-def test_focusmap_delete_whose_store_fails_says_so(ctl):
-    ctl.req("PUT", "/api/focusmap", LINE)
-    (ctl.cwd / "focusmap.txt.tmp").mkdir()
-    assert ctl.req("DELETE", "/api/focusmap") == (500, {
-        "error": "the focus map is empty but not stored (the store failed)"})
-    assert ctl.req("GET", "/api/focusmap", raw=True) == \
-        (200, MAP_HEAD.encode())
-    status = ctl.req("GET", "/api/focusmap/status")[1]
-    assert status["dirty"] is True and status["store_failed"] is True
-    (ctl.cwd / "focusmap.txt.tmp").rmdir()
-    assert ctl.req("DELETE", "/api/focusmap") == (200, {"ok": True})
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_HEAD
-
-
-def test_focusmap_put_with_store_merges_and_stores_it_at_once(binary,
-                                                              tmp_path):
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("PUT", "/api/focusmap?store=1", LINE) == \
-            (200, {"ok": True, "changed": 1})
-        assert (tmp_path / "focusmap.txt").read_text() == MAP_ONE
-        assert s.req("GET", "/api/focusmap/status")[1]["dirty"] is False
-    finally:
-        s.close()
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/focusmap", raw=True) == \
-            (200, MAP_ONE.encode())
-    finally:
-        s.close()
-
-
-def test_focusmap_put_with_store_whose_store_fails_says_so(ctl):
-    (ctl.cwd / "focusmap.txt.tmp").mkdir()
-    assert ctl.req("PUT", "/api/focusmap?store=1", LINE) == (500, {
-        "error": "the focus map is merged but not stored (the store failed)"})
-    assert ctl.req("GET", "/api/focusmap", raw=True) == \
-        (200, MAP_ONE.encode())
-    status = ctl.req("GET", "/api/focusmap/status")[1]
-    assert status["dirty"] is True and status["store_failed"] is True
-    (ctl.cwd / "focusmap.txt.tmp").rmdir()
-    assert ctl.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-
-
-def test_focusmap_corrupt_is_kept_aside(binary, tmp_path):
-    (tmp_path / "focusmap.txt").write_text("garbage\n")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.req("GET", "/api/focusmap/status")[1] == {
-            "state": "corrupt", "records": 0, "dirty": False,
-            "store_failed": False}
-        assert (tmp_path / "focusmap.txt.bad").read_text() == "garbage\n"
-        assert not (tmp_path / "focusmap.txt").exists()
-        assert "ftwebd: focusmap.txt: kept as focusmap.txt.bad\n" in s.output()
-        assert ("ftwebd: the focus map is corrupt (focusmap: the first line "
-                "is not # focusmap 3): an empty one\n") in s.output()
-    finally:
-        s.close()
-
-
-def test_focusmap_corrupt_unmoved_starts_empty_and_is_written_over(
-        binary, tmp_path):
-    (tmp_path / "focusmap.txt").write_text("garbage\n")
-    (tmp_path / "focusmap.txt.bad").mkdir()
-    (tmp_path / "focusmap.txt.bad" / "x").write_text("")
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert ("ftwebd: cannot rename focusmap.txt to focusmap.txt.bad "
-                "(Is a directory)\n") in s.output()
-        assert "kept as focusmap.txt.bad" not in s.output()
-        assert s.req("GET", "/api/focusmap/status")[1]["state"] == "corrupt"
-        s.req("PUT", "/api/focusmap", LINE)
-        s.wait(s.add(preview()))
-        s.wait_for(lambda: (tmp_path / "focusmap.txt").read_text() == MAP_ONE)
-        assert s.req("GET", "/api/focusmap/status")[1]["store_failed"] is False
-    finally:
-        s.close()
-
-
 def make_it_unreadable_even_to_root(path):
     path.symlink_to(path.name)
 
@@ -2736,52 +2528,6 @@ def test_focus_txt_with_kept_motor_positions_is_accepted_and_moves_nothing(
     assert ctl.req("PUT", "/api/focus.txt", with_kept) == (200, {"ok": True})
     assert (ctl.cwd / "focus.txt").read_text() == with_kept
     assert ccd_and_lens_of_a_window_scanned(ctl, "w02") == on_the_curve
-    assert ctl.req("PUT", "/api/focus.txt", with_kept + "slot = 20 1 2 3\n") \
-        == (422, {"error": "focus file line %d: expected slot = 0 to 19, "
-                  "then CCD, OPTIC and DRUM steps"
-                  % (len(with_kept.splitlines()) + 1)})
-
-
-def test_focusmap_unreadable_stays_in_place_and_is_not_overwritten(
-        binary, tmp_path):
-    focusmap = tmp_path / "focusmap.txt"
-    make_it_unreadable_even_to_root(focusmap)
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert re.search(UNREADABLE_LEFT_IN_PLACE % "focusmap.txt",
-                         s.output(), re.M), s.output()
-        assert "kept as focusmap.txt.bad" not in s.output()
-        s.req("PUT", "/api/focusmap", LINE)
-        s.wait(s.add(preview()))
-        s.wait_for(lambda: NOT_WRITTEN_UNREADABLE % "focusmap.txt"
-                   in s.output())
-        assert s.req("GET", "/api/focusmap/status")[1]["store_failed"] is True
-        assert focusmap.is_symlink()
-        assert not (tmp_path / "focusmap.txt.bad").exists()
-    finally:
-        s.close()
-
-
-def test_focusmap_flushed_at_job_end(ctl):
-    ctl.req("PUT", "/api/focusmap", LINE)
-    assert not (ctl.cwd / "focusmap.txt").exists()
-    ctl.wait(ctl.add(preview()))
-    ctl.wait_for(lambda: (ctl.cwd / "focusmap.txt").exists())
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
-    assert not (ctl.cwd / "focusmap.txt.tmp").exists()
-    assert ctl.req("GET", "/api/focusmap/status")[1]["dirty"] is False
-    before = (ctl.cwd / "focusmap.txt").stat().st_mtime_ns
-    ctl.wait(ctl.add(preview(name="pv2")))
-    ctl.let_the_job_end()
-    assert (ctl.cwd / "focusmap.txt").stat().st_mtime_ns == before
-
-
-def test_focusmap_flushed_on_stop(ctl):
-    ctl.req("PUT", "/api/focusmap", LINE)
-    ctl.p.send_signal(signal.SIGTERM)
-    assert ctl.p.wait(timeout=20) == 0
-    assert (ctl.cwd / "focusmap.txt").read_text() == MAP_ONE
 
 
 HOLDERS = ROOT / "holders"

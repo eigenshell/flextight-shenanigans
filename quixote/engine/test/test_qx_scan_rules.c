@@ -176,14 +176,14 @@ static void test_sync_fills_each_frames_defaults(void) {
     "sync",
     "{\"frames\":[1,2],\"scan_ppi\":3200,\"focus_probe_on\":1,"
     "\"decision\":{\"2\":\"skipped\"},\"ppi\":{\"2\":1600},"
-    "\"focus_probe\":{\"2\":0},\"fastest\":{\"2\":true},"
+    "\"fastest\":{\"2\":true},"
     "\"dust\":{\"1\":true},\"detail\":{\"2\":{\"nr_sensor\":0,"
     "\"nr_chroma\":0}},\"film\":{\"emulsion\":\"e\",\"paper\":\"p\"}}",
     "{\"op\":\"sync\",\"frames\":["
-    "{\"n\":1,\"ppi\":3200,\"focus_probe\":1,\"fastest\":false,"
+    "{\"n\":1,\"ppi\":3200,\"fastest\":false,"
     "\"hdr\":false,\"dust\":true,"
     "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},"
-    "{\"n\":2,\"decision\":\"skipped\",\"ppi\":1600,\"focus_probe\":0,"
+    "{\"n\":2,\"decision\":\"skipped\",\"ppi\":1600,"
     "\"fastest\":true,\"hdr\":false,\"dust\":false,"
     "\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0}}],"
     "\"film\":{\"emulsion\":\"e\",\"paper\":\"p\"}}"));
@@ -197,12 +197,12 @@ static void test_sync_writes_the_print_only_once_it_is_read(void) {
     "\"tone\":{\"3\":[5,6,7,8]},\"rotate\":{\"4\":90},"
     "\"paper\":{\"3\":\"\"}},\"film\":{\"paper\":\"p\"}}",
     "{\"op\":\"sync\",\"frames\":["
-    "{\"n\":3,\"ppi\":800,\"focus_probe\":0,\"fastest\":false,"
+    "{\"n\":3,\"ppi\":800,\"fastest\":false,"
     "\"hdr\":false,\"dust\":false,"
     "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
     "\"print\":{\"name\":\"a\",\"cmyd\":[1,2,3,4],"
     "\"tone\":[5,6,7,8],\"rotate\":0,\"paper\":\"\"}},"
-    "{\"n\":4,\"ppi\":800,\"focus_probe\":0,\"fastest\":false,"
+    "{\"n\":4,\"ppi\":800,\"fastest\":false,"
     "\"hdr\":false,\"dust\":false,"
     "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
     "\"print\":{\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],"

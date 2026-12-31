@@ -24,7 +24,6 @@ async function review(s) {
   undo = { up: [], re: [] };
   dec = {};
   framePpiOverride = {};
-  frameProbeOverride = {};
   frameFastestOverride = {};
   dusts = {};
   nrs = {};
@@ -62,8 +61,6 @@ async function review(s) {
   panelEmpty();
   drawMarks();
   $("jobs").innerHTML = "";
-  $("fmw").textContent = "";
-  edgeMarks.length = 0;
   $("pb").style.width = "0";
   $("again").hidden = $("againholder").hidden = true;
   drawBig();
@@ -104,9 +101,7 @@ async function openScanThenFollowItsQueue(s, snapOrNull, touched, opened) {
   const snap = snapOrNull || lastQ;
   holderSay();
   await frameResolutionsRead();
-  await mapBoot().catch((e) => fmSay("focus map: " + textForUser(e, "the scanner's focus settings could not be read"), e));
   await ft("focusStripLoad", openScan.focus || "");
-  if (fm.warn) fmSay(fm.warn);
   const queuedPreview = snap.tasks.find((x) => x.strip === s && x.kind === "preview");
   const previewNotYetTakenIn = queuedPreview && !openScan.detected;
   if (previewNotYetTakenIn) {
@@ -158,7 +153,6 @@ function wire() {
     if (!isTakenByTheKeyThatLeftIt) setName();
   };
   $("fppi").onchange = () => framePpiPick(sel, +$("fppi").value);
-  toggleWire($("fprobe"), (on) => frameSet(sel, ppiOf(sel), on ? 1 : 0));
   $("ffast").onclick = () => fastestSet(sel, true);
   $("fdmax").onclick = () => fastestSet(sel, false);
   toggleWire($("fdust"), (on) => dustSet(sel, on));

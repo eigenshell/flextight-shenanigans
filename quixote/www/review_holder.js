@@ -4,7 +4,6 @@
 const UNRECOGNIZED_HOLDER = "unrecognized holder";
 const holderOf = () => scanFacts().holder;
 function holderSay() {
-  focusMapHolderType = holderOf();
   if (openScan && openScan.holder.note) st("holder: " + openScan.holder.note, 1);
 }
 async function holderCheck() {

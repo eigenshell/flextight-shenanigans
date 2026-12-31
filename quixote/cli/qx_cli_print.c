@@ -243,8 +243,6 @@ static int32_t write_sync_facts(const void* context, ft_text_buffer* out,
   write_member_or(facts->scan, "ppi", "null", out);
   ft_append_text(out, ",\"ppi\":");
   write_member_or(facts->decoded, "ppi", "{}", out);
-  ft_append_text(out, ",\"focus_probe\":");
-  write_member_or(facts->decoded, "focus_probe", "{}", out);
   ft_append_format(out, ",\"focus_probe_on\":%d,\"fastest\":",
                    FOCUS_PROBE_TOGGLE_OFF_AS_THE_CLI_SCANS);
   write_member_or(facts->decoded, "fastest", "{}", out);

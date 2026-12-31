@@ -7,7 +7,6 @@
 
 #include "qx_cli_command.h"
 #include "qx_cli_engine.h"
-#include "qx_cli_focusmap.h"
 #include "qx_json.h"
 
 #define HTTP_OK 200
@@ -115,35 +114,28 @@ static qx_json* ask_groups_to_post(const qx_cli_tasks_poster* poster,
   return groups;
 }
 
-static char* holder_type_or_null(const qx_cli_tasks_poster* poster,
-                                 ft_err* error) {
+static int32_t check_the_holder(const qx_cli_tasks_poster* poster,
+                                ft_err* error) {
   qx_json* facts = qx_cli_scan_file_facts(poster->scan, error);
-  if(facts == NULL) return NULL;
+  if(facts == NULL) return -1;
   const qx_json* holder = qx_json_get(facts, "holder");
-  char* type = NULL;
+  int32_t result = 0;
   if(holder == NULL ||
      holder->type != QX_JSON_STRING ||
      holder->string_length == 0) {
     const qx_json* note =
       qx_json_get(qx_json_get(poster->scan->scan, "holder"), "note");
-    ft_fail(error, "pick the holder (--holder): %s (cannot plan)",
-            note != NULL && note->type == QX_JSON_STRING ? note->string
-                                                         : "none read");
-  } else {
-    type = malloc(holder->string_length + 1);
-    if(type != NULL) memcpy(type, holder->string, holder->string_length + 1);
-    if(type == NULL) ft_fail(error, "out of memory");
+    result =
+      ft_fail(error, "pick the holder (--holder): %s (cannot plan)",
+              note != NULL && note->type == QX_JSON_STRING ? note->string
+                                                           : "none read");
   }
   qx_json_free(facts);
-  return type;
+  return result;
 }
 
-int32_t qx_cli_tasks_load_focus_map(const qx_cli_tasks_poster* poster,
-                                    ft_err* error) {
-  if(qx_cli_focusmap_boot(poster->client, poster->token, poster->engine,
-                          error) != 0) {
-    return -1;
-  }
+int32_t qx_cli_tasks_load_strip_focus(const qx_cli_tasks_poster* poster,
+                                      ft_err* error) {
   const char* strip_focus =
     qx_cli_scan_file_text_or_empty(poster->scan, "focus");
   if(ftw_focus_strip_load(poster->engine, strip_focus, strlen(strip_focus)) <
@@ -164,13 +156,8 @@ static int32_t write_group_plan(const void* context, ft_text_buffer* out,
 }
 
 static qx_json* plan_the_group(const qx_cli_tasks_poster* poster,
-                               const group_plan* group, const char* holder,
-                               ft_err* error) {
+                               const group_plan* group, ft_err* error) {
   ftw* engine = poster->engine;
-  if(ftw_focusmap_use(engine, holder) < 0) {
-    ft_fail(error, "focus map: %s", ftw_error(engine));
-    return NULL;
-  }
   char* spec = qx_write_into_new_text(write_group_plan, group, error);
   if(spec == NULL) return NULL;
   int status = ftw_plan_frames(engine, spec, strlen(spec));
@@ -445,12 +432,8 @@ static post_answer send_the_task(const qx_cli_tasks_poster* poster,
   return result;
 }
 
-static int32_t take_what_the_plan_says(const qx_cli_tasks_poster* poster,
-                                       const qx_json* planned, ft_err* error) {
-  const qx_json* say = qx_json_get(planned, "say");
-  if(say != NULL && say->type == QX_JSON_STRING && say->string_length > 0) {
-    fprintf(stderr, "qx: %s\n", say->string);
-  }
+static int32_t record_the_planned_focus(const qx_cli_tasks_poster* poster,
+                                        const qx_json* planned, ft_err* error) {
   const qx_json* focus = qx_json_get(planned, "focus");
   if(qx_json_is_object(focus) == false) return 0;
   focus_change change = {focus,
@@ -511,14 +494,14 @@ static group_outcome post_one_task(const qx_cli_tasks_poster* poster,
   const qx_cli_posted_task* task = &posted->tasks[posted->count - 1];
   if(task->is_probe) posted->is_probing = true;
   say_task_posted(poster, task);
-  return take_what_the_plan_says(poster, planned, error) == 0 ? GROUP_POSTED
-                                                              : GROUP_FAILED;
+  return record_the_planned_focus(poster, planned, error) == 0 ? GROUP_POSTED
+                                                               : GROUP_FAILED;
 }
 
 static group_outcome post_the_group(const qx_cli_tasks_poster* poster,
-                                    const group_plan* group, const char* holder,
+                                    const group_plan* group,
                                     qx_cli_posted* posted, ft_err* error) {
-  qx_json* dofs = plan_the_group(poster, group, holder, error);
+  qx_json* dofs = plan_the_group(poster, group, error);
   qx_json* tasks =
     dofs != NULL
       ? qx_cli_engine_json_answer(
@@ -560,8 +543,7 @@ static void read_group(const qx_json* entry, const qx_cli_frames* frames,
 int32_t qx_cli_tasks_post(const qx_cli_tasks_poster* poster,
                           qx_cli_posted* posted, ft_err* error) {
   if(posted->is_probing) return 0;
-  char* holder = holder_type_or_null(poster, error);
-  if(holder == NULL) return -1;
+  if(check_the_holder(poster, error) != 0) return -1;
   qx_json* groups = ask_groups_to_post(poster, posted, error);
   group_outcome outcome = groups != NULL ? GROUP_POSTED : GROUP_FAILED;
   for(const qx_json* entry = groups != NULL ? groups->first : NULL;
@@ -569,10 +551,9 @@ int32_t qx_cli_tasks_post(const qx_cli_tasks_poster* poster,
       entry = entry->next) {
     group_plan group;
     read_group(entry, poster->frames, &group);
-    outcome = post_the_group(poster, &group, holder, posted, error);
+    outcome = post_the_group(poster, &group, posted, error);
   }
   qx_json_free(groups);
-  free(holder);
   posted->is_queue_full = outcome == GROUP_QUEUE_FULL;
   return outcome == GROUP_FAILED ? -1 : 0;
 }
@@ -625,11 +606,8 @@ static int32_t keep_the_planned_window(const qx_json* answer, const char* name,
 }
 
 int32_t qx_cli_tasks_find_planned(ftw* engine, const char* strip,
-                                  const char* holder, const char* name,
-                                  qx_cli_posted_task* found, ft_err* error) {
-  if(ftw_focusmap_use(engine, holder) < 0) {
-    return ft_fail(error, "focus map: %s", ftw_error(engine));
-  }
+                                  const char* name, qx_cli_posted_task* found,
+                                  ft_err* error) {
   if(ftw_tasks(engine, strip) < 0) {
     return ft_fail(error, "tasks: %s", ftw_error(engine));
   }

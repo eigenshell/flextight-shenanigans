@@ -15,7 +15,6 @@
 #include "qx_cli_dust_frames.h"
 #include "qx_cli_engine.h"
 #include "qx_cli_faulty.h"
-#include "qx_cli_focusmap.h"
 #include "qx_cli_library.h"
 #include "qx_cli_log.h"
 #include "qx_cli_look.h"
@@ -58,7 +57,6 @@ typedef enum command {
   COMMAND_PRINT,
   COMMAND_LOOK,
   COMMAND_DUST,
-  COMMAND_FOCUSMAP,
   COMMAND_FAULTY,
   COMMAND_LOG,
   COMMAND_MICROCODE,
@@ -89,8 +87,6 @@ typedef struct options {
   const char* compare_or_null;
   const char* noise_reduction_or_null;
   const char* dust_or_null;
-  const char* focusmap_action_or_null;
-  const char* focusmap_file_or_null;
   const char* faulty_action_or_null;
   const char* faulty_file_or_null;
   const char* log_file_or_null;
@@ -154,7 +150,6 @@ static void print_usage(FILE* out) {
           "       qx [options] [--take-over] scan --window x,y,w,h --ppi N "
           "--holder H\n"
           "              [--bin B] [--keep-spool]\n"
-          "       qx [options] [--take-over] focusmap get | put FILE\n"
           "       qx [options] [--take-over] faulty get | put FILE\n"
           "       qx [--library DIR] [--keep-spool] [--json] develop SPOOL "
           "[--faulty FILE]\n"
@@ -219,10 +214,6 @@ static void print_usage(FILE* out) {
           "here; the\n"
           "         scan server refuses an unsafe window (untested: see "
           "#258)\n"
-          "focusmap get    the scanner's focus map, as it holds it\n"
-          "focusmap put FILE  merge FILE's focus map lines into the "
-          "scanner's map\n"
-          "         (untested: see #258)\n"
           "faulty get    the faulty CCD pixels the scan server repairs beside "
           "the\n"
           "         scanner's own\n"
@@ -295,7 +286,7 @@ static void print_usage(FILE* out) {
           "      4 scanner unreachable or its certificate refused\n"
           "\n"
           "untested on a scanner: %s=probe-focus,window,microcode-send,\n"
-          "      setup-wifi,focusmap-put (each named) runs them anyway\n",
+          "      setup-wifi (each named) runs them anyway\n",
           QX_CLI_LIBRARY_VARIABLE, ADDRESS_OPTION, ADDRESS_VARIABLE,
           QX_CLI_SETUP_ACCESS_POINT_URL, QX_CLI_UNTESTED_VARIABLE);
 }
@@ -319,7 +310,6 @@ static command command_named(const char* name) {
   if(strcmp(name, "print") == 0) return COMMAND_PRINT;
   if(strcmp(name, "look") == 0) return COMMAND_LOOK;
   if(strcmp(name, "dust") == 0) return COMMAND_DUST;
-  if(strcmp(name, "focusmap") == 0) return COMMAND_FOCUSMAP;
   if(strcmp(name, "faulty") == 0) return COMMAND_FAULTY;
   if(strcmp(name, "log") == 0) return COMMAND_LOG;
   if(strcmp(name, "microcode") == 0) return COMMAND_MICROCODE;
@@ -376,16 +366,6 @@ static bool takes_positional(const char* argument, options* chosen) {
   }
   if(chosen->chosen == COMMAND_STOP && chosen->task_id_or_null == NULL) {
     chosen->task_id_or_null = argument;
-    return true;
-  }
-  if(chosen->chosen == COMMAND_FOCUSMAP &&
-     chosen->focusmap_action_or_null == NULL) {
-    chosen->focusmap_action_or_null = argument;
-    return true;
-  }
-  if(chosen->chosen == COMMAND_FOCUSMAP &&
-     chosen->focusmap_file_or_null == NULL) {
-    chosen->focusmap_file_or_null = argument;
     return true;
   }
   if(chosen->chosen == COMMAND_FAULTY &&
@@ -518,16 +498,6 @@ static const char* scan_mistake_or_null(const options* chosen) {
     return "scan needs a library: --library DIR or " QX_CLI_LIBRARY_VARIABLE;
   }
   return NULL;
-}
-
-static const char* focusmap_mistake_or_null(const options* chosen) {
-  if(chosen->chosen != COMMAND_FOCUSMAP) return NULL;
-  const char* action = chosen->focusmap_action_or_null;
-  bool is_get = action != NULL && strcmp(action, "get") == 0;
-  bool is_put = action != NULL && strcmp(action, "put") == 0;
-  if(is_get && chosen->focusmap_file_or_null == NULL) return NULL;
-  if(is_put && chosen->focusmap_file_or_null != NULL) return NULL;
-  return "focusmap get, or focusmap put FILE";
 }
 
 static const char* faulty_mistake_or_null(const options* chosen) {
@@ -723,16 +693,14 @@ static const char* command_line_mistake_or_null(const options* chosen) {
   if(chosen->is_take_over &&
      chosen->chosen != COMMAND_STOP &&
      chosen->chosen != COMMAND_SCAN &&
-     chosen->chosen != COMMAND_FOCUSMAP &&
      chosen->chosen != COMMAND_FAULTY &&
      chosen->chosen != COMMAND_MICROCODE) {
     return "--take-over is for commands that take control (stop, scan, "
-           "focusmap, faulty, microcode send)";
+           "faulty, microcode send)";
   }
   const char* mistake = library_mistake_or_null(chosen);
   if(mistake == NULL) mistake = microcode_mistake_or_null(chosen);
   if(mistake == NULL) mistake = setup_mistake_or_null(chosen);
-  if(mistake == NULL) mistake = focusmap_mistake_or_null(chosen);
   if(mistake == NULL) mistake = faulty_mistake_or_null(chosen);
   if(mistake == NULL) mistake = scan_mistake_or_null(chosen);
   if(mistake == NULL) mistake = viewer_mistake_or_null(chosen);
@@ -856,9 +824,6 @@ static bool may_run_the_untested_features_it_asks_for(const options* chosen) {
        is_action(chosen->microcode_action_or_null, "send"),
      "microcode-send"},
     {chosen->chosen == COMMAND_SETUP, "setup-wifi"},
-    {chosen->chosen == COMMAND_FOCUSMAP &&
-       is_action(chosen->focusmap_action_or_null, "put"),
-     "focusmap-put"},
   };
   for(size_t at = 0; at < sizeof asked / sizeof asked[0]; at++) {
     if(asked[at].is_asked &&
@@ -1489,7 +1454,6 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
     case COMMAND_LIBRARY:
     case COMMAND_SCAN:
     case COMMAND_DEVELOP:
-    case COMMAND_FOCUSMAP:
     case COMMAND_FAULTY:
     case COMMAND_LOG:
     case COMMAND_MICROCODE:
@@ -1498,15 +1462,6 @@ static qx_cli_exit run_library_viewer_command(const options* chosen) {
       break;
   }
   return QX_CLI_EXIT_BAD_COMMAND_LINE;
-}
-
-static qx_cli_exit exchange_the_focus_map(qx_cli_client* client,
-                                          const options* chosen) {
-  qx_cli_focusmap_options focusmap = {
-    strcmp(chosen->focusmap_action_or_null, "put") == 0 ? QX_CLI_FOCUSMAP_PUT
-                                                        : QX_CLI_FOCUSMAP_GET,
-    chosen->focusmap_file_or_null, chosen->is_take_over, chosen->is_json};
-  return qx_cli_focusmap(client, &focusmap);
 }
 
 static qx_cli_exit exchange_the_faulty_pixels(qx_cli_client* client,
@@ -1546,8 +1501,6 @@ static qx_cli_exit run_command(qx_cli_client* client, const options* chosen) {
       return stop_tasks(client, chosen);
     case COMMAND_SCAN:
       return scan(client, chosen);
-    case COMMAND_FOCUSMAP:
-      return exchange_the_focus_map(client, chosen);
     case COMMAND_FAULTY:
       return exchange_the_faulty_pixels(client, chosen);
     case COMMAND_MICROCODE:

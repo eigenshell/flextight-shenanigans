@@ -2,7 +2,7 @@
 "use strict";
 
 let wakeLock = null,
-  wakeSaid = 0;
+  isWakeFailureLogged = false;
 const askingPlaceholder = () => ({ release: async () => {} });
 async function wakeHold() {
   const want =
@@ -23,8 +23,8 @@ async function wakeHold() {
     wakeHold();
   } catch (e) {
     wakeLock = null;
-    if (!wakeSaid) fmSay(plainAfterLog("wake", e, "keep this device awake: a sleeping device stops the scan"));
-    wakeSaid = 1;
+    if (!isWakeFailureLogged) logSay("wake", e.message);
+    isWakeFailureLogged = true;
   }
 }
 document.addEventListener("visibilitychange", wakeHold);

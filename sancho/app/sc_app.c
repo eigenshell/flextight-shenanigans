@@ -16,7 +16,6 @@
 #include "ft_faulty_list.h"
 #include "ft_focus.h"
 #include "ft_focus_text.h"
-#include "ft_focusmap.h"
 #include "ft_holder.h"
 #include "ft_motor_positions.h"
 #include "ft_scanner_mark.h"
@@ -24,7 +23,6 @@
 #include "sc_api.h"
 #include "sc_conn.h"
 #include "sc_events.h"
-#include "sc_focusmap.h"
 #include "sc_holders.h"
 #include "sc_ledger.h"
 #include "sc_microcode.h"
@@ -45,7 +43,6 @@
 #define LENS_TEXT_OF_MOTOR_POSITIONS_BYTES 2048
 #define FAULTY_PIXELS_RECORD "faulty.txt"
 #define LIGHT_RECORD "dmax.txt"
-#define FOCUSMAP_RECORD "focusmap"
 #define HTTPS_SCHEME "https://"
 #define NOTHING_DUE_MS UINT32_MAX
 
@@ -65,7 +62,6 @@ typedef struct poll_state {
 
 static const sc_app_config* g_config;
 static sc_ledger g_ledger;
-static sc_focusmap g_focusmap;
 static sc_queue g_queue;
 static sc_events g_events;
 static sc_api g_api;
@@ -210,16 +206,6 @@ static void claim_the_stored_files(void) {
   }
 }
 
-static int32_t store_the_focus_map(void* context, const char* text,
-                                   size_t length) {
-  (void)context;
-  const sc_platform* platform = g_config->platform;
-  int32_t written = platform->store_write_atomically(
-    platform->context, FOCUSMAP_RECORD, text, length);
-  if(written != 0) log_line("the focus map is not stored (the store failed)");
-  return written;
-}
-
 void* sc_app_take_heap_memory_or_null(void* context, size_t bytes) {
   (void)context;
   return malloc(bytes);
@@ -230,103 +216,27 @@ void sc_app_give_back_heap_memory(void* context, void* bytes) {
   free(bytes);
 }
 
-static int32_t store_the_focus_map_now(void) {
-  const sc_focusmap_buffer buffer = {sc_app_take_heap_memory_or_null,
-                                     sc_app_give_back_heap_memory, NULL};
-  int32_t stored = sc_focusmap_flush(&g_focusmap, &buffer);
-  if(stored == SC_FOCUSMAP_FLUSH_OUT_OF_MEMORY) {
-    log_line("the focus map is not stored (out of memory)");
-  }
-  return stored;
-}
-
-static void set_the_record_aside(const char* name) {
-  const sc_platform* platform = g_config->platform;
-  if(platform->set_aside_record_or_null == NULL) return;
-  platform->set_aside_record_or_null(platform->context, name);
-}
-
-static void load_the_focus_map_or_an_empty_one(void) {
-  char reason[SC_FOCUSMAP_REASON_MAX];
-  char owner[FT_SCANNER_ID_BYTES + 1];
-  char connected[SC_SCANNER_ID_LENGTH + 1];
-  size_t length = 0;
-  const char* text = borrow_record_or_null(FOCUSMAP_RECORD, &length);
-  ft_find_scanner_mark(text, text != NULL ? length : 0, owner);
-  bool is_of_another = sc_is_another_scanner_connected(owner, connected);
-  if(is_of_another) {
-    log_line(SC_OF_ANOTHER_SCANNER_FORMAT, "the focus map", owner, connected);
-  }
-  sc_focusmap_origin origin =
-    sc_focusmap_load(&g_focusmap, is_of_another ? NULL : text, length, reason);
-  give_back_record(text);
-  switch(origin) {
-    case SC_FOCUSMAP_MISSING:
-      log_line("no focus map yet");
-      break;
-    case SC_FOCUSMAP_CORRUPT_STARTED_EMPTY:
-      set_the_record_aside(FOCUSMAP_RECORD);
-      log_line("the focus map is corrupt (%s): an empty one", reason);
-      break;
-    case SC_FOCUSMAP_LOADED:
-      log_line("the focus map loaded");
-      break;
-  }
-}
-
-static void keep_the_focus_map_of_the_connected_scanner(void) {
-  char owner[FT_SCANNER_ID_BYTES + 1];
-  char connected[SC_SCANNER_ID_LENGTH + 1];
-  if(sc_copy_scanner_id_read_twice(connected) == false) return;
-  sc_focusmap_copy_scanner_id(&g_focusmap, owner);
-  if(sc_is_another_scanner_connected(owner, connected)) {
-    store_the_focus_map_now();
-    load_the_focus_map_or_an_empty_one();
-  }
-  sc_focusmap_claim_for(&g_focusmap, connected);
-}
-
-typedef enum scanners_lens_use {
-  KEEP_THE_LENS_IN_USE,
-  STORE_THE_FIRST_LENS,
-  REPLACE_THE_LENS_READ_BEFORE
-} scanners_lens_use;
-
-static scanners_lens_use choose_the_use_of_the_scanners_lens(
-  const char* scanners_text, size_t scanners_length) {
+static bool is_the_scanners_lens_to_be_stored(const char* scanners_text,
+                                              size_t scanners_length) {
   static const char READ_FROM_A_SCANNER[] =
     FT_FOCUS_TXT_OF_SCANNERS_POSITIONS_START;
   const size_t start_length = sizeof READ_FROM_A_SCANNER - 1;
   size_t length = 0;
   const char* text = borrow_record_or_null(LENS_RECORD, &length);
-  if(text == NULL) return STORE_THE_FIRST_LENS;
+  if(text == NULL) return true;
   bool is_read_from_a_scanner =
     length >= start_length &&
     memcmp(text, READ_FROM_A_SCANNER, start_length) == 0;
   bool is_unchanged = length >= scanners_length &&
                       memcmp(text, scanners_text, scanners_length) == 0;
   give_back_record(text);
-  return is_read_from_a_scanner && is_unchanged == false
-           ? REPLACE_THE_LENS_READ_BEFORE
-           : KEEP_THE_LENS_IN_USE;
+  return is_read_from_a_scanner && is_unchanged == false;
 }
 
 static void store_and_use_the_scanners_lens(const char* text, size_t length,
                                             const char* scanner_id) {
-  scanners_lens_use use = choose_the_use_of_the_scanners_lens(text, length);
-  if(use == KEEP_THE_LENS_IN_USE) return;
-  if(use == STORE_THE_FIRST_LENS &&
-     sc_focusmap_get_status(&g_focusmap).holder_bucket_records > 0) {
-    log_line(
-      "focus.txt: none; the focus map was learned on the built-in "
-      "curve, which stays");
-    return;
-  }
-  bool is_the_map_learned_on_the_replaced_lens =
-    use == REPLACE_THE_LENS_READ_BEFORE;
-  if((is_the_map_learned_on_the_replaced_lens &&
-      sc_focusmap_empty_and_store(&g_focusmap) != 0) ||
-     store_naming_the_scanner(LENS_RECORD, text, length, scanner_id) != 0) {
+  if(is_the_scanners_lens_to_be_stored(text, length) == false) return;
+  if(store_naming_the_scanner(LENS_RECORD, text, length, scanner_id) != 0) {
     log_line("the scanner's motor positions are not used: the store failed");
     return;
   }
@@ -463,8 +373,6 @@ static void start_queue_and_api(const ft_lens* lens) {
   memset(&api, 0, sizeof api);
   api.queue = &g_queue;
   api.ledger = &g_ledger;
-  api.focusmap = &g_focusmap;
-  api.store_the_focus_map_now = store_the_focus_map_now;
   api.events = &g_events;
   api.platform = platform;
   api.controller_alive_ms = g_config->controller_alive_ms;
@@ -601,7 +509,6 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
     head->method,       head->decoded_path,  head->raw_query,
     head->token,        head->if_none_match, head->last_event_id,
     head->is_websocket, request->body,       request->body_length};
-  keep_the_focus_map_of_the_connected_scanner();
   follow_the_scanners_motor_positions_without_a_lens_of_our_own();
   return sc_api_route(&g_api, &api_request, reply);
 }
@@ -634,8 +541,6 @@ int32_t sc_app_start(const sc_app_config* config_outliving_the_run) {
   memset(&g_poll, 0, sizeof g_poll);
   load_the_holders();
   ft_lens lens = load_the_lens_or_the_built_in_curve();
-  sc_focusmap_init(&g_focusmap, store_the_focus_map, NULL);
-  load_the_focus_map_or_an_empty_one();
   start_events_outputs_and_ledger();
   load_the_stored_faulty_pixels_for_the_next_task();
   start_microcode_and_scanner();
@@ -678,7 +583,7 @@ static bool has_a_task_newer_than_the_newest_seen(void) {
   return has_newer;
 }
 
-static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
+static void publish_the_queue_and_name_the_scanner_at_job_end(void) {
   sc_queue_status status;
   sc_queue_status_after(&g_queue, UINT32_MAX, NULL, &status);
   if(g_poll.has_published_the_queue == false ||
@@ -691,9 +596,7 @@ static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
   bool has_job = sc_queue_has_job(&g_queue);
   bool is_job_end = g_poll.had_job && has_job == false;
   if(is_job_end) {
-    keep_the_focus_map_of_the_connected_scanner();
     follow_the_scanners_motor_positions_without_a_lens_of_our_own();
-    store_the_focus_map_now();
     claim_the_stored_files();
   }
   g_poll.had_job = has_job;
@@ -806,7 +709,7 @@ static uint32_t sooner_ms(uint32_t first_ms, uint32_t second_ms) {
 uint32_t sc_app_poll(uint32_t now_ms) {
   uint32_t due_ms = run_the_api_watchdog_when_due(now_ms);
   log_the_status_as_the_page_fell_behind_if_wished();
-  publish_the_queue_and_flush_the_focus_map_at_job_end();
+  publish_the_queue_and_name_the_scanner_at_job_end();
   due_ms = sooner_ms(due_ms, look_at_the_names_when_due(now_ms));
   return sooner_ms(due_ms, log_the_status_when_due(now_ms));
 }
@@ -814,7 +717,6 @@ uint32_t sc_app_poll(uint32_t now_ms) {
 int32_t sc_app_stop(void) {
   log_line("stopping");
   int32_t parked = sc_queue_stop(&g_queue);
-  store_the_focus_map_now();
   sc_events_stop(&g_events);
   sc_scanner_close();
   log_line(parked == 0 ? "stopped" : "stopped (the park failed)");

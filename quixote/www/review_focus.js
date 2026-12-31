@@ -2,14 +2,14 @@
 "use strict";
 
 const replaySharp = (j) => ft("probeReplay", j.sharp);
-function afterFollow(j, td, checks) {
+function afterFollow(j, td) {
   const s = cur;
   let seen = 0,
     part = null,
     band = null,
     got = 0,
     g = null;
-  const bandAsked = checks.then(async (c) =>
+  const bandAsked = windowChecks(j).then(async (c) =>
     c.probe_band ? { band: await ft("probeBand", ...c.probe_band).catch(() => null) } : null,
   );
   const bandScoreOrNull = async (raw) => {
@@ -26,15 +26,6 @@ function afterFollow(j, td, checks) {
       region.nx,
     );
     return r.sharp;
-  };
-  const putTheProbesPeakIntoTheMap = async () => {
-    const day = await ft("day", localClock());
-    await putLineTheEnginesMapAlreadyHas(
-      s,
-      await ft("focusmapFound", { bucket: j.bucket, scan: j.scan, found: j.found }, day),
-      [j.focusChosenLine],
-    );
-    estRedo();
   };
   const checkOnlyForTheRecord = async (raw) => {
     const score = await bandScoreOrNull(raw).catch(() => null),
@@ -61,7 +52,6 @@ function afterFollow(j, td, checks) {
     } else if (e.ev === "end" && part && j.found) {
       const raw = band ? band.subarray(0, got) : new Uint8Array(0);
       band = null;
-      putTheProbesPeakIntoTheMap().catch((err) => fmSay(what(j) + ": focus map not updated: " + textForUser(err, "its focus could not be added"), err, s));
       checkOnlyForTheRecord(raw);
     }
   });
@@ -248,7 +238,6 @@ async function answer(j) {
       win.ppi,
       win.bin,
       j.scan,
-      j.width,
       j.reference,
       j.lean,
       j.dof,
@@ -267,20 +256,17 @@ async function answer(j) {
       keep(j);
       await api(P, { method: "PUT", body: JSON.stringify(d.focus_body) });
       const cropLines = focusCropLinesIfAllAreKnown(scanId, j);
-      verdictLine = j.focusChosenLine = d.found
-        ? scanLog(scanId, "focus.chosen", {
-            frames: j.frames, frame: j.frame, offset, peak: d.peak, top: d.top,
-            expected: d.focus.expected, crops: d.crops,
-          }, cropLines)
-        : scanLog(scanId, "focus.not_found", { frames: j.frames, why: d.none }, cropLines);
+      verdictLine = j.focusChosenLine = scanLog(scanId, "focus.chosen", {
+        frames: j.frames, frame: j.frame, offset, peak: d.peak, top: d.top,
+        expected: d.focus.expected, crops: d.crops,
+      }, cropLines);
       scanLogTaskOf(lastQ.boot, j.id).focusChosenLine = verdictLine;
-      if (d.found) await putTheFramesFocusForTheWindowsAfterIt(j, d.peak, d.top);
+      await putTheFramesFocusForTheWindowsAfterIt(j, d.peak, d.top);
       j.answered = 1;
       focusTakenWithHalfDof = [offset, "", d.half];
       plot();
-      st(d.say, !d.found, scanId);
+      st(d.say, 0, scanId);
       focusPut(j, Object.assign({}, d.focus, { crops: j.sharp }));
-      await calibCheck(scanId, win, d.calibration, j.focusChosenLine);
       if (!j.body.single_pass) {
         while (qStale()) await qSync();
         enqueue(todoFrames());
@@ -291,13 +277,14 @@ async function answer(j) {
         focusCropLinesIfAllAreKnown(scanId, j));
       await api("/api/tasks/" + j.id, { method: "DELETE" });
       st(d.say, 1, scanId);
-      if (d.calibration !== null) await calibCheck(scanId, win, d.calibration, verdictLine);
+      if (j.body.single_pass) stopTheFramesAfter(j);
     }
   } catch (e) {
     focusFailedSay(scanId, j, "answer", e, verdictLine);
     j.nopeak = 1;
     st(what(j) + ": focus: " + textForUser(e, "it could not be measured") + ": not scanned", e, scanId);
     await api("/api/tasks/" + j.id, { method: "DELETE" }).catch(() => {});
+    if (j.body.single_pass) stopTheFramesAfter(j);
   } finally {
     j.answering = 0;
     for (const [crop, part, line] of cropsToKeep) focusCropKeep(crop, part, line);
@@ -306,10 +293,4 @@ async function answer(j) {
 }
 function answerTheCropsThatCameWhileAnswering(j) {
   if (j.srv === "waiting" && !j.closed && !j.answered && !j.nopeak) answer(j);
-}
-async function calibCheck(scanId, win, probeFoundNoPeakInReach, cause) {
-  const c = await ft("focusCalibration", win.ppi, win.bin),
-    m = await ft("calibrationSaid", c, probeFoundNoPeakInReach);
-  scanLog(scanId, "focus.calibration", { result: c, said: m }, [cause]);
-  if (m) fmSay(m, undefined, scanId);
 }

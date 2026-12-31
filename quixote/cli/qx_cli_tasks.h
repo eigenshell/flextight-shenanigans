@@ -45,15 +45,15 @@ typedef struct qx_cli_tasks_poster {
 int32_t qx_cli_tasks_redo(qx_cli_client* client, const char* token, ftw* engine,
                           const char* strip, const char* name, ft_err* error);
 
-int32_t qx_cli_tasks_load_focus_map(const qx_cli_tasks_poster* poster,
-                                    ft_err* error);
+int32_t qx_cli_tasks_load_strip_focus(const qx_cli_tasks_poster* poster,
+                                      ft_err* error);
 
 int32_t qx_cli_tasks_post(const qx_cli_tasks_poster* poster,
                           qx_cli_posted* posted, ft_err* error);
 
 int32_t qx_cli_tasks_find_planned(ftw* engine, const char* strip,
-                                  const char* holder, const char* name,
-                                  qx_cli_posted_task* found, ft_err* error);
+                                  const char* name, qx_cli_posted_task* found,
+                                  ft_err* error);
 
 int32_t qx_cli_tasks_record_focus(qx_cli_scan_file* scan, const qx_json* focus,
                                   const qx_json* frames, ft_err* error);

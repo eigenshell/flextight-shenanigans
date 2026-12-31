@@ -10,7 +10,6 @@
 #include "sc_caps.h"
 #include "sc_data.h"
 #include "sc_events.h"
-#include "sc_focusmap.h"
 #include "sc_ledger.h"
 #include "sc_platform.h"
 #include "sc_queue.h"
@@ -33,8 +32,6 @@ typedef void sc_api_file_stored_function(void* context, const char* file_name);
 typedef struct sc_api_config {
   sc_queue* queue;
   sc_ledger* ledger;
-  sc_focusmap* focusmap;
-  int32_t (*store_the_focus_map_now)(void);
   sc_events* events;
   const sc_platform* platform;
   uint32_t controller_alive_ms;

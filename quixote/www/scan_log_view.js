@@ -242,6 +242,13 @@ async function logViewOpen(title, bytes, request = ++lgView.request) {
   const text = await ft("logRead", bytes);
   if (!logViewStale(request)) logViewShow(title, text);
 }
+function pageSaveText(name, text, type = "text/plain") {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  clockAfter(60000, () => URL.revokeObjectURL(a.href));
+}
 async function logExport(scanId, bytes) {
   const lines = (await ft("logRead", bytes)).split("\n").filter(Boolean);
   pageSaveText(scanId + ".log.json", lines.length ? "[\n" + lines.join(",\n") + "\n]\n" : "[]\n", "application/json");

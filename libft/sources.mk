@@ -3,7 +3,7 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_focus.c core/ft_focus_text.c core/ft_focus_io.c core/ft_plan.c \
   core/ft_preview.c core/ft_upload.c core/ft_progress.c \
   core/ft_image.c core/ft_job.c core/ft_text.c core/ft_stats.c \
-  core/ft_focusmap.c core/ft_edgeband.c core/ft_companding.c \
+   core/ft_companding.c \
   core/ft_holder_code.c core/ft_sha256.c core/ft_microcode.c \
   core/ft_bus_watchdog.c \
   core/ft_label.c core/ft_format.c core/ft_decimal.c core/ft_stream_io.c \
@@ -40,7 +40,7 @@ PURE = core/ft.o core/ft_format.o core/ft_decimal.o \
 
 SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_plan.o core/ft_preview.o core/ft_upload.o \
-          core/ft_focusmap.o core/ft_companding.o core/ft_holder_code.o \
+          core/ft_companding.o core/ft_holder_code.o \
           core/ft_holder.o core/ft_sha256.o core/ft_microcode.o \
           core/ft_bus_watchdog.o \
           core/ft_label.o core/ft_format.o core/ft_decimal.o \
@@ -53,8 +53,8 @@ WEB = $(PURE) core/ft_image.o core/ft_job.o \
       science/ft_faulty_pixels.o science/ft_faulty_list.o science/ft_dark_history.o science/ft_calib.o science/ft_develop.o \
       core/ft_preview.o plan/ft_frame_print.o science/ft_stream_detect.o \
       plan/ft_scan_request.o plan/ft_focus_sweep.o \
-      science/ft_sharpness.o core/ft_focusmap.o \
-      core/ft_edgeband.o science/ft_dmax_text.o science/ft_flatfield.o \
+      science/ft_sharpness.o \
+      science/ft_dmax_text.o science/ft_flatfield.o \
       codec/ft_dng_stream.o core/ft_holder_code.o codec/ft_output_heap.o \
-      science/ft_print_heap.o core/ft_motor_positions.o \
+      science/ft_print_heap.o \
       core/ft_scanner_mark.o

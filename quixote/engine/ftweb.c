@@ -15,14 +15,12 @@
 #include "ft_dmax_text.h"
 #include "ft_dng.h"
 #include "ft_dng_stream.h"
-#include "ft_edgeband.h"
 #include "ft_emulsion.h"
 #include "ft_endian.h"
 #include "ft_flatfield.h"
 #include "ft_focus.h"
 #include "ft_focus_probe.h"
 #include "ft_focus_text.h"
-#include "ft_focusmap.h"
 #include "ft_frame_print.h"
 #include "ft_geom.h"
 #include "ft_holder.h"
@@ -32,7 +30,6 @@
 #include "ft_jpeg.h"
 #include "ft_line_period.h"
 #include "ft_microcode.h"
-#include "ft_motor_positions.h"
 #include "ft_noise_model.h"
 #include "ft_nr_backend.h"
 #include "ft_nr_stream.h"
@@ -150,15 +147,6 @@ typedef struct {
   ft_print_frame balance_frame;
 } preview_frame;
 
-#define EDGE_JOINED_STRIPS_KEPT 64
-#define STRIP_NAME_BYTES_WITH_NUL 128
-
-typedef struct edge_joined_strips {
-  char names[EDGE_JOINED_STRIPS_KEPT][STRIP_NAME_BYTES_WITH_NUL];
-  uint32_t count;
-  uint32_t next_slot;
-} edge_joined_strips;
-
 #define DUST_FRAMES_AT_ONCE 4
 
 struct ftw {
@@ -177,7 +165,6 @@ struct ftw {
   ft_image strip_balance_image;
   qx_focus focus;
   qx_focus_sweep focus_sweep;
-  edge_joined_strips edge_joined;
   qx_output output;
   editor_look* look;
   qx_dust_network dust_network;
@@ -292,7 +279,6 @@ void ftw_free(ftw* w) {
   if(!w) return;
   preview_free(w);
   stream_free(w);
-  qx_focus_free(&w->focus);
   qx_focus_sweep_free(&w->focus_sweep);
   qx_flat_free(&w->live_bar_flat);
   qx_output_free(&w->output);
@@ -575,54 +561,6 @@ int ftw_lens(ftw* w, const char* text, size_t n) {
     return 0;
   }
   return ft_parse_lens(&w->lens, text, n, &e) ? fail_e(w, &e) : 0;
-}
-
-int ftw_motor_positions_import(ftw* w, const char* text, size_t n) {
-  ft_motor_positions_import import;
-  ft_err e;
-  char* focusmap = malloc(n + 1);
-  if(focusmap == NULL) return fail(w, "motor positions import: out of memory");
-  if(ft_import_motor_positions(text, n, &import, focusmap, n + 1, &e)) {
-    free(focusmap);
-    return fail_e(w, &e);
-  }
-  qx_out_clear(&w->out);
-  int rc = outf(w, "{\"focus_txt\":");
-  rc = rc ? rc : out_json_string(w, import.focus_txt);
-  rc = rc ? rc : outf(w, ",\"scanner_id\":");
-  rc = rc ? rc : out_json_string(w, import.scanner_id_or_empty);
-  rc = rc ? rc : outf(w, ",\"focusmap\":");
-  rc = rc                        ? rc
-       : import.carries_focusmap ? out_json_string(w, focusmap)
-                                 : outf(w, "null");
-  free(focusmap);
-  return rc ? rc : outf(w, "}");
-}
-
-int ftw_motor_positions_export(ftw* w, const char* focus_txt,
-                               size_t focus_txt_bytes, const char* focusmap,
-                               size_t focusmap_bytes, const char* scanner_id,
-                               size_t scanner_id_bytes) {
-  ft_motor_positions_export_input input = {focus_txt,  focus_txt_bytes,
-                                           focusmap,   focusmap_bytes,
-                                           scanner_id, scanner_id_bytes};
-  size_t capacity =
-    ft_motor_positions_export_capacity(focus_txt_bytes, focusmap_bytes);
-  char* file = malloc(capacity);
-  if(file == NULL) return fail(w, "motor positions export: out of memory");
-  ft_motor_positions_export exported;
-  ft_err e;
-  if(ft_export_motor_positions(&input, file, capacity, &exported, &e)) {
-    free(file);
-    return fail_e(w, &e);
-  }
-  qx_out_clear(&w->out);
-  int rc = outf(w, "{\"file\":");
-  rc = rc ? rc : out_json_string(w, file);
-  rc = rc ? rc : outf(w, ",\"scanner_id\":");
-  rc = rc ? rc : out_json_string(w, exported.scanner_id_or_empty);
-  free(file);
-  return rc ? rc : outf(w, "}");
 }
 
 int ftw_dmax_load(ftw* w, const char* text, size_t n) {
@@ -2141,13 +2079,10 @@ static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
   rc = rc ? rc
           : outf(w,
                  ",\"scale\":%g,\"step\":%ld,\"n\":%d,\"source\":\"%s\","
-                 "\"bucket\":%ld,\"scan\":%lld,\"base\":%lld,"
-                 "\"base_source\":%d,\"skipped\":%d",
+                 "\"bucket\":%ld,\"scan\":%lld",
                  judged.scale, (long)judged.step, (int)probe->crop_count,
                  SOURCES[judged.is_probe ? SOURCE_PROBE : SOURCE_OFFSET],
-                 (long)judged.bucket, (long long)focus->offset_steps,
-                 (long long)focus->base_steps, (int)focus->base_source,
-                 judged.is_skipped);
+                 (long)judged.bucket, (long long)focus->offset_steps);
   rc = rc ? rc : out_optics_at(w, judged.scale, focus->offset_steps);
   if(focus->has_band) {
     rc = rc ? rc
@@ -2156,8 +2091,8 @@ static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
   }
   if(judged.is_probe) {
     rc = rc ? rc
-            : outf(w, ",\"width\":%.3f,\"reference\":%.6f,\"lean\":%d",
-                   probe->width, probe->reference, (int)focus->lean);
+            : outf(w, ",\"reference\":%.6f,\"lean\":%d", probe->reference,
+                   (int)focus->lean);
     rc = rc ? rc : out_strip_frame(w, "lean_from", focus->lean_from_or_null);
   }
   rc = rc ? rc : out_strip_frame(w, "offset_from", focus->offset_from_or_null);
@@ -2177,9 +2112,6 @@ int ftw_tasks(ftw* w, const char* strip) {
   const ft_holder* h;
   int scan, scans = 0, count = 0, rc, i;
   if(j == NULL) return fail(w, "tasks: no plan");
-  if(!qx_focus_has_holder(&w->focus)) {
-    return fail(w, "tasks: no holder picked (the focus map needs it)");
-  }
   h = ft_find_holder(j->holder_type);
   if(h == NULL) return fail(w, "tasks: unknown holder");
   if(w->focus.is_single_pass) {
@@ -2352,9 +2284,9 @@ int ftw_focus_sweep_add(ftw* w, double offset, const unsigned short* raw,
   return 0;
 }
 
-int ftw_probe_judge(ftw* w, double ppi, int bin, double centre, double width,
+int ftw_probe_judge(ftw* w, double ppi, int bin, double centre,
                     double reference, int lean) {
-  qx_focus_probe_question question = {ppi, bin, centre, width, reference, lean};
+  qx_focus_probe_question question = {ppi, bin, centre, reference, lean};
   qx_focus_probe_verdict verdict;
   ft_err error = {""};
   if(qx_focus_judge_probe(&w->focus, &w->lens, &question, &verdict, &error) !=
@@ -2422,123 +2354,6 @@ int ftw_film_shift_forget(ftw* w) {
   if(w->focus.film_shift_mm == 0) return 0;
   return status_or_fail(
     w, qx_focus_put_film_shift(&w->focus, 0, &w->out, &error), &error);
-}
-
-int ftw_focusmap_load(ftw* w, const char* text, size_t n) {
-  ft_err error = {""};
-  return status_or_fail(w, qx_focus_map_load(&w->focus, text, n, &error),
-                        &error);
-}
-
-int ftw_focusmap_unknown(ftw* w) {
-  ft_err error = {""};
-  return status_or_fail(
-    w, qx_focus_reply_unknown_holders(&w->focus, &w->out, &error), &error);
-}
-
-int ftw_focusmap_use(ftw* w, const char* holder) {
-  ft_err error = {""};
-  return status_or_fail(w, qx_focus_use_holder(&w->focus, holder, &error),
-                        &error);
-}
-
-int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
-                      double width, double top, int date) {
-  qx_focus_peak_result peak = {bucket, offset, crops, miss, width, top, date};
-  ft_err error = {""};
-  return status_or_fail(
-    w, qx_focus_record_peak(&w->focus, &peak, &w->out, &error), &error);
-}
-
-int ftw_focusmap_found(ftw* w, const char* task, size_t task_n, int date) {
-  qx_focus_peak_result peak;
-  ft_err error = {""};
-  if(qx_window_read_found_peak(task, task_n, date, &peak, &error) != 0)
-    return fail_e(w, &error);
-  return status_or_fail(
-    w, qx_focus_record_peak(&w->focus, &peak, &w->out, &error), &error);
-}
-
-int ftw_focus_calibration(ftw* w, double ppi, int bin) {
-  qx_focus_calibration_verdict verdict;
-  ft_err error = {""};
-  if(qx_focus_judge_calibration(&w->focus, &w->lens, ppi, bin, &verdict,
-                                &error) != 0)
-    return fail_e(w, &error);
-  return status_or_fail(
-    w, qx_focus_reply_calibration_verdict(&w->out, &verdict, &error), &error);
-}
-
-int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal, size_t cal_n,
-                   const char* meta, size_t meta_n, double along_mm,
-                   const char* preview_txt, size_t preview_n) {
-  ft_axes preview_axes;
-  bool has_preview = preview_txt != NULL && preview_n > 0;
-  if(has_preview)
-    qx_frames_preview_axes(preview_txt, preview_n, w->lens.ccd_centre_pixel,
-                           &preview_axes);
-  qx_focus_edge_window window = {
-    bucket,
-    cal,
-    cal_n,
-    qx_meta_whole_number_or_minus1(meta, meta_n, "px"),
-    qx_meta_whole_number_or_minus1(meta, meta_n, "ppi"),
-    along_mm,
-    has_preview ? &preview_axes : NULL};
-  ft_err error = {""};
-  return status_or_fail(w, qx_focus_edge_begin(&w->focus, &window, &error),
-                        &error);
-}
-
-int ftw_edge_lines(ftw* w, const unsigned short* raw, size_t n) {
-  ft_err error = {""};
-  return status_or_fail(
-    w, qx_focus_edge_add_lines(&w->focus, raw, n, &w->out, &error), &error);
-}
-
-int ftw_edge_end(ftw* w) {
-  ft_err error = {""};
-  return status_or_fail(w, qx_focus_edge_end(&w->focus, &w->out, &error),
-                        &error);
-}
-
-int ftw_edge_join(ftw* w, int is_new_strip) {
-  ft_err error = {""};
-  return status_or_fail(
-    w, qx_focus_edge_join(&w->focus, is_new_strip != 0, &w->out, &error),
-    &error);
-}
-
-static bool is_edge_history_joined_for(const edge_joined_strips* joined,
-                                       const char* strip) {
-  for(uint32_t slot = 0; slot < joined->count; slot++) {
-    if(strcmp(joined->names[slot], strip) == 0) return true;
-  }
-  return false;
-}
-
-static void remember_edge_history_joined_for(edge_joined_strips* joined,
-                                             const char* strip) {
-  snprintf(joined->names[joined->next_slot], STRIP_NAME_BYTES_WITH_NUL, "%s",
-           strip);
-  joined->next_slot = (joined->next_slot + 1) % EDGE_JOINED_STRIPS_KEPT;
-  if(joined->count < EDGE_JOINED_STRIPS_KEPT) joined->count++;
-}
-
-int ftw_edge_join_strip(ftw* w, const char* strip, size_t strip_n) {
-  char name[STRIP_NAME_BYTES_WITH_NUL];
-  if(strip == NULL || strip_n >= sizeof name)
-    return fail(w, "edge check: no strip, or its name is too long");
-  memcpy(name, strip, strip_n);
-  name[strip_n] = 0;
-  bool is_new_strip =
-    is_edge_history_joined_for(&w->edge_joined, name) == false;
-  ft_err error = {""};
-  int32_t joined = qx_focus_edge_join(&w->focus, is_new_strip, &w->out, &error);
-  if(joined < 0) return fail_e(w, &error);
-  if(joined > 0 && is_new_strip)
-    remember_edge_history_joined_for(&w->edge_joined, name);
-  return (int)joined;
 }
 
 int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
@@ -2693,12 +2508,9 @@ int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
   return out_take_owned_text(w, qx_job_text_changed(was, was_n, now, now_n));
 }
 
-int ftw_job_with_probes(ftw* w, const char* text, size_t n, const int* probes,
-                        int count, int default_probe) {
-  size_t pairs = count_or_zero(count);
+int ftw_job_with_probes(ftw* w, const char* text, size_t n, int is_probe_on) {
   return out_take_owned_text(
-    w, qx_job_text_with_probes(text, n, (const int32_t*)probes, pairs,
-                               default_probe));
+    w, qx_job_text_with_probes(text, n, is_probe_on != 0));
 }
 
 int ftw_dust_open(ftw* w, const unsigned char* dust_bin, size_t n) {
@@ -2846,14 +2658,6 @@ int ftw_view(ftw* w, const double* numbers, int count) {
   return out_copy_little_endian_host_bytes(w, numbers_out, sizeof numbers_out);
 }
 
-static char* copy_out_as_text(ftw* w) {
-  char* text = malloc(w->out.length + 1);
-  if(text == NULL) return NULL;
-  if(w->out.length > 0) memcpy(text, w->out.bytes, w->out.length);
-  text[w->out.length] = 0;
-  return text;
-}
-
 static int texts_out(ftw* w, int32_t rc, char* text, const ft_err* error) {
   if(rc != 0) return fail_e(w, error);
   return out_take_owned_text(w, text);
@@ -2869,54 +2673,11 @@ int ftw_dng_text(ftw* w, const char* words, size_t n, const int* clock,
   return texts_out(w, rc, text, &error);
 }
 
-int ftw_day(ftw* w, const int* clock, int count) {
-  ft_err error;
-  size_t fields = count_or_zero(count);
-  int32_t day = qx_texts_day((const int32_t*)clock, fields, &error);
-  return day < 0 ? fail_e(w, &error) : day;
-}
-
-int ftw_edge_said(ftw* w, const char* what, size_t what_n, const char* result,
-                  size_t n) {
-  char* text = NULL;
-  ft_err error;
-  (void)what_n;
-  int32_t rc = qx_texts_edge(what, result, n, &text, &error);
-  return texts_out(w, rc, text, &error);
-}
-
-int ftw_calibration_said(ftw* w, const char* result, size_t n, int is_edge) {
-  char* text = NULL;
-  ft_err error;
-  int32_t rc = qx_texts_calibration(result, n, is_edge != 0, &text, &error);
-  return texts_out(w, rc, text, &error);
-}
-
 int ftw_redetect_said(ftw* w, const char* result, size_t n) {
   char* text = NULL;
   ft_err error;
   int32_t rc = qx_texts_redetect(result, n, &text, &error);
   return texts_out(w, rc, text, &error);
-}
-
-int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
-                      size_t status_n) {
-  char load_error[sizeof w->err];
-  bool is_read = ftw_focusmap_load(w, text, n) >= 0;
-  if(is_read == false) {
-    memcpy(load_error, w->err, sizeof load_error);
-    if(ftw_focusmap_load(w, NULL, 0) < 0) return -1;
-  }
-  if(ftw_focusmap_unknown(w) < 0) return -1;
-  char* unknown = copy_out_as_text(w);
-  if(unknown == NULL) return fail(w, "out of memory");
-  char* warning = NULL;
-  ft_err error;
-  int32_t rc = qx_texts_focusmap_warning(is_read ? NULL : load_error, unknown,
-                                         strlen(unknown), status, status_n,
-                                         &warning, &error);
-  free(unknown);
-  return texts_out(w, rc, warning, &error);
 }
 
 static char* copy_end_word_or_null(const char* end, size_t start,
@@ -3133,19 +2894,18 @@ int ftw_probe_step(ftw* w, const char* text, size_t n) {
 }
 
 int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
-                     double width, double reference, int lean, double dof,
-                     const char* what, size_t what_n) {
+                     double reference, int lean, double dof, const char* what,
+                     size_t what_n) {
   ft_err error;
   (void)what_n;
-  if(ftw_probe_judge(w, ppi, qx_plan_js_to_int32(bin), centre, width, reference,
+  if(ftw_probe_judge(w, ppi, qx_plan_js_to_int32(bin), centre, reference,
                      lean) != 0)
     return -1;
   qx_plan_probe_asked asked = {dof, ppi, bin, centre, &w->lens};
   return out_take_owned_text_or_fail(
     w,
-    (w->focus.is_single_pass ? qx_plan_single_pass_answer : qx_plan_answer)(
-      (const char*)w->out.bytes, w->out.length, &asked, what ? what : "",
-      &error),
+    qx_plan_answer((const char*)w->out.bytes, w->out.length, &asked,
+                   what ? what : "", &error),
     &error);
 }
 

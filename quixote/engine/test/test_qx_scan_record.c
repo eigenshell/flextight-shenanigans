@@ -95,18 +95,17 @@ static void test_entry_without_a_number_sorts_as_equal_to_its_neighbours(void) {
 
 static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
   CHECK(is_and_free(
-    changed_frames(
-      "[]",
-      "{\"op\":\"sync\",\"frames\":[{\"n\":2,"
-      "\"decision\":\"\",\"ppi\":0,\"focus_probe\":1,\"fastest\":true,"
-      "\"hdr\":true,"
-      "\"dust\":true,\"detail\":{\"nr_sensor\":0,"
-      "\"nr_chroma\":0},"
-      "\"print\":{\"cmyd\":[1,0,0,0],"
-      "\"tone\":[0,9,0,0],\"rotate\":90}}],"
-      "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
+    changed_frames("[]",
+                   "{\"op\":\"sync\",\"frames\":[{\"n\":2,"
+                   "\"decision\":\"\",\"ppi\":0,\"fastest\":true,"
+                   "\"hdr\":true,"
+                   "\"dust\":true,\"detail\":{\"nr_sensor\":0,"
+                   "\"nr_chroma\":0},"
+                   "\"print\":{\"cmyd\":[1,0,0,0],"
+                   "\"tone\":[0,9,0,0],\"rotate\":90}}],"
+                   "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
     "{\"frames\":[{\"n\":2,\"decision\":\"pending\",\"ppi\":null,"
-    "\"focus_probe\":1,\"fastest\":true,\"hdr\":true,\"name\":\"\","
+    "\"focus_probe\":null,\"fastest\":true,\"hdr\":true,\"name\":\"\","
     "\"cmyd\":[1,0,0,0],\"tone\":[0,9,0,0],"
     "\"rotate\":90,\"paper\":\"\",\"dust\":true,\"detail\":{\"nr_sensor\":0,"
     "\"nr_chroma\":0},\"focus\":null,"
@@ -292,7 +291,7 @@ static void test_decode_maps_by_number_ledger_failed_and_landed_ascending(
   CHECK(is_and_free(
     qx_scan_record_decode(frames, strlen(frames), &error),
     "{\"dec\":{\"3\":\"confirmed\",\"1\":\"skipped\",\"2\":\"pending\"},"
-    "\"ppi\":{\"1\":3200},\"focus_probe\":{\"3\":0},\"fastest\":{\"3\":true},"
+    "\"ppi\":{\"1\":3200},\"fastest\":{\"3\":true},"
     "\"dust\":{\"3\":true,\"1\":false,\"2\":false},"
     "\"detail\":{\"3\":{\"b\":1,\"a\":2},\"1\":{},\"2\":{}},"
     "\"ledger\":[[5,9,3],[null,2,1],[null,4,2]],\"failed\":[1],"
@@ -303,13 +302,12 @@ static void test_decode_detail_that_is_no_object_is_an_empty_object(void) {
   const char* frames =
     "[{\"n\":1,\"decision\":\"pending\",\"detail\":null,\"failed\":null}]";
   ft_err error;
-  CHECK(
-    is_and_free(qx_scan_record_decode(frames, strlen(frames), &error),
-                "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},\"focus_probe\":{},"
-                "\"fastest\":{},\"dust\":{\"1\":false},"
-                "\"detail\":{\"1\":{}},"
-                "\"ledger\":[],"
-                "\"failed\":[],\"landed\":[]}"));
+  CHECK(is_and_free(qx_scan_record_decode(frames, strlen(frames), &error),
+                    "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},"
+                    "\"fastest\":{},\"dust\":{\"1\":false},"
+                    "\"detail\":{\"1\":{}},"
+                    "\"ledger\":[],"
+                    "\"failed\":[],\"landed\":[]}"));
 }
 
 static void test_print_read_sets_only_what_is_truthy(void) {

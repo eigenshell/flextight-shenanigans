@@ -19,8 +19,6 @@ typedef struct qx_cli_follow_facts {
   qx_cli_client* client;
   const char* token;
   qx_cli_scan_file* scan;
-  const char* holder_type;
-  const char* preview_meta;
   const qx_cli_posted_task* task;
 } qx_cli_follow_facts;
 
@@ -29,9 +27,6 @@ typedef struct qx_cli_follow {
   qx_cli_parts parts;
   bool is_broken;
   bool is_first_image_taken;
-  qx_json* edge;
-  bool is_edge_begun;
-  bool is_edge_bad;
   bool has_band_check;
   qx_json* band;
   uint8_t* band_lines;

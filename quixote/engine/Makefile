@@ -103,7 +103,7 @@ WLDFLAGS = -Wl,-z,stack-size=1048576 -Wl,--gc-sections -Wl,--strip-all
 WEB_UNIT_NAMES_WITHOUT_DIRECTORY = $(notdir $(basename $(WEB)))
 WEB_OBJ = $(addprefix wasm/,$(addsuffix .o,$(WEB_UNIT_NAMES_WITHOUT_DIRECTORY)))
 EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_text ftw_fields ftw_dng_head_bytes \
-	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holders_load ftw_lens ftw_motor_positions_import ftw_motor_positions_export ftw_dmax_load ftw_dmax_measure ftw_white_check ftw_job_load ftw_plan_load ftw_job_json \
+	ftw_version ftw_emulsions ftw_resolutions ftw_holders ftw_holders_load ftw_lens ftw_dmax_load ftw_dmax_measure ftw_white_check ftw_job_load ftw_plan_load ftw_job_json \
 	ftw_plan ftw_job_text ftw_frame_box \
 	ftw_frame_add ftw_frame_split ftw_frame_merge ftw_frames_set \
 	ftw_frames_redetect \
@@ -121,12 +121,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_stream_end ftw_stream_windows ftw_decode_table ftw_dark_offsets \
 	ftw_tasks ftw_frame_estimate ftw_scan_keys ftw_probe_add \
 	ftw_release __stack_pointer \
-	ftw_focusmap_load ftw_focusmap_unknown ftw_focusmap_use \
-	ftw_focusmap_peak \
 	ftw_region_sharpness \
 	ftw_focus_strip_load ftw_focus_strip_put ftw_film_shift ftw_film_shift_forget \
-	ftw_focus_calibration \
-	ftw_edge_begin ftw_edge_lines ftw_edge_end ftw_edge_join \
 	ftw_microcode_check \
 	ftw_dark_collect ftw_dark_fold ftw_dark_forget ftw_faulty_state ftw_faulty_change \
 	ftw_scan_state ftw_scan_check \
@@ -134,8 +130,8 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_dust_open ftw_dust_begin ftw_dust_rows ftw_dust_end \
 	ftw_orient_open ftw_orient_open_stand_in ftw_orient_preview ftw_keymaps ftw_library_state ftw_library_new \
 	ftw_view \
-	ftw_dng_text ftw_day ftw_edge_said ftw_calibration_said ftw_redetect_said \
-	ftw_focusmap_boot ftw_holder_decide_end \
+	ftw_dng_text ftw_redetect_said \
+	ftw_holder_decide_end \
 	ftw_microcode_status ftw_microcode_sent \
 	ftw_microcode_picked ftw_spool_ends_whole ftw_text_fields \
 	ftw_library_view_words ftw_library_view_look ftw_library_view_tiles ftw_library_view_cover \
@@ -150,7 +146,6 @@ EXPORTS = ftw_new ftw_free ftw_error ftw_out ftw_out_len ftw_out_release ftw_tex
 	ftw_scan_new ftw_scan_change ftw_scan_decode ftw_scan_out ftw_print_from \
 	ftw_queue ftw_writer ftw_scan_rules \
 	ftw_window ftw_thumb_long_side_px ftw_print_open ftw_dmax_fresh \
-	ftw_focusmap_found ftw_edge_join_strip \
 	ftw_library_rules ftw_print_rules \
 	ftw_log_read ftw_log_index
 

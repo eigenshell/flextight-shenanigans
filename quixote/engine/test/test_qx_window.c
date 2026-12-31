@@ -72,7 +72,7 @@ static void test_follow_says_what_a_window_task_is_followed_with(void) {
   CHECK(
     call_gives_exactly("follow", input,
                        "{\"frames\":[1,2],"
-                       "\"edge\":{\"bucket\":12,\"along_mm\":2.5},"
+                       ""
                        "\"probe_band\":[3200,1,100,2500,200,3000,5000,800]}"));
 }
 
@@ -82,18 +82,18 @@ static void test_follow_skips_the_checks_of_a_done_or_offset_task(void) {
            "{\"task\":{\"name\":\"w01_h0123abcd\",\"kind\":\"scan\","
            "\"srv\":\"done\",\"bucket\":12,\"src\":\"probe\",%s}}",
            PROBED_WINDOW_BODY);
-  CHECK(call_gives_exactly(
-    "follow", input, "{\"frames\":[1],\"edge\":null,\"probe_band\":null}"));
+  CHECK(call_gives_exactly("follow", input,
+                           "{\"frames\":[1],\"probe_band\":null}"));
   snprintf(input, sizeof input,
            "{\"task\":{\"name\":\"w01_h0123abcd\",\"kind\":\"scan\","
            "\"srv\":\"queued\",\"bucket\":0,\"src\":\"offset\",%s}}",
            PROBED_WINDOW_BODY);
-  CHECK(call_gives_exactly(
-    "follow", input, "{\"frames\":[1],\"edge\":null,\"probe_band\":null}"));
+  CHECK(call_gives_exactly("follow", input,
+                           "{\"frames\":[1],\"probe_band\":null}"));
   CHECK(call_gives_exactly(
     "follow",
     "{\"task\":{\"name\":\"strip\",\"kind\":\"preview\",\"srv\":\"running\"}}",
-    "{\"frames\":null,\"edge\":null,\"probe_band\":null}"));
+    "{\"frames\":null,\"probe_band\":null}"));
 }
 
 static void test_band_scores_only_a_band_inside_the_window(void) {
@@ -139,22 +139,6 @@ static void test_planned_finds_the_window_by_its_frames_not_its_hash(void) {
                              "window: a name that is no window's"));
 }
 
-static void test_found_peak_is_what_the_focus_map_records(void) {
-  const char* task =
-    "{\"bucket\":7,\"scan\":-40,\"found\":{\"peak\":-25.5,"
-    "\"crops\":5,\"width\":null,\"top\":0.8}}";
-  qx_focus_peak_result peak;
-  ft_err error;
-  CHECK(qx_window_read_found_peak(task, strlen(task), 20261209, &peak,
-                                  &error) == 0);
-  CHECK(peak.bucket == 7 && peak.crop_count == 5);
-  CHECK(peak.offset_steps == -25.5 && peak.miss_steps == 14.5);
-  CHECK(peak.width_per_model == 0 && peak.top == 0.8);
-  CHECK(peak.date_yyyymmdd == 20261209);
-  const char* none = "{\"bucket\":7,\"scan\":-40}";
-  CHECK(qx_window_read_found_peak(none, strlen(none), 1, &peak, &error) != 0);
-}
-
 static void test_an_unknown_call_or_bad_json_is_refused(void) {
   CHECK(call_is_refused_with("nothing", "{}", "no window call nothing"));
   CHECK(call_is_refused_with("frames", "{", ""));
@@ -168,7 +152,6 @@ int main(void) {
   test_follow_skips_the_checks_of_a_done_or_offset_task();
   test_band_scores_only_a_band_inside_the_window();
   test_planned_finds_the_window_by_its_frames_not_its_hash();
-  test_found_peak_is_what_the_focus_map_records();
   test_an_unknown_call_or_bad_json_is_refused();
   return TEST_DONE();
 }

@@ -19,7 +19,7 @@ typedef struct ft_focus_probe {
   int64_t prior_centre_steps;
   int64_t crop_spacing_steps;
   double dof95_steps;
-  double curve_k_model_times_width_ratio;
+  double curve_k_model;
   double band_reference_score_or_0;
   int32_t first_side_plus_or_minus_1;
   int64_t reach_steps;
@@ -48,7 +48,6 @@ typedef struct ft_focus_verdict {
   int64_t next_crop_offset_steps;
   double focus_peak_steps;
   double in_focus_score_estimate;
-  double bracketed_curve_k_or_0;
   double curve_k;
   ft_probe_why why_no_focus;
 } ft_focus_verdict;
@@ -57,7 +56,7 @@ double ft_get_focus_width_k(double dof95_steps);
 
 void ft_begin_focus_probe(ft_focus_probe* probe, double dof95_steps,
                           int64_t crop_spacing_steps,
-                          int64_t prior_centre_steps, double width_ratio_or_0,
+                          int64_t prior_centre_steps,
                           double band_reference_score_or_0,
                           int32_t first_side_plus_or_minus_1,
                           int64_t reach_steps);
@@ -68,7 +67,6 @@ uint32_t ft_get_first_focus_crops(const ft_focus_probe* probe,
 void ft_begin_single_pass_focus_probe(ft_focus_probe* probe, double dof95_steps,
                                       int64_t crop_spacing_steps,
                                       int64_t prior_centre_steps,
-                                      double width_ratio_or_0,
                                       int64_t reach_steps);
 
 void ft_get_first_single_pass_focus_crops(

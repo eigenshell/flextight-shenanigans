@@ -36,8 +36,8 @@ static const int32_t JOB_FRAMES[] = {1, 2, 3};
 static const char SIZES_SPEC[] =
   "{\"planned\":[1,3],\"some\":1,"
   "\"ppi\":{\"3\":3200},\"scan_ppi\":1730,"
-  "\"px\":[[1730,2450],[3200,4500]],\"focus_probe\":{\"2\":1,\"3\":null},"
-  "\"focus_probe_on\":0,\"fastest\":{\"3\":1,\"2\":0}}";
+  "\"px\":[[1730,2450],[3200,4500]],"
+  "\"focus_probe_on\":1,\"fastest\":{\"3\":1,\"2\":0}}";
 
 static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
   qx_plan_sizes sizes;
@@ -50,13 +50,13 @@ static void test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans(void) {
   qx_plan_sizes_free(&sizes);
 }
 
-static void test_a_frames_focus_probe_is_its_own_else_focus_probe_on(void) {
+static void test_focus_probe_on_probes_every_frame(void) {
   qx_plan_sizes sizes;
   CHECK(qx_plan_sizes_read(SIZES_SPEC, strlen(SIZES_SPEC), JOB_FRAMES, 3,
                            &sizes, NULL) == 0);
-  CHECK(sizes.focus_probe_before_window[0] == 0 &&
+  CHECK(sizes.focus_probe_before_window[0] == 1 &&
         sizes.focus_probe_before_window[1] == 1 &&
-        sizes.focus_probe_before_window[2] == 0);
+        sizes.focus_probe_before_window[2] == 1);
   qx_plan_sizes_free(&sizes);
 }
 
@@ -93,9 +93,6 @@ static void test_sizes_follow_the_jobs_frame_numbers_in_any_order(void) {
   CHECK(sizes.target_long_side_px_or_0_unplanned[0] == 4500 &&
         sizes.target_long_side_px_or_0_unplanned[1] == 2450 &&
         sizes.target_long_side_px_or_0_unplanned[2] == 0);
-  CHECK(sizes.focus_probe_before_window[0] == 0 &&
-        sizes.focus_probe_before_window[1] == 0 &&
-        sizes.focus_probe_before_window[2] == 1);
   qx_plan_sizes_free(&sizes);
 }
 
@@ -114,7 +111,7 @@ static void test_a_skipped_frame_is_never_planned(void) {
 static void test_some_asked_and_no_px_above_0_is_nothing_to_plan(void) {
   static const char NO_PX_FOR_THE_PPI[] =
     "{\"planned\":[1],\"some\":1,\"ppi\":{},"
-    "\"scan_ppi\":999,\"px\":[[1730,2450]],\"focus_probe\":{},"
+    "\"scan_ppi\":999,\"px\":[[1730,2450]],"
     "\"focus_probe_on\":1}";
   qx_plan_sizes sizes;
   CHECK(qx_plan_sizes_read(NO_PX_FOR_THE_PPI, strlen(NO_PX_FOR_THE_PPI),
@@ -145,7 +142,7 @@ static void test_dofs_refuse_a_frame_whose_n_writes_no_key(void) {
   "h0badf00d\",\"window\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"ppi\":1730," \
   "\"bin\":2},\"focus\":{\"offset\":-5},\"frames\":[1,2]},"               \
   "\"name\":\"w01.02_h0badf00d\",\"keys\":\"k\",\"source\":\"offset\","   \
-  "\"bucket\":7,\"scan\":-5,\"step\":10,\"skipped\":1,\"ccd\":900,"       \
+  "\"bucket\":7,\"scan\":-5,\"step\":10,\"ccd\":900,"                     \
   "\"lens\":2000,\"frame\":0,\"band\":1.5}"
 
 static void test_a_window_task_posts_its_record_with_the_history_focus(void) {
@@ -160,25 +157,23 @@ static void test_a_window_task_posts_its_record_with_the_history_focus(void) {
     "\"body\":{\"strip\":\"s\",\"kind\":\"scan\",\"name\":\"w01.02_"
     "h0badf00d\",\"window\":{\"x\":1,\"y\":2,\"w\":3,\"h\":4,\"ppi\":1730,"
     "\"bin\":2},\"focus\":{\"offset\":-5},\"frames\":[1,2]},\"keys\":\"k\","
-    "\"src\":\"offset\",\"bucket\":7,\"scan\":-5,\"step\":10,\"width\":0,"
+    "\"src\":\"offset\",\"bucket\":7,\"scan\":-5,\"step\":10,"
     "\"reference\":0,\"lean\":1,\"frame\":0,\"band\":1.5,"
     "\"dof\":40,\"rescan\":0,\"sharp\":[],\"more\":[]},"
-    "\"say\":\"frames 1, 2: using focus map.\",\"focus\":{\"offset\":-5,"
+    "\"focus\":{\"offset\":-5,"
     "\"scale\":3460,\"source\":\"offset\",\"ccd\":900,\"lens\":2000,"
     "\"expected\":-5,\"peak\":null,\"top\":null,\"crops\":[],"
     "\"check\":null},\"full\":\"frames 1, 2 wait for the scanner to "
     "finish\"}"));
 }
 
-static void test_without_history_or_offset_source_say_is_empty_focus_null(
-  void) {
+static void test_a_probe_source_leaves_the_focus_null(void) {
   static const char FRESH[] =
     "{\"task\":{\"task\":{\"name\":\"w03_h0badf00d\",\"frames\":[3]},"
-    "\"name\":\"w03_h0badf00d\",\"source\":\"probe\",\"skipped\":0},"
+    "\"name\":\"w03_h0badf00d\",\"source\":\"probe\"},"
     "\"open\":[],\"wins\":[],\"rescan\":0,\"dofs\":{},\"asked\":[3]}";
   char* text = qx_plan_task(FRESH, strlen(FRESH), NULL);
   qx_json* value = qx_json_parse(text, strlen(text), NULL);
-  CHECK(qx_json_string_is(qx_json_get(value, "say"), ""));
   CHECK(qx_json_get(value, "focus")->type == QX_JSON_NULL);
   qx_json_free(value);
   free(text);
@@ -187,7 +182,7 @@ static void test_without_history_or_offset_source_say_is_empty_focus_null(
 static void test_the_record_names_the_frames_the_focus_started_from(void) {
   static const char ASK[] =
     "{\"task\":{\"task\":{\"name\":\"w03_h0badf00d\",\"frames\":[3]},"
-    "\"name\":\"w03_h0badf00d\",\"source\":\"probe\",\"skipped\":0,"
+    "\"name\":\"w03_h0badf00d\",\"source\":\"probe\","
     "\"offset_from\":{\"frame\":2,\"offset\":30},"
     "\"lean_from\":{\"frame\":1,\"offset\":10}},"
     "\"open\":[],\"wins\":[],\"rescan\":0,\"dofs\":{},\"asked\":[3]}";
@@ -294,7 +289,7 @@ static double check_of(double band_score, const char* found) {
 
 static void test_frame_4_of_2026_12_08_checks_at_96_5_percent(void) {
   static const char FRAME_4_FOUND[] =
-    "{\"peak\":-1077,\"top\":0.1201,\"width\":1,\"k\":1e-7,"
+    "{\"peak\":-1077,\"top\":0.1201,\"k\":1e-7,"
     "\"crops\":3}";
   CHECK_NEAR(check_of(0.1159, FRAME_4_FOUND), 0.965, 0.001);
 }
@@ -320,7 +315,7 @@ static qx_plan_probe_asked asked_at(double dof, double ppi, double bin,
 
 static void test_an_answer_on_a_peak_adds_offset_half_dof_focus_and_say(void) {
   static const char PEAK[] =
-    "{\"peak\":-0.4,\"top\":0.5,\"width\":1,\"k\":0.001,\"crops\":3,"
+    "{\"peak\":-0.4,\"top\":0.5,\"k\":0.001,\"crops\":3,"
     "\"step\":5}";
   qx_plan_probe_asked asked = asked_at(0, 1730, 2, -900);
   int64_t ccd, lens;
@@ -340,7 +335,6 @@ static void test_an_answer_on_a_peak_adds_offset_half_dof_focus_and_say(void) {
   CHECK(qx_json_get(focus, "top")->number == 0.5);
   CHECK(qx_json_get(focus, "check")->type == QX_JSON_NULL);
   CHECK(qx_json_string_is(qx_json_get(value, "act"), "focus"));
-  CHECK(qx_json_get(value, "calibration")->number == 0);
   qx_json_free(value);
   free(text);
 }
@@ -358,25 +352,23 @@ static void test_no_focus_say_tells_steps_dof_or_scores(void) {
 
 static void test_an_answer_without_a_peak_says_why_and_not_scanned(void) {
   char none[160];
-  snprintf(none, sizeof none, "{\"none\":\"%s\",\"edge\":0}",
+  snprintf(none, sizeof none, "{\"none\":\"%s\"}",
            ft_describe_probe_why(FT_PROBE_WHY_FLAT));
   qx_plan_probe_asked asked = asked_at(41, 1730, 1, 0);
   char* text = qx_plan_answer(none, strlen(none), &asked, "frame 1", NULL);
   qx_json* value = qx_json_parse(text, strlen(text), NULL);
   CHECK(qx_json_string_is(qx_json_get(value, "say"),
                           "frame 1: unable to determine focus, no suitable "
-                          "texture found. Not scanned; Confirm sends them "
-                          "again."));
+                          "texture found. Not scanned. Try Determine focus "
+                          "in Setup, or Confirm to scan again."));
   CHECK(qx_json_string_is(qx_json_get(value, "act"), "drop"));
-  CHECK(qx_json_get(value, "calibration")->type == QX_JSON_NULL);
   qx_json_free(value);
   free(text);
-  snprintf(none, sizeof none, "{\"none\":\"%s\",\"edge\":1}",
+  snprintf(none, sizeof none, "{\"none\":\"%s\"}",
            ft_describe_probe_why(FT_PROBE_WHY_FLAT));
   text = qx_plan_answer(none, strlen(none), &asked, "frame 1", NULL);
   value = qx_json_parse(text, strlen(text), NULL);
   CHECK(qx_json_string_is(qx_json_get(value, "act"), "drop"));
-  CHECK(qx_json_get(value, "calibration")->number == 1);
   qx_json_free(value);
   free(text);
 }
@@ -387,50 +379,27 @@ static void test_an_answer_with_a_next_crop_puts_a_sweep_of_it(void) {
   CHECK(is_text_and_free_it(
     qx_plan_answer(NEXT, strlen(NEXT), &asked, "frame 1", NULL),
     "{\"next\":20,\"step\":5,\"focus_body\":{\"sweep\":[20]},"
-    "\"act\":\"sweep\",\"calibration\":null}"));
+    "\"act\":\"sweep\"}"));
 }
 
 static void test_an_answer_on_a_peak_puts_its_offset_and_keeps_found(void) {
   static const char PEAK[] =
-    "{\"peak\":12.6,\"top\":0.5,\"width\":1,\"k\":0.001,\"crops\":3}";
+    "{\"peak\":12.6,\"top\":0.5,\"k\":0.001,\"crops\":3}";
   qx_plan_probe_asked asked = asked_at(0, 1730, 2, 0);
   char* text = qx_plan_answer(PEAK, strlen(PEAK), &asked, "frame 1", NULL);
   CHECK(strstr(text,
                ",\"focus_body\":{\"offset\":13},\"found\":{"
-               "\"peak\":12.6,\"top\":0.5,\"width\":1,\"crops\":3,"
+               "\"peak\":12.6,\"top\":0.5,"
                "\"k\":0.001}") != NULL);
   free(text);
 }
 
 static void test_an_answer_without_a_peak_puts_nothing(void) {
-  static const char NONE[] = "{\"none\":\"flat\",\"edge\":0}";
+  static const char NONE[] = "{\"none\":\"flat\"}";
   qx_plan_probe_asked asked = asked_at(41, 1730, 1, 0);
   char* text = qx_plan_answer(NONE, strlen(NONE), &asked, "frame 1", NULL);
   CHECK(strstr(text, "focus_body") == NULL && strstr(text, "found") == NULL);
   free(text);
-}
-
-static void test_a_single_pass_without_a_peak_keeps_the_last_focus(void) {
-  static const char NONE[] = "{\"none\":\"flat.\",\"edge\":1}";
-  qx_plan_probe_asked asked = asked_at(41, 1730, 1, -900);
-  char* text =
-    qx_plan_single_pass_answer(NONE, strlen(NONE), &asked, "frame 1", NULL);
-  qx_json* value = qx_json_parse(text, strlen(text), NULL);
-  CHECK(qx_json_string_is(qx_json_get(value, "act"), "focus"));
-  CHECK(qx_json_get(qx_json_get(value, "focus_body"), "offset")->number ==
-        -900);
-  CHECK(qx_json_get(value, "found")->type == QX_JSON_NULL);
-  CHECK(qx_json_get(value, "calibration")->number == 1);
-  CHECK(qx_json_string_is(qx_json_get(value, "say"),
-                          "frame 1: flat. Scanned at the last known focus."));
-  qx_json_free(value);
-  free(text);
-  static const char PEAK[] = "{\"peak\":12.6,\"top\":0.5,\"crops\":3}";
-  char* same = qx_plan_answer(PEAK, strlen(PEAK), &asked, "frame 1", NULL);
-  CHECK(is_text_and_free_it(
-    qx_plan_single_pass_answer(PEAK, strlen(PEAK), &asked, "frame 1", NULL),
-    same));
-  free(same);
 }
 
 static int step_gives_exactly(const char* input, const char* want) {
@@ -518,7 +487,7 @@ int main(void) {
   test_round_is_js_math_round_halves_up_and_keeps_minus_zero();
   test_to_int32_is_js_toint32_truncating_wrapping_nan_to_0();
   test_a_planned_frame_takes_the_px_of_its_ppi_else_the_scans();
-  test_a_frames_focus_probe_is_its_own_else_focus_probe_on();
+  test_focus_probe_on_probes_every_frame();
   test_a_frame_is_fastest_only_when_its_own_says_so();
   test_a_1220_ppi_frame_is_fastest_whatever_its_switch_says();
   test_sizes_follow_the_jobs_frame_numbers_in_any_order();
@@ -527,7 +496,7 @@ int main(void) {
   test_dofs_list_each_frame_in_a_scan_not_0();
   test_dofs_refuse_a_frame_whose_n_writes_no_key();
   test_a_window_task_posts_its_record_with_the_history_focus();
-  test_without_history_or_offset_source_say_is_empty_focus_null();
+  test_a_probe_source_leaves_the_focus_null();
   test_the_record_names_the_frames_the_focus_started_from();
   test_a_task_open_already_or_done_and_not_rescanned_is_not_posted();
   test_a_rescan_of_a_done_window_takes_the_first_free_g_k();
@@ -545,7 +514,6 @@ int main(void) {
   test_an_answer_with_a_next_crop_puts_a_sweep_of_it();
   test_an_answer_on_a_peak_puts_its_offset_and_keeps_found();
   test_an_answer_without_a_peak_puts_nothing();
-  test_a_single_pass_without_a_peak_keeps_the_last_focus();
   test_a_step_measures_each_crop_arrived_at_its_sweep_offset();
   test_a_step_waits_until_a_crop_arrives_past_those_measured();
   test_a_step_refuses_a_probe_sent_from_another_page();

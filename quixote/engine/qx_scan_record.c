@@ -199,8 +199,6 @@ static int sync_frames(qx_json* frames, const qx_json* change,
     rc |=
       set_js_or(entry, "decision", qx_json_get(c, "decision"), "\"pending\"");
     rc |= set_js_or(entry, "ppi", qx_json_get(c, "ppi"), "null");
-    rc |= set_copy_or_remove_when_missing(entry, "focus_probe",
-                                          qx_json_get(c, "focus_probe"));
     rc |= set_js_or(entry, "fastest", qx_json_get(c, "fastest"), "false");
     rc |= set_js_or(entry, "hdr", qx_json_get(c, "hdr"), "false");
     rc |=
@@ -508,13 +506,9 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
   write_js_string_of_number(n, key, sizeof key);
   int rc = set_copy_or_remove_when_missing(qx_json_get(read, "dec"), key,
                                            qx_json_get(entry, "decision"));
-  static const char* const KEPT[] = {"ppi", "focus_probe"};
-  for(size_t i = 0; i < sizeof KEPT / sizeof *KEPT; i++) {
-    const qx_json* value = qx_json_get(entry, KEPT[i]);
-    if(value != NULL && value->type != QX_JSON_NULL)
-      rc |=
-        set_copy_or_remove_when_missing(qx_json_get(read, KEPT[i]), key, value);
-  }
+  const qx_json* ppi = qx_json_get(entry, "ppi");
+  if(ppi != NULL && ppi->type != QX_JSON_NULL)
+    rc |= set_copy_or_remove_when_missing(qx_json_get(read, "ppi"), key, ppi);
   if(qx_json_is_js_truthy(qx_json_get(entry, "fastest")))
     rc |=
       qx_json_set(qx_json_get(read, "fastest"), key, qx_json_new_bool(true));
@@ -550,7 +544,7 @@ char* qx_scan_record_decode(const char* frames_json,
     read_frames_list(frames_json, frames_json_length_bytes, error);
   if(frames == NULL) return NULL;
   qx_json* read = parse_own_json_text(
-    "{\"dec\":{},\"ppi\":{},\"focus_probe\":{},\"fastest\":{},"
+    "{\"dec\":{},\"ppi\":{},\"fastest\":{},"
     "\"dust\":{},\"detail\":{},"
     "\"ledger\":[],\"failed\":[],\"landed\":[]}");
   int rc = read == NULL ? -1 : 0;

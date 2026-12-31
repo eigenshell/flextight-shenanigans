@@ -126,11 +126,8 @@ static void test_a_frame_line_with_more_on_it_is_not_a_section(void) {
   CHECK(changed_is("[frame 1] x\n", "", "[]"));
 }
 
-static int probes_are(const char* text, const int32_t* frame_and_probe_pairs,
-                      size_t pair_count, int32_t default_probe,
-                      const char* want) {
-  char* got = qx_job_text_with_probes(text, strlen(text), frame_and_probe_pairs,
-                                      pair_count, default_probe);
+static int probes_are(const char* text, bool is_probe_on, const char* want) {
+  char* got = qx_job_text_with_probes(text, strlen(text), is_probe_on);
   int same = got != NULL && strcmp(got, want) == 0;
   if(same == 0) fprintf(stderr, "probes:\n%s\nwant:\n%s\n", got, want);
   free(got);
@@ -141,27 +138,20 @@ static const char PROBE_TEXT[] =
   "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
   "focus_probe = yes   # a focus probe\n\n[frame 2]\ntype = full\n";
 
-static void test_the_pages_probes_replace_the_texts(void) {
-  static const int32_t FRAME_2_PROBES_FRAME_1_NOT[] = {1, 0, 2, 1};
-  CHECK(probes_are(PROBE_TEXT, FRAME_2_PROBES_FRAME_1_NOT, 2, 0,
-                   "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
-                   "\n[frame 2]\nfocus_probe = yes\ntype = full\n"));
-}
-
-static void test_with_no_pairs_held_every_frame_takes_the_default(void) {
+static void test_every_frame_probes_or_none_does(void) {
   CHECK(
-    probes_are(PROBE_TEXT, NULL, 0, 1,
+    probes_are(PROBE_TEXT, true,
                "[strip]\nfilm = negative\n\n[frame 1]\nfocus_probe = yes\n"
                "type = full\n\n[frame 2]\nfocus_probe = yes\ntype = full\n"));
-  CHECK(probes_are(PROBE_TEXT, NULL, 0, 0,
+  CHECK(probes_are(PROBE_TEXT, false,
                    "[strip]\nfilm = negative\n\n[frame 1]\ntype = full\n"
                    "\n[frame 2]\ntype = full\n"));
 }
 
 static void test_no_final_newline_stays_so_and_an_empty_text_stays_empty(void) {
-  CHECK(probes_are("[frame 3]", NULL, 0, 1, "[frame 3]\nfocus_probe = yes"));
-  CHECK(probes_are("", NULL, 0, 1, ""));
-  CHECK(probes_are("focus_probe = yes\n", NULL, 0, 1, ""));
+  CHECK(probes_are("[frame 3]", true, "[frame 3]\nfocus_probe = yes"));
+  CHECK(probes_are("", true, ""));
+  CHECK(probes_are("focus_probe = yes\n", true, ""));
 }
 
 int main(void) {
@@ -179,8 +169,7 @@ int main(void) {
   test_lines_after_another_section_are_still_the_last_frames();
   test_frame_0_is_a_frame_without_lines();
   test_a_frame_line_with_more_on_it_is_not_a_section();
-  test_the_pages_probes_replace_the_texts();
-  test_with_no_pairs_held_every_frame_takes_the_default();
+  test_every_frame_probes_or_none_does();
   test_no_final_newline_stays_so_and_an_empty_text_stays_empty();
   return TEST_DONE();
 }

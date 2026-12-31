@@ -68,6 +68,8 @@ void sc_record_write_abort(sc_record_writer* writer);
 
 int32_t sc_record_wipe(const sc_record* record);
 
+int32_t sc_record_wipe_if_stored(const sc_record* record);
+
 uint32_t sc_record_crc32(uint32_t crc_so_far, const uint8_t* data,
                          uint32_t length);
 

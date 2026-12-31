@@ -8,12 +8,10 @@ let frames = [],
   task = null,
   meta = "";
 let framePpiOverride = {},
-  frameProbeOverride = {},
   frameFastestOverride = {},
   longSidePxByPpi = new Map(),
   dmaxSaidByPpi = new Map();
 const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
-  probeOf = (n) => (frameProbeOverride[n] != null ? frameProbeOverride[n] : probeOn() ? 1 : 0),
   fastestOf = (n) => !!frameFastestOverride[n],
   pxOf = (n) => longSidePxByPpi.get(ppiOf(n)) || 0,
   planSpec = (planned, emptyPlanIsNothing, decision) => ({
@@ -23,7 +21,6 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
     ppi: framePpiOverride,
     scan_ppi: openScan ? openScan.ppi : 0,
     px: [...longSidePxByPpi],
-    focus_probe: frameProbeOverride,
     focus_probe_on: probeOn() ? 1 : 0,
     fastest: frameFastestOverride,
   });

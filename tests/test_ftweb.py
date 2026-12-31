@@ -906,157 +906,6 @@ def test_engine_dmax_refuses_a_px_past_the_ccd_before_reading(
     assert "px, ppi and bin do not fit the .cal" in r.stderr
 
 
-MOTOR_POSITIONS_FILE = (ROOT / "tests" / "fixtures" / "motor_positions" /
-                        "FP00804010.txt")
-FLEXCOLOR_FIT_K0_K1_K2_K3 = (5.5043335, 4.68534899, 3.22504366e-06,
-                             3.22211304e-06)
-
-
-def import_motor_positions(tools, path):
-    return subprocess.run([str(tools), "--motor-positions-import", str(path)],
-                          capture_output=True, text=True)
-
-
-LENS_KEYS = {"film", "w", "fl", "flc", "p"}
-
-
-def focus_txt_values(text):
-    pairs = (line.split("=") for line in text.splitlines()
-             if line and not line.startswith("#"))
-    return {k.strip(): float(v) for k, v in pairs if k.strip() in LENS_KEYS}
-
-
-@needs_cc
-def test_engine_imports_flexcolors_fit_from_a_motor_positions_file(tools,
-                                                                  tmp_path):
-    r = import_motor_positions(tools, MOTOR_POSITIONS_FILE)
-    assert r.returncode == 0, r.stderr
-    imported = json.loads(r.stdout)
-    assert imported["scanner_id"] == "FP00804010"
-    k0, k1, k2, k3 = FLEXCOLOR_FIT_K0_K1_K2_K3
-    lens = focus_txt_values(imported["focus_txt"])
-    assert lens == {"film": pytest.approx(k1 / k3, abs=1),
-                    "w": pytest.approx(k0 / k2 - k1 / k3, abs=1),
-                    "fl": pytest.approx(1 / k3, abs=1),
-                    "flc": pytest.approx(1 / k2, abs=1),
-                    "p": pytest.approx(9e-4 / 2.54, rel=1e-12)}
-    focus_txt = tmp_path / "focus.txt"
-    focus_txt.write_text(imported["focus_txt"])
-    r = subprocess.run([str(tools), "--resolutions", "--lens", str(focus_txt),
-                        "3200"], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-
-
-@needs_cc
-def test_engine_import_names_the_motor_positions_file_in_focus_txt(tools,
-                                                                    tmp_path):
-    r = import_motor_positions(tools, MOTOR_POSITIONS_FILE)
-    assert r.returncode == 0, r.stderr
-    focus_txt = json.loads(r.stdout)["focus_txt"]
-    assert focus_txt.splitlines()[0] == "# motor positions file FP00804010"
-    lens = tmp_path / "focus.txt"
-    lens.write_text(focus_txt)
-    r = subprocess.run([str(tools), "--resolutions", "--lens", str(lens),
-                        "3200"], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-
-
-@needs_cc
-def test_engine_import_keeps_the_files_slots_and_info_in_focus_txt(tools):
-    imported = json.loads(import_motor_positions(tools,
-                                                 MOTOR_POSITIONS_FILE).stdout)
-    lines = imported["focus_txt"].splitlines()
-    assert "slot = 1 462608 871470 25800" in lines
-    assert "slot = 15 0 0 3995" in lines
-    assert "info = 5 FP00804010" in lines
-    assert len([x for x in lines if x.startswith("slot = ")]) == 20
-    assert imported["focusmap"] is None
-
-
-FOCUSMAP_TEXT = ("# focusmap 3\n"
-                 "# holder scale peaks offset/date/crops/miss/width/top ...\n"
-                 "# holder scale offset offset conf date\n"
-                 "# holder scale edge strips blocks mean_nm m2_nm2\n"
-                 "24x217 4000 offset -350 3 20261116\n"
-                 "24x217 4000 edge 6 120 23000 1500000000\n"
-                 "24x217 6300 peaks " +
-                 " ".join("-78%d/2026112%d/5/370/312/66000" % (i, i)
-                          for i in range(9)) + "\n")
-
-
-def export_motor_positions(tools, *args):
-    r = subprocess.run([str(tools), "--motor-positions-export",
-                        *map(str, args)], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    return json.loads(r.stdout)
-
-
-@needs_cc
-def test_engine_exports_kept_slots_or_flexcolors_defaults(tools, tmp_path):
-    imported = json.loads(import_motor_positions(tools,
-                                                 MOTOR_POSITIONS_FILE).stdout)
-    focus_txt = tmp_path / "focus.txt"
-    focus_txt.write_text(imported["focus_txt"])
-    kept = export_motor_positions(tools, focus_txt, "-")
-    assert kept["scanner_id"] == "FP00804010"
-    assert "CCD1=462608\nOPTIC1=871470\nDRUM1=25800\n" in kept["file"]
-    assert "DRUM3=576000\n" in kept["file"]
-    defaults = export_motor_positions(tools, "-", "-", "FP00804011")
-    assert defaults["scanner_id"] == "FP00804011"
-    assert "CCD1=461200\nOPTIC1=875800\nDRUM1=25800\n" in defaults["file"]
-    assert "INFO5=FP00804011\n" in defaults["file"]
-    assert all(len(line) <= 250 for line in defaults["file"].splitlines())
-
-
-@needs_cc
-def test_engine_export_then_import_gives_back_focus_txt_and_focusmap(
-        tools, tmp_path):
-    imported = json.loads(import_motor_positions(tools,
-                                                 MOTOR_POSITIONS_FILE).stdout)
-    focus_txt = tmp_path / "focus.txt"
-    focus_txt.write_text(imported["focus_txt"])
-    focusmap = tmp_path / "focusmap.txt"
-    focusmap.write_text(FOCUSMAP_TEXT)
-    exported = tmp_path / "FP00804010.txt"
-    exported.write_text(export_motor_positions(tools, focus_txt, focusmap,
-                                               "FP00804010")["file"])
-    r = import_motor_positions(tools, exported)
-    assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout) == {"focus_txt": focus_txt.read_text(),
-                                    "scanner_id": "FP00804010",
-                                    "focusmap": FOCUSMAP_TEXT}
-
-
-@needs_cc
-def test_engine_imports_a_crlf_motor_positions_file_like_lf(tools, tmp_path):
-    crlf = tmp_path / "FP00804010.txt"
-    crlf.write_bytes(MOTOR_POSITIONS_FILE.read_bytes().replace(b"\n",
-                                                               b"\r\n"))
-    lf = import_motor_positions(tools, MOTOR_POSITIONS_FILE)
-    assert lf.returncode == 0, lf.stderr
-    assert import_motor_positions(tools, crlf).stdout == lf.stdout
-
-
-@needs_cc
-@pytest.mark.parametrize("edit, reason", [
-    (lambda t: t.replace("OPTIC7=530000\n", ""),
-     "motor positions file: focus point 7 has no OPTIC"),
-    (lambda t: t + "CCD16=466453\n",
-     "motor positions file line 73: CCD16 twice"),
-    (lambda t: t.replace("CCD18=57377", "CCD18=5000"),
-     "motor positions file: focus point 18 (CCD 5000, OPTIC 217608) is"
-     " outside the safe motor range"),
-    (lambda t: "Hello\n", "motor positions file: focus point 3 has no CCD"),
-])
-def test_engine_refuses_a_motor_positions_file_with_a_reason(tools, tmp_path,
-                                                             edit, reason):
-    path = tmp_path / "FP00804010.txt"
-    path.write_text(edit(MOTOR_POSITIONS_FILE.read_text()))
-    r = import_motor_positions(tools, path)
-    assert (r.returncode, r.stdout, r.stderr) == \
-        (1, "", "ftdev: %s\n" % reason)
-
-
 OLDEST_NODE_WHOSE_GC_SURVIVES_WASM_MEMORY_GROWTH = 22
 
 
@@ -1960,6 +1809,7 @@ def test_dust_removal_loads_its_network_again_on_a_reopened_gpu(wasm):
 PREVIEW_JOB = ROOT / "tests" / "fixtures" / "ftwebd" / "preview.job"
 PX_4MP, PX_6MP, SKIPPED = 2450, 3000, 0
 REVIEW_SIZES_BY_FRAME = (PX_4MP, PX_4MP, PX_6MP, SKIPPED, PX_4MP, SKIPPED)
+ONE_SIZE_BY_FRAME = (PX_4MP, PX_4MP, PX_4MP, SKIPPED, PX_4MP, SKIPPED)
 SCAN_KEYS_FRAMES_1_2 = (
     "film=negative\nholder=24x217\ntarget_px=2450\n"
     "every_frame_at_strip_ppi=0\n"
@@ -1984,20 +1834,17 @@ def cli_out(tools, *args):
     return r.stdout
 
 
-def cli_tasks(tools, tmp_path, strip="webtest", fmap=None,
-              holder="24x217", probing_frames=(), strip_focus_text=None,
-              option="--tasks"):
-    m = "-"
-    if fmap is not None:
-        m = map_file(tmp_path, fmap)
+def cli_tasks(tools, tmp_path, strip="webtest", probing_frames=(),
+              strip_focus_text=None, option="--tasks",
+              sizes_by_frame=REVIEW_SIZES_BY_FRAME):
     f = "-"
     if strip_focus_text is not None:
         f = tmp_path / "strip.focus"
         f.write_text(strip_focus_text)
     sizes = ["%g%s" % (px, ":1" if i + 1 in probing_frames else "")
-             for i, px in enumerate(REVIEW_SIZES_BY_FRAME)]
-    return json.loads(cli_out(tools, option, PREVIEW_JOB, strip, "-", m,
-                              holder, f, *sizes))
+             for i, px in enumerate(sizes_by_frame)]
+    return json.loads(cli_out(tools, option, PREVIEW_JOB, strip, "-", f,
+                              *sizes))
 
 
 @needs_cc
@@ -2025,30 +1872,30 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
     assert (got[0]["step"], got[0]["n"], got[0]["source"], got[0]["scan"],
             got[0]["frame"], got[0]["band"]) == \
         (2150, 2, "probe", 0, 1, 22.0)
-    assert (got[0]["base_source"], got[0]["width"], got[0]["reference"],
-            got[0]["lean"]) == (3, 0.0, 0.0, 1)
+    assert (got[0]["reference"], got[0]["lean"]) == (0.0, 1)
     assert got[0]["keys"] == SCAN_KEYS_FRAMES_1_2.split("scan_frame=2")[0]
     assert got[1]["task"]["window"]["y"] == 40000
     assert got[1]["task"]["frames"] == [2]
     assert got[2]["task"]["window"]["ppi"] == 2117
     assert half_dof95_down_to_50(2117) == 1550
     assert (got[2]["step"], got[2]["n"], got[2]["source"]) == \
-        (1550, 0, "offset")
-    assert got[2]["task"]["focus"] == {"offset": 0}
+        (1550, 2, "probe")
     assert cli_tasks(tools, tmp_path, probing_frames=(1, 2)) == got
 
 
 @needs_cc
 def test_engine_single_pass_tasks_say_so_and_read_the_focus_three_times(
         tools, tmp_path):
-    as_ever = cli_tasks(tools, tmp_path, probing_frames=(1, 2))
+    as_ever = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
+                        sizes_by_frame=ONE_SIZE_BY_FRAME)
     got = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
-                    option="--single-pass-tasks")
+                    option="--single-pass-tasks",
+                    sizes_by_frame=ONE_SIZE_BY_FRAME)
     assert all(t["task"]["single_pass"] is True for t in got)
     assert not any("single_pass" in t["task"] for t in as_ever)
     step = half_dof95_down_to_50(1729)
     assert [t["task"]["focus"].get("sweep") for t in got] == \
-        [[step, 0, -step]] * 2 + [None] * 2
+        [[step, 0, -step]] * 2 + [None] * (len(got) - 2)
     assert [t["task"]["window"] for t in got] == \
         [t["task"]["window"] for t in as_ever]
 
@@ -2121,7 +1968,7 @@ def test_engine_crop_band_at_high_ppi_is_the_grain_score_lines(tools):
     grain_score_lines, colour_rows_at_bin_1, one_line_each_side = 64, 12, 2
     band_lines = grain_score_lines + colour_rows_at_bin_1 + one_line_each_side
     hi = json.loads(cli_out(tools, "--tasks", PREVIEW_JOB, "webtest", "-",
-                            "-", "24x217", "-", "8900:1", 0, 0, 0, 0, 0))[0]
+                            "-", "8900:1", 0, 0, 0, 0, 0))[0]
     assert hi["task"]["window"]["ppi"] == 6280
     h = band_lines * 25.4 / 6280
     assert hi["task"]["focus"]["crop"]["h"] == round(h * 1000)
@@ -2132,11 +1979,19 @@ def test_engine_crop_band_at_high_ppi_is_the_grain_score_lines(tools):
 @needs_cc
 def test_engine_tasks_without_a_probe_never_crop_and_scan_frames_together(
         tools, tmp_path):
-    off = cli_tasks(tools, tmp_path)
-    assert [t["name"] for t in off][0] == "w01.02_h7c3c0632"
+    off = cli_tasks(tools, tmp_path, sizes_by_frame=ONE_SIZE_BY_FRAME)
+    assert off[0]["task"]["frames"] == [1, 2, 3]
     assert [(t["source"], t["n"], t["scan"]) for t in off] == \
-        [("offset", 0, 0)] * 3
-    assert [t["task"]["focus"] for t in off] == [{"offset": 0}] * 3
+        [("offset", 0, 0)] * len(off)
+    assert [t["task"]["focus"] for t in off] == [{"offset": 0}] * len(off)
+
+
+@needs_cc
+def test_engine_tasks_of_mixed_sizes_probe_every_frame_on_its_own(
+        tools, tmp_path):
+    mixed = cli_tasks(tools, tmp_path)
+    assert [t["task"]["frames"] for t in mixed] == [[1], [2], [3], [5]]
+    assert [(t["source"], t["n"]) for t in mixed] == [("probe", 2)] * 4
 
 
 @needs_cc
@@ -2145,9 +2000,8 @@ def test_engine_scan_keys_by_frames(tools):
         SCAN_KEYS_FRAMES_1_2
 
 
-def probe(tools, ppi, b, centre, width, reference, points, lean=1):
-    return json.loads(cli_out(tools, "--probe", ppi, b, centre, width,
-                              reference, lean,
+def probe(tools, ppi, b, centre, reference, points, lean=1):
+    return json.loads(cli_out(tools, "--probe", ppi, b, centre, reference, lean,
                               *("%d=%s" % p for p in points)).splitlines()[-1])
 
 
@@ -2169,12 +2023,11 @@ def pair_peak_at_1729(low, high):
 
 @needs_cc
 def test_engine_probe_never_stops_on_two_crops(tools):
-    for width in (0, 1):
-        for high in ("0.26", "0.27"):
-            r = probe(tools, 1729, 1, centre=0, width=width, reference=0,
-                      points=[(-2150, "0.25"), (2150, high)])
-            assert "next" in r and "peak" not in r, (width, high)
-    r = probe(tools, 1729, 1, centre=0, width=0, reference=0,
+    for high in ("0.26", "0.27"):
+        r = probe(tools, 1729, 1, centre=0, reference=0,
+                  points=[(-2150, "0.25"), (2150, high)])
+        assert "next" in r and "peak" not in r, high
+    r = probe(tools, 1729, 1, centre=0, reference=0,
               points=[(-2150, "0.25"), (2150, "0.27")])
     assert r["next"] == 4300
 
@@ -2183,42 +2036,41 @@ def test_engine_probe_never_stops_on_two_crops(tools):
 def test_engine_probe_bracketed_takes_the_free_log_parabola(tools):
     pts = [(-2150, "0.20"), (0, "0.30"), (2150, "0.25")]
     top, score, kk = log_parabola_top_score_k(pts)
-    r = probe(tools, 1729, 1, centre=0, width=0, reference=0, points=pts)
+    r = probe(tools, 1729, 1, centre=0, reference=0, points=pts)
     assert r["peak"] == pytest.approx(top, abs=0.1)
     assert r["top"] == pytest.approx(score, abs=1e-6)
-    assert r["width"] == pytest.approx(kk / curve_k_at_1729(), abs=1e-3)
     assert r["k"] == pytest.approx(kk, rel=1e-6)
     assert r["crops"] == 3
 
 
 @needs_cc
 def test_engine_probe_rising_toward_the_reach_is_an_edge(tools):
-    r = probe(tools, 1729, 1, centre=3000, width=0, reference=0,
+    r = probe(tools, 1729, 1, centre=3000, reference=0,
                points=[(850, "0.2"), (5150, "0.4")])
     assert r == {"none": "unable to determine focus, the sharpest place is "
-                         "out of reach.", "edge": 1, "step": 2150}
+                         "out of reach.", "step": 2150}
 
 
 @needs_cc
 def test_engine_probe_flat_under_3_percent_over_2_dof95_is_no_texture(
         tools):
-    r = probe(tools, 1729, 1, centre=0, width=0, reference=0,
+    r = probe(tools, 1729, 1, centre=0, reference=0,
                points=[(-4400, "0.300"), (0, "0.301"), (4400, "0.302")])
-    assert (r["none"], r["edge"]) == \
-        ("unable to determine focus, no suitable texture found.", 0)
+    assert r["none"] == \
+        "unable to determine focus, no suitable texture found."
 
 
 @needs_cc
 def test_engine_probe_one_crop_at_99_percent_of_the_reference_is_done(
         tools):
-    r = probe(tools, 1729, 1, centre=-620, width=1, reference=0.30,
+    r = probe(tools, 1729, 1, centre=-620, reference=0.30,
                points=[(-620, "0.299")])
     assert (r["peak"], r["crops"]) == (-620, 1)
 
 
 @needs_cc
 def test_engine_probe_short_of_the_reference_steps_to_the_lean_side(tools):
-    r = probe(tools, 1729, 1, centre=-620, width=1, reference=0.30,
+    r = probe(tools, 1729, 1, centre=-620, reference=0.30,
                points=[(-620, "0.27")], lean=-1)
     d = math.sqrt(math.log(0.30 / 0.27) / curve_k_at_1729())
     assert r["next"] == -620 - round(d)
@@ -2252,7 +2104,7 @@ def test_engine_probe_scores_even_0_and_a_sharp_edge_over_a_blurred_one(
     paths = [write_focus_crop(tmp_path, n, r) for n, r in
              (("e.raw", EVEN_CROP), ("s.raw", SHARP_EDGE_CROP),
               ("b.raw", blurred))]
-    out = cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1, "-500@%s" % paths[0],
+    out = cli_out(tools, "--probe", 1729, 1, 0, 0, 1, "-500@%s" % paths[0],
                   "0@%s" % paths[1], "500@%s" % paths[2]).splitlines()
     scores = [json.loads(l)["sharp"] for l in out[:3]]
     assert scores[0] == 0 and scores[1] > scores[2] > 0
@@ -2263,108 +2115,10 @@ def test_engine_probe_three_even_crops_over_2_dof95_are_flat(tools,
                                                              tmp_path):
     pytest.importorskip("numpy")
     even = write_focus_crop(tmp_path, "e.raw", EVEN_CROP)
-    out = cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1,
+    out = cli_out(tools, "--probe", 1729, 1, 0, 0, 1,
                   *("%d@%s" % (o, even) for o in (-4400, 0, 4400)))
     assert json.loads(out.splitlines()[-1])["none"] == \
         "unable to determine focus, no suitable texture found."
-
-
-FOCUS_MAP_V2_1750_2100 = ("# focusmap 2\n"
-                          "24x217 1750 offset -620 3 20261101\n"
-                          "24x217 2100 offset 450 1 20261101\n")
-
-
-def map_file(tmp_path, text, name="focusmap.txt"):
-    p = tmp_path / name
-    p.write_text(text)
-    return p
-
-
-def map_with_an_old_holder_id(tmp_path):
-    return map_file(tmp_path, FOCUS_MAP_V2_1750_2100 +
-                    "1 4000 offset 10 1 20261101\n")
-
-
-@needs_cc
-def test_engine_focusmap_keeps_and_reports_old_holder_ids(tools, tmp_path):
-    m = map_with_an_old_holder_id(tmp_path)
-    assert json.loads(cli_out(tools, "--focusmap", m, "24x217", "unknown")) \
-        == ["1"]
-
-
-@needs_cc
-def test_engine_focusmap_peak_makes_the_old_offset_the_oldest_peak(
-        tools, tmp_path):
-    m = map_with_an_old_holder_id(tmp_path)
-    assert cli_out(tools, "--focusmap", m, "24x217", "peak", 1750, -261.5,
-                   3, 358.5, 0.55, 0.081, 20261125) == \
-        ("24x217 1750 peaks -620/20261101/0/0/0/0 "
-         "-262/20261125/3/359/550/81000\n")
-
-
-@needs_cc
-def test_engine_focusmap_peak_starts_a_new_bucket_refuses_a_bad_one(
-        tools, tmp_path):
-    m = map_with_an_old_holder_id(tmp_path)
-    assert cli_out(tools, "--focusmap", m, "24x217", "peak", 3000, 100, 2,
-                   40, 0, 0, 20261125) == \
-        "24x217 3000 peaks 100/20261125/2/40/0/0\n"
-    r = subprocess.run([str(tools), "--focusmap", str(m), "24x217",
-                        "peak", "3025", "100", "2", "40", "0", "0",
-                        "20261125"],
-                       capture_output=True, text=True)
-    assert (r.returncode, r.stderr) == \
-        (1, "ftdev: focus map: a bad result (scale, offset, date, "
-            "bounds)\n")
-
-
-@needs_cc
-def test_engine_focusmap_refuses_non_holder_types_and_bad_headers(
-        tools, tmp_path):
-    for bad in ("a b", "1"):
-        r = subprocess.run([str(tools), "--focusmap", "-", bad,
-                            "unknown"], capture_output=True, text=True)
-        assert r.stderr == "ftdev: focus map: not a holder type\n"
-    bad = map_file(tmp_path, "garbage\n", "bad.txt")
-    r = subprocess.run([str(tools), "--focusmap", str(bad), "24x217",
-                        "unknown"], capture_output=True, text=True)
-    assert (r.returncode, r.stderr) == \
-        (1, "ftdev: focusmap: the first line is not # focusmap 3\n")
-
-
-def focus_calibration(tools, tmp_path, offsets, extra=""):
-    text = "# focusmap 3\n" + "".join(
-        "%s 1750 peaks %s\n" % (h, " ".join(
-            "%d/20261101/2/0/0" % o for o in offsets[i::2]))
-        for i, h in enumerate("ab") if offsets[i::2]) + extra
-    m = map_file(tmp_path, text, "c.txt")
-    return json.loads(cli_out(tools, "--focusmap", m, "24x217", "calib",
-                              1729, 1))
-
-
-@needs_cc
-def test_engine_focus_calibration_warns_at_3_results_median_over_dof95(
-        tools, tmp_path):
-    d = dof95(1750, 1)
-    r = focus_calibration(tools, tmp_path,
-                          [round(d) + 40, round(d) + 50, round(d) + 60])
-    assert (r["bucket"], r["results"], r["median"], r["warn"]) == \
-        (1750, 3, round(d) + 50, 1)
-    assert r["dof95"] == pytest.approx(d, abs=0.05)
-    r = focus_calibration(tools, tmp_path,
-                          [round(d) - 60, round(d) - 50, round(d) - 40])
-    assert (r["results"], r["warn"]) == (3, 0)
-    r = focus_calibration(tools, tmp_path, [99000, 99000])
-    assert (r["results"], r["warn"]) == (2, 0)
-
-
-@needs_cc
-def test_engine_focus_calibration_counts_old_offset_lines_never_cells(
-        tools, tmp_path):
-    r = focus_calibration(tools, tmp_path, [99000, 99000],
-                          "c 1750 offset 99000 4 20261101\n"
-                          "c 1750 3 99000 1 20261101\n")
-    assert (r["results"], r["median"], r["warn"]) == (3, 99000, 1)
 
 
 def bucket(ppi):
@@ -2372,77 +2126,25 @@ def bucket(ppi):
 
 
 @needs_cc
-def test_engine_tasks_scan_at_their_buckets_offset(tools, tmp_path):
-    assert (bucket(1729), bucket(2117)) == (1750, 2100)
-    got = cli_tasks(tools, tmp_path, fmap=FOCUS_MAP_V2_1750_2100)
-    assert [t["task"]["focus"] for t in got] == \
-        [{"offset": -620}, {"offset": 450}, {"offset": -620}]
-    assert [(t["source"], t["bucket"], t["n"], t["scan"], t["base_source"])
-            for t in got] == \
-        [("offset", 1750, 0, -620, 0), ("offset", 2100, 0, 450, 0),
-         ("offset", 1750, 0, -620, 0)]
-
-
-@needs_cc
-def test_engine_probe_windows_start_from_the_prior_on_the_middle_band(
+def test_engine_probe_windows_start_from_the_strips_focus_on_the_middle_band(
         tools, tmp_path):
-    got = cli_tasks(tools, tmp_path, fmap=FOCUS_MAP_V2_1750_2100,
-                    probing_frames=(1, 2))
-    assert got[0]["task"]["focus"] == {
-        "sweep": [-2770, 1530],
-        "crop": {"x": 1600, "y": 21500, "w": 24400, "h": 1000}}
-    assert [(t["source"], t["n"], t["scan"]) for t in got] == \
-        [("probe", 2, -620), ("probe", 2, -620), ("offset", 0, 450),
-         ("offset", 0, -620)]
+    got = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
+                    strip_focus_text="frame 9 = 200.0 1750 -620 0.08\n")
+    assert got[0]["task"]["focus"]["crop"] == \
+        {"x": 1600, "y": 21500, "w": 24400, "h": 1000}
+    assert got[0]["scan"] == -620
 
 
 @needs_cc
-def test_engine_prior_between_measured_buckets_by_scale_else_the_nearest(
-        tools, tmp_path):
-    got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 2\n24x217 1700 offset -900 1 "
-                         "20261101\n24x217 1800 offset 300 1 20261101\n")
-    assert [(t["scan"], t["base_source"]) for t in got] == \
-        [(-300, 1), (300, 2), (-300, 1)]
-
-
-@needs_cc
-def test_engine_prior_of_a_holder_never_measured_is_the_curve(tools,
-                                                              tmp_path):
-    got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 2\n1 1750 offset -620 3 20261101\n")
-    assert [(t["scan"], t["base_source"]) for t in got] == [(0, 3)] * 3
-
-
-@needs_cc
-def test_engine_prior_from_a_peaks_line_is_its_median(tools, tmp_path):
-    got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 3\n24x217 1750 peaks "
-                         "-700/20261120/2/0/0 -600/20261121/3/0/0 "
-                         "-500/20261122/2/0/0\n")
-    assert got[0]["scan"] == -600
-
-
-@needs_cc
-def test_engine_prior_drops_a_version_2_maps_old_cells(tools, tmp_path):
-    got = cli_tasks(tools, tmp_path,
-                    fmap="# focusmap 2\n24x217 1750 offset -400 1 20261101\n"
-                         "24x217 1750 8 -620 3 20261101\n"
-                         "24x217 1750 30 100 1 20261101\n")
-    assert [t["task"]["focus"] for t in got] == [{"offset": -400}] * 3
-
-
-@needs_cc
-def test_engine_strip_deviation_moves_every_prior_and_sets_the_reference(
+def test_engine_strip_focus_moves_every_frame_and_sets_the_reference(
         tools, tmp_path):
     measured = cli_out(tools, "--strip-focus", "-", 1, 22.0, 1750, -420,
                        0.08)
-    got = cli_tasks(tools, tmp_path, fmap=FOCUS_MAP_V2_1750_2100,
-                    strip_focus_text=measured)
-    assert [(t["scan"], t["scan"] - t["base"]) for t in got] == \
-        [(-420, 200), (650, 200), (-420, 200)]
-    got = cli_tasks(tools, tmp_path, fmap=FOCUS_MAP_V2_1750_2100,
-                    strip_focus_text=measured, probing_frames=(1,))
+    got = cli_tasks(tools, tmp_path, strip_focus_text=measured,
+                    sizes_by_frame=ONE_SIZE_BY_FRAME)
+    assert [t["scan"] for t in got] == [-420] * len(got)
+    got = cli_tasks(tools, tmp_path, strip_focus_text=measured,
+                    probing_frames=(1,), sizes_by_frame=ONE_SIZE_BY_FRAME)
     assert got[0]["task"]["focus"]["sweep"] == [-420]
     assert (got[0]["n"], got[0]["reference"]) == (1, 0.08)
 
@@ -2458,36 +2160,13 @@ def test_engine_tasks_name_the_frames_a_focus_search_starts_from(
     again = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
                       strip_focus_text=measured)
     one, two = ({"frame": 1, "offset": -420}, {"frame": 2, "offset": -300})
-    assert started_from(again)[:3] == [(one, two), (two, one), (two, None)]
+    assert started_from(again)[:3] == [(one, two), (two, one), (two, one)]
     assert again[0]["task"]["focus"]["sweep"] == [-420]
 
 
 @needs_cc
-def test_engine_eight_results_within_a_quarter_dof95_drop_the_probe(
+def test_engine_probe_without_room_for_a_crop_scans_at_the_strips_focus(
         tools, tmp_path):
-    assert round(dof95(1729, 1) / 4) == 1084
-    quiet = ("# focusmap 3\n24x217 1750 peaks " +
-             " ".join("0/202611%02d/2/100/0" % d for d in range(1, 9)) + "\n")
-    got = cli_tasks(tools, tmp_path, fmap=quiet, probing_frames=(1, 2))
-    assert [(t["source"], t["skipped"]) for t in got][:2] == \
-        [("offset", 1), ("offset", 1)]
-    assert got[0]["task"]["focus"] == {"offset": 0}
-
-
-@needs_cc
-def test_engine_tasks_refuse_auto_and_unsupported_holders(tools):
-    for bad in ("a b", "auto", "36x24x5"):
-        r = subprocess.run([str(tools), "--tasks", str(PREVIEW_JOB), "s",
-                            "-", "-", bad, "-",
-                            *map(str, REVIEW_SIZES_BY_FRAME)],
-                           capture_output=True, text=True)
-        assert (r.returncode, r.stderr) == \
-            (1, "ftdev: focus map: not a holder type\n"), bad
-
-
-@needs_cc
-def test_engine_probe_without_room_for_a_crop_scans_at_the_prior(tools,
-                                                                 tmp_path):
     narrower_than_ft_focus_w_min_mm = "1.000"
     job = tmp_path / "narrow.job"
     job.write_text(PREVIEW_JOB.read_text()
@@ -2498,79 +2177,13 @@ def test_engine_probe_without_room_for_a_crop_scans_at_the_prior(tools,
                             "window = 42.000 1.600 36.000 " +
                             narrower_than_ft_focus_w_min_mm))
 
-    def tasks(fmap, probing):
-        m = map_file(tmp_path, fmap)
-        sizes = ["%g%s" % (px, ":1" if i + 1 in probing else "")
-                 for i, px in enumerate(REVIEW_SIZES_BY_FRAME)]
-        return json.loads(cli_out(tools, "--tasks", job, "webtest", "-", m,
-                                  "24x217", "-", *sizes))
-    got = tasks(FOCUS_MAP_V2_1750_2100, (1, 2, 3))
-    assert [(t["source"], t["n"], t["scan"]) for t in got] == \
-        [("offset", 0, -620), ("offset", 0, -620), ("probe", 2, 450),
-         ("offset", 0, -620)]
+    focused = tmp_path / "strip.focus"
+    focused.write_text("frame 9 = 200.0 1750 -620 0.08\n")
+    got = json.loads(cli_out(tools, "--tasks", job, "webtest", "-", focused,
+                             *("%g:1" % px for px in ONE_SIZE_BY_FRAME)))
+    assert [(t["source"], t["n"]) for t in got] == \
+        [("offset", 0), ("offset", 0), ("probe", 2), ("probe", 2)]
     assert got[0]["task"]["focus"] == {"offset": -620}
-    got = tasks("# focusmap 3\n", (1, 2, 3))
-    assert got[2]["task"]["focus"]["sweep"] == [-1550, 1550]
-
-
-def write_edge_window(tmp_path, rises_px, lines, ppi=2540, px=64):
-    def ramp(n, start, width):
-        return [0.1 + 0.8 * min(1, 0 if i <= start else (i - start) / width)
-                for i in range(n)]
-    dark, white = 1000, 61000
-    raw = b""
-    for rise, n in zip(rises_px, lines):
-        half = ramp(px // 2, 10, rise)
-        row = []
-        for v in half + half[::-1]:
-            row += [int(round(dark + (white - dark) * v))] * 3
-        raw += struct.pack("<%dH" % len(row), *row) * n
-    w = tmp_path / "w.raw"
-    w.write_bytes(raw)
-    cal = b"".join(struct.pack("<%dH" % (px * 3), *([level] * (px * 3)))
-                   for level in [dark] * 12 + [white] * 12)
-    (tmp_path / "w.raw.cal").write_bytes(cal)
-    (tmp_path / "w.raw.txt").write_text(
-        "crop=0\nppi=%d\npx=%d\nx=0\nlines=%d\nbin=1\n"
-        % (ppi, px, sum(lines)))
-    return w
-
-
-def edge_history_line(strips, blocks, mean_um, sd_um):
-    sum_of_squares_nm2 = (blocks - 1) * sd_um ** 2 * 10 ** 6
-    return "24x217 2550 edge %d %d %d %d" % (strips, blocks, mean_um * 1000,
-                                             sum_of_squares_nm2)
-
-
-@needs_cc
-def test_engine_edge_check_judges_each_5mm_block_against_the_history(
-        tools, tmp_path):
-    w = write_edge_window(tmp_path, [10, 15], [300, 600])
-    m = map_file(tmp_path, "# focusmap 2\n" +
-                 edge_history_line(strips=5, blocks=10, mean_um=80,
-                                   sd_um=2) + "\n")
-    out = cli_out(tools, "--edge", m, "24x217", 2550, 2.0, 1, w).splitlines()
-    first, last = json.loads(out[0]), json.loads(out[1])
-    assert [(b["block"], b["edges"], b["spread"], b["verdict"])
-            for b in first["blocks"]] == \
-        [(0, 2, 80.0, "in"), (1, 2, 120.0, "out")]
-    assert (first["low"], first["high"], first["strips"]) == \
-        (76.08, 83.92, 5)
-    assert [(b["block"], b["spread"], b["verdict"])
-            for b in last["blocks"]] == [(2, None, "none")]
-    assert out[2] == "24x217 2550 edge 6 11 80000 36000000"
-
-
-@needs_cc
-def test_engine_edge_check_without_history_learns_every_block(tools,
-                                                              tmp_path):
-    w = write_edge_window(tmp_path, [10, 15], [300, 600])
-    out = cli_out(tools, "--edge", "-", "24x217", 2550, 2.0, 0,
-                  w).splitlines()
-    assert json.loads(out[0])["low"] is None
-    assert [b["verdict"] for b in json.loads(out[0])["blocks"]] == \
-        ["learning", "learning"]
-    assert out[2].startswith("24x217 2550 edge 0 2 100000 ")
 
 
 @needs_cc
@@ -2596,7 +2209,7 @@ def test_engine_region_scores_as_its_crop_and_an_even_half_0(tools,
     pytest.importorskip("numpy")
     p = write_focus_crop(tmp_path, "s.raw", SHARP_EDGE_CROP)
     whole = json.loads(cli_out(tools, "--region", 0, 16, p))
-    probed = json.loads(cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1,
+    probed = json.loads(cli_out(tools, "--probe", 1729, 1, 0, 0, 1,
                                 "0@%s" % p, "1=0.1").splitlines()[0])
     assert whole == probed and whole["sharp"] > 0
     assert json.loads(cli_out(tools, "--region", 8, 8, p)) == \
@@ -2648,7 +2261,7 @@ def test_engine_a_crop_scores_as_the_same_pixels_inside_its_frame_scan(
         tmp_path / "crop.raw", frame[y0:y0 + ny, x0:x0 + nx],
         calibration[:, x0:x0 + nx], first_pixel + x0, faulty_inside_the_crop)
     in_frame = json.loads(cli_out(tools, "--region", x0, nx, band))["sharp"]
-    as_crop = json.loads(cli_out(tools, "--probe", 1729, 1, 0, 0, 0, 1,
+    as_crop = json.loads(cli_out(tools, "--probe", 1729, 1, 0, 0, 1,
                                  "0@%s" % crop, "1=0.1").splitlines()[0])
     assert in_frame > 0
     assert as_crop["sharp"] == pytest.approx(in_frame, rel=1e-5)
@@ -3075,10 +2688,10 @@ def test_wasm_job_text_ops(wasm):
     assert worker_ops(wasm, [
         ["jobIsStructural", [was]], ["jobIsStructural", [now]],
         ["jobChanged", [was, now]],
-        ["jobWithProbes", [was, [1, 1, 2, 0], 0]],
-        ["jobWithProbes", [was, [], 1]]]) == [
+        ["jobWithProbes", [was, False]],
+        ["jobWithProbes", [was, True]]]) == [
         False, True, [1, 2, 3],
-        "[frame 1]\nfocus_probe = yes\ntype = full\nwindow = 1 2 3 4\n\n"
+        "[frame 1]\ntype = full\nwindow = 1 2 3 4\n\n"
         "[frame 2]\ntype = full\n",
         "[frame 1]\nfocus_probe = yes\ntype = full\nwindow = 1 2 3 4\n\n"
         "[frame 2]\nfocus_probe = yes\ntype = full\n"]
@@ -3328,30 +2941,15 @@ def test_wasm_view_maps_are_plain_affines_in_the_pages_slots(wasm):
 @needs_wasm
 def test_wasm_texts_ops(wasm):
     clock = [2026, 3, 7, 9, 5, 0]
-    edge = {"blocks": [{"mm": [10, 12.5], "at": [1.5, 2], "spread": 12.25,
-                        "verdict": "out"}, {"mm": [0, 5], "verdict": "in"}],
-            "low": -0.04, "high": 9.96}
-    dng, day, said, calib, note, boot, none, holder = worker_ops(wasm, [
+    dng, note, none, holder = worker_ops(wasm, [
         ["dngText", [{"holder": "35mm", "ppi": "3200", "bin": "", "scan": "s",
                       "emulsion": "e", "frame": 12}, clock]],
-        ["day", [clock]],
-        ["edgeSaid", ["frame 3", edge]],
-        ["calibrationSaid", [{"bucket": 3200, "median": -120, "dof95": 42.5,
-                              "warn": 1}, 0]],
         ["redetectSaid", [{"n": [4], "shift": [1.25, -0.75]}]],
-        ["focusmapBoot", ["garbage", {"state": "corrupt"}]],
         ["holderDecideEnd", ["auto", "END lines=3"]],
         ["holderDecideEnd", ["auto", "END holder_code=zz"]]])
     assert dng == {"description": "holder=35mm ppi=3200 bin= scan=s "
                    "emulsion=e frame=12", "date": "2026:03:07 09:05:00"}
-    assert day == 20260307
-    assert said == {"said": ["frame 3: the edge looks softer than usual: "
-                             "focus may have drifted"],
-                    "marks": [[1.5, 2]]}
-    assert calib == "focus has drifted: calibrate focus"
     assert note == "your frames were kept"
-    assert boot == ("the scanner's focus settings were damaged: the next "
-                    "scan rebuilds them")
     assert none is None
     assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
 
@@ -3478,8 +3076,7 @@ def test_wasm_library_view_ops(wasm):
 
 FIRST_FRAME, OTHER_FRAME = 1, 3
 SPEC = {"planned": [1, 2, 3, 4, 5, 6], "some": 1, "ppi": {},
-        "scan_ppi": 2000, "px": [[2000, 2000]], "focus_probe": {},
-        "focus_probe_on": 0}
+        "scan_ppi": 2000, "px": [[2000, 2000]], "focus_probe_on": 0}
 
 
 @pytest.fixture(scope="module")
@@ -3488,10 +3085,10 @@ def preview(tmp_path_factory):
 
 
 def plan_worker_ops(wasm, preview, specs, then):
-    calls = [["focusmapUse", ["24x217"]]]
+    calls = []
     for spec in specs:
         calls += [["planFrames", [spec]], *then]
-    return worker_ops(wasm, calls, preview=preview)[1:]
+    return worker_ops(wasm, calls, preview=preview)
 
 
 def task_of_frame(tasks, n):
@@ -3504,7 +3101,7 @@ def plan_texts_and_tasks(wasm, preview, specs):
 
 
 def estimates_of(wasm, preview, n, texts, before=()):
-    calls = [["focusmapUse", ["24x217"]], *before]
+    calls = [*before]
     calls += [["frameEstimate", [text, n]] for text in texts]
     return worker_ops(wasm, calls, preview=preview)[len(calls) - len(texts):]
 
@@ -3555,7 +3152,7 @@ def test_a_learned_white_shortens_the_other_strips_under_the_same_name(
     [(text, tasks)] = plan_texts_and_tasks(wasm, preview, [spec_at(3460)])
     learned = "# clipping white 11000 0 clipped\n"
     said = worker_ops(wasm, [
-        ["focusmapUse", ["24x217"]], ["planLoad", [text]],
+        ["planLoad", [text]],
         ["dmaxLoad", [learned]], ["tasks", ["webtest"]], ["tasks", ["clipped"]],
         ["frameEstimate", [text, OTHER_FRAME, False, "webtest"]],
         ["frameEstimate", [text, OTHER_FRAME, False, "clipped"]]],
@@ -3645,9 +3242,9 @@ def test_a_plan_past_every_bin_has_no_window(wasm, preview):
     text = re.sub(r"\nppi = [\d.]+", "\nppi = 7000", planned["text"])
     text = re.sub(r"\nbin = \d+", "\nbin = 0", text)
     tasks, estimate = worker_ops(wasm, [
-        ["focusmapUse", ["24x217"]], ["planLoad", [text]],
+        ["planLoad", [text]],
         ["tasks", ["webtest"]], ["frameEstimate", [text, FIRST_FRAME]]],
-        preview=preview)[2:]
+        preview=preview)[1:]
     assert tasks == {"error": "tasks: no bin for 7000 ppi"}
     assert estimate == {"seconds": None}
 
@@ -3675,10 +3272,10 @@ scan = 1
 def test_a_frame_half_a_mm_across_at_6300_is_cut_to_the_ccd(wasm):
     text = PLAN_AT_6300_HALF_A_MM_ACROSS
     tasks = worker_ops(wasm, [
-        ["focusmapUse", ["24x217"]], ["job", [text]], ["planLoad", [text]],
+        ["job", [text]], ["planLoad", [text]],
         ["tasks", ["webtest"]]])
-    assert isinstance(tasks[3], list), tasks
-    tasks = tasks[3]
+    assert isinstance(tasks[2], list), tasks
+    tasks = tasks[2]
     [task] = tasks
     window = task["task"]["window"]
     assert (window["ppi"], window["bin"]) == (6300, 1)
@@ -3687,8 +3284,8 @@ def test_a_frame_half_a_mm_across_at_6300_is_cut_to_the_ccd(wasm):
                            "near edge is past the CCD at 6300 ppi"]
     moved = text.replace("10.000 0.500", "10.000 4.000")
     [inside] = worker_ops(wasm, [
-        ["focusmapUse", ["24x217"]], ["job", [moved]],
-        ["planLoad", [moved]], ["tasks", ["webtest"]]])[3]
+        ["job", [moved]],
+        ["planLoad", [moved]], ["tasks", ["webtest"]]])[2]
     assert "cut" not in inside
 
 
@@ -3698,11 +3295,11 @@ def test_wasm_plan_ops(wasm):
     job = PREVIEW_JOB.read_text()
     spec = {"planned": [2, 1], "some": 1,
             "ppi": {}, "scan_ppi": 1000, "px": [[1000, 1500]],
-            "focus_probe": {"2": 1}, "focus_probe_on": 0}
+            "focus_probe_on": 0}
     (_, plan, frames, fast, none, dofs, band, replay, twice, names,
      prefixed_names, cut) = worker_ops(wasm, [
         ["job", [job]],
-        ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0]]],
+        ["plan", [[1500, 1500, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]],
         ["planFrames", [spec]],
         ["planFrames", [dict(spec, fastest={"1": 1})]],
         ["planFrames", [dict(spec, planned=[])]],
@@ -3731,7 +3328,7 @@ def test_wasm_plan_ops(wasm):
     assert prefixed_names["full"] == "library: too many 2_13 files"
     assert cut == 12
     task = {"name": "w01_h0badf00d", "source": "offset", "scan": 4,
-            "skipped": 1, "keys": "k",
+            "keys": "k",
             "task": {"name": "w01_h0badf00d", "frames": [1],
                      "window": {"ppi": 1000, "bin": 2}}}
     [p, skip, step, waits, foreign] = worker_ops(wasm, [
@@ -3752,7 +3349,6 @@ def test_wasm_plan_ops(wasm):
     assert p["record"]["name"] == p["record"]["body"]["name"] == \
         "w01_h0badf00d_g1"
     assert p["record"]["dof"] == 30 and p["record"]["lean"] == 1
-    assert p["say"] == "frame 1: using focus map."
     assert p["focus"] == {"offset": 4, "scale": 2000, "source": "offset",
                           "ccd": None, "lens": None, "expected": 4,
                           "peak": None, "top": None, "crops": [],
@@ -3794,8 +3390,8 @@ def test_wasm_scan_change_ops(wasm):
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],
         "gone": ["raw/02.dng"],
         "film": False}
-    assert (read["dec"], read["focus_probe"], read["ledger"], read["landed"]) == \
-        ({"2": "confirmed"}, {"2": 1}, [[1, 7, 2]], [2])
+    assert (read["dec"], read["ledger"], read["landed"]) == \
+        ({"2": "confirmed"}, [[1, 7, 2]], [2])
     assert (out["file"], out["thumb"], out["dust"]) == \
         ("out/02.jpg", "out/thumbs/02.jpg", False)
     assert printed is None
@@ -3868,7 +3464,7 @@ def test_wasm_writer_op(wasm):
 def test_wasm_scan_rules_op(wasm):
     sync = {"frames": [1, 2], "scan_ppi": 3200, "focus_probe_on": 1,
             "decision": {"2": "skipped"}, "ppi": {"2": 1600},
-            "focus_probe": {"2": 0}, "fastest": {"2": True},
+            "fastest": {"2": True},
             "dust": {"1": True},
             "print": {"name": {"1": "a"}, "cmyd": {},
                       "tone": {"2": [0, 30, 0, 0]}, "rotate": {"2": 90},
@@ -3894,11 +3490,11 @@ def test_wasm_scan_rules_op(wasm):
                      "file": "preview.dng", "proxy": "raw/preview.dng"}
     on = {"nr_sensor": 1, "nr_chroma": 2}
     assert synced == {"op": "sync", "frames": [
-        {"n": 1, "ppi": 3200, "focus_probe": 1, "fastest": False,
+        {"n": 1, "ppi": 3200, "fastest": False,
          "hdr": False, "dust": True, "detail": on,
          "print": {"name": "a", "cmyd": [0, 0, 0, 0], "tone": [0, 0, 0, 0],
                    "rotate": 0, "paper": "p"}},
-        {"n": 2, "decision": "skipped", "ppi": 1600, "focus_probe": 0,
+        {"n": 2, "decision": "skipped", "ppi": 1600,
          "fastest": True, "hdr": False, "dust": False, "detail": on,
          "print": {"cmyd": [0, 0, 0, 0], "tone": [0, 30, 0, 0], "rotate": 90,
                    "paper": "q"}}],
@@ -3934,10 +3530,9 @@ def test_wasm_window_op(wasm):
             ["window", ["nothing", "{}"]]])
     assert frames == {"frames": [2, 5]} and none == {"frames": None}
     assert follow == {"frames": [1, 2],
-                      "edge": {"bucket": 12, "along_mm": 2.5},
                       "probe_band": [3200, 1, 100, 2500, 200, 3000, 5000,
                                      800]}
-    assert done == {"frames": [1], "edge": None, "probe_band": None}
+    assert done == {"frames": [1], "probe_band": None}
     assert band == {"region": {"x0": 10, "nx": 90}}
     assert past == {"region": None}
     assert planned == {"planned": tasks[1], "same_name": False}
@@ -3981,9 +3576,7 @@ def test_wasm_page_rules_the_cli_shares(wasm):
              {"id": 2, "strip": "s", "name": "strip", "state": "running"},
              {"id": 3, "strip": "t", "name": "strip", "state": "failed"},
              {"id": 5, "strip": "s", "name": "strip", "state": "stopped"}]
-    found = {"bucket": 7, "scan": -40,
-             "found": {"peak": -25.5, "crops": 5, "width": None, "top": 0.8}}
-    redo, thumb, opened, fell_back, film, no_cal, joined, found_line = \
+    redo, thumb, opened, fell_back, film, no_cal, emulsions = \
         worker_ops(wasm, [
             ["queue", ["redo", json.dumps({"tasks": ended, "strip": "s",
                                            "name": "strip"})]],
@@ -3992,11 +3585,7 @@ def test_wasm_page_rules_the_cli_shares(wasm):
             ["printOpen", [{"emulsion": "nope", "frames": []}]],
             ["printFilm", []],
             ["dmaxFresh", [[], "ppi=525\n", 0, "2026-12-09"]],
-            ["edgeJoinStrip", ["s"]],
-            ["focusmapFound", [found, 20261209]]])
-    peak_line, emulsions = worker_ops(wasm, [
-        ["focusmapPeak", [7, -25.5, 5, 14.5, 0, 0.8, 20261209]],
-        ["emulsions", []]])
+            ["emulsions", []]])
     quiet, = worker_ops(wasm, [
         ["dmaxFresh", [[], "ppi=3460\nbin=1\nline_period=146\n", 0,
                        "2026-12-09"]]])
@@ -4020,8 +3609,6 @@ def test_wasm_page_rules_the_cli_shares(wasm):
     assert film["emulsion"] == first_negative["id"]
     assert no_cal == {"put": None, "why": "dmax: the .txt's px, ppi and "
                       "bin do not fit the .cal"}
-    assert joined == {"error": "edge check: not begun"}
-    assert found_line == peak_line
 
 
 @needs_cc
@@ -4536,43 +4123,6 @@ def test_engine_microcode_of_an_unknown_size_is_size_with_no_entry(wasm):
 
 @needs_cc
 @needs_wasm
-def test_engine_focus_map_use_refuses_what_is_no_holder_type(wasm):
-    assert engine_exports(wasm, """
-        return [X.ftw_focusmap_use(w, s("auto")[0]), err(),
-                X.ftw_focusmap_use(w, s("24x217")[0])];""") == [
-        REFUSED, "focus map: not a holder type", 0]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_focus_map_of_no_text_is_empty(wasm):
-    assert engine_exports(wasm, """
-        return [X.ftw_focusmap_load(w, 0, 0), X.ftw_focusmap_unknown(w),
-                json()];""") == [0, 0, []]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_edge_steps_before_a_begin_are_refused(wasm):
-    assert engine_exports(wasm, """
-        return [X.ftw_edge_lines(w, 0, 0), X.ftw_edge_end(w),
-                X.ftw_edge_join(w, 1), err()];""") == [
-        REFUSED, REFUSED, REFUSED, "edge check: not begun"]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_focus_calibration_json_keys(wasm):
-    rc, calibration = engine_exports(wasm, """
-        return [X.ftw_focus_calibration(w, 1730, 1), json()];""")
-    assert rc == 0
-    assert list(calibration) == ["bucket", "results", "median", "dof95",
-                                 "warn"]
-    assert (calibration["results"], calibration["warn"]) == (0, 0)
-
-
-@needs_cc
-@needs_wasm
 def test_engine_strip_focus_put_answers_the_whole_text_load_its_count(wasm):
     rc, text, frames_read = engine_exports(wasm, """
         X.ftw_focus_strip_load(w, 0, 0);
@@ -4582,16 +4132,6 @@ def test_engine_strip_focus_put_answers_the_whole_text_load_its_count(wasm):
     assert rc == 0
     assert text.endswith("frame 1 = 20.000 3 -100 0.500000\n")
     assert frames_read == 1
-
-
-@needs_cc
-@needs_wasm
-def test_engine_day_is_yyyymmdd_from_a_six_field_clock(wasm):
-    assert engine_exports(wasm, """
-        return [X.ftw_day(w, ...i32([2026, 3, 7, 9, 5, 0])),
-                [X.ftw_day(w, ...i32([2026, 3, 7, 9, 5])), err()]];""") == [
-        20260307, [REFUSED, "clock: year, month, day, hours, minutes, "
-                   "seconds"]]
 
 
 @needs_cc
@@ -4652,7 +4192,7 @@ def test_engine_lens_is_libfts_curve_until_ftw_lens_loads_one(wasm):
 def test_engine_plan_frames_with_another_probe_never_share_a_window(wasm):
     without_probe, probe_on_frame_1 = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data));
-        const sizes = f64(%s)[0];
+        const sizes = f64(Array(6).fill(%s[0]))[0];
         X.ftw_plan(w, sizes, 0, 6);
         X.ftw_job_json(w, 0, 0);
         const without = json().frames.map(f => f.scan);
@@ -4837,57 +4377,6 @@ def test_engine_print_emulsion_sends_clicks_it_refuses_back_to_auto(wasm):
     assert dropped == colour_clicks_on_black_and_white
     assert [(f["n"], f["cmyd"], f["rot"]) for f in state] == \
         [(2, [0, 0, 0, 3], 0), (3, [0, 0, 0, 0], 90)]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_tasks_are_refused_until_focusmap_use_picks_the_holder(wasm):
-    refused, after_use = engine_exports(wasm, """
-        X.ftw_job_load(w, ...s(data));
-        X.ftw_plan(w, f64(%s)[0], 0, 6);
-        const refused = [X.ftw_tasks(w, s("strip")[0]), err()];
-        X.ftw_focusmap_use(w, s("24x217")[0]);
-        return [refused, X.ftw_tasks(w, s("strip")[0])];""" %
-        PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
-    assert refused == [REFUSED,
-                       "tasks: no holder picked (the focus map needs it)"]
-    assert after_use == 3
-
-
-FOCUS_MAP_THREE_PEAKS_AT_1750 = (
-    "# focusmap 3\n24x217 1750 peaks 100/20261101/2/0/0 "
-    "120/20261102/2/0/0 140/20261103/2/0/0\n")
-
-
-@needs_cc
-@needs_wasm
-def test_engine_focus_map_load_counts_its_records_a_corrupt_one_empties_it(
-        wasm):
-    loaded, results, corrupt, results_after = engine_exports(wasm, """
-        X.ftw_focusmap_use(w, s("24x217")[0]);
-        const loaded = X.ftw_focusmap_load(w, ...s(data));
-        X.ftw_focus_calibration(w, 1750, 1);
-        const results = json().results;
-        const corrupt = [X.ftw_focusmap_load(w, ...s("garbage\\n")), err()];
-        X.ftw_focus_calibration(w, 1750, 1);
-        return [loaded, results, corrupt, json().results];""",
-        FOCUS_MAP_THREE_PEAKS_AT_1750)
-    assert (loaded, results) == (1, 3)
-    assert corrupt == [REFUSED, "focusmap: the first line is not # focusmap 3"]
-    assert results_after == 0
-
-
-@needs_cc
-@needs_wasm
-def test_engine_focus_calibration_buckets_ppi_times_bin_dof95_at_bin_1(wasm):
-    at_bin_1, at_bin_2 = engine_exports(wasm, """
-        X.ftw_focus_calibration(w, 1750, 1);
-        const one = json();
-        X.ftw_focus_calibration(w, 875, 2);
-        return [one, json()];""")
-    assert at_bin_1 == at_bin_2
-    assert at_bin_2["bucket"] == 1750
-    assert at_bin_2["dof95"] == pytest.approx(dof95(1750, 1), abs=0.05)
 
 
 @needs_cc
@@ -6079,36 +5568,6 @@ def test_engine_look_of_a_lone_dng_without_words_turns_from_its_orientation(
     assert refused == [REFUSED,
                        "dng: not LinearRaw (only this writer's DNGs)"]
     assert refused_again == [REFUSED, "look: none begun"]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_edge_answers_preview_lines_with_a_preview_and_join_ends_it(
-        wasm, tmp_path):
-    window = write_edge_window(tmp_path, [10, 15], [300, 600])
-    no_preview, with_preview, joined, after_join = engine_exports(wasm, """
-        const [cal, calBytes] = file(data.win + ".cal");
-        const [raw, rawBytes] = file(data.win);
-        const meta = s(data.meta);
-        const scan = (preview) => {
-            X.ftw_edge_begin(w, 2550, cal, calBytes, meta[0], meta[1], 2.0,
-                             ...preview);
-            X.ftw_edge_lines(w, raw, rawBytes);
-            return json().blocks[0];
-        };
-        X.ftw_focusmap_use(w, s("24x217")[0]);
-        const none = scan([0, 0]);
-        const withPreview = scan(s("px=666\\nx=2\\nbin=12\\n"));
-        X.ftw_edge_end(w);
-        const joined = X.ftw_edge_join(w, 1);
-        return [none, withPreview, joined,
-                [X.ftw_edge_lines(w, raw, rawBytes), err()]];""",
-        {"win": str(window), "meta": Path(str(window) + ".txt").read_text()})
-    assert list(no_preview) == ["block", "mm", "edges", "spread", "verdict"]
-    assert list(with_preview) == ["block", "mm", "at", "edges", "spread",
-                                  "verdict"]
-    assert joined == 2
-    assert after_join == [REFUSED, "edge check: not begun"]
 
 
 @needs_cc

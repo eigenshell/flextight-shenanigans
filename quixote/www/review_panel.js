@@ -12,9 +12,6 @@ function frameCtrls(n) {
   const f = frame(n),
     locked = !f || started(f);
   framePpiCtrl(n, locked);
-  toggleSet($("fprobe"), !!probeOf(n));
-  $("fprobe").disabled = locked;
-  $("fprobe").title = "a focus probe before its window (" + keyFor("probe-focus") + ")";
   toggleSet($("ffast"), fastestOf(n));
   toggleSet($("fdmax"), !fastestOf(n));
   $("ffast").disabled = locked;
@@ -64,19 +61,16 @@ async function mayChangeTheScanOf(n, action) {
   const f = frame(n);
   return !!f && !started(f);
 }
-async function frameSet(n, ppi, probe, topic = "frame.probe") {
-  const isResolution = topic === "frame.resolution",
-    valueNow = () => ({ from: isResolution ? ppiOf(n) : !!probeOf(n) }),
-    setting = actionTaken(topic, { frame: n, ...valueNow(), to: isResolution ? ppi : !!probe });
+async function frameResolutionSet(n, ppi) {
+  const setting = actionTaken("frame.resolution", { frame: n, from: ppiOf(n), to: ppi });
   if (!(await mayChangeTheScanOf(n, setting))) {
-    setting.notDone(valueNow());
+    setting.notDone({ from: ppiOf(n) });
     return;
   }
-  const line = setting.done(valueNow());
+  const line = setting.done({ from: ppiOf(n) });
   if (dmaxOff(ppi) && !fastestOf(n) && line)
     scanLog(setting.scanId, "frame.fastest", { frame: n, from: false, to: true, by: setting.by }, [line]);
   framePpiOverride[n] = ppi;
-  frameProbeOverride[n] = probe ? 1 : 0;
   if (dmaxOff(ppi)) frameFastestOverride[n] = 1;
   scanSave();
   frameCtrls(n);
@@ -97,7 +91,7 @@ async function fastestSet(n, on) {
   await putJob();
 }
 const OFFERED_FOR_A_PICKED_FRAME = ["name", "tl", "tr", "zm", "prev", "skip", "ok", "next"],
-  SET_PER_FRAME = ["ffast", "fdmax", "fprobe", "fdust", "fnr"];
+  SET_PER_FRAME = ["ffast", "fdmax", "fdust", "fnr"];
 function panelEmpty() {
   for (const id of ["fno", "ftab"]) $(id).textContent = "—";
   for (const id of ["fst", "keys", "fppi"]) $(id).replaceChildren();

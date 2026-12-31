@@ -308,6 +308,19 @@ static void test_wipe_erases_both_copies_and_nothing_around(void) {
   CHECK(get_sequence(0) == 1);
 }
 
+static void test_wipe_if_stored_leaves_flash_without_a_record_alone(void) {
+  char text[64];
+  fresh();
+  memset(g_ram.bytes, 0x5A, 2 * 4096);
+  CHECK(sc_record_wipe_if_stored(&g_record) == 0);
+  CHECK(g_ram.erase_calls == 0);
+  CHECK(g_ram.bytes[0] == 0x5A);
+  fresh();
+  CHECK(write_text("alpha") == 0);
+  CHECK(sc_record_wipe_if_stored(&g_record) == 0);
+  CHECK(read_text(text, sizeof text) == SC_RECORD_EMPTY);
+}
+
 static void test_locate_points_at_the_newest_payload_in_place(void) {
   uint32_t at = 99;
   uint32_t length = 99;
@@ -516,6 +529,7 @@ int main(void) {
   test_read_reads_and_checks_the_payload_once();
   test_a_glitch_in_the_payload_read_is_never_handed_on();
   test_wipe_erases_both_copies_and_nothing_around();
+  test_wipe_if_stored_leaves_flash_without_a_record_alone();
   test_locate_points_at_the_newest_payload_in_place();
   test_a_payload_written_in_two_reads_back_as_one();
   test_any_piece_size_writes_the_same_bytes_as_one_call();

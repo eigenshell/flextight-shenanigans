@@ -278,9 +278,6 @@ const ops = {
   holders: () => (ok(X.ftw_holders(w)), JSON.parse(text())),
   holdersLoad: (scanServerHoldersJson) => load(X.ftw_holders_load)(scanServerHoldersJson),
   lens: t => load(X.ftw_lens)(t),
-  motorPositionsImport: t => withPut([t], (...a) => (ok(X.ftw_motor_positions_import(w, ...a)), JSON.parse(text()))),
-  motorPositionsExport: (focusTxt, focusmap, scannerId) =>
-    withPut([focusTxt, focusmap, scannerId], (...a) => (ok(X.ftw_motor_positions_export(w, ...a)), JSON.parse(text()))),
   darkCollect: (calBytes, partHead, faulBytes, boot, task) =>
     withPut([calBytes, partHead, faulBytes], (...a) => (ok(X.ftw_dark_collect(w, ...a, boot, task)), null)),
   darkFold: (historyBytes, faultyTxt, scannerId) =>
@@ -394,10 +391,6 @@ const ops = {
   focusSweepNext: () => (ok(X.ftw_focus_sweep_next(w)), JSON.parse(text())),
   focusSweepAdd: (offset, raw, cal, meta, faul) =>
     withPut([raw, cal, faul, meta], (...a) => (ok(X.ftw_focus_sweep_add(w, offset, ...a)), null)),
-  focusmapUse: (holder) =>
-    withPut([holder], (p) => (ok(X.ftw_focusmap_use(w, p)), null)),
-  focusmapPeak: (bucket, offset, crops, miss, width, top, date) =>
-    (ok(X.ftw_focusmap_peak(w, bucket, offset, crops, miss, width, top, date)), text()),
   focusStripLoad: (focusTextOrNull) => withPut([focusTextOrNull || null], (...a) => ok(X.ftw_focus_strip_load(w, ...a))),
   focusStripPut: (frame, band, bucket, offset, top) =>
     (ok(X.ftw_focus_strip_put(w, frame, band, bucket, offset, top)), text()),
@@ -405,13 +398,6 @@ const ops = {
     withPut([raw, cal, faul, meta], (...a) =>
       (ok(X.ftw_film_shift(w, frame, scanLinesPerLineGiven, ...a)), JSON.parse(text()))),
   filmShiftForget: () => (ok(X.ftw_film_shift_forget(w)), text()),
-  edgeBegin: (bucket, cal, meta, alongMm, previewMetaOrNull) =>
-    withPut([cal, meta, previewMetaOrNull || null], (pc, nc, pm, nm, ...pp) =>
-      (ok(X.ftw_edge_begin(w, bucket, pc, nc, pm, nm, alongMm, ...pp)), null)),
-  edgeLines: (raw) => withPut([raw], (...a) => (ok(X.ftw_edge_lines(w, ...a)), JSON.parse(text()))),
-  edgeEnd: () => (ok(X.ftw_edge_end(w)), JSON.parse(text())),
-  edgeJoin: (isNewStrip) => (ok(X.ftw_edge_join(w, isNewStrip ? 1 : 0)), text()),
-  focusCalibration: (ppi, bin) => (ok(X.ftw_focus_calibration(w, ppi, bin)), JSON.parse(text())),
   regionSharp: (raw, cal, meta, faul, x0, nx) =>
     withPut([raw, cal, faul, meta], (...a) =>
       (ok(X.ftw_region_sharpness(w, ...a, x0, nx)), JSON.parse(text()))),
@@ -538,8 +524,8 @@ const ops = {
   jobIsStructural: t => withPut([t], (...a) => X.ftw_job_is_structural(w, ...a) === 1),
   jobChanged: (was, now) =>
     withPut([was, now], (...a) => (ok(X.ftw_job_changed(w, ...a)), JSON.parse(text()))),
-  jobWithProbes: (jobText, frameProbePairs, probeDefault) => withPut([jobText], (p, n) => withInts(frameProbePairs, (q, k) =>
-    (ok(X.ftw_job_with_probes(w, p, n, q, k >> 1, probeDefault)), text()))),
+  jobWithProbes: (jobText, isProbeOn) => withPut([jobText], (p, n) =>
+    (ok(X.ftw_job_with_probes(w, p, n, isProbeOn ? 1 : 0)), text())),
   libraryState: t => withPut([t], (...a) => (ok(X.ftw_library_state(w, ...a)), JSON.parse(text()))),
   libraryNew: () => (ok(X.ftw_library_new(w)), text()),
   keymaps: () => (ok(X.ftw_keymaps(w)), JSON.parse(text())),
@@ -594,15 +580,7 @@ const ops = {
   dngText: (words, localClock) =>
     withPut([JSON.stringify(words)], (p, n) => withInts(localClock, (c, k) =>
       (ok(X.ftw_dng_text(w, p, n, c, k)), JSON.parse(text())))),
-  day: localClock => withInts(localClock, (c, k) => ok(X.ftw_day(w, c, k))),
-  edgeSaid: (taskName, edgeResult) =>
-    withPut([taskName, JSON.stringify(edgeResult)], (...a) => (ok(X.ftw_edge_said(w, ...a)), JSON.parse(text()))),
-  calibrationSaid: (calibration, isEdgeRuleA) =>
-    withPut([JSON.stringify(calibration)], (...a) => (ok(X.ftw_calibration_said(w, ...a, isEdgeRuleA ? 1 : 0)), text())),
   redetectSaid: r => withPut([JSON.stringify(r)], (...a) => (ok(X.ftw_redetect_said(w, ...a)), text())),
-  focusmapBoot: (t, status) =>
-    withPut([t || null, JSON.stringify(status ?? null)], (...a) =>
-      (ok(X.ftw_focusmap_boot(w, ...a)), text())),
   holderDecideEnd: (choice, endText) =>
     withPut([choice, endText || ""], (...a) => (ok(X.ftw_holder_decide_end(w, ...a)), JSON.parse(text()))),
   microcodeStatus: t => withPut([t], (...a) => (ok(X.ftw_microcode_status(w, ...a)), JSON.parse(text()))),
@@ -634,9 +612,9 @@ const ops = {
     withPut([JSON.stringify(found)], (...a) =>
       (ok(X.ftw_probe_check(w, bandScore == null ? NaN : bandScore, ...a)), JSON.parse(text()))),
   probeStep: (taskJson) => withPut([taskJson], (...a) => (ok(X.ftw_probe_step(w, ...a)), JSON.parse(text()))),
-  probeAnswer: (ppi, bin, centre, width, reference, lean, dof, what, isSinglePass) => {
+  probeAnswer: (ppi, bin, centre, reference, lean, dof, what, isSinglePass) => {
     X.ftw_single_pass(w, isSinglePass ? 1 : 0);
-    return withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, width, reference, lean, dof, ...a)),
+    return withPut([what], (...a) => (ok(X.ftw_probe_answer(w, ppi, bin, centre, reference, lean, dof, ...a)),
       JSON.parse(text())));
   },
   frameNames: (prefix, n) => withPut([prefix], (...a) => (ok(X.ftw_frame_names(w, ...a, n)), JSON.parse(text()))),
@@ -668,9 +646,6 @@ const ops = {
       (ok(X.ftw_dmax_fresh(w, pc, nc, ph, nh, previewPx, pt, nt, s)), JSON.parse(text()))),
   whiteCheck: (calBytes, partHead) =>
     withPut([calBytes, partHead], (...p) => (ok(X.ftw_white_check(w, ...p)), text())),
-  focusmapFound: (task, date) =>
-    withPut([JSON.stringify(task)], (p, n) => (ok(X.ftw_focusmap_found(w, p, n, date)), text())),
-  edgeJoinStrip: (strip) => withPut([strip], (p, n) => (ok(X.ftw_edge_join_strip(w, p, n)), text())),
 };
 
 const ANSWER_BYTES_TRANSFERRED_BY_OP = {

@@ -305,29 +305,11 @@ static qx_json* ask_the_answer(probe_run* run, ft_err* error) {
     ftw_probe_answer(engine, number_or_0(qx_json_get(run->window, "ppi")),
                      number_or_0(qx_json_get(run->window, "bin")),
                      number_or_0(qx_json_get(record, "scan")),
-                     number_or_0(qx_json_get(record, "width")),
                      number_or_0(qx_json_get(record, "reference")),
                      (int)number_or_0(qx_json_get(record, "lean")),
                      number_or_0(qx_json_get(record, "dof")), what,
                      strlen(what)),
     "focus probe", error);
-}
-
-static void check_the_calibration(probe_run* run, bool is_no_peak_in_reach) {
-  ftw* engine = run->facts->engine;
-  int status =
-    ftw_focus_calibration(engine, number_or_0(qx_json_get(run->window, "ppi")),
-                          (int)number_or_0(qx_json_get(run->window, "bin")));
-  char* verdict = status < 0 ? NULL : qx_cli_engine_text_or_null(engine);
-  if(verdict == NULL || ftw_calibration_said(engine, verdict, strlen(verdict),
-                                             is_no_peak_in_reach ? 1 : 0) < 0) {
-    fprintf(stderr, "qx: %s: calibration check: %s\n", what_of(run),
-            ftw_error(engine));
-  } else if(ftw_out_len(engine) > 0) {
-    fprintf(stderr, "qx: %.*s\n", (int)ftw_out_len(engine),
-            (const char*)ftw_out(engine));
-  }
-  free(verdict);
 }
 
 static int32_t write_focus_with_crops(const void* context, ft_text_buffer* out,
@@ -405,9 +387,7 @@ static int32_t take_the_focus(probe_run* run, const qx_json* answer,
     return -1;
   }
   say_the_answer(answer);
-  if(record_the_focus(run, answer, error) != 0) return -1;
-  check_the_calibration(run, false);
-  return 0;
+  return record_the_focus(run, answer, error);
 }
 
 static int32_t sweep_more(probe_run* run, const qx_json* answer,
@@ -459,10 +439,6 @@ static qx_cli_probe_outcome take_the_answer(probe_run* run,
   drop_the_task(run);
   const char* said = qx_cli_text_member_or_empty(answer, "say");
   fprintf(stderr, "qx: %s\n", said);
-  const qx_json* calibration = qx_json_get(answer, "calibration");
-  if(calibration != NULL && calibration->type != QX_JSON_NULL) {
-    check_the_calibration(run, qx_json_is_js_truthy(calibration));
-  }
   return QX_CLI_PROBE_DROPPED;
 }
 

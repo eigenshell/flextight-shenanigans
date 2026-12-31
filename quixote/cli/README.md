@@ -5,7 +5,7 @@
 It never reaches the scanner any other way: no scan server code, no SCSI
 (`quixote/sancho-only-over-http.sh` checks it). Issue #161, phases 1
 to 4: status, watch, stop, a library, a whole scan and developing a
-kept spool again; from phase 5 the focus probe, the focus map, Dmax and
+kept spool again; from phase 5 the focus probe, Dmax and
 the Library's commands: `ls`, `render`, `rm`, `print` and `look`;
 phase 6 a raw window (`scan --window`); phase 7 dust removal on the GPU
 (`dust`, and in `scan`, `render`, `print` and `look`); phase 8 the
@@ -22,7 +22,6 @@ qx stop --queued --json        # drop the queued tasks, a JSON line out
 qx library init ~/Film         # a library the page opens too
 QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --frames 1-4,6
 QX_UNTESTED=probe-focus QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --probe-focus
-qx focusmap get > map.txt      # the scanner's focus map
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001.preview1/w01.02_h1a2b3c4d@7.3.rec
 QX_LIBRARY=~/Film qx ls
 QX_LIBRARY=~/Film qx print 2026-12-09_001 --frame 3 --clicks 3,0,-3,0 --rotate 90
@@ -43,10 +42,8 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 | `stop --queued` | `DELETE /api/tasks?state=queued` | the queued tasks |
 | `library init DIR` | none | `library.json` and `scans/`, as the page makes them |
 | `scan --preview-only` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `DELETE /api/session` | a new scan: its preview, the frames found, `scans/<folder>/preview1.json` |
-| `scan` | as above, plus `GET /api/focusmap`, `GET /api/focusmap/status`, `PUT /api/focusmap`, `PUT /api/dmax.txt`, `GET /api/faulty.txt`, `GET\|PUT /api/darklevels`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/1_*.dng`, `out/1_*.jpg`, `out/thumbs/`, `raw/preview1.dng` (the whole preview the scanner sent), `preview1.json` with its job, frames and focus |
+| `scan` | as above, plus `PUT /api/dmax.txt`, `GET /api/faulty.txt`, `GET\|PUT /api/darklevels`, `PUT /api/tasks/ID/focus`, `DELETE /api/tasks/ID` | the preview, then each window's frames: `raw/1_*.dng`, `out/1_*.jpg`, `out/thumbs/`, `raw/preview1.dng` (the whole preview the scanner sent), `preview1.json` with its job, frames and focus |
 | `scan --window x,y,w,h --ppi N --holder H` | `POST /api/session`, `GET /api/tasks`, `POST /api/tasks`, `/api/data`, `GET /api/faulty.txt`, `GET\|PUT /api/darklevels`, `DELETE /api/session` | one raw window: its spool and `window-<date>-<time>.dng` in the current folder (untested: see #258) |
-| `focusmap get` | `POST /api/session`, `GET /api/focusmap`, `DELETE /api/session` | the scanner's focus map, as it holds it |
-| `focusmap put FILE` | `POST /api/session`, `PUT /api/focusmap`, `DELETE /api/session` | FILE's focus map lines merged into the scanner's (untested: see #258) |
 | `faulty get` | `POST /api/session`, `GET /api/faulty.txt`, `DELETE /api/session` | the faulty CCD pixels the scan server repairs beside the scanner's own |
 | `faulty put FILE` | `POST /api/session`, `PUT /api/faulty.txt`, `DELETE /api/session` | FILE stored in their place; an empty FILE clears them |
 | `log FILE` | none | a scan log (`scan.log` in a scan folder) read by the engine, one JSON line for each log line; a log cut off or malformed at its end is printed up to its last whole line, then `{"end":"cut_off"}` or `{"end":"malformed"}`, exit 0; a file that is no scan log is refused, exit 1 |
@@ -64,12 +61,12 @@ QX_UNTESTED=setup-wifi qx setup wifi --ssid MyNetwork # asks the password, joins
 ## Untested on a scanner
 
 What has not run on a real scanner yet is refused, so it never runs by
-accident: `scan --probe-focus`, `scan --window`, `microcode send`,
-`setup wifi` and `focusmap put` (untested: see #258) exit 2 with `qx:
+accident: `scan --probe-focus`, `scan --window`, `microcode send`
+and `setup wifi` (untested: see #258) exit 2 with `qx:
 --probe-focus is not yet tested on a scanner: see #258`, before any
 session or request. A bench run names each one it means in
 `QX_UNTESTED`, comma-separated (`QX_UNTESTED=probe-focus,window`;
-`microcode-send`, `setup-wifi`, `focusmap-put`; no wildcard), and `qx`
+`microcode-send`, `setup-wifi`; no wildcard), and `qx`
 says on stderr that it runs an untested feature. Issue #258 lists each
 one's bench check; once it passes, its line leaves the table in
 `qx_cli_untested.c` and its mark leaves this README and the usage.
@@ -164,9 +161,8 @@ the same strip and name is deleted, as the page does to scan it again.
 Each window's first image measures Dmax from its calibration, as the
 preview's does, and puts the table the engine makes (`PUT
 /api/dmax.txt`); a calibration that measures nothing is said, never
-fatal. While a window scans, the engine checks its film edge against the
-focus map and its band against the probe's peak, and each line it
-learns goes to the scanner (`PUT /api/focusmap`). `--probe-focus` posts
+fatal. While a window scans, the engine checks its band against the probe's
+peak. `--probe-focus`, or frames of different resolutions, posts
 a focus probe before each window's frames: `qx` waits for the probe's
 crops, measures each, asks the engine for a sweep (more crops), the
 focus (`PUT /api/tasks/ID/focus`, kept in the scan record) or to drop the
@@ -201,10 +197,6 @@ since (new Dmax advice changes the plan) is found by its frames.
 `--faulty FILE` repairs FILE's CCD pixels too, in the preview and the
 frames, for a spool scanned before they were stored in the scan server.
 
-`focusmap get` writes the scanner's focus map to stdout; `focusmap put
-FILE` merges FILE's lines into it (a backup put back, or another
-scanner's map), as the scanner merges the lines a scan learns.
-
 `faulty put FILE` stores a list of faulty CCD pixels in the scan server,
 in place of the one it holds: one a line, the CCD pixel, then its
 channels (`2710 g`; none: all three), `#` starts a comment. Pixels are
@@ -214,7 +206,7 @@ from the next one on repairs them in its DNGs and JPEGs. A bad line is
 said with its number and the stored list stays. `faulty get` writes the
 stored list to stdout.
 
-`stop`, `scan`, `focusmap` and `faulty` hold a session for as long as they run: each claims
+`stop`, `scan` and `faulty` hold a session for as long as they run: each claims
 control (409: another page or client is in control and scanned, or got
 control, less than 30 s ago, exit 3, unless
 `--take-over`, which ends that one's job as the page's Take over does),

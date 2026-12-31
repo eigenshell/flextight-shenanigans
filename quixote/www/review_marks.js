@@ -64,8 +64,6 @@ function drawMarks() {
     }
     drawnFrameMarks.push({ n: f.n, state: s, on, text: f.n + " " + s });
   }
-  x.fillStyle = "rgba(220, 40, 40, 0.35)";
-  for (const [a, z] of edgeMarks) x.fillRect(a, 0, z - a, h);
   if (stripBarRubberBand && stripBarRubberBand.moved) {
     const x0 = Math.min(stripBarRubberBand.x0, stripBarRubberBand.x1),
       y0 = Math.min(stripBarRubberBand.y0, stripBarRubberBand.y1);

@@ -5,7 +5,6 @@
 
 #include "qx_cli_command.h"
 #include "qx_cli_engine.h"
-#include "qx_cli_focusmap.h"
 #include "qx_cli_tasks.h"
 #include "test/ftest.h"
 
@@ -121,12 +120,6 @@ int32_t qx_cli_scan_file_save(qx_cli_scan_file* file, ft_err* error) {
   return 0;
 }
 
-int32_t qx_cli_focusmap_boot(qx_cli_client* client, const char* token,
-                             ftw* engine, ft_err* error) {
-  (void)client, (void)token, (void)engine, (void)error;
-  return 0;
-}
-
 void qx_cli_frames_write_plan_spec(const qx_cli_frames_plan* plan,
                                    ft_text_buffer* out) {
   (void)plan;
@@ -157,11 +150,6 @@ const char* ftw_error(const ftw* w) {
 int ftw_focus_strip_load(ftw* w, const char* strip_focus_or_null,
                          size_t strip_focus_bytes) {
   (void)w, (void)strip_focus_or_null, (void)strip_focus_bytes;
-  return 0;
-}
-
-int ftw_focusmap_use(ftw* w, const char* holder) {
-  (void)w, (void)holder;
   return 0;
 }
 

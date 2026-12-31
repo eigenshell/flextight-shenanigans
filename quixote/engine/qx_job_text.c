@@ -254,15 +254,6 @@ done:
   return text;
 }
 
-static bool does_probe(double number, const int32_t* frame_and_probe_pairs,
-                       size_t pair_count, int32_t default_probe) {
-  for(size_t i = 0; i < pair_count; i++) {
-    if(frame_and_probe_pairs[2 * i] == number)
-      return frame_and_probe_pairs[2 * i + 1] != 0;
-  }
-  return default_probe != 0;
-}
-
 static const char PROBE_LINE[] = "\nfocus_probe = yes";
 
 static size_t capacity_for_a_probe_line_after_every_line(const char* text,
@@ -273,8 +264,7 @@ static size_t capacity_for_a_probe_line_after_every_line(const char* text,
 }
 
 char* qx_job_text_with_probes(const char* text, size_t length,
-                              const int32_t* frame_and_probe_pairs,
-                              size_t pair_count, int32_t default_probe) {
+                              bool is_probe_on) {
   char* out = malloc(capacity_for_a_probe_line_after_every_line(text, length));
   if(out == NULL) return NULL;
   size_t used = 0;
@@ -289,8 +279,7 @@ char* qx_job_text_with_probes(const char* text, size_t length,
     memcpy(out + used, l.start, l.length);
     used += l.length;
     double number = 0;
-    if(is_frame_line(&l, true, &number) &&
-       does_probe(number, frame_and_probe_pairs, pair_count, default_probe)) {
+    if(is_frame_line(&l, true, &number) && is_probe_on) {
       memcpy(out + used, PROBE_LINE, sizeof PROBE_LINE - 1);
       used += sizeof PROBE_LINE - 1;
     }

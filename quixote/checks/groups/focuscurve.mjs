@@ -42,8 +42,8 @@ export const checks = {
     assert.match(curvesInTheEngine[1], new RegExp("^# motor positions in scanner " + SCANNER_ID + "\n"));
     await page.run("scannerSettingsReadAgainForNewSettings()");
     assert.equal(curvesInTheEngine.length, 2);
-    await page.run("mpReadSource()");
-    assert.equal(page.$("mp-source").textContent, "In use: the motor positions read from the scanner.");
+    await page.run("dfSourceShow()");
+    assert.equal(page.$("df-source").textContent, "In use: the focus stored in the scanner.");
     const changed = curvesInTheEngine[1].replace(/^p = .*\n/m, "p = 0.00036\n");
     await page.run("api('/api/focus.txt', { method: 'PUT', body: " + JSON.stringify(changed) + " }).then(scannerSettingsReadAgainForNewSettings)");
     assert.equal(curvesInTheEngine.length, 3);

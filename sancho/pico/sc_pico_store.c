@@ -22,7 +22,6 @@ typedef struct place {
 } place;
 
 static const place places[] = {
-  {"focusmap", &store_flash, 0x00000u, 0xA000u},
   {"focus.txt", &store_flash, 0x14000u, 0x2000u},
   {"dmax.txt", &store_flash, 0x18000u, 0x2000u},
   {"tls", &store_flash, 0x1C000u, 0x1000u},
@@ -39,6 +38,7 @@ typedef char dark_levels_place_ends_inside_data_partition
   [SC_APP_MICROCODE_END + 0xC000u <= SC_PICO_DATA_PARTITION_BYTES ? 1 : -1];
 
 static bool is_open;
+static const sc_record focus_map_of_older_firmware = {&store_flash, 0, 0xA000};
 
 static bool find_place(const char* name, sc_record* record) {
   for(size_t index = 0; index < PLACE_COUNT; index++) {
@@ -54,6 +54,7 @@ static bool find_place(const char* name, sc_record* record) {
 int32_t sc_pico_store_open(void) {
   is_open = sc_pico_flash_open_store(&store_flash) == 0 &&
             sc_pico_flash_open_data_partition(&data_flash) == 0;
+  if(is_open) sc_record_wipe_if_stored(&focus_map_of_older_firmware);
   return is_open ? 0 : -1;
 }
 
