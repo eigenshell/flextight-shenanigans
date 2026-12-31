@@ -6,7 +6,7 @@ JOBS_LONGEST_FIRST="gpu sanitize pytest pico page browser model format hygiene l
 JOBS_AT_ONCE=${CI_LOCAL_JOBS_AT_ONCE:-3}
 SLOTS_SHARED_BY_EVERY_CHECKOUT=${XDG_RUNTIME_DIR:-$HOME/.cache}/ci-local-slots
 CONTAINER_CAP_AS_ON_THE_RUNNER="--memory=4g --memory-swap=4g --cpus=2"
-GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB=(-W .forgejo/workflows/gpu.yml -j "")
+GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB=(-j "")
 HARDWARE_GPU_DRIVERS_THE_CI_IMAGE_HAS_VULKAN_FOR="amdgpu i915 xe"
 SYSFS_DRM=${SYSFS_DRM:-/sys/class/drm}
 RUNNER=$(command -v forgejo-runner || echo "$HOME/.local/bin/forgejo-runner")
@@ -111,6 +111,12 @@ git -C "$work/repo" fetch -q "$repo" "+refs/remotes/origin/main:refs/remotes/ori
 git -C "$work/repo" -c advice.detachedHead=false checkout -q --detach "$sha"
 (cd "$work/repo" && tools/ci-image.sh local)
 
+mkdir "$work/workflows"
+for workflow in ci gpu; do
+  sed "s/^name: .*/&-$(basename "$work")/" "$work/repo/.forgejo/workflows/$workflow.yml" \
+    >"$work/workflows/$workflow.yml"
+done
+
 mkdir -p "$SLOTS_SHARED_BY_EVERY_CHECKOUT"
 
 LEDGER_IN_THE_CONTAINER=()
@@ -123,7 +129,8 @@ fi
 runner_exec() {
   local job=$1
   shift
-  [ "$job" != gpu ] || set -- "$@" "${GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB[@]}"
+  [ "$job" != gpu ] ||
+    set -- "$@" -W "$work/workflows/gpu.yml" "${GPU_WORKFLOW_IN_PLACE_OF_ONE_CI_YML_JOB[@]}"
   nice "$RUNNER" exec "$@"
 }
 
@@ -131,7 +138,7 @@ run_job() {
   local job=$1 start=$SECONDS
   mkdir -p "$work/home-whose-runner-cache-only-this-job-opens/$job"
   if HOME="$work/home-whose-runner-cache-only-this-job-opens/$job" runner_exec "$job" \
-    -C "$work/repo" -W .forgejo/workflows/ci.yml -E pull_request -j "$job" \
+    -C "$work/repo" -W "$work/workflows/ci.yml" -E pull_request -j "$job" \
     --container-opts "$CONTAINER_CAP_AS_ON_THE_RUNNER -v $work/repo:/ft-checkout-source:ro $ledger_mount" \
     "${LEDGER_IN_THE_CONTAINER[@]}" --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1; then
     green record "$(name_in_ledger "$job")"
