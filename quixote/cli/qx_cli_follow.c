@@ -414,7 +414,8 @@ static void take_first_image(qx_cli_follow* follow) {
                               &follow->parts.parts[QX_CLI_PART_WINDOW_CROP]);
   qx_cli_dmax_measure_fresh(follow->facts.client, follow->facts.token,
                             follow->facts.engine, &follow->parts,
-                            &follow->parts.parts[QX_CLI_PART_WINDOW_CROP]);
+                            &follow->parts.parts[QX_CLI_PART_WINDOW_CROP],
+                            follow->facts.scan->place.id);
 }
 
 void qx_cli_follow_take(qx_cli_follow* follow, const qx_cli_record* record) {

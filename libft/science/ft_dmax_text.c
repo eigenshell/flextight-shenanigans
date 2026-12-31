@@ -12,6 +12,7 @@
 #include "ft_text.h"
 
 #define LONGEST_LINE_BYTES 256
+#define CLIPPING_WHITE_MARK "# clipping white "
 
 static const char HEADER[] =
   "# Dmax measured from the calibration lines (libft ft_dmax_cal.h),\n"
@@ -41,6 +42,28 @@ static bool could_ft_measure_dmax_have_measured(const ft_dmax_measure* row) {
   return true;
 }
 
+static void take_clipping_white(const char* comment, ft_clipping_white* white) {
+  size_t mark_length = strlen(CLIPPING_WHITE_MARK);
+  if(strncmp(comment, CLIPPING_WHITE_MARK, mark_length) != 0) return;
+  ft_clipping_white read;
+  memset(&read, 0, sizeof read);
+  const char* at =
+    ft_after_number_or_null(comment + mark_length, &read.dn_or_0);
+  if(at != NULL) at = ft_after_number_or_null(at, &read.dn_or_0_for_that_strip);
+  if(at == NULL) return;
+  char rest_of_line[LONGEST_LINE_BYTES];
+  snprintf(rest_of_line, sizeof rest_of_line, "%s", at);
+  const char* strip = ft_trim(rest_of_line);
+  size_t strip_length = strlen(strip);
+  if(strip_length == 0 || strip_length >= sizeof read.learned_on_strip) return;
+  memcpy(read.learned_on_strip, strip, strip_length);
+  if(read.dn_or_0 >= 0 &&
+     isfinite(read.dn_or_0) &&
+     read.dn_or_0_for_that_strip >= 0 &&
+     isfinite(read.dn_or_0_for_that_strip))
+    *white = read;
+}
+
 int32_t ft_parse_dmax_table(ft_dmax_table* table_replaced_or_untouched,
                             const char* dmax_txt, size_t text_length,
                             ft_err* error) {
@@ -66,6 +89,7 @@ int32_t ft_parse_dmax_table(ft_dmax_table* table_replaced_or_untouched,
     line[copy_length] = '\0';
     const char* cursor = line;
     while(ft_is_space(*cursor)) cursor++;
+    if(*cursor == '#') take_clipping_white(cursor, &parsed.clipping_white);
     if(*cursor == '#' || *cursor == '\0') continue;
     if(is_too_long) {
       return ft_fail(error, "dmax file line %u: too long",
@@ -142,6 +166,14 @@ size_t ft_format_dmax_table(const ft_dmax_table* table, char* dmax_txt_out,
       row->read_noise_sigma_dn[0], row->read_noise_sigma_dn[1],
       row->read_noise_sigma_dn[2],
       row->taken_text_or_empty[0] != '\0' ? row->taken_text_or_empty : "-");
+    ft_append_text(&buffer, line);
+  }
+  const ft_clipping_white* white = &table->clipping_white;
+  if(white->dn_or_0 > 0 || white->dn_or_0_for_that_strip > 0) {
+    char line[LONGEST_LINE_BYTES];
+    snprintf(line, sizeof line, CLIPPING_WHITE_MARK "%.0f %.0f %s\n",
+             white->dn_or_0, white->dn_or_0_for_that_strip,
+             white->learned_on_strip);
     ft_append_text(&buffer, line);
   }
   return buffer.length;

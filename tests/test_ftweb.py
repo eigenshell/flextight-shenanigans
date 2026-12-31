@@ -3550,6 +3550,26 @@ def test_dmax_at_3460_scans_at_1_7x_and_fast_as_before(wasm, preview):
                             "frames", "then", "holder", "exposure"]
 
 
+@needs_cc
+@needs_wasm
+def test_a_learned_white_shortens_the_other_strips_under_the_same_name(
+        wasm, preview):
+    [(text, tasks)] = plan_texts_and_tasks(wasm, preview, [spec_at(3460)])
+    learned = "# clipping white 11000 0 clipped\n"
+    said = worker_ops(wasm, [
+        ["focusmapUse", ["24x217"]], ["planLoad", [text]],
+        ["dmaxLoad", [learned]], ["tasks", ["webtest"]], ["tasks", ["clipped"]],
+        ["frameEstimate", [text, OTHER_FRAME, False, "webtest"]],
+        ["frameEstimate", [text, OTHER_FRAME, False, "clipped"]]],
+        preview=preview)
+    shortened, kept, shorter, longer = said[-4:]
+    assert [t["name"] for t in shortened] == [t["name"] for t in kept] == \
+        [t["name"] for t in tasks]
+    assert {t["task"]["exposure"] for t in shortened} == {140}
+    assert {t["task"]["exposure"] for t in kept} == {170}
+    assert shorter["seconds"] < longer["seconds"]
+
+
 SECONDS_THE_EXPOSURE_LEAVES_ALONE = 10
 
 

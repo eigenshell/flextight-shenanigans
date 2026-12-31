@@ -30,7 +30,7 @@ static void put_the_table(qx_cli_client* client, const char* token,
 
 void qx_cli_dmax_measure_fresh(qx_cli_client* client, const char* token,
                                ftw* engine, const qx_cli_parts* parts,
-                               const qx_cli_part* part) {
+                               const qx_cli_part* part, const char* strip) {
   const qx_cli_part* calibrated = qx_cli_parts_calibration_of(parts, part);
   int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS];
   qx_cli_engine_local_clock(clock);
@@ -42,7 +42,8 @@ void qx_cli_dmax_measure_fresh(qx_cli_client* client, const char* token,
   qx_json* fresh = qx_cli_engine_json_answer(
     engine,
     ftw_dmax_fresh(engine, calibrated->cal, calibrated->cal_length, head,
-                   strlen(head), (double)ftw_preview_px(), date, strlen(date)),
+                   strlen(head), (double)ftw_preview_px(), date, strlen(date),
+                   strip),
     "Dmax", &error);
   const qx_json* put = qx_json_get(fresh, "put");
   if(put != NULL && put->type == QX_JSON_STRING) {

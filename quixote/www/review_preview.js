@@ -35,7 +35,7 @@ async function streamGrow(p, b, grown) {
     if (!grown.begun) {
       const cal = p.cal();
       if (!cal) throw new Error("the scanner sent no calibration: scan again");
-      dmaxFromFreshScan(cal, p.head);
+      dmaxFromFreshScan(cal, p.head, grown.id);
       const head = await partHeaderOrStandard(p.head),
         firstFrame = await libFirstFrame(grown.id);
       if (left()) return;

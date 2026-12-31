@@ -36,7 +36,7 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      size_t taken_n);
 int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
                    const char* part_head, size_t part_head_n, double preview_px,
-                   const char* taken, size_t taken_n);
+                   const char* taken, size_t taken_n, const char* strip);
 int ftw_white_check(ftw* w, const unsigned char* cal, size_t cal_n,
                     const char* part_head, size_t part_head_n);
 
@@ -150,7 +150,7 @@ int ftw_single_pass(ftw* w, int is_on);
 int ftw_tasks(ftw* w, const char* strip);
 
 int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
-                       int frame_number);
+                       int frame_number, const char* strip);
 int ftw_scan_keys(ftw* w, const int* frames, int n, double px,
                   const char* header, size_t header_n);
 int ftw_probe_reset(ftw* w);

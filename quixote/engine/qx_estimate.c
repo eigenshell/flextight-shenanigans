@@ -23,15 +23,15 @@ static double get_own_window_length_mm(const ft_job_frame* frame,
 int32_t qx_estimate_frame_seconds(const ft_job_frame* frame,
                                   const ft_crop_request* request,
                                   const ft_holder* holder_or_null,
-                                  uint32_t focus_crop_count, double* seconds,
+                                  uint32_t focus_crop_count,
+                                  uint32_t exposure_x100, double* seconds,
                                   ft_err* error) {
-  ft_frame_time_inputs inputs = {
-    request->ppi,
-    (uint32_t)request->bin_or_0_fastest,
-    get_own_window_length_mm(frame, request),
-    qx_get_window_pixels_per_line(request),
-    qx_get_window_exposure_x100(request, frame->prefers_speed_over_dmax),
-    focus_crop_count,
-    holder_or_null};
+  ft_frame_time_inputs inputs = {request->ppi,
+                                 (uint32_t)request->bin_or_0_fastest,
+                                 get_own_window_length_mm(frame, request),
+                                 qx_get_window_pixels_per_line(request),
+                                 exposure_x100,
+                                 focus_crop_count,
+                                 holder_or_null};
   return ft_estimate_frame_seconds(&inputs, seconds, error);
 }

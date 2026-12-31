@@ -10,6 +10,7 @@
 #define FT_DMAX_SIGMA_RATIO_MAX 2.0
 #define FT_DMAX_TABLE_ROWS_MAX 8
 #define FT_DMAX_TAKEN_TEXT_BYTES 32
+#define FT_DMAX_STRIP_TEXT_BYTES 64
 
 typedef struct ft_dmax_measure {
   double optical_scale_ppi;
@@ -22,9 +23,16 @@ typedef struct ft_dmax_measure {
   char taken_text_or_empty[FT_DMAX_TAKEN_TEXT_BYTES];
 } ft_dmax_measure;
 
+typedef struct ft_clipping_white {
+  char learned_on_strip[FT_DMAX_STRIP_TEXT_BYTES];
+  double dn_or_0;
+  double dn_or_0_for_that_strip;
+} ft_clipping_white;
+
 typedef struct ft_dmax_table {
   uint32_t count;
   ft_dmax_measure rows[FT_DMAX_TABLE_ROWS_MAX];
+  ft_clipping_white clipping_white;
 } ft_dmax_table;
 
 int32_t ft_measure_dmax(const uint16_t* calibration_raw, uint32_t lines,

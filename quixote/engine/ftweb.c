@@ -639,6 +639,14 @@ static bool is_scan_slowed(const char* part_head, size_t part_head_n) {
          FT_LINE_PERIOD_BYTE_STOCK;
 }
 
+static int out_dmax_table(ftw* w) {
+  static char text[4096];
+  size_t length = ft_format_dmax_table(&w->measured_dmax, text, sizeof text);
+  if(length >= sizeof text) return fail(w, "dmax: the table does not fit");
+  qx_out_clear(&w->out);
+  return outf(w, "%s", text);
+}
+
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,
                      size_t taken_n) {
@@ -648,8 +656,6 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   ft_dmax_measure m;
   ft_err e;
   size_t i;
-  static char text[4096];
-  size_t len;
   if(!is_cal_whole_lines_of_px_on_the_ccd(px, cal_n) || bin < 1 || !(ppi > 0))
     return fail(w, "dmax: the .txt's px, ppi and bin do not fit the .cal");
   if(is_scan_slowed(meta, meta_n))
@@ -666,10 +672,7 @@ int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
   memcpy(m.taken_text_or_empty, taken, taken_n);
   m.taken_text_or_empty[taken_n] = 0;
   ft_put_dmax_measure(&w->measured_dmax, &m);
-  len = ft_format_dmax_table(&w->measured_dmax, text, sizeof text);
-  if(len >= sizeof text) return fail(w, "dmax: the table does not fit");
-  qx_out_clear(&w->out);
-  return outf(w, "%s", text);
+  return out_dmax_table(w);
 }
 
 static const char WHITE_CLIPPED_SAID[] =
@@ -700,10 +703,50 @@ static char* copy_of_out_text_or_null(const ftw* w) {
   return copy;
 }
 
+static bool learn_clipping_white(ftw* w, const unsigned char* cal, size_t cal_n,
+                                 const char* head, size_t head_n,
+                                 const char* strip) {
+  int64_t px = qx_meta_whole_number_or_minus1(head, head_n, "px");
+  int64_t bin = qx_meta_whole_number_or_minus1(head, head_n, "bin");
+  int64_t byte = qx_meta_whole_number_or_minus1(head, head_n, "line_period");
+  double ppi = qx_meta_number_or_minus1(head, head_n, "ppi");
+  if(is_cal_whole_lines_of_px_on_the_ccd(px, cal_n) == false ||
+     bin != 1 ||
+     byte > UINT8_MAX ||
+     !(ppi >= 1 && ppi <= FT_SCALE_MAX_PPI) ||
+     strip[0] == '\0')
+    return false;
+  ft_line_period_setting setting = {(uint32_t)bin, (uint32_t)px};
+  qx_slowed_white slowed = {
+    strip,
+    (uint32_t)lround(ppi),
+    ft_get_line_period_stretch_x10000((uint8_t)byte, setting) /
+      (double)FT_LINE_PERIOD_STRETCH_ONE_X10000,
+    {0}};
+  ft_err e;
+  return ft_measure_brightest_white(
+           u16_samples_of_little_endian_bytes(cal),
+           (uint32_t)(cal_n / ((size_t)px * RAW_BYTES_PER_PIXEL)), (uint32_t)px,
+           slowed.brightest_dn, &e) == 0 &&
+         qx_learn_clipping_white(&w->measured_dmax, &w->lens, &slowed);
+}
+
+static int out_put_of_the_table_in_out(ftw* w) {
+  char* table = copy_of_out_text_or_null(w);
+  if(table == NULL) return fail(w, "out of memory");
+  qx_out_clear(&w->out);
+  int rc = outf(w, "{\"put\":");
+  rc = rc ? rc : out_json_string(w, table);
+  free(table);
+  return rc ? rc : outf(w, ",\"why\":\"\"}");
+}
+
 int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
                    const char* part_head, size_t part_head_n, double preview_px,
-                   const char* taken, size_t taken_n) {
+                   const char* taken, size_t taken_n, const char* strip) {
   if(is_scan_slowed(part_head, part_head_n)) {
+    if(learn_clipping_white(w, cal, cal_n, part_head, part_head_n, strip))
+      return out_dmax_table(w) ? -1 : out_put_of_the_table_in_out(w);
     qx_out_clear(&w->out);
     return outf(w, "{\"put\":null,\"why\":\"\"}");
   }
@@ -720,13 +763,7 @@ int ftw_dmax_fresh(ftw* w, const unsigned char* cal, size_t cal_n,
     rc = rc ? rc : out_json_string(w, why);
     return rc ? rc : outf(w, "}");
   }
-  char* table = copy_of_out_text_or_null(w);
-  if(table == NULL) return fail(w, "out of memory");
-  qx_out_clear(&w->out);
-  int rc = outf(w, "{\"put\":");
-  rc = rc ? rc : out_json_string(w, table);
-  free(table);
-  return rc ? rc : outf(w, ",\"why\":\"\"}");
+  return out_put_of_the_table_in_out(w);
 }
 
 int ftw_job_load(ftw* w, const char* text, size_t n) {
@@ -1984,9 +2021,9 @@ static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
   get_window_um(&q, window);
   get_window_um(&q_named_after, window_named_after);
   qx_strip_view strip_view = qx_stream_strip_view(&w->stream);
-  uint32_t exposure_x100 =
+  uint32_t longest_x100 =
     qx_get_window_exposure_x100(&q, does_scan_prefer_speed_over_dmax(j, scan));
-  bool is_slowed = exposure_x100 > FT_EXPOSURE_STOCK_X100;
+  bool is_slowed = longest_x100 > FT_EXPOSURE_STOCK_X100;
   length =
     (size_t)snprintf(numbers, sizeof numbers, "%ld,%ld,%ld,%ld,%ld,%d",
                      (long)window_named_after[0], (long)window_named_after[1],
@@ -1994,7 +2031,7 @@ static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
                      ppi, q.bin_or_0_fastest);
   if(is_slowed)
     snprintf(numbers + length, sizeof numbers - length, ",%lu",
-             (unsigned long)exposure_x100);
+             (unsigned long)longest_x100);
   for(i = 0; numbers[i] != 0; i++) {
     hash ^= (unsigned char)numbers[i];
     hash *= FNV1A32_PRIME;
@@ -2062,7 +2099,11 @@ static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
   rc = rc ? rc : outf(w, "],\"then\":\"wait\",\"holder\":");
   rc = rc ? rc : out_json_string(w, h->id);
   if(is_slowed)
-    rc = rc ? rc : outf(w, ",\"exposure\":%lu", (unsigned long)exposure_x100);
+    rc = rc ? rc
+            : outf(w, ",\"exposure\":%lu",
+                   (unsigned long)qx_shorten_until_the_white_fits(
+                     longest_x100, (uint32_t)ppi, &w->lens,
+                     &w->measured_dmax.clipping_white, strip));
   if(w->focus.is_single_pass) rc = rc ? rc : outf(w, ",\"single_pass\":true");
   rc = rc ? rc : outf(w, "},");
   rc = rc ? rc : outf(w, "\"name\":\"%s\",\"keys\":", name);
@@ -2133,7 +2174,7 @@ int ftw_tasks(ftw* w, const char* strip) {
 }
 
 int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
-                       int frame_number) {
+                       int frame_number, const char* strip) {
   static ft_job planned;
   ft_err error;
   if(planned_job_text == NULL) return fail(w, "est: no planned job");
@@ -2162,6 +2203,10 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
   if(qx_estimate_frame_seconds(
        f, &q, h,
        is_each_crop_its_own_scan ? (uint32_t)judged.probe.crop_count : 0,
+       qx_shorten_until_the_white_fits(
+         qx_get_window_exposure_x100(&q, f->prefers_speed_over_dmax),
+         (uint32_t)qx_get_window_ppi(&q), &w->lens,
+         &w->measured_dmax.clipping_white, strip),
        &seconds, &error) != 0)
     return outf(w, "{\"seconds\":null}") ? -1 : 0;
   return outf(w, "{\"seconds\":%.3f}", seconds) ? -1 : 0;

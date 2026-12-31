@@ -50,8 +50,10 @@ static double get_estimate(const ft_job_frame* frame,
                            uint32_t focus_crop_count) {
   double seconds = -1;
   ft_err error = {""};
-  CHECK(qx_estimate_frame_seconds(frame, window, NULL, focus_crop_count,
-                                  &seconds, &error) == 0);
+  CHECK(qx_estimate_frame_seconds(
+          frame, window, NULL, focus_crop_count,
+          qx_get_window_exposure_x100(window, frame->prefers_speed_over_dmax),
+          &seconds, &error) == 0);
   return seconds;
 }
 
@@ -124,8 +126,9 @@ static bool is_timed_on(const char* holder_id, double ppi, int bin) {
   window.bin_or_0_fastest = bin;
   double seconds;
   ft_err error;
-  return qx_estimate_frame_seconds(&frame, &window, ft_find_holder(holder_id),
-                                   0, &seconds, &error) == 0;
+  return qx_estimate_frame_seconds(
+           &frame, &window, ft_find_holder(holder_id), 0,
+           qx_get_window_exposure_x100(&window, DMAX), &seconds, &error) == 0;
 }
 
 static void test_a_3x6x6_estimate_stops_at_its_3524_ceiling(void) {

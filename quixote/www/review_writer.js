@@ -157,7 +157,7 @@ async function wrBegin(q, p) {
   const cal = p.cal();
   if (!cal) throw new Error("the scanner sent no calibration: scan again");
   q.chunkBytes = (await wrAsk("chunk", { line_bytes: p.lineBytes })).bytes;
-  dmaxFromFreshScan(cal, p.head);
+  dmaxFromFreshScan(cal, p.head, q.s);
   const fr = await windowFrames(q.name),
     ks = keysOf(q.name, q.id) || (await ft("scanKeys", fr, pxOf(fr[0]), p.head)),
     mt = (await partHeaderOrStandard(p.head)) + ks;
