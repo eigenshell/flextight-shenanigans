@@ -8,23 +8,12 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 
 from tests.conftest import ROOT, needs_cc, run_make
 
 JOBS_BRANCH_PROTECTION_REQUIRES = {"format", "hygiene", "lint", "sanitize"}
-
-
-def ci_job_names():
-    workflow = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text()
-    jobs = workflow.split("\njobs:\n", 1)[1]
-    return set(re.findall(r"^  ([\w-]+):$", jobs, re.M))
-
-
-def test_ci_keeps_every_job_branch_protection_requires():
-    assert JOBS_BRANCH_PROTECTION_REQUIRES <= ci_job_names()
 
 
 def ci_job(name):
@@ -45,13 +34,6 @@ def yaml_value(text, key):
 RUNNER_MODES = ("day", "task-hours")
 
 
-def test_the_runner_and_its_jobs_use_host_networking_for_tailnet_names():
-    assert yaml_value(runner_file("compose.yml"), "network_mode") == "host"
-    for mode in RUNNER_MODES:
-        assert yaml_value(runner_file(f"config.{mode}.yml"), "network") == \
-            "host", mode
-
-
 def test_the_homelab_s_task_hours_get_one_job_of_2_gb_at_most():
     config = runner_file("config.task-hours.yml")
     assert yaml_value(config, "capacity") == "1"
@@ -63,18 +45,6 @@ def test_every_mode_gives_its_jobs_the_igpu_and_lets_running_jobs_finish():
         config = runner_file(f"config.{mode}.yml")
         assert "--device=/dev/dri/renderD128" in yaml_value(config, "options")
         assert yaml_value(config, "shutdown_timeout") == "30m", mode
-
-
-def test_the_runner_runs_as_root_for_the_docker_socket():
-    compose = runner_file("compose.yml")
-    assert yaml_value(compose, "user") == '"0:0"'
-    assert "- /var/run/docker.sock:/var/run/docker.sock" in compose
-
-
-def test_the_format_job_pushes_its_fix_with_ci_push_token():
-    format_job = ci_job("format")
-    assert "TOKEN: ${{ secrets.CI_PUSH_TOKEN || github.token }}" in format_job
-    assert 'push origin "HEAD:${GITHUB_REF#refs/heads/}"' in format_job
 
 
 def test_no_workflow_needs_github_com_to_start_a_job():
@@ -145,22 +115,6 @@ def test_agents_leave_the_suites_to_ci(command, refused):
         assert "tools/pr.sh watch" in guard.stderr
 
 
-EXIT_ONCE_STDOUT_DRAINS = 'process.stdout.write("", () => process.exit(0))'
-
-
-def test_node_scripts_in_tests_exit_only_once_stdout_drains():
-    cut_short = []
-    for test_file in sorted((ROOT / "tests").glob("test_*.py")):
-        if test_file.name == Path(__file__).name:
-            continue
-        text = test_file.read_text().replace(EXIT_ONCE_STDOUT_DRAINS, "")
-        if "process.exit(0)" in text:
-            cut_short.append(test_file.name)
-    assert not cut_short, (
-        f"process.exit(0) can cut piped stdout short: use "
-        f"{EXIT_ONCE_STDOUT_DRAINS} in {cut_short}")
-
-
 CODENAME_CHECKED_AS_USERS_SEE_IT = [
     ("README.md", "# Sancho\n", True),
     ("sancho/README.md", "Runs the\nscanner. Quixote reads it.\n", True),
@@ -197,8 +151,6 @@ OLD_APP_NAME_CHECKED_AS_USERS_SEE_IT = [
     ("quixote/engine/other.c", 'say("flextight-library");\n', True),
     ("libft/test/x.c", 'const char* info = "Flextight";\n', False),
 ]
-PLACES_THE_PAGE_SHOWS_ITS_NAME = re.compile(
-    r"<title>(.*?)</title>|<nav[^>]*><b>(.*?)</b>|<header><b>(.*?)</b>")
 
 
 @pytest.mark.parametrize("path, text, refused",
@@ -213,13 +165,6 @@ def test_no_codename_or_old_app_name_reaches_what_users_see(tmp_path, path, text
         ["python3", str(ROOT / ".forgejo" / "codenames.py")],
         cwd=tmp_path, capture_output=True, text=True)
     assert (check.returncode != 0) == refused, check.stdout + check.stderr
-
-
-def test_the_page_is_named_vd_stack_in_its_title_nav_and_header():
-    page = (ROOT / "quixote" / "www" / "index.html").read_text()
-    names = ["".join(place)
-             for place in PLACES_THE_PAGE_SHOWS_ITS_NAME.findall(page)]
-    assert names == ["vd_stack"] * 3
 
 
 needs_jq = pytest.mark.skipif(

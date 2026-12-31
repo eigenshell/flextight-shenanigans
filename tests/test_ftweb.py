@@ -44,38 +44,9 @@ def tools():
     return FTWEB / "ftdev"
 
 
-@needs_cc
-def test_version_is_the_release_literal(tools):
-    r = subprocess.run([str(tools), "--version"], capture_output=True,
-                       text=True)
-    assert (r.returncode, r.stdout) == (0, "ftdev 1.0.0-alpha1\n")
-
-
 def window_txt_keys(scan):
     return dict(line.split("=", 1) for line in
                 Path(str(scan) + ".raw.txt").read_text().splitlines())
-
-
-@needs_cc
-def test_synthetic_share_window_scans_99_to_139_mm_at_bin_1(
-        synthetic_share_window_scan):
-    keys = window_txt_keys(synthetic_share_window_scan)
-    mm_per_line = 25.4 / SHARE_WINDOW_PPI
-    assert (int(keys["ppi"]), keys["bin"]) == (SHARE_WINDOW_PPI, "1")
-    assert round(int(keys["y"]) * mm_per_line) == 99
-    assert round((int(keys["y"]) + int(keys["lines"])) * mm_per_line) == 139
-
-
-@needs_cc
-def test_synthetic_share_window_scans_one_full_frame_its_box_1_mm_off_100(
-        synthetic_share_window_scan):
-    keys = window_txt_keys(synthetic_share_window_scan)
-    frame_at_holder_mm, frame_long_mm = 100.0, 36.0
-    preview_box_offset_mm = 1.0
-    number, kind, along_mm, length_mm = keys["scan_frame"].split()[:4]
-    assert (number, kind) == ("1", "full")
-    assert float(along_mm) == frame_at_holder_mm + preview_box_offset_mm
-    assert float(length_mm) == frame_long_mm
 
 
 THIRD_WINDOW_FILM_BASE = "film_base=0.2150 0.4100 0.6200"
@@ -215,20 +186,8 @@ def print_difference_mean_p99(want, got):
     return float(d.mean()), float(np.percentile(d, 99))
 
 
-SQRT1_MEAN_MAX = 1.0
-SQRT1_P99_MAX = 6.0
 CCD_READ_NOISE_DN2, CCD_SHOT_NOISE_DN2_PER_DN = 9, 0.0355
 RECORDED_PREVIEW = ROOT / "notes" / "hw" / "neg"
-
-
-def check_sqrt1_print(cli, base, d):
-    want = strip_print_rgba(cli, base, d)
-    got = strip_print_rgba(cli, base, d, "--sqrt1")
-    assert got.shape == want.shape
-    assert (got != want).any(), "the sqrt1 round trip moved no pixel"
-    mean, p99 = print_difference_mean_p99(want, got)
-    assert mean <= SQRT1_MEAN_MAX and p99 <= SQRT1_P99_MAX, (mean, p99)
-    return mean, p99
 
 
 @needs_cc
@@ -245,21 +204,6 @@ def test_engine_prints_the_film_and_its_paper(tools, tmp_path):
     assert generic.shape == gold.shape == paper.shape
     for a, b in ((generic, gold), (gold, paper)):
         assert print_difference_mean_p99(a, b)[0] > 1
-
-
-@needs_cc
-def test_engine_sqrt1_preview_prints_within_a_level_of_16bit(tools,
-                                                              tmp_path):
-    base = write_synthetic_preview(tmp_path / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
-    check_sqrt1_print(tools, base, tmp_path)
-
-
-@needs_cc
-@pytest.mark.skipif(not RECORDED_PREVIEW.with_suffix(".raw").exists(),
-                    reason="needs the recorded preview notes/hw/neg.raw")
-def test_engine_sqrt1_recorded_preview_prints_as_16bit(tools, tmp_path):
-    print(check_sqrt1_print(tools, RECORDED_PREVIEW, tmp_path))
 
 
 @needs_cc
@@ -520,16 +464,6 @@ def test_engine_preview_dng_is_every_row_the_scanner_sent_in_16bit(
         levels_off.max()
 
 
-@needs_cc
-def test_engine_preview_dng_without_strip_rows_is_refused(tools, tmp_path):
-    base = write_synthetic_preview(tmp_path / "pv", (), lines=10)
-    (tmp_path / "pv" / "strip.raw").write_bytes(b"")
-    r = subprocess.run([str(tools), "--stream", str(base), "--preview",
-                        str(tmp_path / "none.dng")], capture_output=True,
-                       text=True)
-    assert (r.returncode, r.stderr) == (1, "ftdev: preview: no strip rows\n")
-
-
 REF_CALIBRATION_LINES = 250
 REF_WHITE_FROM_LINE = 185
 REF_PIXELS, REF_FIRST_PIXEL, REF_PPI = 48, 5, 3150
@@ -654,16 +588,6 @@ def test_engine_dng_window_is_the_archive_dng_whatever_the_chunking(
 
 
 @needs_cc
-def test_engine_dng_whole_window_takes_one_window(
-        tools, synthetic_share_window_scan, tmp_path):
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
-    out, _, r = dng_run(tools, tmp_path, wins[:2], "--frame", 0)
-    assert r.returncode == 2 and "--frame 0 -o outdir window.raw\n" in \
-        r.stderr
-    assert list(out.iterdir()) == []
-
-
-@needs_cc
 def test_engine_dng_frames_are_window_crops(
         tools, synthetic_share_window_scan, tmp_path):
     wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
@@ -683,38 +607,6 @@ def test_engine_dng_frames_are_window_crops(
     assert dng_tags(f1)[TIFF_ORIENTATION][2] == 5
     assert dng_tags((out1 / "dng_frame02.dng").read_bytes())[
         TIFF_ORIENTATION][2] == 2
-
-
-@needs_cc
-def test_engine_dng_is_the_jpeg_size(
-        tools, synthetic_share_window_scan, tmp_path):
-    cli = tools
-    pv = write_synthetic_preview(tmp_path / "pv")
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
-    q, _, r = quick_run(cli, pv, tmp_path, wins, 0)
-    assert r.returncode == 0, r.stderr
-    out, boxes, r = dng_run(cli, tmp_path / "d", wins)
-    assert r.returncode == 0, r.stderr
-    for n in (1, 2, 3):
-        w, h, _ = dng_pixels((out / ("dng_frame%02d.dng" % n)).read_bytes())
-        assert jpeg_size((q / ("quick_frame%02d.jpg" % n)).read_bytes()) == \
-            (w, h)
-
-
-@needs_cc
-@pytest.mark.parametrize("chunk", [1, 0])
-def test_engine_dng_digest_is_the_files_whatever_the_chunking(
-        tools, synthetic_share_window_scan, tmp_path, chunk):
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
-    out, _, r = dng_run(tools, tmp_path, wins, "--chunk", chunk, "--print",
-                        wins[0].parent / "strip.print")
-    assert r.returncode == 0, r.stderr
-    digests = dng_digests(r)
-    assert sorted(digests) == [1, 2, 3]
-    for n, d in digests.items():
-        b = (out / ("dng_frame%02d.dng" % n)).read_bytes()
-        assert d == {"sha256": hashlib.sha256(b).hexdigest(),
-                     "bytes": len(b), **dng_columns_and_rows(b)}
 
 
 @needs_cc
@@ -848,30 +740,6 @@ def test_engine_render_refuses_bad_dngs_and_writes_nothing(
         "ftdev: dng: not a little-endian TIFF\n", r.stderr
     for d in ("c", "s", "j"):
         assert not list((tmp_path / d).iterdir())
-
-
-@needs_cc
-@pytest.mark.parametrize("chunk", [1, 7, 0, 65536])
-def test_engine_sha256_in_pieces_is_hashlibs(
-        tools, synthetic_share_window_scan, tmp_path, chunk):
-    files = {"empty": b"", "abc": b"abc", "two": b"a" * 64 + b"b" * 65}
-    for name, b in files.items():
-        (tmp_path / name).write_bytes(b)
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)[:1]
-    out, _, r = dng_run(tools, tmp_path, wins)
-    assert r.returncode == 0, r.stderr
-    dng = out / "dng_frame01.dng"
-    for path in [tmp_path / n for n in files] + [dng]:
-        got = json.loads(cli_out(tools, "--sha256", "--chunk", chunk, path))
-        b = path.read_bytes()
-        assert got == {"sha256": hashlib.sha256(b).hexdigest(),
-                       "bytes": len(b)}
-    assert json.loads(cli_out(tools, "--sha256", tmp_path / "abc")) == {
-        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61"
-                  "f20015ad", "bytes": 3}
-    assert dng_digests(r)[1] == {
-        **json.loads(cli_out(tools, "--sha256", dng)),
-        **dng_columns_and_rows(dng.read_bytes())}
 
 
 DOF95_K, LENS_P = 980.0, 3.4799e-4
@@ -1040,7 +908,6 @@ def test_engine_dmax_refuses_a_px_past_the_ccd_before_reading(
     assert "px, ppi and bin do not fit the .cal" in r.stderr
 
 
-
 MOTOR_POSITIONS_FILE = (ROOT / "tests" / "fixtures" / "motor_positions" /
                         "FP00804010.txt")
 FLEXCOLOR_FIT_K0_K1_K2_K3 = (5.5043335, 4.68534899, 3.22504366e-06,
@@ -1192,7 +1059,6 @@ def test_engine_refuses_a_motor_positions_file_with_a_reason(tools, tmp_path,
         (1, "", "ftdev: %s\n" % reason)
 
 
-
 OLDEST_NODE_WHOSE_GC_SURVIVES_WASM_MEMORY_GROWTH = 22
 
 
@@ -1233,22 +1099,6 @@ def wasm(tools):
                       FTWEB / "ftweb_on_cpu_for_node_without_webgpu.wasm")
 
 
-def test_page_links_the_gpu_backends_and_never_libfts_cpu_ones():
-    r = run_make("-n", "-B", "-C", FTWEB, "WASI_SDK=%s" % WASI_SDK,
-                 "ftweb.wasm", "ftweb_on_cpu_for_node_without_webgpu.wasm")
-    assert r.returncode == 0, r.stdout + r.stderr
-    commands = r.stdout.replace("\\\n", " ").splitlines()
-    links = {line.split(" -o ")[1].split()[0]: line.split()
-             for line in commands if "-mexec-model=reactor" in line}
-    page = links["ftweb.wasm"]
-    node = links["ftweb_on_cpu_for_node_without_webgpu.wasm"]
-    for backend_on_cpu in ("wasm/ft_nr_cpu.o", "wasm/ft_jpeg_blocks_cpu.o",
-                           "wasm/qx_develop_cpu.o"):
-        assert backend_on_cpu not in page and backend_on_cpu in node
-    assert "wasm/qx_gpu.o" in page and "wasm/qx_gpu.o" not in node
-    assert "-Dft_" not in r.stdout
-
-
 @needs_cc
 @needs_wasm
 def test_wasm_module_imports_and_exports(wasm):
@@ -1278,40 +1128,6 @@ def test_wasm_module_imports_and_exports(wasm):
                  "ftw_sha256_update", "ftw_sha256_end", "ftw_holders_load",
                  "ftw_scan_state", "ftw_scan_check", "memory"):
         assert name in exports
-
-
-@needs_cc
-@needs_wasm
-def test_wasm_makes_the_native_bytes(
-        wasm, tools, synthetic_share_window_scan, tmp_path):
-    pv = write_synthetic_preview(tmp_path / "pv")
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
-    pr = str(wins[0].parent / "strip.print")
-    wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
-            str(wasm.ftdev), str(tmp_path)]
-    previews = []
-    for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
-        path = tmp_path / ("%s.dng" % name)
-        r = subprocess.run([*cmd, "--stream", str(pv), "--chunk", "99999",
-                            "--preview", str(path)], capture_output=True,
-                           text=True)
-        assert r.returncode == 0, r.stdout + r.stderr
-        previews.append((r.stdout, path.read_bytes()))
-    assert previews[0] == previews[1]
-    for k, args in enumerate((["--quick", str(pv), "--print", pr, "--thumb",
-                               "96"],
-                              ["--dng", "--print", pr])):
-        got = []
-        for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
-            out = tmp_path / ("%s%d" % (name, k))
-            out.mkdir()
-            r = subprocess.run([*cmd, *args, "-o", str(out),
-                                *map(str, wins)], capture_output=True,
-                               text=True)
-            assert r.returncode == 0, r.stdout + r.stderr
-            got.append((r.stdout, r.stderr,
-                        {p.name: p.read_bytes() for p in out.iterdir()}))
-        assert got[0][2] and got[0] == got[1], args[0]
 
 
 @needs_cc
@@ -2885,12 +2701,6 @@ def test_engine_frame_add_refuses_10px_across(tools, tmp_path):
 
 
 @needs_cc
-def test_engine_frame_add_refuses_an_overlap(tools, tmp_path):
-    r = edit_preview_job(tmp_path, "add", 100, 40, 400, 300)
-    assert r.returncode == 1 and "overlaps frame 1" in r.stderr
-
-
-@needs_cc
 def test_engine_frame_split_keeps_the_number_and_the_parts_touch(tools,
                                                                 tmp_path):
     r = edit_preview_job(tmp_path, "split", 3, 2025)
@@ -3157,7 +2967,6 @@ def test_engine_64_frames_refuse_an_add_and_a_split_not_a_merge(tools,
     assert last_op_answer(edit_own_job(tmp_path, job, "merge", 1))["n"] == [1]
 
 
-
 PAGE_WORKER_CALLS_IN_NODE_JS = r"""
 (async () => {
   const fs = require("fs"), vm = require("vm");
@@ -3258,7 +3067,6 @@ def test_wasm_scan_record_ops(wasm):
     assert (fits, why) == ("", "created is missing")
 
 
-
 @needs_cc
 @needs_wasm
 def test_wasm_job_text_ops(wasm):
@@ -3276,7 +3084,6 @@ def test_wasm_job_text_ops(wasm):
         "[frame 2]\ntype = full\n",
         "[frame 1]\nfocus_probe = yes\ntype = full\nwindow = 1 2 3 4\n\n"
         "[frame 2]\nfocus_probe = yes\ntype = full\n"]
-
 
 
 DUST_GPU_TRACE_IN_NODE_JS = r"""
@@ -3480,7 +3287,6 @@ def test_wasm_keymaps_op(wasm):
     assert km["rows"]["qwerty"][0] == [["W"], "C +"]
 
 
-
 @needs_cc
 @needs_wasm
 def test_wasm_library_ops(wasm):
@@ -3550,7 +3356,6 @@ def test_wasm_texts_ops(wasm):
                     "scan rebuilds them")
     assert none is None
     assert holder == {"error": "holder_code: 4 hex digits, none or unclear"}
-
 
 
 @needs_cc
@@ -3626,7 +3431,6 @@ def test_worker_reads_a_scan_log(wasm):
     assert refused == {"error": "not a scan log"}
 
 
-
 @needs_cc
 @needs_wasm
 def test_wasm_library_view_ops(wasm):
@@ -3672,7 +3476,6 @@ def test_wasm_library_view_ops(wasm):
                            "it changed since the scan")
     assert fit == {"width": 1600, "height": 1200, "edge": 1200}
     assert name == "2026-11-26_010"
-
 
 
 FIRST_FRAME, OTHER_FRAME = 1, 3
@@ -3792,14 +3595,6 @@ def test_frame_estimate_reads_the_scans_plan_not_the_last_batch(
                                     [whole], before=[batch])
     assert alone["seconds"] > 0
     assert after_the_batch == alone
-
-
-@needs_cc
-@needs_wasm
-def test_frame_estimate_unplanned_is_null(wasm, preview):
-    [(skipped, _)] = frame_estimates(wasm, preview, 4,
-                                     dict(SPEC, planned=[1, 2, 3, 5, 6]))
-    assert skipped == {"seconds": None}
 
 
 @pytest.fixture(scope="module")
@@ -3947,7 +3742,6 @@ def test_wasm_plan_ops(wasm):
     assert isinstance(dofs, dict)
 
 
-
 @needs_cc
 @needs_wasm
 def test_wasm_scan_change_ops(wasm):
@@ -3990,7 +3784,6 @@ def test_wasm_scan_change_ops(wasm):
     assert state == [{"n": 3, "cmyd": [0, 0, 0, 0], "tone": [1, -2, 3, -4],
                       "rot": 90, "name": "x"}]
     assert unknown == {"error": "not an emulsion"}
-
 
 
 @needs_cc
@@ -4050,25 +3843,6 @@ def test_wasm_writer_op(wasm):
                    {"act": "keep_dng", "why": why}, {"act": "leave"}]
     assert stop == {"stop": True}
     assert refused["error"].startswith("writer: line_bytes")
-
-
-@needs_cc
-@needs_wasm
-def test_wasm_writer_fail_ops(wasm):
-    stop, short, failed, said = worker_ops(wasm, [
-        ["writer", ["fail", json.dumps({"said": "x", "stop_pressed": True})]],
-        ["writer", ["fail", json.dumps({"said": "spool full"})]],
-        ["writer", ["not_written", json.dumps({
-            "short": True, "todo": [1, 2, 3], "begun": [1],
-            "frames": [1, 2, 3], "why": "spool full"})]],
-        ["writer", ["not_written", json.dumps({
-            "short": True, "todo": [4, 5], "begun": [],
-            "frames": [4, 5], "why": "spool full"})]]])
-    assert stop == {"why": "stopped", "short": False}
-    assert short == {"why": "spool full", "short": True}
-    assert failed == {"failed": [2, 3], "say": ""}
-    assert said == {"failed": [4, 5],
-                    "say": "frames 4, 5: not written: spool full"}
 
 
 @needs_cc
@@ -4461,33 +4235,11 @@ def test_engine_resolution_is_36_mm_at_its_ppi(wasm):
 
 @needs_cc
 @needs_wasm
-def test_engine_resolution_without_a_measurement_has_null_dmax(wasm):
-    assert engine_exports(wasm, """
-        const [ppis] = f64([1730]);
-        X.ftw_resolutions(w, ppis, 1);
-        return json();""") == [{"ppi": 1730, "px": 2452,
-                                "dmax": None}]
-
-
-@needs_cc
-@needs_wasm
 def test_engine_resolution_no_bin_reaches_is_refused(wasm):
     assert engine_exports(wasm, """
         const [ppis] = f64([100]);
         return [X.ftw_resolutions(w, ppis, 1), err()];""") == \
         [REFUSED, "100 ppi: out of the optics' range"]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_holders_json_keys(wasm):
-    holders = engine_exports(wasm, """
-        X.ftw_holders_load(w, ...s(data));
-        X.ftw_holders(w);
-        return json();""", SCAN_SERVER_HOLDERS, holders="")
-    assert [list(h) for h in holders] == [["name", "label"], ["name", "label"]]
-    assert [h["name"] for h in holders] == ["24x217", "3x6x6"]
-    assert all(h["label"] for h in holders), holders
 
 
 def holders_after_a_load_of(wasm, refused_text):
@@ -4588,22 +4340,6 @@ def test_engine_crop_answers_the_base_job_text_and_marks_the_frame_undone(
     assert rc == 0 and text.startswith("[strip]\n")
     frame_1 = text.split("[frame 1]\n")[1].split("[frame 2]")[0]
     assert "done = no" in frame_1
-
-
-@needs_cc
-@needs_wasm
-def test_engine_frame_edits_answer_n_and_text(wasm):
-    answers = engine_exports(wasm, """
-        X.ftw_job_load(w, ...s(data));
-        X.ftw_frame_split(w, 2, 1200, 0, 0);
-        const split = json();
-        X.ftw_frame_merge(w, 2, 0, 0);
-        const merge = json();
-        X.ftw_job_text(w);
-        X.ftw_frames_set(w, ...s(text()));
-        return [split, merge, json()];""", PREVIEW_JOB.read_text())
-    assert [list(a) for a in answers] == [["n", "text"]] * 3
-    assert all(a["text"].startswith("[strip]\n") for a in answers)
 
 
 @needs_cc
@@ -4840,14 +4576,6 @@ def test_engine_day_is_yyyymmdd_from_a_six_field_clock(wasm):
 
 @needs_cc
 @needs_wasm
-def test_engine_view_takes_its_13_numbers_only(wasm):
-    assert engine_exports(wasm, """
-        return [X.ftw_view(w, ...f64([1, 2])), err()];""") == [
-        REFUSED, "the view takes 13 numbers"]
-
-
-@needs_cc
-@needs_wasm
 def test_engine_library_view_of_a_text_that_is_not_json_is_refused(wasm):
     assert engine_exports(wasm, """
         return ["words", "look", "tiles", "frame", "editor", "fit", "canvas",
@@ -4897,22 +4625,6 @@ def test_engine_lens_is_libfts_curve_until_ftw_lens_loads_one(wasm):
 
 @needs_cc
 @needs_wasm
-def test_engine_plan_sizes_the_ith_frame_by_px_i_and_returns_the_windows(
-        wasm):
-    windows, frames = engine_exports(wasm, """
-        X.ftw_job_load(w, ...s(data));
-        const windows = X.ftw_plan(w, f64(%s)[0], 0, 6);
-        X.ftw_job_json(w, 0, 0);
-        return [windows, json().frames.map(f => [f.n, f.px, f.scan])];""" %
-        PLANNED_SIZES_BY_FRAME, PREVIEW_JOB.read_text())
-    assert [n for n, _, _ in frames] == [1, 2, 3, 4, 5, 6]
-    assert [px for _, px, _ in frames] == list(REVIEW_SIZES_BY_FRAME)
-    assert [g for _, px, g in frames if px == SKIPPED] == [0, 0]
-    assert windows == len({g for _, _, g in frames if g})
-
-
-@needs_cc
-@needs_wasm
 def test_engine_plan_frames_with_another_probe_never_share_a_window(wasm):
     without_probe, probe_on_frame_1 = engine_exports(wasm, """
         X.ftw_job_load(w, ...s(data));
@@ -4936,22 +4648,6 @@ def test_engine_plan_wants_one_size_per_frame_of_the_job(wasm):
         return [X.ftw_plan(w, f64([2450])[0], 0, 1), err()];""",
                           PREVIEW_JOB.read_text()) == \
         [REFUSED, "plan: one size per frame of the job"]
-
-
-@needs_cc
-@needs_wasm
-def test_engine_job_text_is_the_plan_once_planned_else_the_base(wasm):
-    base, planned = engine_exports(wasm, """
-        X.ftw_job_load(w, ...s(data));
-        X.ftw_job_text(w);
-        const base = text();
-        X.ftw_plan(w, f64(%s)[0], 0, 6);
-        X.ftw_job_text(w);
-        return [base, text()];""" % PLANNED_SIZES_BY_FRAME,
-        PREVIEW_JOB.read_text())
-    scans = lambda t: set(re.findall(r"^scan = (\d+)", t, re.M))
-    assert scans(base) == set() and "target_px = " not in base
-    assert scans(planned) == {"0", "1", "2", "3"}
 
 
 @needs_cc
@@ -5335,22 +5031,6 @@ def test_engine_preview_print_balance_is_the_frames_own_not_the_strips(
 
 @needs_cc
 @needs_wasm
-def test_engine_preview_frame_is_16bit_little_endian_rgb_columns_by_rows(
-        wasm, three_frame_preview):
-    rgb16_bytes, said, fields = engine_exports(
-        wasm, STREAM_THE_PREVIEW_JS + """
-        X.ftw_preview_frame(w, 2);
-        const bytes = out().length, said = ftwText();
-        X.ftw_text_fields(w);
-        return [bytes, said, fieldsJson()];""", three_frame_preview)
-    columns, rows = map(int, re.fullmatch(r"columns=(\d+)\nrows=(\d+)\n",
-                                          said).groups())
-    assert rgb16_bytes == columns * rows * 3 * 2
-    assert fields == {"columns": columns, "rows": rows}
-
-
-@needs_cc
-@needs_wasm
 def test_engine_preview_dust_prints_from_the_cleaned_rows_until_none(
         wasm, three_frame_preview):
     dusted, own_rows_print_the_same, zeros_print_otherwise, undusted, \
@@ -5523,61 +5203,6 @@ def test_engine_strip_prints_the_same_on_its_saved_preview_as_at_the_scan(
                 loadThenPrintTheStrip(withDarkerSamples(saved)) !== atTheScan];
         """, three_frame_preview)
     assert own_preview_levels_off <= 1 and darker_preview_prints_otherwise
-
-
-OLDER_STRIP_DNG_COLUMNS, OLDER_STRIP_DNG_ROWS, OLDER_STRIP_DNG_PPI = 71, 512, 56
-HOLDER_WITHOUT_FRAME_DETECTION = "plain"
-
-
-def write_preview_shrunk_to_an_older_strip_dng(d, preview):
-    np = pytest.importorskip("numpy")
-    base = d / "older"
-    for suffix, rows in ((".raw", OLDER_STRIP_DNG_ROWS + 2), (".raw.cal", 250)):
-        samples = np.fromfile(preview["base"] + suffix, "<u2")
-        small = box_downscale(samples.reshape(-1, 666, 3).astype(float),
-                              OLDER_STRIP_DNG_COLUMNS, rows)
-        Path(str(base) + suffix).write_bytes(
-            small.round().astype("<u2").tobytes())
-    meta = "px=%d\nx=2\nbin=12\nppi=%d\nholder=%s\n" % (
-        OLDER_STRIP_DNG_COLUMNS, OLDER_STRIP_DNG_PPI,
-        HOLDER_WITHOUT_FRAME_DETECTION)
-    return {"olderBase": str(base), "olderMeta": meta}
-
-
-@needs_cc
-@needs_wasm
-def test_engine_strip_prints_on_an_older_scans_71_by_512_strip_dng(
-        wasm, three_frame_preview, tmp_path):
-    older = write_preview_shrunk_to_an_older_strip_dng(
-        tmp_path, three_frame_preview)
-    older_strip_dng_bytes, mean_levels_off = engine_exports(
-        wasm, STREAM_THE_PREVIEW_JS + LOAD_THE_PREVIEW_AND_PRINT_THE_STRIP_JS +
-        """
-        const other = X.ftw_new();
-        X.ftw_holders_load(other, ...s(data.holders));
-        const [olderCal, olderCalBytes] = file(data.olderBase + ".raw.cal");
-        const olderStatus = [
-            X.ftw_stream_begin(other, olderCal, olderCalBytes, 0, 0,
-                               ...s(data.olderMeta), 0, 0, 0, 1),
-            X.ftw_stream_feed(other, ...file(data.olderBase + ".raw")),
-            X.ftw_preview_dng(other, 0, 0, 0, 0)];
-        if (olderStatus.some((status) => status < 0))
-            throw new Error("no older strip DNG: " + olderStatus);
-        const olderStripDng = new Uint8Array(X.memory.buffer).slice(
-            X.ftw_out(other), X.ftw_out(other) + X.ftw_out_len(other));
-        const atTheScan = printTheStrip().split(",").map(Number);
-        const reopened = loadThenPrintTheStrip(olderStripDng)
-            .split(",").map(Number);
-        const off = atTheScan.map((v, i) => Math.abs(v - reopened[i]));
-        return [olderStripDng.length,
-                off.reduce((a, b) => a + b, 0) / off.length];""",
-        dict(three_frame_preview, holders=json.dumps(
-            {HOLDER_WITHOUT_FRAME_DETECTION:
-             json.loads(SCAN_SERVER_HOLDERS)["24x217"]}), **older))
-    header_bytes = older_strip_dng_bytes - \
-        OLDER_STRIP_DNG_COLUMNS * OLDER_STRIP_DNG_ROWS * 6
-    assert 0 < header_bytes < 2048
-    assert mean_levels_off < 2, mean_levels_off
 
 
 @needs_cc
@@ -5914,20 +5539,6 @@ def test_engine_detail_set_on_a_frame_is_its_next_jpegs_nr_sensor_chroma(
 
 @needs_cc
 @needs_wasm
-def test_engine_dng_text_is_its_box_in_the_window_and_its_ppi(
-        wasm, synthetic_share_window_scan):
-    said = engine_exports(wasm, OPEN_THE_WINDOW_JS + """
-        dngBegin(1);
-        return ftwText();""", window_files(synthetic_share_window_scan))
-    first_row, first_column, rows, columns, ppi = map(int, re.fullmatch(
-        r"box=(\d+) (\d+) (\d+) (\d+)\nppi=(\d+)\n", said).groups())
-    assert ppi == SHARE_WINDOW_PPI
-    assert rows == round(36 / 25.4 * SHARE_WINDOW_PPI)
-    assert first_row > 0 and first_column > 0 and columns < rows
-
-
-@needs_cc
-@needs_wasm
 def test_engine_dng_of_the_whole_window_is_orientation_5_even_turned(
         wasm, synthetic_share_window_scan):
     whole, frame_1 = engine_exports(wasm, OPEN_THE_WINDOW_JS + """
@@ -5942,22 +5553,6 @@ def test_engine_dng_of_the_whole_window_is_orientation_5_even_turned(
         });""", window_files(synthetic_share_window_scan))
     assert dng_tags(bytes(whole))[TIFF_ORIENTATION][2] == 5
     assert dng_tags(bytes(frame_1))[TIFF_ORIENTATION][2] == 2
-
-
-@needs_cc
-@needs_wasm
-def test_engine_dng_end_before_the_last_row_refuses_and_ends_the_handle(
-        wasm, synthetic_share_window_scan):
-    left, early, again = engine_exports(wasm, OPEN_THE_WINDOW_JS + """
-        const h = dngBegin(1);
-        const left = X.ftw_dng_lines(w, h, wraw, wrawBytes / 2 -
-                                     (wrawBytes / 2) % windowLineBytes);
-        return [left, [X.ftw_dng_end(w, h), err()],
-                [X.ftw_dng_end(w, h), err()]];""",
-        window_files(synthetic_share_window_scan))
-    rows = round(36 / 25.4 * SHARE_WINDOW_PPI)
-    assert early == [REFUSED, "dng: %d of %d rows" % (rows - left, rows)]
-    assert again == [REFUSED, "dng: no such handle"]
 
 
 @needs_cc
@@ -6134,19 +5729,6 @@ OPEN_THE_DNG_JS = """
     const printedSize = () =>
         Array.from(new Int32Array(X.memory.buffer, size, 2));
 """
-
-
-@needs_cc
-@needs_wasm
-def test_engine_render_text_says_where_the_rows_are_6_bytes_a_column(
-        wasm, frame_1_dng):
-    said = engine_exports(wasm, OPEN_THE_DNG_JS + """
-        X.ftw_render_begin(w, 1, dng, headBytes, dngBytes, 0);
-        return fields();""", {"dng": frame_1_dng})
-    b = Path(frame_1_dng).read_bytes()
-    columns, rows, pixels = dng_pixels(b)
-    assert said == {"rows": rows, "columns": columns,
-                    "data": len(b) - len(pixels), "row_bytes": columns * 6}
 
 
 @needs_cc

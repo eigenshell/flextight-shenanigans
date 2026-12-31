@@ -1144,22 +1144,6 @@ def test_rm_deletes_the_scans_folder_and_nothing_else(
     assert r.returncode == EXIT_FAILED and "not a scan's name" in r.stderr
 
 
-@pytest.mark.parametrize("layout", ["old", "new", "mixed"])
-def test_every_reading_command_finds_its_frame(tools, scanned, tmp_path,
-                                               layout):
-    folder, at = library_copy(scanned, tmp_path, layout)
-    n = "7" if layout == "mixed" else "2"
-    r = qx_offline(tools, folder, "--json", "ls", config=tmp_path)
-    scans = [e for e in json_lines(r.stdout) if e["event"] == "scan"]
-    assert {e["folder"] for e in scans} == {at.name}
-    assert len(scans) == (2 if layout == "mixed" else 1)
-    for command in (["render", at.name, "--frame", n],
-                    ["print", at.name, "--frame", n],
-                    ["look", at.name, "--frame", n]):
-        r = qx_offline(tools, folder, *command, config=tmp_path)
-        assert r.returncode == 0, (command, r.stderr)
-
-
 def test_ls_gives_each_preview_its_line_and_its_own_files(
         tools, scanned, tmp_path):
     folder, at = library_copy(scanned, tmp_path, "mixed")

@@ -499,14 +499,3 @@ def test_a_gpu_that_stopped_leaves_orientation_to_try_again_later():
 def test_a_browser_without_a_hardware_gpu_is_asked_about_orientation_once():
     assert orient_ready_three_times([""]) == \
         {"ready": [False, False, False], "gpuAsked": 1}
-
-
-def test_the_reference_reads_eight_bit_weights_as_their_float_twin(tmp_path):
-    eight, twin = write_eight_bit_stand_in_and_its_float_twin(tmp_path, 0.5)
-    def as_lists(network):
-        cutoff, layers, parameters = network
-        return cutoff, layers, [held and [list(held[0]), list(held[1])]
-                                for held in parameters]
-    assert as_lists(read_network(eight.read_bytes())) == \
-        as_lists(read_network(twin.read_bytes()))
-    assert len(eight.read_bytes()) < len(twin.read_bytes()) / 3

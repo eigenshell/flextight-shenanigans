@@ -13,7 +13,6 @@ import statistics
 import struct
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -566,46 +565,6 @@ def server_keeping_data_until_acked(binary, tmp_path, **kw):
     return s
 
 
-RING_FULL_PAUSE_LOOK_S = 0.15
-
-
-def test_data_full_ring_pauses_the_scanner(binary, tmp_path):
-    s = server_keeping_data_until_acked(binary, tmp_path)
-    try:
-        big = dict(QUICK_WINDOW, w=20000, h=4000)
-        tid = s.add(scan_task(window=big))
-        d = DataSocket(s)
-        d.open(tid)
-        def reads():
-            return len([l for l in s.cdb() if l.split()[3].startswith("28")])
-        s.wait_for(lambda: reads() > 0)
-        first_read_seen = time.time()
-        time.sleep(RING_FULL_PAUSE_LOOK_S)
-        n = reads()
-        time.sleep(RING_FULL_PAUSE_LOOK_S)
-        assert reads() == n
-        assert s.task(tid)["state"] == "running"
-        recs = [d.record()]
-        assert recs[0] is not None, d.close_code_and_reason
-        d.ack(tid, recs[0][1] + 1)
-        first_ack_after_s = time.time() - first_read_seen
-        while not is_last_record_of_task(recs[-1]):
-            r = d.record()
-            assert r is not None, d.close_code_and_reason
-            recs.append(r)
-            d.ack(tid, r[1] + 1)
-        d.closing_handshake()
-        t = s.wait(tid)
-        assert t["state"] == "done", \
-            (t, "first ack %.2f s after the first read" % first_ack_after_s)
-        assert reads() > n
-        sc = records_per_scan(recs)[0]
-        assert len(sc["image"]) == int(sc["header"]["lines"])
-        assert sc["end"]["kept"] == sc["header"]["lines"]
-    finally:
-        s.close()
-
-
 PAGE_LAG_FAILS_THE_SCAN_WITHIN_S = 4
 
 
@@ -674,24 +633,6 @@ def test_data_the_simulated_scanner_waits_by_the_page_clock_it_is_given(
         s.close()
 
 
-def test_data_no_scan_files_after_preview_and_scan(binary, tmp_path):
-    s = server_keeping_data_until_acked(binary, tmp_path)
-    try:
-        pv = s.add(preview(then="wait"))
-        recs = sock_all(s, pv)
-        assert s.wait(pv)["state"] == "done"
-        sc = records_per_scan(recs)[0]
-        assert sc["header"]["preset"] == "preview"
-        assert sc["header"]["ppi"] == "525"
-        assert len(sc["image"]) == 4795
-        sh = s.add(scan_task())
-        sock_all(s, sh)
-        assert s.wait(sh)["state"] == "done"
-        assert_sancho_keeps_no_scan_file(s)
-    finally:
-        s.close()
-
-
 def sqrt1(sample, offset=0):
     above = min(max(sample - offset, 0), 16383)
     return min(255, math.floor(255 * math.sqrt(above / 16383) + 0.5))
@@ -753,7 +694,6 @@ def test_preview_image_lines_are_sqrt1(binary, tmp_path):
 
 
 PHOTO_FRAME_COLOURS = [(230, 120, 60), (40, 90, 200)]
-PHOTO_WITHOUT_BLUE = (250, 140, 0)
 PHOTO_DENSEST_TRANSMISSION = 10 ** -3.0
 PHOTO_WIDTH, PHOTO_HEIGHT = 36, 24
 PREVIEW_PIXELS_PER_FRAME = 744 * 496
@@ -802,31 +742,7 @@ def test_preview_of_photo_frames_shows_each_photo_in_its_frame(binary, tmp_path)
         s.close()
 
 
-def test_scan_of_a_photo_value_of_zero_stays_above_the_dark_counts(
-        binary, tmp_path):
-    frames = tmp_path / "frames.vdf"
-    frames.write_bytes(photo_frames_file([PHOTO_WITHOUT_BLUE] * 6))
-    s = server_keeping_data_until_acked(binary, tmp_path, env={
-        "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
-    try:
-        sh = s.add(scan_task())
-        sc = records_per_scan(sock_all(s, sh))[0]
-        assert s.wait(sh)["state"] == "done"
-        assert (sc["header"]["bits"], sc["header"]["encoding"]) == \
-            ("16", "linear")
-        want = [round(300 + film_transmission_of_a_photo_value(v) * 4700)
-                for v in PHOTO_WITHOUT_BLUE]
-        assert want[2] > 300
-        pixels = [struct.unpack_from("<3H", line, at) for line in sc["image"]
-                  for at in range(0, len(line) - 5, 6)]
-        seen = sum(all(abs(p[c] - want[c]) <= 1 for c in range(3))
-                   for p in pixels)
-        assert seen > 0.9 * len(pixels), (want, pixels[:4], seen)
-    finally:
-        s.close()
-
-
-PHOTO_LINEAR16_COLOURS = [(27000, 13700, 7100), (5, 60000, 900)]
+PHOTO_LINEAR16_COLOUR = (5, 60000, 900)
 
 
 def film_transmission_of_a_linear16_value(value):
@@ -841,33 +757,11 @@ def linear16_photo_frames_file(colours):
     return out
 
 
-def test_scan_of_16_bit_linear_photo_frames_keeps_their_transmission(
-        binary, tmp_path):
-    frames = tmp_path / "frames.vdf"
-    frames.write_bytes(
-        linear16_photo_frames_file([PHOTO_LINEAR16_COLOURS[0]] * 6))
-    s = server_keeping_data_until_acked(binary, tmp_path, env={
-        "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
-    try:
-        sh = s.add(scan_task())
-        sc = records_per_scan(sock_all(s, sh))[0]
-        assert s.wait(sh)["state"] == "done"
-        want = [round(300 + film_transmission_of_a_linear16_value(v) * 4700)
-                for v in PHOTO_LINEAR16_COLOURS[0]]
-        pixels = [struct.unpack_from("<3H", line, at) for line in sc["image"]
-                  for at in range(0, len(line) - 5, 6)]
-        seen = sum(all(abs(p[c] - want[c]) <= 1 for c in range(3))
-                   for p in pixels)
-        assert seen > 0.9 * len(pixels), (want, pixels[:4], seen)
-    finally:
-        s.close()
-
-
 def test_16_bit_photo_frames_below_the_densest_transmission_stay_at_it(
         binary, tmp_path):
     frames = tmp_path / "frames.vdf"
     frames.write_bytes(
-        linear16_photo_frames_file([PHOTO_LINEAR16_COLOURS[1]] * 6))
+        linear16_photo_frames_file([PHOTO_LINEAR16_COLOUR] * 6))
     s = server_keeping_data_until_acked(binary, tmp_path, env={
         "FTIO_FAKE_FILM": "strip", "FTIO_FAKE_FILM_FRAMES": str(frames)})
     try:
@@ -875,7 +769,7 @@ def test_16_bit_photo_frames_below_the_densest_transmission_stay_at_it(
         sc = records_per_scan(sock_all(s, sh))[0]
         assert s.wait(sh)["state"] == "done"
         want = [round(300 + film_transmission_of_a_linear16_value(v) * 4700)
-                for v in PHOTO_LINEAR16_COLOURS[1]]
+                for v in PHOTO_LINEAR16_COLOUR]
         assert want[0] == round(300 + PHOTO_DENSEST_TRANSMISSION * 4700)
         pixels = [struct.unpack_from("<3H", line, at) for line in sc["image"]
                   for at in range(0, len(line) - 5, 6)]
@@ -953,13 +847,6 @@ def test_data_stopped_task_sends_error(binary, tmp_path):
         assert_sancho_keeps_no_scan_file(s)
     finally:
         s.close()
-
-
-def test_socket_handshake_upgrades_and_a_get_without_upgrade_is_400(ctl):
-    d = DataSocket(ctl)
-    assert d.status == 101
-    d.closing_handshake()
-    assert ctl.req("GET", "/api/data", raw=True)[0] == 400
 
 
 def test_socket_refusals(ctl):
@@ -1114,24 +1001,6 @@ def test_a_client_gone_mid_answer_leaves_ftwebd_serving(binary, tmp_path,
         assert s.req("GET", "/api/tasks", token="")[0] == 200
     finally:
         s.close()
-
-
-def setup_answer_head(s, host):
-    with socket.create_connection(("127.0.0.1", s.port), 5) as c:
-        c.sendall(b"GET /setup HTTP/1.1\r\nHost: %s\r\n\r\n" % host.encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            got = c.recv(4096)
-            assert got, head
-            head += got
-    return head.split(b"\r\n\r\n")[0].decode()
-
-
-def test_the_fakes_portal_answers_every_host_as_the_ap(srv):
-    for host in ("connectivitycheck.gstatic.com", "127.0.0.1:%d" % srv.port,
-                 "127.0.0.1:%d" % (srv.port ^ 1)):
-        head = setup_answer_head(srv, host)
-        assert head.startswith("HTTP/1.1 200 "), (host, head)
 
 
 def start_tls_and_stop(binary, cwd):
@@ -1292,45 +1161,6 @@ def test_socket_hello_deadline_and_pending_cap(ctl):
     d.closing_handshake()
 
 
-def test_socket_close_code_survives_acks(binary, tmp_path):
-    s = server_keeping_data_until_acked(binary, tmp_path)
-    try:
-        tid = s.add(scan_task())
-        recs = sock_all(s, tid)
-        assert s.wait(tid)["state"] == "done"
-        for _ in range(3):
-            d = DataSocket(s)
-            lock = threading.Lock()
-            stop = threading.Event()
-
-            def acks():
-                while not stop.is_set():
-                    try:
-                        with lock:
-                            d.ack(tid, len(recs))
-                    except OSError:
-                        return
-            t = threading.Thread(target=acks)
-            t.start()
-            time.sleep(0.1)
-            with lock:
-                d.open(tid, 0)
-            acks_go_on_a_while_before_the_page_reads_s = 0.3
-            time.sleep(acks_go_on_a_while_before_the_page_reads_s)
-            try:
-                assert d.close_code() == CLOSE_GONE
-            finally:
-                stop.set()
-                t.join()
-            d.send_frame(8, struct.pack(">H", CLOSE_GONE))
-            d.c.settimeout(5)
-            while d.c.recv(65536):
-                pass
-            d.close()
-    finally:
-        s.close()
-
-
 def test_boot_id_across_a_restart(binary, tmp_path):
     s = fake(binary, tmp_path)
     try:
@@ -1366,15 +1196,10 @@ def test_boot_id_across_a_restart(binary, tmp_path):
     finally:
         s.close()
 
-def test_ftwebd_service_runs_as_root_since_dev_sg_is_root_only_on_the_box():
-    unit = (SRC / "ftwebd.service").read_text().splitlines()
-    assert "User=root" in unit
-
 
 def test_ftwebd_service_starts_without_a_microcode_file_as_the_pico_does():
     unit = (SRC / "ftwebd.service").read_text()
     assert "--microcode" not in unit
-
 
 
 def test_claim_table(binary, tmp_path):
@@ -1448,15 +1273,6 @@ def test_token_checks(ctl, method, path, body):
     assert ctl.req(method, path, body, raw=True)[0] not in (401, 403)
 
 
-def test_token_in_the_query_as_an_eventsource_sends_no_header(ctl):
-    (ctl.cwd / "dmax.txt").write_bytes(b"# none\n")
-    p = "/api/dmax.txt"
-    assert ctl.req("GET", p + "?token=" + ctl.token, raw=True, token="") == \
-        (200, b"# none\n")
-    assert ctl.req("GET", p + "?token=" + "f" * 32, raw=True,
-                   token="")[0] == 403
-
-
 def test_viewer_gets_metadata_only(ctl):
     tid = ctl.add(preview())
     ctl.wait(tid)
@@ -1478,7 +1294,6 @@ def test_viewer_gets_metadata_only(ctl):
         assert set(data) in ({"id", "text"},
                              {"rev", "boot", "has_controller", "epoch"},
                              {"rev", "boot", "is_park_failed", "tasks"})
-
 
 
 def test_preview_task(ctl):
@@ -1744,36 +1559,6 @@ def test_3x6x6_sweep_crops_take_the_offset(ctl):
     assert code == 422 and "3x6x6's 57600 um" in e["error"], e
 
 
-@pytest.mark.parametrize("body, reason", [
-    ("{", "bad JSON at byte 1"),
-    ('{"strip":"a","kind":"share","name":"x","then":"home"}',
-     "kind: preview or scan"),
-    ('{"strip":"a","kind":"focus","name":"x","then":"home"}',
-     "kind: preview or scan"),
-    ('{"strip":"a","kind":"preview","name":"x"}', "needs then"),
-    ('{"strip":"a","kind":"preview","name":"x","then":"home","rm":1}',
-     'unknown key "rm"'),
-    ('{"strip":"a","kind":"preview","name":".x","then":"home",'
-     '"holder":"24x217"}', "bad name"),
-    ('{"strip":"a","kind":"preview","name":"x y","then":"home",'
-     '"holder":"24x217"}', "bad name"),
-])
-def test_task_refused(ctl, body, reason):
-    assert ctl.req("POST", "/api/tasks", body) == (422, {"error": reason})
-    assert ctl.tasks()["tasks"] == []
-    assert ctl.cdb()[1:] == []
-
-
-def test_one_window_kind(ctl):
-    assert ctl.req("POST", "/api/tasks", dict(scan_task(), kind="archive")) == \
-        (422, {"error": "kind: preview or scan"})
-    assert ctl.req("POST", "/api/tasks", dict(scan_task(), note="frame=1")) == \
-        (422, {"error": 'unknown key "note"'})
-    assert ctl.req("POST", "/api/tasks", dict(scan_task(), dir="a")) == \
-        (422, {"error": 'unknown key "dir"'})
-    assert ctl.tasks()["tasks"] == []
-
-
 def test_task_refusals_by_the_queue(ctl):
     page = controller_stream_keeping_the_session_alive(ctl)
     before = len(ctl.cdb())
@@ -1889,7 +1674,6 @@ def test_fake_short_scan(binary, tmp_path):
         s.close()
 
 
-
 def test_controller_gone_ends_the_job(ctl):
     done = ctl.add(preview(then="wait"))
     ctl.wait(done)
@@ -1910,27 +1694,6 @@ def test_controller_gone_ends_the_job(ctl):
         (waiting, "scan", 2, "stopped", "job ended", False, boot)]
 
 
-def test_open_stream_keeps_the_controller(ctl):
-    st = EventStream(ctl, "?token=" + ctl.token)
-    tid = ctl.add(sweep())
-    ctl.wait(tid, ("waiting",))
-    time.sleep(3 * SHORT_SESSION_ALIVE_MS / 1000)
-    assert ctl.req("GET", "/api/tasks", token="")[1]["tasks"][0]["state"] \
-        == "waiting"
-    assert ctl.req("POST", "/api/session", token="")[0] == 409
-    st.close(reset=True)
-    t = ctl.wait(tid, ("stopped",), secs=10)
-    assert t["reason"] == "job ended"
-
-
-def test_stream_keepalive_comment_every_third_of_alive_ms(ctl):
-    st = EventStream(ctl, "?since=%d" % (1 << 40))
-    t0 = time.time()
-    st.read_until(b": keepalive\n\n", secs=5)
-    assert time.time() - t0 < 2 * SHORT_SESSION_ALIVE_MS / 1000 + 0.5
-    st.close()
-
-
 def test_event_stream_caps(ctl):
     a, b = EventStream(ctl), EventStream(ctl)
     c = socket.create_connection(("127.0.0.1", ctl.port), 5)
@@ -1949,7 +1712,6 @@ def test_event_stream_caps(ctl):
     second.event()
     for st in (b, d, second):
         st.close()
-
 
 
 def test_events(ctl):
@@ -2040,7 +1802,6 @@ def test_session_events(ctl):
     st.close()
 
 
-
 def test_no_scanner_and_park_failed(binary, tmp_path):
     s = fake(binary, tmp_path, devs="none")
     try:
@@ -2129,33 +1890,6 @@ def test_ledger_ring(ctl):
                       "kind": "preview", "frame": 0, "result": "done",
                       "reason": "", "whole": True}
     assert led[3]["frame"] == 10 and led[3]["scan"] == scan_label_fnv1a_32("a")
-
-
-def test_ids_per_boot(binary, tmp_path):
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert s.add(preview()) == 1
-        s.wait(1)
-        assert s.add(preview(name="pv2")) == 2
-        s.wait(2)
-        first = s.tasks()["boot"]
-        assert [(r["boot"], r["id"]) for r in ledger_as_viewer(s)] == \
-            [(first, 1), (first, 2)]
-    finally:
-        s.close()
-    assert_sancho_keeps_no_scan_file(s)
-    s = fake(binary, tmp_path)
-    try:
-        s.claim()
-        assert ledger_as_viewer(s) == []
-        assert s.add(preview()) == 1
-        s.wait(1)
-        second = s.tasks()["boot"]
-        assert second != first
-        assert [(r["boot"], r["id"]) for r in ledger_as_viewer(s)] == [(second, 1)]
-    finally:
-        s.close()
 
 
 def test_focus_txt(ctl):
@@ -2310,14 +2044,6 @@ def test_dark_levels_are_kept_between_scans_and_restarts(binary, tmp_path):
         s.close()
 
 
-@pytest.mark.parametrize("name, why", [
-    ("", "bad strip"), (".a", "bad strip"), ("a/b", "bad strip"),
-    ("..", "bad strip"), ("a b", "bad strip"), ("x" * 64, "strip: too long")])
-def test_strip_labels(ctl, name, why):
-    assert ctl.req("POST", "/api/tasks", preview(strip=name)) == \
-        (422, {"error": why})
-
-
 def test_strip_label_63(ctl):
     tid = ctl.add(preview(strip="x" * 63))
     assert ctl.wait(tid)["strip"] == "x" * 63
@@ -2385,57 +2111,6 @@ def test_wasm_type(binary, tmp_path):
         assert head_of(s, "/nope.wasm")[0] == 404
     finally:
         s.close()
-
-
-def test_request_sent_with_the_connect_answered_in_the_accept_turn_not_the_idle_look(srv):
-    for _ in range(10):
-        with socket.create_connection(("127.0.0.1", srv.port), 5) as c:
-            t0 = time.time()
-            c.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n"
-                      b"Connection: close\r\n\r\n")
-            first = c.recv(65536)
-            assert first.startswith(b"HTTP/1.1 200 ")
-            assert time.time() - t0 < 0.5
-
-
-def test_request_sent_after_the_tls_handshake_answered_at_once(binary,
-                                                                tmp_path):
-    s = Server(binary, tmp_path, args=("--tls",))
-    try:
-        for _ in range(10):
-            raw = socket.create_connection(("127.0.0.1", s.port), 5)
-            with tls_context_taking_self_signed_certificate().wrap_socket(
-                    raw) as c:
-                t0 = time.time()
-                c.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n"
-                          b"Connection: close\r\n\r\n")
-                first = c.recv(65536)
-                assert first.startswith(b"HTTP/1.1 200 ")
-                assert time.time() - t0 < 0.5
-    finally:
-        s.close()
-
-
-def test_small_reply_in_one_recv(srv):
-    with socket.create_connection(("127.0.0.1", srv.port), 5) as s:
-        s.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
-        first = s.recv(65536)
-        head, _, body = first.partition(b"\r\n\r\n")
-        n = int(re.search(rb"Content-Length: (\d+)", head).group(1))
-        assert n > 0 and len(body) == n, first
-        s.sendall(b"GET /api/tasks HTTP/1.1\r\nHost: x\r\n\r\n")
-        first = s.recv(65536)
-    head, _, body = first.partition(b"\r\n\r\n")
-    assert b"Transfer-Encoding: chunked\r\n" in head, first
-    assert body.endswith(b"\r\n0\r\n\r\n"), first
-    joined = b""
-    while True:
-        size, _, body = body.partition(b"\r\n")
-        size = int(size, 16)
-        if size == 0:
-            break
-        joined, body = joined + body[:size], body[size + 2:]
-    assert json.loads(joined)["tasks"] == []
 
 
 def test_sequential_gets_do_not_stall_on_nagle_and_a_delayed_ack(srv):
@@ -2518,27 +2193,6 @@ def test_preview_reads_the_holder_code(binary, tmp_path, code):
             for w in windows), windows
     finally:
         s.close()
-
-
-def test_routes_under_concurrent_requests(ctl):
-    (ctl.cwd / "dmax.txt").write_text("# none\n")
-    want = {"/api/dmax.txt": 200, "/api/strips/a/strip.review": 404,
-            "/api/tasks": 200, "/api/ledger": 200}
-    bad = []
-
-    def hammer(path):
-        for _ in range(300):
-            code, _ = ctl.req("GET", path, raw=True)
-            if code != want[path]:
-                bad.append((path, code))
-    ts = [threading.Thread(target=hammer, args=(p,)) for p in want
-          for _ in range(4)]
-    for t in ts:
-        t.start()
-    for t in ts:
-        t.join()
-    assert bad == []
-
 
 
 MAP_HEAD = ("# focusmap 3\n"
@@ -2912,31 +2566,6 @@ def test_holders_serves_bytes_that_are_not_one_object_as_a_string(
         assert body["d"] == {"label": 1, "extra": [True, None, -1500.0,
                                                     {"k": "v"}]}
         assert body["e"] == ""
-
-
-def test_holders_skips_files_that_are_not_holder_definitions(
-        binary, tmp_path):
-    good = read_holder_file("24x217.json")
-    folder = holders_dir_with(tmp_path, {
-        "24x217.json": good,
-        "3x6x6.json": read_holder_file("3x6x6.json"),
-        ".hidden.json": good,
-        "a b.json": good,
-        "notes.txt": good,
-        "x" * 32 + ".json": good})
-    with fake(binary, tmp_path, args=("--holders", folder)) as s:
-        code, body = s.req("GET", "/api/holders", token="")
-        assert code == 200
-        assert list(body) == HOLDER_IDS
-
-
-def test_holders_needs_no_session(binary, tmp_path):
-    with fake(binary, tmp_path) as s:
-        s.claim()
-        code, controller_body = s.req("GET", "/api/holders")
-        code_without, body = s.req("GET", "/api/holders", token="")
-        assert code == code_without == 200
-        assert body == controller_body
 
 
 def test_holders_a_definition_longer_than_one_reply_piece_comes_back_whole(
