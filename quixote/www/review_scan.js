@@ -34,7 +34,7 @@ function scanStep(run) {
 function scanChange(changeOrItsPromise) {
   const scanId = openScanId;
   return scanStep(async (sc) => {
-    const r = await ft("scanChange", sc.frames, await changeOrItsPromise);
+    const r = await ft("scanChange", sc.frames, { ...(await changeOrItsPromise), new_frame_paper: sc.paper });
     sc.frames = r.frames;
     if (r.film) {
       const facts = await scanRule("facts", { scan: { ...sc, emulsion: r.emulsion } }),
@@ -73,7 +73,7 @@ function scanSync() {
     fastest: frameFastestOverride,
     dust: Object.fromEntries(frames.map((f) => [f.n, dustOf(f.n)])),
     detail: nrs,
-    print: printEditGenerations.isPrintRead ? { name: nm, cmyd: kk, tone: tones, rotate: turns } : undefined,
+    print: printEditGenerations.isPrintRead ? { name: nm, cmyd: kk, tone: tones, rotate: turns, paper: framePapers } : undefined,
     film,
   });
   change.catch(() => null);

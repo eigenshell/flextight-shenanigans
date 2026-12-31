@@ -201,7 +201,7 @@ A stock's look: the emulsion settings that give its characteristic colour.
 _Avoid_: preset, LUT
 
 **Paper**:
-The photographic paper a print is made on.
+The photographic paper a frame's print is made on. Each frame has its own; the scan's paper in scan.json is only the one its new frames start on.
 
 **Clicks**:
 The Cyan, Magenta, Yellow, and Density filter adjustments (C, M, Y, D) that set a print's colour. One click is a third of 2.5 cc.
@@ -216,7 +216,7 @@ The tone and colour settings applied to a frame in the editor.
 _Avoid_: grade, filter
 
 **Strip print**:
-The strip's print choices, kept as strip.print: its stock and paper, and each frame's clicks, tone, rotation, name and noise reduction. Every frame print is made from it.
+The strip's print choices, kept as strip.print: its stock, the paper frames start on, and each frame's own paper, clicks, tone, rotation, name and noise reduction. Every frame print is made from it.
 _Avoid_: print file, print state
 
 **Frame print**:

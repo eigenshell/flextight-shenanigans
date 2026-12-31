@@ -33,6 +33,7 @@ async function review(s) {
   kk = {};
   tones = {};
   turns = {};
+  framePapers = {};
   nm = {};
   printEditGenerations = noPrintEdits();
   scanning.clear();
@@ -162,8 +163,8 @@ function wire() {
   $("fdmax").onclick = () => fastestSet(sel, false);
   toggleWire($("fdust"), (on) => dustSet(sel, on));
   toggleWire($("fnr"), (on) => nrSet(sel, on));
-  $("pfilm").onchange = () => setFilm("printEmulsion", $("pfilm").value);
-  $("ppaper").onchange = () => setFilm("printPaper", $("ppaper").value);
+  $("pfilm").onchange = () => setFilm($("pfilm").value);
+  $("ppaper").onchange = () => paperPick($("ppaper").value);
   $("tl").onclick = () => turn(-90);
   $("tr").onclick = () => turn(90);
   $("zm").onclick = toggleZoom;

@@ -139,6 +139,7 @@ async function pick(n, onPicking = () => {}) {
   prefetch();
 }
 function keys(n) {
+  paperCtrl(n);
   printSlidersShow($("keys"), { cmyd: kOf(n), tone: toneOf(n) },
                    { isBlackAndWhite: filmIsBlackAndWhite(film ? film.emulsion : scanStockId()) }, moveSlider, copyToOtherFrames);
   copyButtonShow($("keys"), copyFacts);

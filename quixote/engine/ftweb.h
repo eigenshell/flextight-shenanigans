@@ -62,6 +62,8 @@ int ftw_print_load(ftw* w, const char* text, size_t n);
 int ftw_print_new(ftw* w, const char* emulsion);
 int ftw_print_emulsion(ftw* w, const char* emulsion);
 int ftw_print_paper(ftw* w, const char* paper);
+int ftw_print_frame_paper(ftw* w, int frame, const char* paper);
+int ftw_print_paper_of(ftw* w, int frame);
 int ftw_print_film(ftw* w);
 int ftw_print_get(ftw* w, int frame, int* cmyd);
 int ftw_print_clicks(ftw* w, int frame, int c, int m, int y, int d);

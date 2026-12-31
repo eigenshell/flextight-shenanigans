@@ -2,7 +2,6 @@
 #include "ft_print_file.h"
 
 #include <math.h>
-#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +14,7 @@
 #define MAX_LINE_BYTES 256
 #define MAX_ROTATION_DEGREES 270
 #define BEFORE_ANY_FRAME (-1)
+#define NO_PAPER_WORD "none"
 #define NAME_RULE "is not 1..64 of A-Z a-z 0-9 . _ - (not starting with .)"
 
 static bool parse_whole_numbers(const char* text, uint32_t count, double limit,
@@ -105,6 +105,7 @@ static void drop_frame_if_empty(ft_print_file* print_file, int32_t slot) {
   if(are_clicks_auto(frame->clicks) == false ||
      ft_is_tone_zero(frame->tone) == false ||
      frame->clockwise_rotation_degrees != 0 ||
+     frame->has_own_paper ||
      frame->file_name_or_empty[0] != '\0') {
     return;
   }
@@ -124,6 +125,7 @@ typedef struct parser {
   bool has_tone;
   bool has_rotation;
   bool has_name;
+  bool has_frame_paper;
 } parser;
 
 static int32_t start_frame(parser* state, char* section_without_brackets,
@@ -157,6 +159,7 @@ static int32_t start_frame(parser* state, char* section_without_brackets,
   state->has_tone = false;
   state->has_rotation = false;
   state->has_name = false;
+  state->has_frame_paper = false;
   return 0;
 }
 
@@ -178,30 +181,49 @@ static int32_t read_tone(parser* state, const char* value,
   return 0;
 }
 
+static int32_t read_paper(parser* state, const char* value, bool* was_set,
+                          char* paper_id, ft_err* error) {
+  unsigned line_number = state->line_number;
+  if(state->emulsion == NULL) {
+    return ft_fail(error, "line %u: paper: before emulsion", line_number);
+  }
+  if(*was_set) {
+    return ft_fail(error, "line %u: paper: set twice", line_number);
+  }
+  const ft_paper* paper = ft_find_paper(value);
+  if(paper == NULL) {
+    return ft_fail(error, "line %u: paper: '%.40s' is not a paper", line_number,
+                   value);
+  }
+  ft_err inner_error;
+  if(ft_check_paper(paper, state->emulsion, &inner_error) != 0) {
+    return ft_fail(error, "line %u: paper: %.180s", line_number,
+                   inner_error.message);
+  }
+  memcpy(paper_id, paper->id, strlen(paper->id) + 1);
+  *was_set = true;
+  return 0;
+}
+
+static int32_t read_frame_paper(parser* state, const char* value,
+                                ft_print_file_frame* frame, ft_err* error) {
+  frame->has_own_paper = true;
+  bool is_no_paper =
+    state->has_frame_paper == false && strcmp(value, NO_PAPER_WORD) == 0;
+  if(is_no_paper) {
+    state->has_frame_paper = true;
+    return 0;
+  }
+  return read_paper(state, value, &state->has_frame_paper,
+                    frame->own_paper_id_or_empty, error);
+}
+
 static int32_t read_key_value(parser* state, const char* key, const char* value,
                               ft_err* error) {
   unsigned line_number = state->line_number;
   if(state->current_slot == BEFORE_ANY_FRAME && strcmp(key, "paper") == 0) {
-    if(state->emulsion == NULL) {
-      return ft_fail(error, "line %u: paper: before emulsion", line_number);
-    }
-    if(state->has_paper) {
-      return ft_fail(error, "line %u: paper: set twice", line_number);
-    }
-    const ft_paper* paper = ft_find_paper(value);
-    if(paper == NULL) {
-      return ft_fail(error, "line %u: paper: '%.40s' is not a paper",
-                     line_number, value);
-    }
-    ft_err inner_error;
-    if(ft_check_paper(paper, state->emulsion, &inner_error) != 0) {
-      return ft_fail(error, "line %u: paper: %.180s", line_number,
-                     inner_error.message);
-    }
-    memcpy(state->print_file->paper_id_or_empty, paper->id,
-           strlen(paper->id) + 1);
-    state->has_paper = true;
-    return 0;
+    return read_paper(state, value, &state->has_paper,
+                      state->print_file->paper_id_or_empty, error);
   }
   if(state->current_slot == BEFORE_ANY_FRAME) {
     if(strcmp(key, "emulsion") != 0) {
@@ -245,6 +267,9 @@ static int32_t read_key_value(parser* state, const char* key, const char* value,
     frame->clockwise_rotation_degrees = degrees;
     state->has_rotation = true;
     return 0;
+  }
+  if(strcmp(key, "paper") == 0) {
+    return read_frame_paper(state, value, frame, error);
   }
   if(strcmp(key, "tone") == 0) return read_tone(state, value, frame, error);
   if(strcmp(key, "cmyd") != 0) {
@@ -372,7 +397,15 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
       ft_append_text(&buffer, frame->file_name_or_empty);
       ft_append_text(&buffer, "\n");
     }
-    bool is_alone = frame->clockwise_rotation_degrees == 0 &&
+    if(frame->has_own_paper) {
+      ft_append_text(&buffer, "paper = ");
+      ft_append_text(&buffer, frame->own_paper_id_or_empty[0] != '\0'
+                                ? frame->own_paper_id_or_empty
+                                : NO_PAPER_WORD);
+      ft_append_text(&buffer, "\n");
+    }
+    bool is_alone = frame->has_own_paper == false &&
+                    frame->clockwise_rotation_degrees == 0 &&
                     frame->file_name_or_empty[0] == '\0' &&
                     ft_is_tone_zero(frame->tone);
     if(are_clicks_auto(*clicks) == false || is_alone) {
@@ -393,12 +426,12 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
   return buffer.length;
 }
 
-int32_t ft_set_print_paper(ft_print_file* print_file,
-                           const char* paper_id_or_empty, ft_err* error) {
-  if(paper_id_or_empty[0] == '\0') {
-    print_file->paper_id_or_empty[0] = '\0';
-    return 0;
-  }
+static int32_t find_canonical_paper_id(const ft_print_file* print_file,
+                                       const char* paper_id_or_empty,
+                                       const char** canonical_id,
+                                       ft_err* error) {
+  *canonical_id = "";
+  if(paper_id_or_empty[0] == '\0') return 0;
   const ft_paper* paper = ft_find_paper(paper_id_or_empty);
   if(paper == NULL) {
     return ft_fail(error, "paper: '%.40s' is not a paper", paper_id_or_empty);
@@ -407,7 +440,18 @@ int32_t ft_set_print_paper(ft_print_file* print_file,
      0) {
     return -1;
   }
-  memcpy(print_file->paper_id_or_empty, paper->id, strlen(paper->id) + 1);
+  *canonical_id = paper->id;
+  return 0;
+}
+
+int32_t ft_set_print_paper(ft_print_file* print_file,
+                           const char* paper_id_or_empty, ft_err* error) {
+  const char* paper_id;
+  if(find_canonical_paper_id(print_file, paper_id_or_empty, &paper_id, error) !=
+     0) {
+    return -1;
+  }
+  memcpy(print_file->paper_id_or_empty, paper_id, strlen(paper_id) + 1);
   return 0;
 }
 
@@ -425,6 +469,37 @@ static int32_t get_or_create_slot(ft_print_file* print_file, int32_t frame,
   *slot = insert_frame_slot_in_order_or_minus_1(print_file, frame);
   if(*slot < 0)
     return ft_fail(error, "more than %d frames", FT_MAX_FRAMES_PER_STRIP);
+  return 0;
+}
+
+const char* ft_get_print_frame_paper(const ft_print_file* print_file,
+                                     int32_t frame) {
+  int32_t slot = find_frame_slot_or_minus_1(print_file, frame);
+  bool has_own_paper = slot >= 0 && print_file->frames[slot].has_own_paper;
+  return has_own_paper ? print_file->frames[slot].own_paper_id_or_empty
+                       : print_file->paper_id_or_empty;
+}
+
+int32_t ft_set_print_frame_paper(ft_print_file* print_file, int32_t frame,
+                                 const char* paper_id_or_empty, ft_err* error) {
+  if(is_frame_number(frame) == false) {
+    return ft_fail(error, "frame %d (0..%d)", (int)frame, MAX_FRAME_NUMBER);
+  }
+  const char* paper_id;
+  if(find_canonical_paper_id(print_file, paper_id_or_empty, &paper_id, error) !=
+     0) {
+    return -1;
+  }
+  bool is_own = strcmp(paper_id, print_file->paper_id_or_empty) != 0;
+  int32_t slot;
+  if(get_or_create_slot(print_file, frame, is_own, &slot, error) != 0) {
+    return -1;
+  }
+  if(slot < 0) return 0;
+  print_file->frames[slot].has_own_paper = is_own;
+  memcpy(print_file->frames[slot].own_paper_id_or_empty, is_own ? paper_id : "",
+         is_own ? strlen(paper_id) + 1 : 1);
+  drop_frame_if_empty(print_file, slot);
   return 0;
 }
 

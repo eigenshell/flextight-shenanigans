@@ -2,6 +2,7 @@
 #ifndef FT_PRINT_FILE_H
 #define FT_PRINT_FILE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,6 +18,8 @@ typedef struct ft_print_file_frame {
   ft_cmyd clicks;
   ft_tone tone;
   int32_t clockwise_rotation_degrees;
+  bool has_own_paper;
+  char own_paper_id_or_empty[FT_PRINT_ID_BYTES];
   char file_name_or_empty[FT_PRINT_NAME_BYTES];
 } ft_print_file_frame;
 
@@ -37,6 +40,12 @@ size_t ft_format_print_file(const ft_print_file* print_file, char* text,
 
 int32_t ft_set_print_paper(ft_print_file* print_file,
                            const char* paper_id_or_empty, ft_err* error);
+
+const char* ft_get_print_frame_paper(const ft_print_file* print_file,
+                                     int32_t frame);
+
+int32_t ft_set_print_frame_paper(ft_print_file* print_file, int32_t frame,
+                                 const char* paper_id_or_empty, ft_err* error);
 
 ft_cmyd ft_get_print_clicks(const ft_print_file* print_file, int32_t frame);
 

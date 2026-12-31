@@ -6,12 +6,13 @@
 #include "qx_scan_record.h"
 #include "test/ftest.h"
 
-#define NEW_ENTRY(n, rest)                                       \
-  "{\"n\":" n                                                    \
-  ",\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null," \
-  "\"fastest\":false,\"hdr\":false,\"name\":\"\","               \
-  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"          \
-  "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}," \
+#define NEW_ENTRY(n, rest)                                                     \
+  "{\"n\":" n                                                                  \
+  ",\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"               \
+  "\"fastest\":false,\"hdr\":false,\"name\":\"\","                             \
+  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"                        \
+  "\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}" \
+  ","                                                                          \
   "\"focus\":null,\"raw\":null," rest "}"
 #define NOT_FAILED_NO_JPEG "\"failed\":null,\"out\":null,\"earlier\":[]"
 
@@ -38,7 +39,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":11,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":12,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"emulsion\":\"portra400\","
@@ -107,11 +108,37 @@ static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
     "{\"frames\":[{\"n\":2,\"decision\":\"pending\",\"ppi\":null,"
     "\"focus_probe\":1,\"fastest\":true,\"hdr\":true,\"name\":\"\","
     "\"cmyd\":[1,0,0,0],\"tone\":[0,9,0,0],"
-    "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":0,"
+    "\"rotate\":90,\"paper\":\"\",\"dust\":true,\"detail\":{\"nr_sensor\":0,"
     "\"nr_chroma\":0},\"focus\":null,"
     "\"raw\":null," NOT_FAILED_NO_JPEG
     "}],\"gone\":[],\"film\":true,"
     "\"emulsion\":\"e\",\"paper\":\"\"}"));
+}
+
+static void test_a_new_entry_takes_the_paper_new_frames_start_on(void) {
+  CHECK(is_and_free(changed_frames("[{\"n\":1,\"paper\":\"p\"}]",
+                                   "{\"op\":\"failed\",\"n\":1,\"why\":\"w\","
+                                   "\"new_frame_paper\":\"q\"}"),
+                    "{\"frames\":[{\"n\":1,\"paper\":\"p\",\"failed\":\"w\"}],"
+                    "\"gone\":[],\"film\":false}"));
+  char* text = changed_frames("[]",
+                              "{\"op\":\"failed\",\"n\":1,\"why\":\"w\","
+                              "\"new_frame_paper\":\"q\"}");
+  CHECK(text != NULL && strstr(text, "\"paper\":\"q\"") != NULL);
+  free(text);
+}
+
+static void test_sync_sets_the_paper_of_a_frame_only_when_it_is_named(void) {
+  CHECK(is_and_free(
+    changed_frames("[{\"n\":1,\"paper\":\"p\"},{\"n\":2,\"paper\":\"p\"}]",
+                   "{\"op\":\"sync\",\"frames\":["
+                   "{\"n\":1,\"print\":{\"paper\":\"\"}},"
+                   "{\"n\":2,\"print\":{}}]}"),
+    "{\"frames\":[{\"n\":1,\"paper\":\"\",\"decision\":\"pending\","
+    "\"ppi\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\"},"
+    "{\"n\":2,\"paper\":\"p\",\"decision\":\"pending\","
+    "\"ppi\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\"}],"
+    "\"gone\":[],\"film\":false}"));
 }
 
 static void test_prune_keeps_an_entry_that_failed(void) {
@@ -289,7 +316,8 @@ static void test_print_read_sets_only_what_is_truthy(void) {
   const char* scan =
     "{\"emulsion\":\"portra400\",\"paper\":\"\",\"frames\":[{\"n\":1,"
     "\"cmyd\":[0,0,0,0],\"rotate\":0,\"name\":\"\"},{\"n\":2,"
-    "\"cmyd\":[0,-1,0,0],\"tone\":[0,30,0,-40],\"rotate\":90,\"name\":\"x\"}]}";
+    "\"cmyd\":[0,-1,0,0],\"tone\":[0,30,0,-40],\"rotate\":90,\"name\":\"x\","
+    "\"paper\":\"\"}]}";
   qx_scan_record_print print;
   ft_err error;
   CHECK(qx_scan_record_print_read(scan, strlen(scan), &print, &error) == 0);
@@ -299,14 +327,16 @@ static void test_print_read_sets_only_what_is_truthy(void) {
   CHECK(print.frames[0].frame_number == 1 && print.frames[1].frame_number == 2);
   CHECK(print.frames[0].has_clicks == false &&
         print.frames[0].has_rotate == false &&
-        print.frames[0].name == NULL);
+        print.frames[0].name == NULL &&
+        print.frames[0].paper_or_null_when_missing == NULL);
   CHECK(print.frames[1].has_clicks &&
         print.frames[1].cmyd_clicks[1] == -1 &&
         print.frames[1].tone[1] == 30 &&
         print.frames[1].tone[3] == -40 &&
         print.frames[1].has_rotate &&
         print.frames[1].rotate_degrees == 90 &&
-        strcmp(print.frames[1].name, "x") == 0);
+        strcmp(print.frames[1].name, "x") == 0 &&
+        strcmp(print.frames[1].paper_or_null_when_missing, "") == 0);
   qx_scan_record_print_free(&print);
   CHECK(qx_scan_record_print_read("{\"frames\":1}", 12, &print, &error) == -1);
 }
@@ -353,6 +383,8 @@ int main(void) {
   test_missing_entry_is_made_in_order_of_number();
   test_entry_without_a_number_sorts_as_equal_to_its_neighbours();
   test_sync_defaults_as_js_or_print_once_read_and_film();
+  test_a_new_entry_takes_the_paper_new_frames_start_on();
+  test_sync_sets_the_paper_of_a_frame_only_when_it_is_named();
   test_prune_keeps_an_entry_that_failed();
   test_prune_keeps_an_entry_with_a_dng_a_jpeg_or_no_failed();
   test_rescanned_dng_names_the_older_one_gone_failed_null();

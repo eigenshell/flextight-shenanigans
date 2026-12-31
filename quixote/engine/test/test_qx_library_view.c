@@ -507,14 +507,62 @@ static void test_merge(void) {
     "{\"nr_sensor\":0,\"nr_chroma\":3}}]}},\"want\":{\"n\":1,"
     "\"emulsion\":\"b\",\"paper\":\"p\",\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],"
     "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":1}}}",
-    "{\"why\":\"\",\"scan\":{\"emulsion\":\"b\",\"paper\":\"p\","
+    "{\"why\":\"\",\"scan\":{\"emulsion\":\"b\",\"paper\":\"\","
     "\"frames\":[{\"n\":1,\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],\"rotate\":90,"
-    "\"dust\":true,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":3}}]}}"));
+    "\"dust\":true,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":3},"
+    "\"paper\":\"p\"}]}}"));
   CHECK(view_gives_exactly(qx_library_view_merge,
                            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
                            "\"frames\":[]}},\"want\":{\"n\":4}}",
                            "{\"why\":\"frame 4 is no longer in scan.json\","
                            "\"scan\":null}"));
+}
+
+static const char TWO_FRAMES_ON_TWO_PAPERS[] =
+  "\"emulsion\":\"kodak-gold-200\",\"paper\":\"kodak-endura\","
+  "\"frames\":[{\"n\":1,\"raw\":{},\"paper\":\"kodak-royal\"},"
+  "{\"n\":2,\"raw\":{},\"paper\":\"kodak-endura\"}]";
+
+static void test_merge_takes_a_paper_for_the_frame_alone(void) {
+  char input[1024];
+  snprintf(input, sizeof input,
+           "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{%s}},"
+           "\"want\":{\"n\":2,\"emulsion\":\"kodak-gold-200\","
+           "\"paper\":\"\"}}",
+           TWO_FRAMES_ON_TWO_PAPERS);
+  CHECK(view_output_contains(qx_library_view_merge, input,
+                             "\"paper\":\"kodak-endura\",\"frames\":[{\"n\":1,"
+                             "\"raw\":{},\"paper\":\"kodak-royal\"},{\"n\":2,"
+                             "\"raw\":{},\"paper\":\"\""));
+}
+
+static void test_merge_of_a_film_drops_the_papers_it_cannot_print(void) {
+  char input[1024];
+  snprintf(input, sizeof input,
+           "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{%s}},"
+           "\"want\":{\"n\":2,\"emulsion\":\"generic-neg\","
+           "\"paper\":\"\"}}",
+           TWO_FRAMES_ON_TWO_PAPERS);
+  CHECK(view_output_contains(qx_library_view_merge, input,
+                             "\"paper\":\"\",\"frames\":[{\"n\":1,"
+                             "\"raw\":{},\"paper\":\"\"},{\"n\":2,"));
+}
+
+static void test_tiles_note_says_when_the_papers_differ(void) {
+  char input[1024];
+  snprintf(input, sizeof input,
+           "{\"look\":{\"state\":\"ok\",\"proxy\":\"ok\",\"frames\":[],"
+           "\"scan\":{\"created\":\"x\",%s}}}",
+           TWO_FRAMES_ON_TWO_PAPERS);
+  CHECK(view_output_contains(qx_library_view_tiles, input,
+                             "\xc2\xb7 papers differ per frame\""));
+  CHECK(view_output_contains(
+    qx_library_view_tiles,
+    "{\"look\":{\"state\":\"ok\",\"proxy\":\"ok\",\"frames\":[],"
+    "\"scan\":{\"created\":\"x\",\"emulsion\":\"e\",\"paper\":\"\","
+    "\"frames\":[{\"n\":1,\"raw\":{},\"paper\":\"kodak-royal\"},"
+    "{\"n\":2,\"raw\":null,\"paper\":\"\"}]}}}",
+    "\xc2\xb7 on kodak-royal\""));
 }
 
 static void test_name(void) {
@@ -589,9 +637,9 @@ static void test_merge_drops_a_choice_the_editor_left_undefined(void) {
   CHECK(view_output_contains(
     qx_library_view_merge,
     "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{\"emulsion\":"
-    "\"a\",\"paper\":\"p\",\"frames\":[{\"n\":1}]}},\"want\":{\"n\":1,"
+    "\"a\",\"frames\":[{\"n\":1,\"paper\":\"p\"}]}},\"want\":{\"n\":1,"
     "\"emulsion\":\"b\"}}",
-    "\"scan\":{\"emulsion\":\"b\",\"frames\":"));
+    "\"scan\":{\"emulsion\":\"b\",\"frames\":[{\"n\":1,\"detail\":{}}]"));
 }
 
 static void test_frame_whose_raw_has_no_file_or_bytes_is_n_a(void) {
@@ -646,6 +694,9 @@ int main(void) {
   test_fit_without_room_asks_for_edge_0();
   test_canvas_of_exif_orientation_6_swaps_the_sides();
   test_merge();
+  test_merge_takes_a_paper_for_the_frame_alone();
+  test_merge_of_a_film_drops_the_papers_it_cannot_print();
+  test_tiles_note_says_when_the_papers_differ();
   test_merge_drops_a_choice_the_editor_left_undefined();
   test_name();
   return TEST_DONE();

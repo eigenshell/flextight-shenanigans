@@ -60,7 +60,7 @@ const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab">
 <canvas id="fz" hidden></canvas></div>
 <div id="bw"><canvas id="big" width="0" height="0"></canvas><p id="bigwhy" class="note err" role="status"></p></div>
 <aside><h2><em id="ftab">—</em>Frame</h2><div class="pan"><div class="n"><b id="fno">—</b><span id="fst" class="tag"></span><input id="name" aria-label="Frame name" spellcheck="false" autocomplete="off"></div>
-<div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper the strip prints on"></select></div>
+<div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper this frame prints on"></select></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button><select id="fppi" aria-label="Frame resolution"></select></div>
 <div class="ctl"><div class="seg full" role="group" aria-label="Fast or Dmax"><button id="ffast" aria-pressed="false">Fast</button><button id="fdmax" aria-pressed="true">Dmax</button></div><button class="tog" id="fprobe" aria-pressed="false">Probe focus</button><span id="fgap" aria-hidden="true"></span><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>

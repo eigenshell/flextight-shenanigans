@@ -50,6 +50,12 @@ int32_t qx_print_change_emulsion(qx_print* print, const char* emulsion_id,
 int32_t qx_print_set_paper(qx_print* print, const char* paper_id, qx_out* reply,
                            ft_err* error_or_null);
 
+int32_t qx_print_set_frame_paper(qx_print* print, int32_t frame,
+                                 const char* paper_id, ft_err* error_or_null);
+
+const char* qx_print_paper_of_or_null(const qx_print* print, int32_t frame,
+                                      ft_err* error_or_null);
+
 int32_t qx_print_film_json(const qx_print* print, qx_out* reply,
                            ft_err* error_or_null);
 
@@ -98,6 +104,7 @@ int32_t qx_print_make_frame_print(qx_print* print, int32_t frame,
                                   ft_err* error_or_null);
 
 int32_t qx_print_make_whole_strip_print(qx_print* print,
+                                        int32_t frame_whose_paper,
                                         qx_frame_print* frame_print,
                                         ft_err* error_or_null);
 

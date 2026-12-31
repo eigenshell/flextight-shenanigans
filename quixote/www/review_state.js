@@ -40,12 +40,13 @@ let nrs = {};
 const nrOf = (n) => nrs[n] || NR_ON,
   nrOn = (n) => nrOf(n).nr_sensor > 0,
   sameDetail = (a, b) => !!a && !!b && a.nr_sensor === b.nr_sensor && a.nr_chroma === b.nr_chroma;
-const noPrintEdits = () => ({ k: {}, tone: {}, t: {} });
+const noPrintEdits = () => ({ k: {}, tone: {}, t: {}, paper: {} });
 let pvOk = 0,
   pvImg = null,
   kk = {},
   tones = {},
   turns = {},
+  framePapers = {},
   nm = {},
   printEditGenerations = noPrintEdits(),
   scanning = new Set(),

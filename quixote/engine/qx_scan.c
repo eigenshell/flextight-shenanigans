@@ -103,6 +103,7 @@ static const field FRAME[] = {
   {"cmyd", KIND_FOUR_WHOLE_NUMBERS, false, NULL},
   {"tone", KIND_FOUR_WHOLE_NUMBERS, false, NULL},
   {"rotate", KIND_ROTATE_DEGREES, false, NULL},
+  {"paper", KIND_STRING, false, NULL},
   {"dust", KIND_BOOL, false, NULL},
   {"detail", KIND_OBJECT, false, DETAIL_NOISE_REDUCTION},
   {"focus", KIND_OBJECT, true, FRAME_FOCUS},
@@ -779,6 +780,17 @@ static int bring_up_v10_to_v11(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(11));
 }
 
+static int bring_up_v11_to_v12(qx_json* record) {
+  const qx_json* paper_of_every_frame = qx_json_get(record, "paper");
+  for(qx_json* frame = first_frame_or_null(record);
+      frame != NULL && paper_of_every_frame != NULL; frame = frame->next) {
+    if(qx_json_is_object(frame) == false) continue;
+    if(qx_json_set(frame, "paper", qx_json_new_copy(paper_of_every_frame)) != 0)
+      return -1;
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(12));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -868,6 +880,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 8) rc = bring_up_v8_to_v9(record);
   if(rc == 0 && number <= 9) rc = bring_up_v9_to_v10(record);
   if(rc == 0 && number <= 10) rc = bring_up_v10_to_v11(record);
+  if(rc == 0 && number <= 11) rc = bring_up_v11_to_v12(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

@@ -8,6 +8,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "ft_emulsion.h"
+#include "ft_paper.h"
 #include "qx_cli_develop.h"
 #include "qx_cli_dust.h"
 #include "qx_cli_engine.h"
@@ -79,6 +81,19 @@ static void write_wanted_four_numbers(const look_want* want, const char* key,
   write_member_unless_missing(key, qx_json_get(from, key), out);
 }
 
+static bool does_the_wanted_film_print_on(const look_want* want,
+                                          const qx_json* paper_or_null) {
+  if(want->settings->emulsion_or_null == NULL ||
+     qx_json_is_js_truthy(paper_or_null) == false)
+    return true;
+  const ft_emulsion* emulsion =
+    ft_find_emulsion(want->settings->emulsion_or_null);
+  const ft_paper* paper = ft_find_paper(paper_or_null->string);
+  return emulsion == NULL ||
+         paper == NULL ||
+         ft_check_paper(paper, emulsion, NULL) == 0;
+}
+
 static void write_wanted_print(const look_want* want, ft_text_buffer* out) {
   const qx_cli_print_settings* settings = want->settings;
   if(settings->emulsion_or_null != NULL) {
@@ -92,7 +107,12 @@ static void write_wanted_print(const look_want* want, ft_text_buffer* out) {
     ft_append_text(out, ",\"paper\":");
     qx_json_write_string(qx_cli_print_paper_id(settings->paper_or_null), out);
   } else {
-    write_member_unless_missing("paper", qx_json_get(want->scan, "paper"), out);
+    const qx_json* paper = qx_json_get(want->entry, "paper");
+    if(does_the_wanted_film_print_on(want, paper)) {
+      write_member_unless_missing("paper", paper, out);
+    } else {
+      ft_append_text(out, ",\"paper\":\"\"");
+    }
   }
   write_wanted_four_numbers(
     want, "cmyd", settings->has_clicks ? settings->cmyd_clicks : NULL, out);
@@ -274,7 +294,7 @@ static int32_t write_view_input(const void* context, ft_text_buffer* out,
   qx_json_write(parts[1], out);
   write_member_unless_missing("emulsion", qx_json_get(parts[0], "emulsion"),
                               out);
-  write_member_unless_missing("paper", qx_json_get(parts[0], "paper"), out);
+  write_member_unless_missing("paper", qx_json_get(parts[1], "paper"), out);
   ft_append_text(out, "}");
   return 0;
 }
@@ -310,7 +330,7 @@ static void print_view_words(const qx_cli_place* place, int32_t frame,
                              const qx_json* view, const qx_json* scan,
                              const qx_json* entry) {
   const qx_json* papers = qx_json_get(view, "papers");
-  const char* paper = qx_cli_text_member_or_empty(scan, "paper");
+  const char* paper = qx_cli_text_member_or_empty(entry, "paper");
   printf("scan %s frame %d: %s\n", place->id, (int)frame,
          qx_cli_text_member_or_empty(view, "state"));
   printf("film: %s\n", qx_cli_text_member_or_empty(scan, "emulsion"));
@@ -353,7 +373,7 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
       {"id", QX_CLI_FIELD_TEXT, place->id, 0, NULL},
       {"frame", QX_CLI_FIELD_NUMBER, NULL, options->frame, NULL},
       {"emulsion", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "emulsion")},
-      {"paper", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "paper")},
+      {"paper", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "paper")},
       {"cmyd", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "cmyd")},
       {"tone", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "tone")},
       {"rotate", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "rotate")},

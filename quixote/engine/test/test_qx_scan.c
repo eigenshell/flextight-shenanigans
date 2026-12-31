@@ -7,66 +7,67 @@
 #include "test/ftest.h"
 
 static const char SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING[] =
-  "{\"schema\":11,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
-  ":\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"au"
-  "to\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"j"
-  "peg\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip"
-  ".dng\",\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[{\"n\":1,"
-  "\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":f"
-  "alse,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"r"
-  "otate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"fo"
-  "cus\":null,\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":10,\"sha256\":\"abab"
-  "abababababababababababababababababababababababababababababab\",\"task\":7,"
-  "\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":{\"file"
-  "\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\",\"libft\":\"1.0.0-alpha1"
-  "\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":["
-  "0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chro"
-  "ma\":2}},\"earlier\":[]},{\"n\":2,\"decision\":\"confirmed\",\"ppi\":null,"
-  "\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd"
-  "\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\""
-  "nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/02.d"
-  "ng\",\"bytes\":10,\"sha256\":\"abababababababababababababababababababababa"
-  "babababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows\":nu"
-  "ll},\"failed\":null,\"out\":null,\"earlier\":[]},{\"n\":3,\"decision\":\"c"
-  "onfirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":fal"
-  "se,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust"
-  "\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw"
-  "\":{\"file\":\"raw/03.dng\",\"bytes\":10,\"sha256\":\"abababababababababab"
-  "abababababababababababababababababababababab\",\"task\":7,\"boot\":1,\"col"
-  "umns\":null,\"rows\":null},\"failed\":null,\"out\":null,\"earlier\":[]},{"
-  "\"n\":4,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fas"
-  "test\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,"
-  "0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\""
-  ":0},\"focus\":null,\"raw\":{\"file\":\"raw/04.dng\",\"bytes\":10,\"sha256"
-  "\":\"abababababababababababababababababababababababababababababababab\",\""
-  "task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out"
-  "\":{\"file\":\"out/04.jpg\",\"thumb\":\"out/thumbs/04.jpg\",\"libft\":\"1."
-  "0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],"
-  "\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1"
-  ",\"nr_chroma\":2}},\"earlier\":[]},{\"n\":5,\"decision\":\"confirmed\",\"p"
-  "pi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\""
-  "\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"det"
-  "ail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":"
-  "\"raw/05.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababababa"
-  "bababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,"
-  "\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/05.jpg\",\"thumb\":"
-  "\"out/thumbs/05.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400"
-  "\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dus"
-  "t\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{"
-  "\"n\":6,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fas"
-  "test\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,"
-  "0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\""
-  ":0},\"focus\":null,\"raw\":{\"file\":\"raw/06.dng\",\"bytes\":10,\"sha256"
-  "\":\"abababababababababababababababababababababababababababababababab\",\""
-  "task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out"
-  "\":{\"file\":\"out/06.jpg\",\"thumb\":\"out/thumbs/06.jpg\",\"libft\":\"1."
-  "0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],"
-  "\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1"
-  ",\"nr_chroma\":2}},\"earlier\":[]},{\"n\":7,\"decision\":\"pending\",\"ppi"
-  "\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\""
-  ",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detai"
-  "l\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":null,\"failed"
-  "\":null,\"out\":null,\"earlier\":[]}]}";
+  "{\"schema\":12,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\":"
+  "\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"auto"
+  "\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"jpeg"
+  "\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip.dng"
+  "\",\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[{\"n\":1,\"dec"
+  "ision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,"
+  "\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate"
+  "\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma"
+  "\":0},\"focus\":null,\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":10,\"sha256"
+  "\":\"abababababababababababababababababababababababababababababababab\",\"t"
+  "ask\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":"
+  "{\"file\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\",\"libft\":\"1.0.0-"
+  "alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"ton"
+  "e\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_"
+  "chroma\":2}},\"earlier\":[]},{\"n\":2,\"decision\":\"confirmed\",\"ppi\":nu"
+  "ll,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmy"
+  "d\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false"
+  ",\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"fil"
+  "e\":\"raw/02.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababab"
+  "ababababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null"
+  ",\"rows\":null},\"failed\":null,\"out\":null,\"earlier\":[]},{\"n\":3,\"dec"
+  "ision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,"
+  "\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate"
+  "\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma"
+  "\":0},\"focus\":null,\"raw\":{\"file\":\"raw/03.dng\",\"bytes\":10,\"sha256"
+  "\":\"abababababababababababababababababababababababababababababababab\",\"t"
+  "ask\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":"
+  "null,\"earlier\":[]},{\"n\":4,\"decision\":\"confirmed\",\"ppi\":null,\"foc"
+  "us_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0"
+  ",0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detai"
+  "l\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"ra"
+  "w/04.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababababababab"
+  "ababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows"
+  "\":null},\"failed\":null,\"out\":{\"file\":\"out/04.jpg\",\"thumb\":\"out/t"
+  "humbs/04.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\",\"pape"
+  "r\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
+  "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\":5,\"de"
+  "cision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,"
+  "\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate"
+  "\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma"
+  "\":0},\"focus\":null,\"raw\":{\"file\":\"raw/05.dng\",\"bytes\":10,\"sha256"
+  "\":\"abababababababababababababababababababababababababababababababab\",\"t"
+  "ask\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":"
+  "{\"file\":\"out/05.jpg\",\"thumb\":\"out/thumbs/05.jpg\",\"libft\":\"1.0.0-"
+  "alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"ton"
+  "e\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_"
+  "chroma\":2}},\"earlier\":[]},{\"n\":6,\"decision\":\"confirmed\",\"ppi\":nu"
+  "ll,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmy"
+  "d\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false"
+  ",\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"fil"
+  "e\":\"raw/06.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababab"
+  "ababababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null"
+  ",\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/06.jpg\",\"thumb\":"
+  "\"out/thumbs/06.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\""
+  ",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\""
+  ":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\""
+  ":7,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,\"fastest\":f"
+  "alse,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"ro"
+  "tate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chr"
+  "oma\":0},\"focus\":null,\"raw\":null,\"failed\":null,\"out\":null,\"earlier"
+  "\":[]}]}";
 
 typedef void record_change_function(qx_json* record);
 
@@ -269,12 +270,12 @@ static void test_broken_or_read_only_state_says_why(void) {
                    "scan.json has no schema (a whole number from 1)"));
   CHECK(state_says("{\"schema\":0}", "broken",
                    "scan.json has no schema (a whole number from 1)"));
-  CHECK(state_says("{\"schema\":12}", "read-only",
-                   "made by a newer version of this page (scan schema 12, "
-                   "this page knows 11)"));
+  CHECK(state_says("{\"schema\":13}", "read-only",
+                   "made by a newer version of this page (scan schema 13, "
+                   "this page knows 12)"));
   CHECK(state_says("{\"schema\":1e21}", "read-only",
                    "made by a newer version of this page (scan schema "
-                   "1e+21, this page knows 11)"));
+                   "1e+21, this page knows 12)"));
   CHECK(state_says("{\"schema\":5,\"rating\":1}", "broken",
                    "scan.json rating is an unknown key"));
 }
@@ -300,12 +301,28 @@ static void add_v8_detail_keys_always_0(qx_json* detail) {
   set_string(detail, "nr_grain", "0");
   set_string(detail, "sharpen", "0");
 }
+static void remove_the_papers_of_the_frames(qx_json* r) {
+  for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next)
+    qx_json_remove(f, "paper");
+}
+static void as_v11_with_one_paper_for_the_strip(qx_json* r) {
+  remove_the_papers_of_the_frames(r);
+  set_string(r, "schema", "11");
+  set_string(r, "emulsion", "\"kodak-gold-200\"");
+  set_string(r, "paper", "\"kodak-royal\"");
+}
+static void with_two_papers(qx_json* r) {
+  set_string(r, "paper", "\"kodak-royal\"");
+  set_string(frame_of(r, 1), "paper", "\"kodak-endura\"");
+}
 static void as_v10_with_clicks(qx_json* r) {
+  remove_the_papers_of_the_frames(r);
   set_string(r, "schema", "10");
   set_string(frame_of(r, 0), "cmyd", "[-1,0,99,-99]");
   set_string(qx_json_get(frame_of(r, 0), "out"), "cmyd", "[1,-2,0,10]");
 }
 static void as_v9_without_tone(qx_json* r) {
+  remove_the_papers_of_the_frames(r);
   set_string(r, "schema", "9");
   for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next) {
     qx_json_remove(f, "tone");
@@ -413,7 +430,7 @@ static void as_v8_with_a_leftover_peek(qx_json* r) {
   set_string(frame_of(r, 0), "peek", "1");
 }
 
-static void as_v11_with_a_leftover_stock(qx_json* r) {
+static void with_a_leftover_stock(qx_json* r) {
   set_string(r, "stock", "\"portra400\"");
 }
 
@@ -571,7 +588,7 @@ static void test_v8_refuses_the_v7_peek_key(void) {
 }
 
 static void test_v10_refuses_the_v8_stock_key(void) {
-  CHECK(check_says(as_v11_with_a_leftover_stock, "stock is an unknown key"));
+  CHECK(check_says(with_a_leftover_stock, "stock is an unknown key"));
 }
 
 static void check_tone_is_0(const qx_json* tone) {
@@ -661,6 +678,31 @@ static void test_v11_clicks_stay_as_they_are(void) {
   qx_json_free(first);
 }
 
+static void test_v11_paper_of_the_strip_becomes_the_paper_of_every_frame(void) {
+  qx_json* value =
+    read_changed_expecting_ok(as_v11_with_one_paper_for_the_strip);
+  qx_json* scan = qx_json_get(value, "scan");
+  CHECK(qx_json_get(scan, "schema")->number == QX_SCAN_SCHEMA);
+  CHECK(qx_json_string_is(qx_json_get(scan, "paper"), "kodak-royal"));
+  for(int i = 0; i < 7; i++)
+    CHECK(qx_json_string_is(qx_json_get(frame_of(scan, i), "paper"),
+                            "kodak-royal"));
+  qx_json* out = qx_json_get(frame_of(scan, 0), "out");
+  CHECK(qx_json_string_is(qx_json_get(out, "paper"), ""));
+  qx_json_free(value);
+}
+
+static void test_v12_frames_keep_two_papers(void) {
+  qx_json* value = read_changed_expecting_ok(with_two_papers);
+  qx_json* scan = qx_json_get(value, "scan");
+  CHECK(qx_json_string_is(qx_json_get(frame_of(scan, 0), "paper"), ""));
+  CHECK(
+    qx_json_string_is(qx_json_get(frame_of(scan, 1), "paper"), "kodak-endura"));
+  qx_json_free(value);
+  CHECK(
+    check_says(remove_the_papers_of_the_frames, "frames[0].paper is missing"));
+}
+
 static void test_v3_frame_without_detail_is_brought_up_then_checked(void) {
   CHECK(state_says("{\"schema\":3,\"frames\":[{\"out\":{}}]}", "broken",
                    "scan.json created is missing"));
@@ -686,6 +728,8 @@ int main(void) {
   test_v3_jpeg_takes_its_frames_noise_reduction();
   test_v10_clicks_of_frames_and_jpegs_become_thirds();
   test_v11_clicks_stay_as_they_are();
+  test_v11_paper_of_the_strip_becomes_the_paper_of_every_frame();
+  test_v12_frames_keep_two_papers();
   test_v3_frame_without_detail_is_brought_up_then_checked();
   test_v5_frames_get_planned_for_dmax();
   test_v6_frames_get_hdr_off();

@@ -383,6 +383,8 @@ void qx_cli_frames_write_print(const qx_json* print_state,
   write_print_map(print_state, "tone", out);
   ft_append_text(out, ",\"rotate\":");
   write_print_map(print_state, "rot", out);
+  ft_append_text(out, ",\"paper\":");
+  write_print_map(print_state, "paper", out);
   ft_append_text(out, "}");
 }
 

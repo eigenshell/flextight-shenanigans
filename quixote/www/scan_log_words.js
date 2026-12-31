@@ -25,7 +25,8 @@ const logIsOn = (value) => value === true || value === 1;
 const logNameOfId = (list, id) =>
   (list || []).find((item) => item.id === id)?.name ?? (typeof id === "string" ? id.replaceAll("-", " ") : id);
 const logFilm = (id) => logNameOfId(ems, id),
-  logPaper = (id) => logNameOfId(papers, id);
+  logPaper = (id) => logNameOfId(papers, id),
+  logPaperOrNone = (id) => (id === "" ? "no paper" : logPaper(id));
 
 function logFrames({ frame, frames }) {
   const numbers = (Array.isArray(frames) && frames.length ? frames : [frame]).filter(Number.isFinite),
@@ -124,7 +125,7 @@ const LOG_TOPICS = new Map(Object.entries({
   "frame.named": ["frame named", logChange()],
   "film.chosen": ["film chosen", (e) => [...logChange(logFilm)(e),
     e.frames_losing_clicks > 0 && logCounted(e.frames_losing_clicks, "frame") + " lost colour clicks"]],
-  "paper.chosen": ["paper chosen", logChange(logPaper)],
+  "paper.chosen": ["paper chosen", (e) => logChange()({ from: logPaperOrNone(e.from), to: logPaperOrNone(e.to) })],
   "holder.chosen": ["holder chosen", logChange()],
   "holder.decided": ["holder known", (e) => [e.type ?? e.choice, logNamed("code", e.code), e.note]],
   "preview.added": ["preview added", (e) => [logNamed("preview", e.to), logFilm(e.film), logPaper(e.paper), logNamed("holder", e.holder), logIsOn(e.jpeg) && "JPEG"]],

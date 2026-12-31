@@ -47,14 +47,16 @@ static void test_sizes_are_the_band_rows_and_the_look_side(void) {
 static void test_out_copies_the_scans_print_of_the_frame(void) {
   CHECK(call_gives_exactly(
     "out",
-    "{\"scan\":{\"emulsion\":\"e\",\"paper\":null,\"frames\":["
-    "{\"n\":2,\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],\"rotate\":90,"
+    "{\"scan\":{\"emulsion\":\"e\",\"paper\":\"start\",\"frames\":["
+    "{\"n\":2,\"paper\":\"own\",\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],"
+    "\"rotate\":90,"
     "\"dust\":true,"
     "\"detail\":{\"nr_sensor\":0}}]},"
     "\"n\":2,\"file\":\"out/a.jpg\",\"thumb\":\"out/thumbs/a.jpg\","
     "\"libft\":\"1.0\"}",
     "{\"file\":\"out/a.jpg\",\"thumb\":\"out/thumbs/a.jpg\",\"libft\":\"1.0\","
-    "\"emulsion\":\"e\",\"paper\":null,\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8],"
+    "\"emulsion\":\"e\",\"paper\":\"own\",\"cmyd\":[1,2,3,4],\"tone\":[5,6,7,8]"
+    ","
     "\"rotate\":90,\"dust\":true,\"detail\":{\"nr_sensor\":0}}"));
   CHECK(call_gives_exactly(
     "out",

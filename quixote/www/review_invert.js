@@ -35,7 +35,8 @@ async function invRender() {
   const s = cur,
     previewStreaming = !!pvOpen(),
     b = pvImg || liveBar.scannedRows,
-    k = [s, scanStockId(), filmPaperKey, previewStreaming ? liveBar.line : "end"].join("|");
+    n = sel,
+    k = [s, scanStockId(), paperOf(n), previewStreaming ? liveBar.line : "end"].join("|");
   if (!b || inv.busy || k === inv.key) return;
   if (previewStreaming && Date.now() - inv.at < INV_REPRINT_EVERY_MS) {
     if (!inv.trailing)
@@ -48,7 +49,7 @@ async function invRender() {
   inv.busy = 1;
   inv.at = Date.now();
   try {
-    const d = await ft("stripPrint", INV_PRINT_LONG_SIDE_PX);
+    const d = await ft("stripPrint", INV_PRINT_LONG_SIDE_PX, n);
     if (s !== cur) return;
     inv.img = barOf(d, b.width, d.rows, b.height);
     inv.key = k;

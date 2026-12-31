@@ -523,7 +523,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
       raw = await file(v.raw);
     await vwCheck(r, n, raw.size);
     const head = new Uint8Array(await raw.slice(0, await ft("dngHeadBytes")).arrayBuffer()),
-      recipe = { frame: n, emulsion: s.emulsion, paper: s.paper, cmyd: f.cmyd.slice(), tone: f.tone.slice(), rotate: f.rotate,
+      recipe = { frame: n, emulsion: s.emulsion, paper: f.paper, cmyd: f.cmyd.slice(), tone: f.tone.slice(), rotate: f.rotate,
                  detail: f.detail, job: s.job || s.detected, thumb: await thumbLongSidePx() };
     rendering = true;
     const layout = await ft.t("renderBegin", [head.buffer], recipe, head, raw.size);
@@ -541,8 +541,8 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
       layout.rows + " row " + layout.rowBytes + " bytes, dust " + (f.dust ? "on" : "off") +
       ", nr " + (f.detail.nr_sensor > 0 ? "on" : "off"));
     develop("develop.started", { file: jpgPath, columns: layout.columns, rows: layout.rows, dust: !!f.dust,
-                                 noise_reduction: f.detail.nr_sensor > 0, colour: recipe.cmyd, tone: recipe.tone },
-            linesOfThePrintUsed(id, n, { colour: recipe.cmyd, tone: recipe.tone }));
+                                 noise_reduction: f.detail.nr_sensor > 0, colour: recipe.cmyd, tone: recipe.tone, paper: recipe.paper },
+            linesOfThePrintUsed(id, n, { colour: recipe.cmyd, tone: recipe.tone, paper: recipe.paper }));
     for (let row = 0; row < layout.rows; row += rowsPerBand) {
       const at = layout.data + row * layout.rowBytes,
         want = Math.min(rowsPerBand, layout.rows - row) * layout.rowBytes,

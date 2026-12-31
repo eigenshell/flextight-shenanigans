@@ -194,18 +194,19 @@ static void test_sync_writes_the_print_only_once_it_is_read(void) {
     "sync",
     "{\"frames\":[3,4],\"scan_ppi\":800,\"print\":{\"name\":{\"3\":\"a\"},"
     "\"cmyd\":{\"3\":[1,2,3,4]},"
-    "\"tone\":{\"3\":[5,6,7,8]},\"rotate\":{\"4\":90}}}",
+    "\"tone\":{\"3\":[5,6,7,8]},\"rotate\":{\"4\":90},"
+    "\"paper\":{\"3\":\"\"}},\"film\":{\"paper\":\"p\"}}",
     "{\"op\":\"sync\",\"frames\":["
     "{\"n\":3,\"ppi\":800,\"focus_probe\":0,\"fastest\":false,"
     "\"hdr\":false,\"dust\":false,"
     "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
     "\"print\":{\"name\":\"a\",\"cmyd\":[1,2,3,4],"
-    "\"tone\":[5,6,7,8],\"rotate\":0}},"
+    "\"tone\":[5,6,7,8],\"rotate\":0,\"paper\":\"\"}},"
     "{\"n\":4,\"ppi\":800,\"focus_probe\":0,\"fastest\":false,"
     "\"hdr\":false,\"dust\":false,"
     "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
     "\"print\":{\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],"
-    "\"rotate\":90}}]}"));
+    "\"rotate\":90,\"paper\":\"p\"}}],\"film\":{\"paper\":\"p\"}}"));
   CHECK(call_gives_exactly("sync", "{\"frames\":[]}",
                            "{\"op\":\"sync\",\"frames\":[]}"));
 }

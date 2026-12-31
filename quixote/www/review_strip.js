@@ -172,7 +172,12 @@ async function liveUp() {
       const kept = after === NOT_READ ? NOT_READ : after[n];
       return { frame: n, kept: isSameBox(kept, box) ? undefined : kept };
     },
-    r = await doEdit("add", null, () => ft("frameAdd", box, meta), actionTaken("frame.added", { to: box }), fieldsOf);
+    frameDrawn = async () => {
+      const added = await ft("frameAdd", box, meta);
+      await newFrameTakesPaper(added.n[0], framesStartOnPaper(scanStockId()));
+      return added;
+    },
+    r = await doEdit("add", null, frameDrawn, actionTaken("frame.added", { to: box }), fieldsOf);
   if (!r) return;
   await pick(r.n[0]);
   st("frame " + r.n[0] + " drawn: confirm it to scan it");
