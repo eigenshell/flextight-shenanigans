@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import array
+import base64
 import collections
 import hashlib
+import io
 import json
 import math
 import os
@@ -9,6 +11,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -6195,11 +6198,10 @@ DEVELOP_THE_DNG_JS = """
     jpeg.push(out());
     const tail = X.ftw_render_end(w);
     if (tail < 0) throw new Error(err());
-    const end = out();
-    const sha = b => require("crypto").createHash("sha256").update(b)
-        .digest("hex");
-    return [sha(Buffer.concat([...jpeg, end.slice(0, tail)])),
-            sha(end.slice(tail))];
+    const end = out(), fs = require("fs");
+    fs.writeFileSync(data.jpeg, Buffer.concat([...jpeg, end.slice(0, tail)]));
+    fs.writeFileSync(data.thumb, end.slice(tail));
+    return null;
 """
 
 DEVELOP_BAND_ROWS = 128
@@ -6210,6 +6212,39 @@ JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED = (
 JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED = (
     "4a081f06c3cb19479e17e5597e2b37bf084f44095ad74d56598ca6fde95a97ca",
     "6c1d0383424d14faf4c86f26ecd43d07f955f1e787ac336d7984e7a2d1fa105f")
+KEPT_FILES_LOG_LINE_START = "KEPT_TAR_XZ_BASE64:"
+KEPT_FILES_LOG_LINE_BASE64_LENGTH = 500
+UNPACK_KEPT_FILES_FROM_A_LOG = (
+    "grep -oP '%s\\K[A-Za-z0-9+/=]+' LOG | base64 -d | tar -xJ"
+    % KEPT_FILES_LOG_LINE_START)
+
+
+def print_files_into_the_log_that_outlives_the_ci_container(paths):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:xz") as tar:
+        for path in paths:
+            tar.add(path, arcname=path.name)
+    text = base64.b64encode(archive.getvalue()).decode("ascii")
+    for at in range(0, len(text), KEPT_FILES_LOG_LINE_BASE64_LENGTH):
+        print(KEPT_FILES_LOG_LINE_START +
+              text[at:at + KEPT_FILES_LOG_LINE_BASE64_LENGTH])
+
+
+def assert_develop_is_pinned_or_keep_its_files(dng, jpeg, thumb, want):
+    got = tuple(hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (jpeg, thumb))
+    if got == want:
+        return
+    kept = [dng, jpeg, thumb]
+    if os.environ.get("CI"):
+        print_files_into_the_log_that_outlives_the_ci_container(kept)
+        where = ("%s are in this job's whole log, LOG here: %s" % (
+            ", ".join(path.name for path in kept),
+            UNPACK_KEPT_FILES_FROM_A_LOG))
+    else:
+        where = "kept: " + " ".join(map(str, kept))
+    pytest.fail("the JPEG and thumbnail SHA-256 are\n%s, pinned are\n%s\n%s"
+                % (got, want, where))
 
 
 @needs_cc
@@ -6233,19 +6268,23 @@ def test_develop_in_bands_keeps_the_jpeg_bytes_of_a_frame_whose_last_band_is_sho
     jpg, r = render_run(tools, dng, strip_print, 1, tmp_path / "jpg",
                         "--thumb", 256)
     assert jpg is not None, r.stderr
-    thumb = (tmp_path / "jpg" / "render_frame01.thumb.jpg").read_bytes()
-    assert (hashlib.sha256(jpg).hexdigest(),
-            hashlib.sha256(thumb).hexdigest()) == \
-        JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED
+    assert_develop_is_pinned_or_keep_its_files(
+        dng, tmp_path / "jpg" / "render_frame01.jpg",
+        tmp_path / "jpg" / "render_frame01.thumb.jpg",
+        JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED)
+    wasm_jpeg = tmp_path / "wasm_render_frame01.jpg"
+    wasm_thumb = tmp_path / "wasm_render_frame01.thumb.jpg"
     for is_noise_reduction_off, want in (
             (False,
              JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED),
             (True,
              JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED)):
-        got = engine_exports(wasm, DEVELOP_THE_DNG_JS, {
+        engine_exports(wasm, DEVELOP_THE_DNG_JS, {
             "print": strip_print.read_text(), "dng": str(dng),
-            "nrOff": is_noise_reduction_off})
-        assert tuple(got) == want
+            "nrOff": is_noise_reduction_off, "jpeg": str(wasm_jpeg),
+            "thumb": str(wasm_thumb)})
+        assert_develop_is_pinned_or_keep_its_files(
+            dng, wasm_jpeg, wasm_thumb, want)
 
 
 def every_kept_row(dng_path, tmp_path):
