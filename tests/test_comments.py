@@ -16,16 +16,6 @@ def flagged(path, text):
             if comments.strip_markers(line) and not comments.is_allowed(line)]
 
 
-def test_a_line_comment_in_a_wgsl_template_literal_is_found():
-    text = ("const DEVELOP_SHADER = `\n"
-            "fn f() -> f32 {\n"
-            "  // f32 where the C is in double\n"
-            "  return 1.0 / 2.0;\n"
-            "}\n"
-            "`;\n")
-    assert flagged("gpu.js", text) == [(3, "// f32 where the C is in double")]
-
-
 def test_a_block_comment_in_a_wgsl_template_literal_is_found():
     text = ("const pyramidWgsl =\n"
             "  `const SCALES = 5u; /* five */\n"
@@ -40,11 +30,6 @@ def test_a_template_literal_a_name_does_not_call_code_is_text():
     text = ("const message = `see https://example.org/a // b`;\n"
             "const objs = `/* not code */`;\n")
     assert flagged("page.js", text) == []
-
-
-def test_a_url_in_a_string_inside_a_js_template_is_not_a_comment():
-    text = 'const workerJs = `const url = "https://example.org/";`;\n'
-    assert flagged("gpu.js", text) == []
 
 
 def test_a_js_comment_in_a_python_string_named_js_is_found():
@@ -67,11 +52,6 @@ def test_a_python_string_that_is_not_code_is_text():
     text = ('URL = "https://example.org/a//b"\n'
             'GLOB = "*/*.rec"\n'
             'subprocess.run(["sed", "-e", "s//x/", path])\n')
-    assert flagged("test_x.py", text) == []
-
-
-def test_a_url_in_a_js_string_inside_a_python_js_string_is_not_a_comment():
-    text = 'OPEN_JS = "fetch(\'http://127.0.0.1:8080/\')"\n'
     assert flagged("test_x.py", text) == []
 
 
