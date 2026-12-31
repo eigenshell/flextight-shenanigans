@@ -406,10 +406,13 @@ static bool has_no_control_character(const char* text) {
 
 static const char bad_json[] =
   "bad JSON: {\"ssid\":..,\"psk\":..[,\"name\":..]}";
-static const char bad_ssid[] = "ssid: 1 to 32 bytes";
+#define OVER_THE_LIMIT                                                       \
+  "over the limit of 32; accented letters, other alphabets and emoji count " \
+  "as 2 or more"
+static const char ssid_too_long[] = "ssid: " OVER_THE_LIMIT;
 static const char bad_psk[] =
   "psk: 8 to 63 printable ASCII characters, or empty for an open network";
-static const char bad_name[] = "name: at most 32 bytes, no control characters";
+static const char name_too_long[] = "name: " OVER_THE_LIMIT;
 
 static const char* read_join_value_or_refusal(reader* r, join_key key,
                                               sc_config_network* network,
@@ -419,7 +422,7 @@ static const char* read_join_value_or_refusal(reader* r, join_key key,
   switch(key) {
     case KEY_SSID:
       result = read_string(r, network->ssid, sizeof network->ssid);
-      too_long = bad_ssid;
+      too_long = ssid_too_long;
       break;
     case KEY_PSK:
       result = read_string(r, network->psk, sizeof network->psk);
@@ -427,7 +430,7 @@ static const char* read_join_value_or_refusal(reader* r, join_key key,
       break;
     case KEY_NAME:
       result = read_string(r, name, SC_CONFIG_NAME_MAX_BYTES + 1);
-      too_long = bad_name;
+      too_long = name_too_long;
       break;
     case KEY_UNKNOWN:
       return "unknown key: ssid, psk and name only";
@@ -478,9 +481,10 @@ static const char* parse_join_or_refusal(const char* body, uint32_t length,
   if(r.next_byte != r.past_end) return bad_json;
   if(is_seen[KEY_SSID] == false) return "ssid missing";
   if(is_seen[KEY_PSK] == false) return "psk missing (\"\" for an open network)";
-  if(sc_config_is_ssid_valid(network->ssid) == false) return bad_ssid;
+  if(network->ssid[0] == 0) return "ssid: empty";
   if(sc_config_is_psk_valid(network->psk) == false) return bad_psk;
-  if(has_no_control_character(name) == false) return bad_name;
+  if(has_no_control_character(name) == false)
+    return "name: no control characters";
   return NULL;
 }
 
