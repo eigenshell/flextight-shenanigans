@@ -26,7 +26,7 @@ die() {
 
 usage() {
   echo "usage: tools/ci-local.sh [job...]" >&2
-  echo "  runs ci.yml's pull_request jobs and gpu.yml (job name: gpu) on HEAD's commit in Docker," >&2
+  echo "  runs ci.yml's jobs but build and windows, and gpu.yml (job name: gpu), on HEAD's commit in Docker," >&2
   echo "  $JOBS_AT_ONCE at once on this machine at most, each in 512 MB and on one core;" >&2
   echo "  the run has $SECONDS_AT_MOST s: $SECONDS_TO_STOP s before that what still runs is stopped, and the run fails;" >&2
   echo "  a job that was green once on this branch never runs there again" >&2
@@ -164,7 +164,7 @@ run_job() {
   began=$(date +%s)
   mkdir -p "$work/home-whose-runner-cache-only-this-job-opens/$job"
   HOME="$work/home-whose-runner-cache-only-this-job-opens/$job" runner_exec "$job" \
-    -C "$work/repo" -W "$work/workflows/ci.yml" -E pull_request -j "$job" \
+    -C "$work/repo" -W "$work/workflows/ci.yml" -E workflow_dispatch -j "$job" \
     --container-opts "$CONTAINER_CAP --label=ci-local=$work/$job -v $work/repo:/ft-checkout-source:ro $ledger_mount" \
     "${LEDGER_IN_THE_CONTAINER[@]}" --env FT_CHECKOUT_SOURCE=/ft-checkout-source >"$work/$job.log" 2>&1 || status=$?
   kills=$(kills_for_memory "$work/$job" "$began")
@@ -172,6 +172,8 @@ run_job() {
     echo "   $job FAILED: Docker did not say whether it was killed for memory"
   elif [ -n "$kills" ]; then
     echo "   $job was killed for memory after $((SECONDS - start)) s: it needs more than its 512 MB"
+  elif [ "$status" = 0 ] && ! grep -q '^\[[^|]*Job succeeded$' "$work/$job.log"; then
+    echo "   $job FAILED: the runner skipped it or knows no such job"
   elif [ "$status" = 0 ]; then
     green record "job $job"
     echo "   $job green in $((SECONDS - start)) s"
