@@ -7,7 +7,8 @@
 #include "test/ftest.h"
 
 #define NEW_ENTRY(n, rest)                                                     \
-  "{\"n\":" n ",\"number\":" n                                                 \
+  "{\"n\":" n                                                                  \
+  ",\"number\":null"                                                           \
   ",\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"               \
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","                             \
   "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"                        \
@@ -35,16 +36,16 @@ static void test_new_record_from_the_landings_choices(void) {
   const char* args =
     "{\"created\":[2026,1,5,9,7,3],\"sancho\":\"0.9\","
     "\"holder\":\"auto\",\"ppi\":1730,\"jpeg\":true,"
-    "\"emulsion\":\"portra400\"}";
+    "\"emulsion\":\"portra400\",\"first_frame\":13}";
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":13,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":14,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"emulsion\":\"portra400\","
     "\"paper\":\"\",\"proxy\":null,\"detected\":null,\"job\":null,"
-    "\"focus\":null,\"frames\":[]}"));
+    "\"focus\":null,\"first_frame\":13,\"frames\":[]}"));
   CHECK(qx_scan_record_new("{}", 2, "1", &error) == NULL);
 }
 
@@ -104,7 +105,8 @@ static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
                    "\"print\":{\"cmyd\":[1,0,0,0],"
                    "\"tone\":[0,9,0,0],\"rotate\":90}}],"
                    "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
-    "{\"frames\":[{\"n\":2,\"number\":2,\"decision\":\"pending\",\"ppi\":null,"
+    "{\"frames\":[{\"n\":2,\"number\":null,\"decision\":\"pending\",\"ppi\":"
+    "null,"
     "\"focus_probe\":null,\"fastest\":true,\"hdr\":true,\"name\":\"\","
     "\"cmyd\":[1,0,0,0],\"tone\":[0,9,0,0],"
     "\"rotate\":90,\"paper\":\"\",\"dust\":true,\"detail\":{\"nr_sensor\":0,"
@@ -375,7 +377,64 @@ static void test_print_name_lone_surrogate_is_u_fffd_as_text_encoder(void) {
   qx_scan_record_print_free(&print);
 }
 
+static void test_only_frames_without_a_number_are_numbered(void) {
+  CHECK(is_and_free(
+    changed_frames("[{\"n\":1,\"number\":4},{\"n\":2,\"number\":null}]",
+                   "{\"op\":\"number\",\"frames\":[{\"n\":1,\"number\":5},"
+                   "{\"n\":2,\"number\":6}]}"),
+    "{\"frames\":[{\"n\":1,\"number\":4},{\"n\":2,\"number\":6}],"
+    "\"gone\":[],\"film\":false}"));
+}
+
+static void test_a_number_another_frame_has_is_refused(void) {
+  static const char FRAMES[] =
+    "[{\"n\":1,\"number\":4},{\"n\":2,\"number\":null}]";
+  static const char CHANGE[] =
+    "{\"op\":\"number\",\"frames\":[{\"n\":2,\"number\":4}]}";
+  ft_err error = {""};
+  CHECK(qx_scan_record_change(FRAMES, strlen(FRAMES), CHANGE, strlen(CHANGE),
+                              &error) == NULL);
+  CHECK(strcmp(error.message, "scan record: another frame has this number") ==
+        0);
+}
+
+static void test_a_number_is_given_back_only_without_a_file(void) {
+  CHECK(is_and_free(
+    changed_frames("[{\"n\":1,\"number\":4,\"raw\":null,\"failed\":\"x\"}]",
+                   "{\"op\":\"give_back\",\"n\":1}"),
+    "{\"frames\":[{\"n\":1,\"number\":null,\"raw\":null,"
+    "\"failed\":\"x\"}],\"gone\":[],\"film\":false}"));
+  CHECK(is_and_free(
+    changed_frames("[{\"n\":1,\"number\":4,\"raw\":{\"file\":\"raw/04.dng\"}}]",
+                   "{\"op\":\"give_back\",\"n\":1}"),
+    "{\"frames\":[{\"n\":1,\"number\":4,"
+    "\"raw\":{\"file\":\"raw/04.dng\"}}],"
+    "\"gone\":[],\"film\":false}"));
+}
+
+static void test_prune_keeps_an_entry_with_a_number(void) {
+  CHECK(is_and_free(changed_frames("[{\"n\":1,\"number\":4,\"failed\":null},"
+                                   "{\"n\":2,\"number\":null,\"failed\":null}]",
+                                   "{\"op\":\"prune\",\"keep\":[]}"),
+                    "{\"frames\":[{\"n\":1,\"number\":4,\"failed\":null}],"
+                    "\"gone\":[],\"film\":false}"));
+}
+
+static void test_a_dng_brings_its_number_to_a_frame_that_lost_it(void) {
+  char* text = changed_frames("[{\"n\":1,\"number\":null}]",
+                              "{\"op\":\"raw\",\"n\":1,\"base\":\"1_06\","
+                              "\"number\":6,\"bytes\":5,\"sha256\":\"s\","
+                              "\"task\":7,\"boot\":0}");
+  CHECK(text != NULL && strstr(text, "{\"n\":1,\"number\":6,") != NULL);
+  free(text);
+}
+
 int main(void) {
+  test_only_frames_without_a_number_are_numbered();
+  test_a_number_another_frame_has_is_refused();
+  test_a_number_is_given_back_only_without_a_file();
+  test_prune_keeps_an_entry_with_a_number();
+  test_a_dng_brings_its_number_to_a_frame_that_lost_it();
   test_new_record_from_the_landings_choices();
   test_new_record_leaves_out_what_is_missing_year_unpadded();
   test_missing_entry_is_made_in_order_of_number();

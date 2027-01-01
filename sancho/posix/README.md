@@ -82,9 +82,9 @@ preview of the folder last opened and every scan the scan server's task list
 names. When no frame of the preview being left was scanned, it is empty: once
 the scan server has taken the new preview, the empty one is deleted, and its
 folder too when only its log is left. Add scan then gives the new preview the
-same number and frame numbers. Add scan is refused while the latest preview, or
-frames scanned for it, are not saved to the folder yet ("preview N is not saved
-yet: open the scan first"), and for a folder name the scan server cannot use.
+same number. Add scan is refused while the latest preview, or frames scanned
+for it, are not saved to the folder yet ("preview N is not saved yet: open the
+scan first"), and for a folder name the scan server cannot use.
 Opening a scan whose preview is not the scan server's newest undecides its
 unscanned confirmed frames too, as another film may be in the holder; a reload
 in the middle of a scan goes on. While the task list cannot be read, nothing is

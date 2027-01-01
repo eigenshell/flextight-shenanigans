@@ -97,7 +97,7 @@ function drawFrameLabels() {
       t.className = m.on ? "fl on" : "fl";
       t.style.setProperty("--c", FRAME_STATE_COLOURS[m.state]);
       t.style.left = x0 + (f.x + f.w / 2) * scale + "px";
-      t.textContent = m.label;
+      frameLabelShow(t, m.n, m.label);
       t.title = m.state;
       t.onclick = () => pickAsAsked(frame(m.n));
       return t;

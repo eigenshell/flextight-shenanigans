@@ -401,7 +401,58 @@ static void test_random_facts_never_crash_and_answer_json(void) {
   }
 }
 
+static void test_the_next_number_follows_the_highest_in_the_folder(void) {
+  place_call* next = qx_scan_place_write_next_number;
+  CHECK(gives(next, "{\"held\":[],\"names\":[]}", "{\"number\":1}"));
+  CHECK(gives(next, "{\"held\":[2,null,1],\"names\":[\"raw/1_01.dng\"]}",
+              "{\"number\":3}"));
+  CHECK(gives(next, "{\"held\":[1],\"names\":[\"out/thumbs/2_07_2.jpg\"]}",
+              "{\"number\":8}"));
+  CHECK(gives(next,
+              "{\"held\":[1],\"names\":[\"raw/05.dng\",\"focus/40.png\","
+              "\"preview9.json\",\"raw/preview50.dng\"]}",
+              "{\"number\":6}"));
+}
+
+static void test_the_last_numbers_of_a_folder_fill_the_gaps(void) {
+  place_call* next = qx_scan_place_write_next_number;
+  CHECK(gives(next, "{\"held\":[1,2,99],\"names\":[\"raw/1_03.dng\"]}",
+              "{\"number\":4}"));
+  char every_number[512] = "{\"names\":[],\"held\":[1";
+  ft_text_buffer text = {every_number, sizeof every_number,
+                         strlen(every_number)};
+  for(int number = 2; number <= QX_SCAN_PLACE_MOST_FRAMES; number++)
+    ft_append_format(&text, ",%d", number);
+  ft_append_text(&text, "]}");
+  CHECK(is_refused(next, every_number));
+  CHECK(is_refused(next, "{\"held\":[]}"));
+  CHECK(is_refused(next, "{\"names\":[]}"));
+}
+
+static void test_only_the_highest_number_without_a_file_is_free(void) {
+  place_call* free_number = qx_scan_place_write_is_number_free;
+  CHECK(gives(free_number,
+              "{\"number\":3,\"held_by_others\":[1,2],"
+              "\"names\":[\"raw/1_02.dng\"]}",
+              "{\"free\":true}"));
+  CHECK(gives(free_number,
+              "{\"number\":2,\"held_by_others\":[1,3],\"names\":[]}",
+              "{\"free\":false}"));
+  CHECK(gives(free_number,
+              "{\"number\":3,\"held_by_others\":[],"
+              "\"names\":[\"raw/1_03.dng\"]}",
+              "{\"free\":false}"));
+  CHECK(gives(free_number,
+              "{\"number\":3,\"held_by_others\":[],"
+              "\"names\":[\"out/2_04.jpg\"]}",
+              "{\"free\":false}"));
+  CHECK(is_refused(free_number, "{\"held_by_others\":[],\"names\":[]}"));
+}
+
 int main(void) {
+  test_the_next_number_follows_the_highest_in_the_folder();
+  test_the_last_numbers_of_a_folder_fill_the_gaps();
+  test_only_the_highest_number_without_a_file_is_free();
   test_an_empty_preview_names_its_own_files();
   test_only_logs_beside_an_empty_preview_leave_it_alone();
   test_an_old_empty_scan_owns_the_old_image_names();

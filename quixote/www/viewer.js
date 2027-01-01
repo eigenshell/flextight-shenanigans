@@ -301,7 +301,7 @@ async function vwHeldByThisBrowser(look) {
     for (const [name, task, boot] of await SD.list(strip, true))
       for (const n of (await windowFrames(name)) || []) if (!isSavedFrom(n, task, boot)) {
         unsaved.add(n);
-        labels.set(n, frameNumber(n, scan));
+        labels.set(n, labelIn(scan, n));
       }
   }
   return { strips, labels, unsaved: [...unsaved].sort((a, b) => a - b) };

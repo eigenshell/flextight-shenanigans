@@ -16,7 +16,8 @@
 enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 
 static const char NEW_FRAME_ENTRY[] =
-  "{\"n\":0,\"number\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":"
+  "{\"n\":0,\"number\":null,\"decision\":\"pending\",\"ppi\":null,\"focus_"
+  "probe\":"
   "null,"
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","
   "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\","
@@ -29,7 +30,8 @@ static const char NEW_SCAN_RECORD[] =
   "\"versions\":{\"libft\":\"\"},\"holder\":{\"choice\":null,"
   "\"type\":null,\"code\":null,\"note\":\"\"},\"ppi\":null,"
   "\"jpeg\":null,\"emulsion\":null,\"paper\":\"\",\"proxy\":null,"
-  "\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[]}";
+  "\"detected\":null,\"job\":null,\"focus\":null,"
+  "\"first_frame\":null,\"frames\":[]}";
 
 static const char REPLACEMENT_CHARACTER_UTF8[] = "\xef\xbf\xbd";
 
@@ -41,6 +43,8 @@ typedef enum change_kind {
   CHANGE_FAILED,
   CHANGE_RAW,
   CHANGE_OUT,
+  CHANGE_NUMBER,
+  CHANGE_GIVE_BACK,
   CHANGE_UNKNOWN
 } change_kind;
 
@@ -169,7 +173,6 @@ static qx_json* find_or_make_frame_entry(qx_json* frames, const qx_json* n,
   const qx_json* paper = qx_json_get(change, "new_frame_paper");
   if(entry == NULL ||
      qx_json_set(entry, "n", qx_json_new_copy(n)) != 0 ||
-     qx_json_set(entry, "number", qx_json_new_copy(n)) != 0 ||
      (paper != NULL &&
       qx_json_set(entry, "paper", qx_json_new_copy(paper)) != 0)) {
     qx_json_free(entry);
@@ -181,8 +184,9 @@ static qx_json* find_or_make_frame_entry(qx_json* frames, const qx_json* n,
 }
 
 static change_kind change_kind_of_op(const qx_json* change) {
-  static const char* const OPS[] = {"sync",   "prune", "focus", "check",
-                                    "failed", "raw",   "out"};
+  static const char* const OPS[] = {"sync",  "prune",  "focus",
+                                    "check", "failed", "raw",
+                                    "out",   "number", "give_back"};
   const qx_json* op = qx_json_get(change, "op");
   for(int kind = 0; kind < CHANGE_UNKNOWN; kind++)
     if(qx_json_string_is(op, OPS[kind])) return (change_kind)kind;
@@ -246,6 +250,54 @@ static bool has_earlier_renders(const qx_json* entry) {
          earlier->count > 0;
 }
 
+static bool has_a_file(const qx_json* entry) {
+  return qx_json_is_js_truthy(qx_json_get(entry, "raw")) ||
+         qx_json_is_js_truthy(qx_json_get(entry, "out")) ||
+         has_earlier_renders(entry);
+}
+
+static bool has_a_number(const qx_json* entry) {
+  return isnan(number_or_nan(qx_json_get(entry, "number"))) == false;
+}
+
+static int set_number_unless_it_has_one(qx_json* entry,
+                                        const qx_json* number_or_null) {
+  if(number_or_null == NULL || has_a_number(entry)) return 0;
+  return qx_json_set(entry, "number", qx_json_new_copy(number_or_null));
+}
+
+static bool is_held_by_another_frame(const qx_json* frames,
+                                     const qx_json* entry,
+                                     const qx_json* number) {
+  for(const qx_json* other = frames->first; other != NULL; other = other->next)
+    if(other != entry &&
+       number_or_nan(qx_json_get(other, "number")) == number_or_nan(number))
+      return true;
+  return false;
+}
+
+static int number_frames(qx_json* frames, const qx_json* change,
+                         ft_err* error) {
+  const qx_json* list = qx_json_get(change, "frames");
+  for(const qx_json* c = list ? list->first : NULL; c != NULL; c = c->next) {
+    const qx_json* number = qx_json_get(c, "number");
+    qx_json* entry =
+      find_or_make_frame_entry(frames, qx_json_get(c, "n"), change);
+    if(entry == NULL) return -1;
+    if(has_a_number(entry)) continue;
+    if(is_held_by_another_frame(frames, entry, number))
+      return ft_fail(error, "scan record: another frame has this number");
+    if(set_number_unless_it_has_one(entry, number) != 0) return -1;
+  }
+  return 0;
+}
+
+static int give_back_number(qx_json* frames, const qx_json* change) {
+  qx_json* entry = find_first_frame_entry(frames, qx_json_get(change, "n"));
+  if(entry == NULL || has_a_file(entry)) return 0;
+  return qx_json_set(entry, "number", qx_json_new_null());
+}
+
 static void prune_frames(qx_json* frames, const qx_json* change) {
   const qx_json* keep = qx_json_get(change, "keep");
   qx_json** at = &frames->first;
@@ -254,9 +306,8 @@ static void prune_frames(qx_json* frames, const qx_json* change) {
     qx_json* entry = *at;
     const qx_json* failed = qx_json_get(entry, "failed");
     bool stays = is_number_kept(keep, qx_json_get(entry, "n")) ||
-                 qx_json_is_js_truthy(qx_json_get(entry, "raw")) ||
-                 qx_json_is_js_truthy(qx_json_get(entry, "out")) ||
-                 has_earlier_renders(entry) ||
+                 has_a_file(entry) ||
+                 has_a_number(entry) ||
                  failed == NULL ||
                  failed->type != QX_JSON_NULL;
     if(stays) {
@@ -355,6 +406,7 @@ static int raw_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   if(is_replaced(old, raw, "file"))
     rc |= append_copy_unless_missing(gone, qx_json_get(old, "file"));
   rc |= qx_json_set(entry, "raw", raw);
+  rc |= set_number_unless_it_has_one(entry, qx_json_get(change, "number"));
   return rc | qx_json_set(entry, "failed", qx_json_new_null());
 }
 
@@ -420,9 +472,16 @@ static int change_frames(qx_json* frames, const qx_json* change,
     case CHANGE_OUT:
       rc = out_frame(frames, change, gone);
       break;
+    case CHANGE_NUMBER:
+      rc = number_frames(frames, change, error);
+      break;
+    case CHANGE_GIVE_BACK:
+      rc = give_back_number(frames, change);
+      break;
     case CHANGE_UNKNOWN:
       return ft_fail(error, "scan record: an unknown change");
   }
+  if(rc != 0 && error != NULL && error->message[0] != '\0') return rc;
   return rc != 0 ? ft_fail(error,
                            "scan record: out of memory or a frame "
                            "with no number")
@@ -603,6 +662,9 @@ char* qx_scan_record_new(const char* args_json, size_t args_json_length_bytes,
   for(size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++)
     rc |= set_copy_or_remove_when_missing(scan, KEYS[i],
                                           qx_json_get(args, KEYS[i]));
+  const qx_json* first_frame = qx_json_get(args, "first_frame");
+  if(first_frame != NULL)
+    rc |= qx_json_set(scan, "first_frame", qx_json_new_copy(first_frame));
   qx_json_free(args);
   return to_text_and_free(scan, rc, error);
 }

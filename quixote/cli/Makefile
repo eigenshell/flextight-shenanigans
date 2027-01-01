@@ -18,7 +18,7 @@ FRAME_UNITS_ON_TLS_HASHES = qx_cli_websocket
 NETWORK_UNITS = qx_cli_connection qx_cli_client qx_cli_session qx_cli_data \
 	qx_cli_keeper qx_cli_command
 SCAN_UNITS = qx_cli_spool qx_cli_replay qx_cli_engine qx_cli_part \
-	qx_cli_preview qx_cli_library qx_cli_scan_file qx_cli_writer \
+	qx_cli_preview qx_cli_library qx_cli_scan_file qx_cli_numbers qx_cli_writer \
 	qx_cli_frames qx_cli_tasks qx_cli_develop qx_cli_scan \
 	qx_cli_viewer qx_cli_recipe qx_cli_render qx_cli_print qx_cli_look \
 	qx_cli_faulty qx_cli_dark qx_cli_dmax qx_cli_white qx_cli_follow qx_cli_probe qx_cli_window \

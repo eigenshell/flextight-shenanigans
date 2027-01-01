@@ -10,6 +10,7 @@
 
 #include "ft_print_file.h"
 #include "qx_cli_engine.h"
+#include "qx_cli_numbers.h"
 #include "qx_cli_preview.h"
 #include "qx_cli_recipe.h"
 #include "qx_cli_replay.h"
@@ -21,6 +22,8 @@
 #define JPEG_WORDS_BYTES \
   (QX_CLI_WRITER_BASE_BYTES + sizeof ", out/" ".jpg and its thumb")
 #define SAY_BYTES 512
+#define HIGHEST_FRAME_NUMBER 99
+#define FRAME_LETTER_BYTES 16
 #define HEADER_WORD_BYTES QX_CLI_RECORD_WORD_BYTES
 
 typedef struct frame_numbers {
@@ -60,6 +63,7 @@ typedef struct out_call {
 
 typedef struct raw_change {
   int32_t n;
+  int32_t number;
   const char* base;
   const qx_json* ended;
   uint32_t task;
@@ -240,6 +244,15 @@ static int32_t write_frame_failed(const void* context, ft_text_buffer* out,
 
 static int32_t number_of_frame(const qx_cli_writer* writer, int32_t n) {
   return qx_cli_library_frame_number_or_0(writer->scan->scan, n);
+}
+
+static void say_number(qx_cli_writer* writer, const qx_cli_writer_frame* frame,
+                       const char* does) {
+  char letter[FRAME_LETTER_BYTES] = "";
+  ft_text_buffer text = {letter, sizeof letter, 0};
+  qx_frame_label_write_letter_of_n(writer->scan->scan, frame->n, &text);
+  say(writer, 0, false, "frame %s %s number %d", letter, does,
+      (int)frame->number);
 }
 
 static void record_frame_failed(qx_cli_writer* writer, int32_t n,
@@ -667,12 +680,22 @@ static int32_t begin_each_frame(qx_cli_writer* writer, const qx_json* facts,
                                 const jpeg_facts* jpeg, ft_err* error) {
   bool is_jpeg = qx_json_is_js_truthy(qx_json_get(writer->scan->scan, "jpeg"));
   const qx_json* dust = qx_json_get(jpeg->decoded, "dust");
+  bool had_a_number[QX_CLI_WRITER_FRAMES_MAX];
+  for(uint32_t index = 0; index < writer->todo_count; index++) {
+    had_a_number[index] = number_of_frame(writer, writer->todo[index]) != 0;
+  }
+  if(qx_cli_numbers_save_before_the_files(writer->scan, writer->todo,
+                                          writer->todo_count, error) != 0) {
+    return -1;
+  }
   for(uint32_t index = 0; index < writer->todo_count; index++) {
     if(writer->is_dead) return 0;
     qx_cli_writer_frame* frame = &writer->frames[writer->frame_count++];
     memset(frame, 0, sizeof *frame);
     frame->n = writer->todo[index];
     frame->number = number_of_frame(writer, frame->n);
+    frame->is_numbered_by_this_writer = had_a_number[index] == false;
+    if(frame->is_numbered_by_this_writer) say_number(writer, frame, "gets");
     bool is_dusted = qx_json_is_js_truthy(member_for_frame(dust, frame->n));
     frame->has_jpeg = is_jpeg && is_dusted == false;
     frame->is_jpeg_left_for_dust_removal = is_jpeg && is_dusted;
@@ -721,7 +744,8 @@ static int32_t write_raw_change(const void* context, ft_text_buffer* out,
                                 ft_err* error) {
   (void)error;
   const raw_change* change = context;
-  ft_append_format(out, "{\"op\":\"raw\",\"n\":%d,\"base\":", (int)change->n);
+  ft_append_format(out, "{\"op\":\"raw\",\"n\":%d,\"number\":%d,\"base\":",
+                   (int)change->n, (int)change->number);
   qx_json_write_string(change->base, out);
   static const char* const KEYS[] = {"bytes", "sha256", "columns", "rows"};
   for(size_t index = 0; index < sizeof KEYS / sizeof KEYS[0]; index++) {
@@ -754,8 +778,8 @@ static int32_t close_dng(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   if(result == 0) result = close_sink(&frame->dng, error);
   if(result == 0) {
     frame->dng.is_done = true;
-    raw_change change = {frame->n, frame->base, ended, writer->task.id,
-                         writer->task.boot};
+    raw_change change = {frame->n, frame->number,   frame->base,
+                         ended,    writer->task.id, writer->task.boot};
     result =
       qx_cli_scan_file_change(writer->scan, write_raw_change, &change, error);
   }
@@ -874,6 +898,28 @@ static void feed(qx_cli_writer* writer, const uint8_t* lines, size_t length) {
   }
 }
 
+static void give_back_the_numbers_of_nothing_kept(qx_cli_writer* writer) {
+  for(int32_t number = HIGHEST_FRAME_NUMBER; number > 0; number--) {
+    for(uint32_t index = 0; index < writer->frame_count; index++) {
+      const qx_cli_writer_frame* frame = &writer->frames[index];
+      if(frame->number != number ||
+         frame->is_done ||
+         frame->is_numbered_by_this_writer == false) {
+        continue;
+      }
+      bool is_given_back = false;
+      ft_err error = {""};
+      if(qx_cli_numbers_give_back_if_nothing_kept(
+           writer->scan, frame->n, &is_given_back, &error) != 0) {
+        say(writer, 0, true, "frame number %d not given back: %s", (int)number,
+            error.message);
+        return;
+      }
+      if(is_given_back) say_number(writer, frame, "gives back");
+    }
+  }
+}
+
 static void fail_writer(qx_cli_writer* writer, const char* why) {
   if(writer->is_dead) return;
   writer->is_dead = true;
@@ -881,6 +927,7 @@ static void fail_writer(qx_cli_writer* writer, const char* why) {
   for(uint32_t index = 0; index < writer->frame_count; index++) {
     drop_frame(writer, &writer->frames[index], why);
   }
+  give_back_the_numbers_of_nothing_kept(writer);
   not_written_call call = {writer, why};
   ft_err error = {""};
   qx_json* left = qx_cli_engine_writer(writer->engine, "not_written",
@@ -943,6 +990,7 @@ static void end_writing(qx_cli_writer* writer) {
     }
   }
   qx_json_free(acts);
+  give_back_the_numbers_of_nothing_kept(writer);
   writer->is_finished = true;
 }
 

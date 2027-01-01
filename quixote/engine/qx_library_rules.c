@@ -324,14 +324,17 @@ typedef enum call_kind {
   CALL_PREVIEWS,
   CALL_NEXT,
   CALL_FIRST_FRAME,
+  CALL_NEXT_NUMBER,
+  CALL_NUMBER_FREE,
   CALL_LEAVE,
   CALL_EMPTY,
   CALL_COUNT
 } call_kind;
 
 static const char* const CALL_NAMES[CALL_COUNT] = {
-  "listed", "missing",  "sizes", "out",         "record", "turn",
-  "place",  "previews", "next",  "first_frame", "leave",  "empty",
+  "listed",      "missing",     "sizes",    "out",   "record",
+  "turn",        "place",       "previews", "next",  "first_frame",
+  "next_number", "number_free", "leave",    "empty",
 };
 
 static int32_t write_call(const void* context, ft_text_buffer* out,
@@ -358,6 +361,10 @@ static int32_t write_call(const void* context, ft_text_buffer* out,
       return qx_scan_place_write_next(call->in, out, error);
     case CALL_FIRST_FRAME:
       return qx_scan_place_write_first_frame(call->in, out, error);
+    case CALL_NEXT_NUMBER:
+      return qx_scan_place_write_next_number(call->in, out, error);
+    case CALL_NUMBER_FREE:
+      return qx_scan_place_write_is_number_free(call->in, out, error);
     case CALL_LEAVE:
       return call_leave(call->in, out, error);
     case CALL_EMPTY:

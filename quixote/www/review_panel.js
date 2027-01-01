@@ -99,6 +99,11 @@ function panelEmpty() {
   dustSay(0);
   estSay(0);
 }
+function pickedFrameLabelShow(n) {
+  frameLabelShow($("fno"), n);
+  frameLabelShow($("ftab"), n, NN(frameLabel(n)));
+  $("name").placeholder = autoName(n);
+}
 async function pick(n, onPicking = () => {}) {
   preDrop();
   const f = frame(n),
@@ -120,9 +125,7 @@ async function pick(n, onPicking = () => {}) {
   pickNextSealedFrame = 0;
   bigPrint = null;
   for (const id of OFFERED_FOR_A_PICKED_FRAME) $(id).disabled = false;
-  $("fno").textContent = frameLabel(n);
-  $("ftab").textContent = NN(frameLabel(n));
-  $("name").placeholder = autoName(n);
+  pickedFrameLabelShow(n);
   $("name").value = nm[n] || "";
   keys(n);
   stateCtrls(n);

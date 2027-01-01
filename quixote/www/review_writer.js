@@ -166,14 +166,23 @@ async function wrBegin(q, p) {
   q.todo = await wrAsk("todo", { frames: q.todo, written: [...was] });
   q.n = q.todo.length;
   whiteOfFreshScan(q, cal, p.head);
+  const frameBeingWritten = (n) => ({ n, base: "", dng: null, isNamed: false, jpg: null, heightRows: 0, done: 0, dead: 0, why: "", recipe: null });
+  try {
+    await framesNumberBeforeTheirFilesAreMade(q, q.todo);
+  } catch (e) {
+    q.fs = q.todo.map(frameBeingWritten);
+    throw e;
+  }
+  if (q.dead) return;
   const jpg = jpegOn();
   if (jpg) await pvHeld(q.s);
   for (const n of q.todo) {
     if (q.dead) return;
-    const f = { n, base: "", dng: null, isNamed: false, jpg: null, heightRows: 0, done: 0, dead: 0, why: "", recipe: null,
-                jpegOnlyFromWholeDng: jpg && dustOf(n) };
+    const f = { ...frameBeingWritten(n), jpegOnlyFromWholeDng: jpg && dustOf(n) };
     q.fs.push(f);
-    const number = frameNumber(n);
+    const number = frameNumberOrNull(n);
+    if (number === null) throw new Error(NUMBER_NOT_SAVED);
+    f.number = number;
     f.base = await frameBase(q.dir, number, jpg);
     const t = await dngText(q.s, number, p.kv),
       d = await ft("dngBegin", n, cal, mt, p.faul, t.description, t.date);
@@ -258,7 +267,7 @@ async function wrDngClose(q, f) {
   if (!openScan || openScanId !== q.s) return;
   const wasScannedBeforeItWasUndecided = dec[f.n] === "pending";
   if (wasScannedBeforeItWasUndecided) dec[f.n] = "confirmed";
-  const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
+  const ch = scanChange({ op: "raw", n: f.n, number: f.number, base: f.base, bytes: d.bytes, sha256: d.sha256,
                           columns: d.columns, rows: d.rows, task: q.id, boot: q.boot });
   recordFrameWrittenByTask(taskKey(q.boot, q.id), f.n);
   f.isNamed = deleteTheOlderFilesOnceScanJsonNamesTheNew(q, ch, dngPath(f), unnamed).then((isNamed) => {
@@ -343,11 +352,18 @@ async function wrDrop(q, f, why, errorOrUndefined) {
   if (files.length) scanFailed(q, f.n, why);
   framesToRetry.add(f.n);
   wrLog(q, frameSaid(f.n) + ": dropped: " + why + (files.length ? ": " + files.join(" ") : ""));
-  wrSay(f.n, frameSaid(f.n) + ": " + why + (files.length ? ": nothing kept" : ""), errorOrUndefined || 1, q.s);
+  f.droppedSaid = why + (files.length ? ": nothing kept" : "");
+  wrSay(f.n, frameSaid(f.n) + ": " + f.droppedSaid, errorOrUndefined || 1, q.s);
   const now = { halted: q.halt, open: q.td.state === "open", frames_to_write: q.n, frames: wrFramesNow(q) };
   const stopLeftToSanchoWhenTheEngineCannotAnswer = { stop: false };
   if ((await wrAsk("stop", now).catch(() => stopLeftToSanchoWhenTheEngineCannotAnswer)).stop)
     api("/api/tasks/" + q.id, { method: "DELETE" }).catch(() => {});
+}
+async function numbersGiveBackAndSayAnew(q) {
+  const givenBack = await numbersOfNothingKeptGiveBack(q);
+  for (const { n, droppedSaid } of q.fs)
+    if (droppedSaid && givenBack.includes(n) && openScanId === q.s) lastWordByFrame.set(n, [frameSaid(n) + ": " + droppedSaid, 1]);
+  wrShow();
 }
 async function wrEnd(q) {
   if (q.dead) return;
@@ -363,6 +379,7 @@ async function wrEnd(q) {
     }
   }
   const isEveryDngNamed = (await Promise.all(q.fs.map((f) => f.isNamed))).every(Boolean);
+  await numbersGiveBackAndSayAnew(q);
   writersByWindowTask.delete(q.k);
   addButtonShow();
   SD.feed(q.td, 0);
@@ -385,6 +402,7 @@ async function wrFail(q, why, errorOrUndefined) {
   addButtonShow();
   SD.feed(q.td, 0);
   for (const f of q.fs) await wrDrop(q, f, why, errorOrUndefined);
+  await numbersGiveBackAndSayAnew(q);
   const begun = q.fs.map((f) => f.n);
   try {
     const now = { short: q.short, todo: q.todo, begun, frames: await windowFrames(q.name), labels: frameLabels(), why },

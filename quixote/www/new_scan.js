@@ -46,7 +46,7 @@ function scannerBusyWith(t) {
     folderByStrip.set(strip, "another scan");
     folderRead(strip).catch((e) => logSay("library", "scans/" + strip + ": " + libErr(e), strip));
   }
-  return "the scanner is busy: " + what(t) + " of " + folderByStrip.get(strip);
+  return "the scanner is busy: " + (t.kind === "preview" ? "preview" : "a scan") + " of " + folderByStrip.get(strip);
 }
 function scanBusy() {
   const live = [...lastQ.tasks, ...(cur ? stripTasksById.values() : [])].find((t) => !t.closed && !ended(t.state));
@@ -254,7 +254,7 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
       if (unsaved) throw new Error(unsaved);
     }
     await undecideTheScansLeft(queue.tasks.map((t) => t.strip));
-    const scan = await scanNew(framesStartAtPpi(), holder, emulsion, jpeg);
+    const scan = await scanNew(framesStartAtPpi(), holder, emulsion, jpeg, next.firstFrame);
     await papersRead();
     scan.paper = framesStartOnPaper(emulsion);
     if (emptied && emptied.id === next.id) replacementOrNull = await recordReplace(next, scan, dir);

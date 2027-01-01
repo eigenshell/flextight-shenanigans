@@ -107,8 +107,9 @@ static int32_t write_auto_name(const void* context, ft_text_buffer* out,
   qx_json_write_js_text(parts->n, &number_text);
   qx_json_write_js_text(parts->strip, out);
   ft_append_text(out, QX_PRINT_RULES_AUTO_NAME_JOIN);
-  for(size_t digits = strlen(number); digits < QX_PRINT_RULES_AUTO_NAME_DIGITS;
-      digits++)
+  bool is_digits = parts->n != NULL && parts->n->type == QX_JSON_NUMBER;
+  for(size_t digits = strlen(number);
+      is_digits && digits < QX_PRINT_RULES_AUTO_NAME_DIGITS; digits++)
     ft_append_text(out, "0");
   ft_append_text(out, number);
   return 0;

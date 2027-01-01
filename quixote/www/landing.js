@@ -9,10 +9,10 @@ async function get(path, asBytes) {
   }
   return asBytes ? new Uint8Array(await response.arrayBuffer()) : response.text();
 }
-async function scanNew(ppi, holder, emulsion, jpeg) {
+async function scanNew(ppi, holder, emulsion, jpeg, firstFrame) {
   const d = new Date(),
     created = [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
-  return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, emulsion });
+  return ft("scanNew", { created, sancho: (await api("/api/status")).version, holder, ppi, jpeg, emulsion, first_frame: firstFrame });
 }
 const SCAN_SERVER_OLDER_THAN_THIS_PAGE = "the scan server is older than this page: update it";
 async function postPreview(strip, holder) {

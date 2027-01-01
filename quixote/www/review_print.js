@@ -264,7 +264,7 @@ async function setName() {
   }
   let nameRightBefore = nameNow(n);
   try {
-    const named = await printRule("name", { strip: (await libPlace(cur)).folder, n: frameLabel(n), typed });
+    const named = await printRule("name", { strip: (await libPlace(cur)).folder, n: frameNumberOrNull(n) ?? frameLetter(n), typed });
     if (!naming.isOfTheOpenScan()) return naming.notDone();
     nameRightBefore = readRightBefore("printState", (state) => (state.find((p) => p.n === n) || { name: "" }).name);
     await ft("setName", n, named.name);

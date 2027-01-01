@@ -94,7 +94,7 @@ static const field OUT_JPEG_AND_RECIPE[] = {
 
 static const field FRAME[] = {
   {"n", KIND_FRAME_NUMBER, false, NULL},
-  {"number", KIND_FRAME_NUMBER, false, NULL},
+  {"number", KIND_FRAME_NUMBER, true, NULL},
   {"decision", KIND_DECISION, false, NULL},
   {"ppi", KIND_FINITE_NUMBER, true, NULL},
   {"focus_probe", KIND_FOCUS_PROBE, true, NULL},
@@ -142,6 +142,7 @@ static const field SCAN[] = {
   {"detected", KIND_STRING, true, NULL},
   {"job", KIND_STRING, true, NULL},
   {"focus", KIND_STRING, true, NULL},
+  {"first_frame", KIND_FRAME_NUMBER, true, NULL},
   {"frames", KIND_FRAMES, false, FRAME},
   END_OF_SHAPE,
 };
@@ -448,10 +449,13 @@ static bool fail_when_held_by_two_frames(const qx_json* frames, const char* key,
                                          ft_text_buffer* why) {
   for(const qx_json* frame = frames->first; frame != NULL;
       frame = frame->next) {
-    double number = qx_json_get(frame, key)->number;
+    const qx_json* held = qx_json_get(frame, key);
+    if(held->type == QX_JSON_NULL) continue;
+    double number = held->number;
     for(const qx_json* earlier = frames->first; earlier != frame;
         earlier = earlier->next) {
-      if(qx_json_get(earlier, key)->number != number) continue;
+      const qx_json* other = qx_json_get(earlier, key);
+      if(other->type == QX_JSON_NULL || other->number != number) continue;
       ft_append_text(why, before);
       qx_json_write_js_whole(number, why);
       ft_append_text(why, after);
@@ -811,6 +815,54 @@ static int bring_up_v12_to_v13(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(13));
 }
 
+static bool was_scanned_or_tried(const qx_json* frame) {
+  const qx_json* earlier = qx_json_get(frame, "earlier");
+  return qx_json_is_js_truthy(qx_json_get(frame, "raw")) ||
+         qx_json_is_js_truthy(qx_json_get(frame, "out")) ||
+         qx_json_is_js_truthy(qx_json_get(frame, "failed")) ||
+         (earlier != NULL && earlier->count > 0);
+}
+
+static double lowest_frame_of_job_or_0(const qx_json* job_text) {
+  static const char HEADING[] = "[frame ";
+  double lowest = 0;
+  if(job_text == NULL || job_text->type != QX_JSON_STRING) return 0;
+  for(const char* at = strstr(job_text->string, HEADING); at != NULL;
+      at = strstr(at + 1, HEADING)) {
+    double n = strtod(at + sizeof HEADING - 1, NULL);
+    bool is_frame = n >= 1 && n == floor(n);
+    if(is_frame && (lowest == 0 || n < lowest)) lowest = n;
+  }
+  return lowest;
+}
+
+static double lowest_frame_recorded_or_0(const qx_json* record) {
+  double lowest = 0;
+  for(const qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    const qx_json* n = qx_json_get(frame, "n");
+    if(n == NULL || is_js_integer(n) == false || n->number < 1) continue;
+    if(lowest == 0 || n->number < lowest) lowest = n->number;
+  }
+  return lowest;
+}
+
+static int bring_up_v13_to_v14(qx_json* record) {
+  double first = lowest_frame_of_job_or_0(qx_json_get(record, "detected"));
+  if(first == 0) first = lowest_frame_recorded_or_0(record);
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    if(qx_json_is_object(frame) == false || was_scanned_or_tried(frame))
+      continue;
+    if(qx_json_set(frame, "number", qx_json_new_null()) != 0) return -1;
+  }
+  if(qx_json_set(record, "first_frame",
+                 first > 0 ? qx_json_new_number(first) : qx_json_new_null()) !=
+     0)
+    return -1;
+  return qx_json_set(record, "schema", qx_json_new_number(14));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -902,6 +954,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 10) rc = bring_up_v10_to_v11(record);
   if(rc == 0 && number <= 11) rc = bring_up_v11_to_v12(record);
   if(rc == 0 && number <= 12) rc = bring_up_v12_to_v13(record);
+  if(rc == 0 && number <= 13) rc = bring_up_v13_to_v14(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

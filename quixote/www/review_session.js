@@ -116,8 +116,10 @@ async function crumbShow(id) {
 async function viewerQ(q) {
   const opened = cur,
     newest = await libNewestAmong(opened, q.tasks.map((t) => t.strip));
+  const readOrNull = await scanRead(newest).catch(() => null);
   if (cur !== opened || ctl()) return;
   cur = newest;
+  recordWatchedOrNull = readOrNull && readOrNull.scan;
   crumbShow(newest);
   const t = $("jobs");
   t.innerHTML = "<tr><th>Task</th><th>Frames</th><th>State</th></tr>";

@@ -39,6 +39,7 @@ async function streamGrow(p, b, grown) {
       const head = await partHeaderOrStandard(p.head),
         firstFrame = await libFirstFrame(grown.id);
       if (left()) return;
+      firstFrameOfThePreviewShown = firstFrame;
       await ft("streamBegin", cal, head, p.faul, slideOf(), holderOf(), firstFrame);
       if (left()) return;
       grown.begun = 1;

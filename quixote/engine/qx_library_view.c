@@ -14,6 +14,7 @@
 #include "ft_paper.h"
 #include "ft_pm.h"
 #include "ft_text.h"
+#include "qx_frame_label.h"
 #include "qx_json.h"
 #include "qx_out.h"
 
@@ -699,6 +700,19 @@ static void grow_padded_to_two_digits(heap_text* text, const qx_json* n) {
   free(ascii_number.bytes);
 }
 
+static void grow_frame_label(heap_text* text, const qx_json* scan,
+                             const qx_json* frame) {
+  const qx_json* number = member(frame, "number");
+  char letters[QX_JSON_JS_NUMBER_TEXT_BYTES];
+  ft_text_buffer label = {letters, sizeof letters, 0};
+  if(number != NULL && number->type == QX_JSON_NUMBER) {
+    grow_padded_to_two_digits(text, number);
+    return;
+  }
+  qx_frame_label_write_of_frame(scan, frame, &label);
+  grow_text(text, letters);
+}
+
 static const qx_json* frame_ppi_or_strip_ppi(const qx_json* scan,
                                              const qx_json* frame) {
   const qx_json* ppi = member(frame, "ppi");
@@ -758,7 +772,7 @@ static void write_tile(heap_text* out, const qx_json* scan,
   frame_state classified = classify_frame(frame, look);
   const char* state = frame_state_words(classified);
   heap_text label = {NULL, 0, 0, false};
-  grow_padded_to_two_digits(&label, member(frame, "number"));
+  grow_frame_label(&label, scan, frame);
   const qx_json* name = member(frame, "name");
   if(qx_json_is_js_truthy(name)) {
     grow_text(&label, " ");

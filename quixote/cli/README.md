@@ -20,7 +20,7 @@ qx watch                       # address from SANCHO_URL
 qx --take-over stop 7          # stop task 7, taking control from a page
 qx stop --queued --json        # drop the queued tasks, a JSON line out
 qx library init ~/Film         # a library the page opens too
-QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --frames 1-4,6
+QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --frames A-D,F
 QX_UNTESTED=probe-focus QX_LIBRARY=~/Film qx scan --emulsion generic-neg --ppi 3200 --probe-focus
 QX_LIBRARY=~/Film qx develop ~/.cache/qx/spool/2026-12-09_001.preview1/w01.02_h1a2b3c4d@7.3.rec
 QX_LIBRARY=~/Film qx ls
@@ -76,10 +76,12 @@ one's bench check; once it passes, its line leaves the table in
 `scan` makes one folder per scan, with one preview in it; the page's Add
 scan can put more previews in the same folder. Preview N has its own scan
 record `previewN.json`, its preview `raw/previewN.dng` and its frames'
-files `raw/N_01.dng`, `out/N_01.jpg` and `out/thumbs/N_01.jpg`. Frame
-numbers count on through the folder. An older folder's `scan.json` is its
-preview 1, with files named `01.dng` and `preview.dng`; `qx` reads and
-changes it as it is and renames nothing.
+files `raw/N_01.dng`, `out/N_01.jpg` and `out/thumbs/N_01.jpg`. A frame
+has a letter, its place on the strip, until its first image data arrives;
+then it gets the highest number in the folder plus one, saved in the
+record before its files are made, and keeps it. An older folder's
+`scan.json` is its preview 1, with files named `01.dng` and
+`preview.dng`; `qx` reads and changes it as it is and renames nothing.
 
 SCAN is a folder's name in `scans/`. Without `--frame`, `render`, `print`
 and `dust` go through every preview in the folder; `--frame N` finds the
@@ -140,23 +142,24 @@ spool file
 (`$XDG_CACHE_HOME/qx/spool/<folder>.preview1/<name>@<boot>.<task>.rec`,
 else `~/.cache`) and acks it once written; the engine reads the spool
 behind it, so a slow engine never makes the scan server wait. The
-preview's frames go to stdout (`frame` events with `--json`), what was
-detected and the holder into the scan record. The spool is deleted at
-the end unless `--keep-spool`. Ctrl-C deletes the task and releases
-control.
+preview's frames go to stdout with their letters (`frame` events with
+`--json`), what was detected and the holder into the scan record. The
+spool is deleted at the end unless `--keep-spool`. Ctrl-C deletes the
+task and releases control.
 
-Without `--preview-only` the preview holds the scanner's place
-(`then: wait`) and the scan goes on as the page's does, every rule asked
-of the engine: `raw/preview1.dng`, the job (`--frames`, `all` by default,
-confirmed; `--fastest` or `--most-dmax`; `--job FILE` for splits, merges
-and boxes, in the job text the scan record's `detected` holds), the queue's
-tasks posted as the page posts them (a full queue says so and stops
-there), then one data socket reads the tasks in turn, each into its own
-spool, while the engine writes each frame's DNG and, unless `--no-jpeg`,
-its JPEG and thumb. A spool is deleted once its frames are written, kept
-(and said) when one failed or with `--keep-spool`. Exit 0 when every
-frame asked for was written, else 1. Before each post, an ended task of
-the same strip and name is deleted, as the page does to scan it again.
+Without `--preview-only` the preview holds the scanner's place (`then:
+wait`) and the scan goes on as the page's does, every rule asked of the
+engine: `raw/preview1.dng`, the job (`--frames`, letters or places from
+1, `all` by default, confirmed; `--fastest` or `--most-dmax`; `--job
+FILE` for splits, merges and boxes, in the job text the scan record's
+`detected` holds), the queue's tasks posted as the page posts them (a
+full queue says so and stops there), then one data socket reads the tasks
+in turn, each into its own spool, while the engine writes each frame's
+DNG and, unless `--no-jpeg`, its JPEG and thumb. A spool is deleted once
+its frames are written, kept (and said) when one failed or with
+`--keep-spool`. Exit 0 when every frame asked for was written, else 1.
+Before each post, an ended task of the same strip and name is deleted, as
+the page does to scan it again.
 
 Each window's first image measures Dmax from its calibration, as the
 preview's does, and puts the table the engine makes (`PUT
@@ -274,7 +277,7 @@ libft's list left out at link time), as `ftwebd_simulated` knows it; the
    microcode send <your MICROCOD.3XX>` ends with `the microcode runs`;
    `microcode status` then names it.
 5. A whole scan over Wi-Fi: `qx --sancho <url> scan --emulsion
-   generic-neg --ppi 3200 --frames 1` writes its frames, no `page fell
+   generic-neg --ppi 3200 --frames A` writes its frames, no `page fell
    behind`.
 
 `--json` writes one event per line on stdout (`{"event":"queue","id":12,
@@ -344,22 +347,23 @@ it is meant (ftwebd_simulated, tests).
 `qx_cli_sse` (the event stream) read bytes as they come, in any split;
 `qx_cli_address`, `qx_cli_trust`, `qx_cli_connection` (TCP and mbedTLS),
 `qx_cli_client` (requests over one kept connection), `qx_cli_session`.
-`qx_cli_websocket` (RFC 6455 frames, handshake) and `qx_cli_record`
-(the data socket's records) read in any split too; `qx_cli_data` is the
-reader thread, `qx_cli_spool` the hand-off, `qx_cli_replay` reads a spool
-behind it, `qx_cli_part` takes a task's records apart, `qx_cli_preview`
-feeds the engine (`ftweb.c` and the `qx_*` modules, linked natively, CPU
-only) the preview and `qx_cli_writer` a window's frames;
-`qx_cli_scan_file` keeps the scan record, `qx_cli_frames` sets up the job,
-`qx_cli_tasks` posts the tasks, `qx_cli_engine` asks the engine's rules,
-and `qx_cli_library`, `qx_cli_scan` and `qx_cli_develop` do the rest.
-`qx_cli_viewer` lists and deletes as the Library does, `qx_cli_recipe`
-opens a frame's files and sets its print on an engine, `qx_cli_render`
-renders a frame, `qx_cli_print` and `qx_cli_look` change prints,
-`qx_cli_window` scans a raw window, `qx_cli_microcode` is the
-microcode step and `qx_cli_setup` the Wi-Fi setup, `qx_cli_untested`
-the features not yet tested on a scanner, `qx_cli_dust` takes a frame's rows
-through dust removal, `qx_cli_dust_frames` is `dust`, and
-`qx_cli_gpu_wgpu` (or `qx_cli_gpu_none`) is the GPU. `make test` runs the
-readers' tests under whatever `CFLAGS` gives (CI: the sanitizers);
-`tests/test_cli.py` runs `qx` against ftwebd_simulated.
+`qx_cli_websocket` (RFC 6455 frames, handshake) and `qx_cli_record` (the
+data socket's records) read in any split too; `qx_cli_data` is the reader
+thread, `qx_cli_spool` the hand-off, `qx_cli_replay` reads a spool behind
+it, `qx_cli_part` takes a task's records apart, `qx_cli_preview` feeds
+the engine (`ftweb.c` and the `qx_*` modules, linked natively, CPU only)
+the preview and `qx_cli_writer` a window's frames; `qx_cli_scan_file`
+keeps the scan record, `qx_cli_numbers` gives frames their numbers,
+`qx_cli_frames` sets up the job, `qx_cli_tasks` posts the tasks,
+`qx_cli_engine` asks the engine's rules, and `qx_cli_library`,
+`qx_cli_scan` and `qx_cli_develop` do the rest. `qx_cli_viewer` lists and
+deletes as the Library does, `qx_cli_recipe` opens a frame's files and
+sets its print on an engine, `qx_cli_render` renders a frame,
+`qx_cli_print` and `qx_cli_look` change prints, `qx_cli_window` scans a
+raw window, `qx_cli_microcode` is the microcode step and `qx_cli_setup`
+the Wi-Fi setup, `qx_cli_untested` the features not yet tested on a
+scanner, `qx_cli_dust` takes a frame's rows through dust removal,
+`qx_cli_dust_frames` is `dust`, and `qx_cli_gpu_wgpu` (or
+`qx_cli_gpu_none`) is the GPU. `make test` runs the readers' tests under
+whatever `CFLAGS` gives (CI: the sanitizers); `tests/test_cli.py` runs
+`qx` against ftwebd_simulated.
