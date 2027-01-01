@@ -146,7 +146,8 @@ async function edCtrls() {
     ...v.papers.map((x) => option(x.id, x.name, x.selected)));
   $("ed-film").disabled = !on;
   $("ed-paper").disabled = !on || !v.papers.length;
-  printSlidersShow($("ed-keys"), f, { isBlackAndWhite: filmIsBlackAndWhite(ed.scan.emulsion), isDisabled: !on }, edSlide);
+  printSlidersShow($("ed-keys"), f, { isBlackAndWhite: filmIsBlackAndWhite(ed.scan.emulsion), isDisabled: !on }, edSlide, edCopy);
+  copyButtonShow($("ed-keys"), () => edCopyFacts(e), () => !on);
   for (const [id, a] of [["ed-tl", "left"], ["ed-tr", "right"], ["ed-prev", "prev"], ["ed-next", "next"],
                          ["ed-reset", "reset"], ["ed-close", "esc"]])
     $(id).querySelector("kbd").textContent = a === "esc" ? "Esc" : keyFor(a);
@@ -471,6 +472,43 @@ function edSlide(list, at, value, dragOrNull) {
     change = list === "tone" ? edTone : edColour;
   return edChange([change(values, { step: sliderSaid(list, at, value) })], actedBy(), dragOrNull);
 }
+const edCopyFacts = ({ n, scan }) =>
+  ({ n, frames: scan.frames.filter((f) => f.raw).map((f) => ({ n: f.n, cmyd: f.cmyd, tone: f.tone })) });
+async function edCopy() {
+  const opened = ed,
+    by = actedBy();
+  if (!opened || !opened.ready) return;
+  dragsOver();
+  try {
+    const plan = await copyPlanUntilFactsHold(() => edCopyFacts(opened));
+    if (ed !== opened) return;
+    if (plan.why) {
+      edSay(plan.why, true);
+      return;
+    }
+    await edCopyTo(opened, plan, by);
+  } catch (e) {
+    edSay(textForUser(e, "the colour and tone could not be copied"), e, opened.id);
+  }
+}
+async function edCopyTo(opened, { to, left }, by) {
+  const copied = { cmyd: opened.frame.cmyd.slice(), tone: opened.frame.tone.slice() },
+    before = opened.scan.frames.filter(({ n }) => to.includes(n)).map((frame) => ({ frame, cmyd: frame.cmyd, tone: frame.tone }));
+  for (const { frame } of before) Object.assign(frame, copied);
+  const saving = edWriteAfterOthers({ id: opened.id, to, copied });
+  edCtrls();
+  const isKept = await saving.p,
+    outcome = isKept ? {} : { changed: false, refused: saving.whyNotWritten };
+  for (const { frame, ...was } of before) {
+    for (const [topic, list] of [["frame.colour", "cmyd"], ["frame.tone", "tone"]])
+      if (!isSameValue(was[list], copied[list]))
+        edLog(opened, topic, by, { frame: frame.n, from: was[list], to: copied[list], copied_from: opened.n, ...outcome });
+    if (!isKept) Object.assign(frame, was);
+  }
+  if (ed !== opened) return;
+  await edCtrls();
+  if (isKept) edSay(copiedSaid(to.length, left));
+}
 const edTurn = (degrees) =>
   edChange([edRotation(ed && ed.frame ? (ed.frame.rotate + degrees + 360) % 360 : undefined, degrees)]);
 async function edDust(on, by = actedBy()) {
@@ -536,6 +574,9 @@ function edSaveAs(opened, want) {
   opened.kept["frame.dust"] = !!want.dust;
   opened.kept["frame.noise_reduction"] = edNoiseReductionOf(want.detail);
   if (ed === opened) for (const change of opened.changesUnderWay) change.isSaved = !change.isUndone;
+  return edWriteAfterOthers(want);
+}
+function edWriteAfterOthers(want) {
   const pendingIsOtherFrame = edPendingWrite && (edPendingWrite.want.id !== want.id || edPendingWrite.want.n !== want.n);
   if (pendingIsOtherFrame) edFlush();
   if (!edPendingWrite) {
@@ -560,11 +601,20 @@ function edFlush() {
   });
   return pending.p;
 }
+const edWantedOfEachCopy = ({ id, to, copied }, { scan }) =>
+  to.map((n) => {
+    const frame = scan && scan.frames.find((f) => f.n === n);
+    return frame ? { ...edSettingsOf({ id, n, scan, frame }), ...copied } : { n };
+  });
 async function edWrite(wanted) {
   await (scanWriteQueues.get(wanted.id) || Promise.resolve()).catch(() => {});
-  const merged = await ft("editorMerge", { read: await scanRead(wanted.id), want: wanted });
-  if (merged.why) throw new Error(merged.why);
-  await scanWrite(wanted.id, merged.scan);
+  let read = await scanRead(wanted.id);
+  for (const want of wanted.copied ? edWantedOfEachCopy(wanted, read) : [wanted]) {
+    const merged = await ft("editorMerge", { read, want });
+    if (merged.why) throw new Error(merged.why);
+    read = { ...read, scan: merged.scan };
+  }
+  await scanWrite(wanted.id, read.scan);
 }
 
 async function edRender() {

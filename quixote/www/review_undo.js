@@ -51,6 +51,12 @@ async function undoStep(dir, step) {
       return st(refused, isError);
     };
   if (!e) return refuse(dir < 0 ? "nothing to undo" : "nothing to redo");
+  if (e.copy) {
+    await (dir < 0 ? copyTakenBack : copyMadeAgain)(e.copy, step);
+    if (from.at(-1) === e) to.push(from.pop());
+    editButtons();
+    return;
+  }
   const now = (openScan && openScan.job) || "";
   const { changed, refusal } = await orNotDone(step, QUEUE_NOT_READ, async () => {
     const changed = await undoDiff(e.text, now),
