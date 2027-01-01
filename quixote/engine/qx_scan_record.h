@@ -30,6 +30,7 @@ typedef struct qx_scan_record_print_frame {
   bool has_rotate;
   int32_t rotate_degrees;
   char* name;
+  char* paper_or_null_when_missing;
 } qx_scan_record_print_frame;
 
 typedef struct qx_scan_record_print {

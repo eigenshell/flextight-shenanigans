@@ -771,6 +771,7 @@ def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
     scan = json.loads(record.read_text())
     scan["schema"] = 10
     for f in scan["frames"]:
+        del f["paper"]
         f["cmyd"] = [2, 0, -1, 4]
     record.write_text(json.dumps(scan))
     [window] = spools.glob("w*@*.rec")
@@ -778,7 +779,7 @@ def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
                    config=tmp_path)
     assert r.returncode == 0, r.stderr
     after = scan_record(again)
-    assert after["schema"] == 11
+    assert after["schema"] == 12
     assert {tuple(f["cmyd"]) for f in after["frames"]} == {(6, 0, -3, 12)}
     made = [f["out"]["cmyd"] for f in after["frames"] if f["out"]]
     assert made and all(cmyd == [6, 0, -3, 12] for cmyd in made), made
@@ -1052,7 +1053,7 @@ PAGE_LIBRARY_RENDER_IN_NODE_JS = r"""
     const f = s.frames.find((x) => x.n === n),
       raw = bytes(at + "/" + f.raw.file),
       head = raw.slice(0, await ft("dngHeadBytes")),
-      recipe = { frame: n, emulsion: s.emulsion, paper: s.paper,
+      recipe = { frame: n, emulsion: s.emulsion, paper: f.paper,
                  cmyd: f.cmyd.slice(), tone: f.tone.slice(), rotate: f.rotate, detail: f.detail,
                  job: s.job || s.detected, thumb: 512 },
       layout = await ft("renderBegin", recipe, head, raw.length),
@@ -1158,6 +1159,45 @@ def test_look_keeps_the_editors_choices_and_draws_its_looks(
                      for name in ("current.ppm", "base.ppm")]
     assert current.startswith(b"P6\n") and base.startswith(b"P6\n")
     assert current != base
+
+
+def test_a_paper_with_a_frame_is_that_frames_alone(tools, scanned, tmp_path):
+    folder, at = library_copy(scanned, tmp_path)
+    numbers = [f["n"] for f in scan_record(at)["frames"]]
+
+    def papers():
+        return {f["n"]: f["paper"] for f in scan_record(at)["frames"]}
+
+    def out_papers():
+        return {f["n"]: f["out"]["paper"] for f in scan_record(at)["frames"]
+                if f["out"]}
+
+    def keep(command, *options):
+        r = qx_offline(tools, folder, command, at.name, *options,
+                       config=tmp_path)
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+
+    before = out_papers()
+    keep("print", "--frame", "2", "--emulsion", "kodak-gold-200",
+         "--paper", "kodak-royal")
+    assert papers() == {n: "kodak-royal" if n == 2 else "" for n in numbers}
+    assert out_papers() == {**before, 2: "kodak-royal"}
+    listed = qx_offline(tools, folder, "ls", config=tmp_path)
+    assert "papers differ per frame" in listed.stdout, listed.stderr
+    assert "paper: kodak-royal\n" in keep("look", "--frame", "2")
+    keep("look", "--frame", "1", "--paper", "kodak-endura")
+    assert papers()[1] == "kodak-endura" and papers()[2] == "kodak-royal"
+    assert out_papers() == {**before, 2: "kodak-royal"}
+    keep("render", "--frame", "1")
+    assert out_papers()[1] == "kodak-endura"
+    keep("print", "--paper", "kodak-royal")
+    assert set(papers().values()) == {"kodak-royal"}
+    assert scan_record(at)["paper"] == "kodak-royal"
+    assert set(out_papers().values()) == {"kodak-royal"}
+    keep("look", "--frame", "1", "--emulsion", "generic-neg")
+    assert set(papers().values()) == {""}
+    assert scan_record(at)["paper"] == ""
 
 
 def test_rm_deletes_the_scans_folder_and_nothing_else(

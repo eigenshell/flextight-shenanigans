@@ -269,8 +269,6 @@ static void test_paper_comes_after_the_emulsion_and_must_suit_it(void) {
         "colour negative");
   fails("emulsion = generic-neg\npaper = kodak-endura\n",
         "line 2: paper: generic-neg prints on its own only (no papers)");
-  fails("emulsion = kodak-gold-200\n[frame 1]\npaper = kodak-endura\n",
-        "line 3: unknown key 'paper' in [frame 1]");
   ft_init_print_file(&pf, "kodak-gold-200");
   CHECK(ft_set_print_paper(&pf, "kodak-royal", &e) == 0);
   CHECK(strcmp(pf.paper_id_or_empty, "kodak-royal") == 0);
@@ -278,6 +276,45 @@ static void test_paper_comes_after_the_emulsion_and_must_suit_it(void) {
   CHECK(strcmp(pf.paper_id_or_empty, "kodak-royal") == 0);
   CHECK(ft_set_print_paper(&pf, "nope", &e) == -1);
   CHECK(ft_set_print_paper(&pf, "", &e) == 0 && pf.paper_id_or_empty[0] == 0);
+}
+
+static void test_a_frames_own_paper_leaves_the_other_frames_alone(void) {
+  static const char* const TWO_PAPERS =
+    "emulsion = kodak-gold-200\npaper = kodak-endura\n\n"
+    "[frame 2]\npaper = kodak-royal\ncmyd = 1 0 0 0\n\n"
+    "[frame 3]\nname = dog\npaper = none\n";
+  CHECK(parse(TWO_PAPERS, &e) == 0);
+  CHECK(strcmp(ft_get_print_frame_paper(&pf, 1), "kodak-endura") == 0);
+  CHECK(strcmp(ft_get_print_frame_paper(&pf, 2), "kodak-royal") == 0);
+  CHECK(strcmp(ft_get_print_frame_paper(&pf, 3), "") == 0);
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf, TWO_PAPERS) == 0);
+
+  CHECK(ft_set_print_frame_paper(&pf, 1, "kodak-royal", &e) == 0);
+  CHECK(ft_set_print_frame_paper(&pf, 2, "kodak-endura", &e) == 0);
+  CHECK(ft_set_print_frame_paper(&pf, 4, "kodak-endura", &e) == 0);
+  ft_format_print_file(&pf, buf, sizeof buf);
+  CHECK(strcmp(buf,
+               "emulsion = kodak-gold-200\npaper = kodak-endura\n\n"
+               "[frame 1]\npaper = kodak-royal\n\n"
+               "[frame 2]\ncmyd = 1 0 0 0\n\n"
+               "[frame 3]\nname = dog\npaper = none\n") == 0);
+  CHECK(ft_set_print_frame_paper(&pf, 1, "kodak-endura", &e) == 0);
+  CHECK(pf.frame_count == 2);
+
+  CHECK(ft_set_print_frame_paper(&pf, 2, "ilfochrome", &e) == -1);
+  CHECK(ft_set_print_frame_paper(&pf, 2, "nope", &e) == -1);
+  CHECK(strcmp(e.message, "paper: 'nope' is not a paper") == 0);
+  CHECK(ft_set_print_frame_paper(&pf, 10000, "", &e) == -1);
+  CHECK(strcmp(ft_get_print_frame_paper(&pf, 2), "kodak-endura") == 0);
+
+  fails(
+    "emulsion = kodak-gold-200\n[frame 1]\npaper = none\n"
+    "paper = kodak-royal\n",
+    "line 4: paper: set twice");
+  fails("emulsion = kodak-gold-200\n[frame 1]\npaper = matte\n",
+        "line 3: paper: 'matte' is not a paper");
+  fails("[frame 1]\npaper = kodak-royal\n", "line 2: paper: before emulsion");
 }
 
 static void test_tone_is_kept_per_frame_and_only_written_when_moved(void) {
@@ -323,5 +360,6 @@ int main(void) {
   test_more_frames_than_a_job_holds_is_an_error();
   test_a_name_is_written_first_and_must_be_file_safe();
   test_paper_comes_after_the_emulsion_and_must_suit_it();
+  test_a_frames_own_paper_leaves_the_other_frames_alone();
   return TEST_DONE();
 }

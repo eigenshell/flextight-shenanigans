@@ -945,6 +945,21 @@ int ftw_print_paper(ftw* w, const char* paper) {
     w, qx_print_set_paper(&w->print, paper, &w->out, &error), &error);
 }
 
+int ftw_print_frame_paper(ftw* w, int frame, const char* paper) {
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_print_set_frame_paper(&w->print, frame, paper, &error), &error);
+}
+
+int ftw_print_paper_of(ftw* w, int frame) {
+  ft_err error = {""};
+  const char* paper = qx_print_paper_of_or_null(&w->print, frame, &error);
+  if(paper == NULL) return fail_e(w, &error);
+  qx_out_clear(&w->out);
+  return status_or_fail(
+    w, qx_out_append_bytes(&w->out, paper, strlen(paper), &error), &error);
+}
+
 int ftw_print_film(ftw* w) {
   ft_err error = {""};
   return status_or_fail(w, qx_print_film_json(&w->print, &w->out, &error),
@@ -1342,7 +1357,8 @@ static int measure_strip_balance(ftw* w, const ft_emulsion* em) {
   return 0;
 }
 
-int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
+int ftw_strip_print_on_paper_of(ftw* w, int frame, int long_edge, int* pw,
+                                int* ph) {
   qx_frame_print print;
   ft_err error = {""};
   ft_image strip, d;
@@ -1351,7 +1367,8 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
     return fail(w, "strip: no preview rows");
   if(long_edge < 16) return fail(w, "display: too small");
   if(status_or_fail(
-       w, qx_print_make_whole_strip_print(&w->print, &print, &error), &error) ||
+       w, qx_print_make_whole_strip_print(&w->print, frame, &print, &error),
+       &error) ||
      measure_strip_balance(w, qx_frame_print_emulsion(&print)))
     return -1;
   strip = borrow_stream_rows(w);
@@ -1360,6 +1377,11 @@ int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
   rc = out_print_rgba(w, &print, &d, 0, pw, ph);
   ft_free_image(&d);
   return rc ? rc : (int)w->stream.row_count;
+}
+
+int ftw_strip_print(ftw* w, int long_edge, int* pw, int* ph) {
+  return ftw_strip_print_on_paper_of(w, QX_PRINT_WHOLE_WINDOW_FRAME, long_edge,
+                                     pw, ph);
 }
 
 int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {

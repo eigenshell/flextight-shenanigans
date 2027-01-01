@@ -815,6 +815,38 @@ static void replace_first_t_with_space(heap_text* text) {
   }
 }
 
+static bool is_same_paper(const qx_json* paper, const qx_json* other) {
+  bool is_paper = qx_json_is_js_truthy(paper);
+  if(is_paper != qx_json_is_js_truthy(other)) return false;
+  return is_paper == false || qx_json_string_is(other, paper->string);
+}
+
+static void grow_papers_of_the_scanned_frames(heap_text* note,
+                                              const qx_json* scan) {
+  const qx_json* start_paper = member(scan, "paper");
+  const qx_json* paper = NULL;
+  bool has_scanned_frame = false;
+  for(const qx_json* frame = first_item_or_null(member(scan, "frames"));
+      frame != NULL; frame = frame->next) {
+    if(qx_json_is_js_truthy(member(frame, "raw")) == false) continue;
+    const qx_json* own = member(frame, "paper");
+    if(own == NULL) own = start_paper;
+    if(has_scanned_frame && is_same_paper(paper, own) == false) {
+      grow_text(note, "papers differ per frame");
+      return;
+    }
+    has_scanned_frame = true;
+    paper = own;
+  }
+  if(has_scanned_frame == false) paper = start_paper;
+  if(qx_json_is_js_truthy(paper)) {
+    grow_text(note, "on ");
+    grow_js_string_of(note, paper);
+  } else {
+    grow_text(note, "no paper");
+  }
+}
+
 static void scan_note(heap_text* note, const qx_json* look,
                       const qx_json* scan) {
   heap_text created = {NULL, 0, 0, false};
@@ -826,13 +858,7 @@ static void scan_note(heap_text* note, const qx_json* look,
   grow_text(note, " " MIDDLE_DOT " ");
   grow_stock_name(note, member(scan, "emulsion"));
   grow_text(note, " " MIDDLE_DOT " ");
-  const qx_json* paper = member(scan, "paper");
-  if(qx_json_is_js_truthy(paper)) {
-    grow_text(note, "on ");
-    grow_js_string_of(note, paper);
-  } else {
-    grow_text(note, "no paper");
-  }
+  grow_papers_of_the_scanned_frames(note, scan);
   if(is_text(member(look, "proxy"), "missing"))
     grow_text(note, " " MIDDLE_DOT " this strip's preview is missing");
 }
@@ -1277,7 +1303,7 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   qx_json* in = qx_json_parse(text, length, error);
   if(in == NULL) return NULL;
   const qx_json* scan_emulsion = member(in, "emulsion");
-  const qx_json* scan_paper = member(in, "paper");
+  const qx_json* frame_paper = member(in, "paper");
   const qx_json* frame = member(in, "frame");
   heap_text out = {NULL, 0, 0, false};
   const char* state =
@@ -1300,7 +1326,7 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
   grow_text(&out, "],\"own\":");
   grow_text(&out, takes_papers_through_finish ? "\"No paper\""
                                               : "\"No papers for this film\"");
-  bool is_own_print = qx_json_is_js_truthy(scan_paper) == false;
+  bool is_own_print = qx_json_is_js_truthy(frame_paper) == false;
   grow_text_then_bool(&out, ",\"own_selected\":", is_own_print);
   grow_text(&out, ",\"papers\":[");
   first = true;
@@ -1312,7 +1338,7 @@ char* qx_library_view_editor(const char* text, size_t length, ft_err* error) {
     if(first == false) grow_text(&out, ",");
     first = false;
     write_select_option(&out, paper->id, paper->display_name,
-                        qx_json_string_is(scan_paper, paper->id));
+                        qx_json_string_is(frame_paper, paper->id));
   }
   grow_text(&out, "]}");
   qx_json_free(in);
@@ -1422,14 +1448,44 @@ static int set_copy_or_drop_undefined(qx_json* object, const char* key,
   return qx_json_set(object, key, copy);
 }
 
+static int drop_paper_the_film_cannot_print(qx_json* object,
+                                            const ft_emulsion* emulsion) {
+  const qx_json* id = qx_json_get(object, "paper");
+  if(id == NULL || id->type != QX_JSON_STRING || id->string_length == 0)
+    return 0;
+  const ft_paper* paper = ft_find_paper(id->string);
+  if(paper != NULL && ft_check_paper(paper, emulsion, NULL) == 0) return 0;
+  return qx_json_set(object, "paper", qx_json_parse("\"\"", 2, NULL));
+}
+
+static int drop_papers_the_film_cannot_print(qx_json* scan) {
+  const ft_emulsion* emulsion = find_emulsion(member(scan, "emulsion"));
+  if(emulsion == NULL) return 0;
+  if(drop_paper_the_film_cannot_print(scan, emulsion) != 0) return -1;
+  qx_json* frames = qx_json_get(scan, "frames");
+  for(qx_json* frame = frames->first; frame != NULL; frame = frame->next) {
+    if(qx_json_is_object(frame) &&
+       drop_paper_the_film_cannot_print(frame, emulsion) != 0)
+      return -1;
+  }
+  return 0;
+}
+
 static int merge_choices(qx_json* scan, qx_json* frame, const qx_json* want) {
+  const qx_json* kept_film = member(scan, "emulsion");
+  const qx_json* wanted_film = member(want, "emulsion");
+  bool is_same_film = kept_film != NULL &&
+                      kept_film->type == QX_JSON_STRING &&
+                      qx_json_string_is(wanted_film, kept_film->string);
   if(set_copy_or_drop_undefined(scan, "emulsion", member(want, "emulsion")) !=
        0 ||
-     set_copy_or_drop_undefined(scan, "paper", member(want, "paper")) != 0 ||
+     set_copy_or_drop_undefined(frame, "paper", member(want, "paper")) != 0 ||
      set_copy_or_drop_undefined(frame, "cmyd", member(want, "cmyd")) != 0 ||
      set_copy_or_drop_undefined(frame, "tone", member(want, "tone")) != 0 ||
      set_copy_or_drop_undefined(frame, "rotate", member(want, "rotate")) != 0 ||
      set_copy_or_drop_undefined(frame, "dust", member(want, "dust")) != 0)
+    return -1;
+  if(is_same_film == false && drop_papers_the_film_cannot_print(scan) != 0)
     return -1;
   qx_json* detail = qx_json_get(frame, "detail");
   qx_json* merged = qx_json_is_object(detail) ? qx_json_new_copy(detail) : NULL;

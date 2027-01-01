@@ -115,12 +115,14 @@ in it, as the page does. It takes a folder only: for a preview's id it
 says so and deletes nothing. With `--sancho` or `SANCHO_URL` it first
 refuses a folder while a task still scans any of its previews. `print`
 takes the scan screen's print rules (`--emulsion` drops the clicks a
-film cannot take, `--paper own` prints on no paper, `--name ""` the
+film cannot take and sets a frame whose paper it cannot print to no
+paper, `--paper P` with `--frame N` is that frame's alone and without it
+every frame's, `--paper own` prints on no paper, `--name ""` the
 automatic name) and keeps them in the scan record as the scan screen
 does, then renders. A click of `--clicks` is a third of 2.5 cc, -297 to
 297 each. `--tone` takes the four tone sliders, blacks,
 shadows, highlights and whites, -100 to 100 each. `look` shows the
-editor's film, paper, clicks, tone, turn and state for a frame;
+strip's film and the frame's paper, clicks, tone, turn and state for a frame;
 `--emulsion`, `--paper`, `--clicks`, `--tone`, `--rotate`,
 `--nr on|off` (noise reduction) and `--dust on|off` (dust removal)
 change them as the editor does and `--reset` sets clicks, tone, noise

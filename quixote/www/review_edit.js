@@ -158,8 +158,13 @@ async function splitFrame() {
   }
   const at = await orNotDone(split, "this edit could not be made: nothing changed", () =>
     ft("splitCut", f.x, f.w, splitCutPreviewPx, lastFrameTap ? lastFrameTap.n : NaN, lastFrameTap ? lastFrameTap.x : NaN, f.n));
-  const r = await doEdit("split", [f.n], () =>
-    ft("frameSplit", f.n, at, meta),
+  const cutInTwo = async () => {
+    const paper = paperOf(f.n),
+      cut = await ft("frameSplit", f.n, at, meta);
+    for (const n of cut.n) if (n !== f.n) await newFrameTakesPaper(n, paper);
+    return cut;
+  };
+  const r = await doEdit("split", [f.n], cutInTwo,
     split,
     (r, boxes) => ({ frames: framesOfEdit([f.n], r), at, ...boxes }),
   );

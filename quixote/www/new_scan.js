@@ -217,8 +217,8 @@ async function recordReplace({ id }, scan, dir) {
   await scanWrite(id, scan, false, dir, { created: old.scan.created, text: scanAsText(scan) });
   return { undo: () => scanWrite(id, old.scan, false, dir, { created: scan.created, text: scanAsText(old.scan) }) };
 }
-async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", emulsion, paper, jpeg }) {
-  const adding = addToOrNull && actionTaken("preview.added", { holder, film: emulsion, paper, jpeg });
+async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", emulsion, jpeg }) {
+  const adding = addToOrNull && actionTaken("preview.added", { holder, film: emulsion, paper: framesStartOnPaper(emulsion), jpeg });
   if (startingScan) {
     if (adding) adding.notDone({ refused: A_SCAN_IS_STARTING });
     return st(A_SCAN_IS_STARTING, 1);
@@ -255,7 +255,8 @@ async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", e
     }
     await undecideTheScansLeft(queue.tasks.map((t) => t.strip));
     const scan = await scanNew(framesStartAtPpi(), holder, emulsion, jpeg);
-    if (paper) scan.paper = paper;
+    await papersRead();
+    scan.paper = framesStartOnPaper(emulsion);
     if (emptied && emptied.id === next.id) replacementOrNull = await recordReplace(next, scan, dir);
     else await scanWrite(next.id, scan, true, dir);
     scanLogStart(next.id, !addToOrNull, dir);
@@ -320,8 +321,8 @@ async function scanFromLanding() {
 }
 function addScanFromReview() {
   if (!isReviewOnTheScreen()) return;
-  const { holder, emulsion, paper } = openScan;
-  return startScan(cur, { holder: holder.choice, emulsion, paper, jpeg: !skipDevelopment() });
+  const { holder, emulsion } = openScan;
+  return startScan(cur, { holder: holder.choice, emulsion, jpeg: !skipDevelopment() });
 }
 function mayOtherFilmBeInTheHolder(id, tasks) {
   const newest = newestPreviewOf(tasks);

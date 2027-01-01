@@ -146,8 +146,30 @@ static int32_t set_the_name(ftw* engine, const qx_cli_print_options* options,
   return result;
 }
 
+static int32_t set_the_paper(ftw* engine, const qx_cli_print_options* options,
+                             const qx_json* scan, ft_err* error) {
+  const char* paper = qx_cli_print_paper_id(options->settings.paper_or_null);
+  int32_t frame = options->frame_or_0_for_every_scanned_frame;
+  if(frame > 0) {
+    return engine_step(engine, ftw_print_frame_paper(engine, frame, paper),
+                       "--paper", error);
+  }
+  int32_t result =
+    engine_step(engine, ftw_print_paper(engine, paper), "--paper", error);
+  const qx_json* frames = qx_json_get(scan, "frames");
+  for(const qx_json* entry = frames != NULL ? frames->first : NULL;
+      result == 0 && entry != NULL; entry = entry->next) {
+    const qx_json* n = qx_json_get(entry, "n");
+    if(n == NULL || n->type != QX_JSON_NUMBER) continue;
+    result = engine_step(
+      engine, ftw_print_frame_paper(engine, (int32_t)n->number, paper),
+      "--paper", error);
+  }
+  return result;
+}
+
 static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
-                             const char* scan_folder, ft_err* error) {
+                             const qx_cli_scan_file* file, ft_err* error) {
   const qx_cli_print_settings* settings = &options->settings;
   int32_t frame = options->frame_or_0_for_every_scanned_frame;
   int32_t result = 0;
@@ -157,10 +179,7 @@ static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
     if(result == 0) say_dropped_clicks(dropped, options->is_json);
   }
   if(result == 0 && settings->paper_or_null != NULL) {
-    result = engine_step(
-      engine,
-      ftw_print_paper(engine, qx_cli_print_paper_id(settings->paper_or_null)),
-      "--paper", error);
+    result = set_the_paper(engine, options, file->scan, error);
   }
   if(result == 0 && settings->has_clicks) {
     const int32_t* clicks = settings->cmyd_clicks;
@@ -182,7 +201,7 @@ static int32_t set_the_print(ftw* engine, const qx_cli_print_options* options,
       "--rotate", error);
   }
   if(result == 0 && settings->name_or_null != NULL) {
-    result = set_the_name(engine, options, scan_folder, error);
+    result = set_the_name(engine, options, file->place.folder, error);
   }
   return result;
 }
@@ -302,8 +321,7 @@ static int32_t change_the_print(ftw* engine,
   if(text == NULL) return ft_fail(error, "out of memory");
   int32_t status = qx_cli_engine_open_print(engine, text, error);
   free(text);
-  if(status != 0 ||
-     set_the_print(engine, options, file->place.folder, error) != 0) {
+  if(status != 0 || set_the_print(engine, options, file, error) != 0) {
     return -1;
   }
   return keep_the_print(engine, file, error);

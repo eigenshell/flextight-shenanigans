@@ -41,7 +41,7 @@ function latestBoxLine(n, scanId = openScanId || cur) {
   return isUnsure ? null : last;
 }
 
-const PRINT_TOPICS = { colour: "frame.colour", tone: "frame.tone" };
+const PRINT_TOPICS = { colour: "frame.colour", tone: "frame.tone", paper: "paper.chosen" };
 const linesThatSetThePrint = new Map();
 const printKey = (scanId, n, topic) => JSON.stringify([scanId, n, topic]);
 function printIsSetBy(entry, scanId) {

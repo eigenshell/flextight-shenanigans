@@ -18,7 +18,7 @@ enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 static const char NEW_FRAME_ENTRY[] =
   "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","
-  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"
+  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\","
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
   "\"focus\":null,\"raw\":null,"
   "\"failed\":null,\"out\":null,\"earlier\":[]}";
@@ -160,11 +160,16 @@ static qx_json* find_first_frame_entry(const qx_json* frames,
   return NULL;
 }
 
-static qx_json* find_or_make_frame_entry(qx_json* frames, const qx_json* n) {
+static qx_json* find_or_make_frame_entry(qx_json* frames, const qx_json* n,
+                                         const qx_json* change) {
   qx_json* entry = find_first_frame_entry(frames, n);
   if(entry != NULL || n == NULL || n->type != QX_JSON_NUMBER) return entry;
   entry = parse_own_json_text(NEW_FRAME_ENTRY);
-  if(entry == NULL || qx_json_set(entry, "n", qx_json_new_copy(n)) != 0) {
+  const qx_json* paper = qx_json_get(change, "new_frame_paper");
+  if(entry == NULL ||
+     qx_json_set(entry, "n", qx_json_new_copy(n)) != 0 ||
+     (paper != NULL &&
+      qx_json_set(entry, "paper", qx_json_new_copy(paper)) != 0)) {
     qx_json_free(entry);
     return NULL;
   }
@@ -188,7 +193,8 @@ static int sync_frames(qx_json* frames, const qx_json* change,
   int rc = 0;
   for(const qx_json* c = list ? list->first : NULL; rc == 0 && c != NULL;
       c = c->next) {
-    qx_json* entry = find_or_make_frame_entry(frames, qx_json_get(c, "n"));
+    qx_json* entry =
+      find_or_make_frame_entry(frames, qx_json_get(c, "n"), change);
     if(entry == NULL) return -1;
     rc |=
       set_js_or(entry, "decision", qx_json_get(c, "decision"), "\"pending\"");
@@ -210,6 +216,9 @@ static int sync_frames(qx_json* frames, const qx_json* change,
                                             qx_json_get(print, "tone"));
       rc |= set_copy_or_remove_when_missing(entry, "rotate",
                                             qx_json_get(print, "rotate"));
+      const qx_json* paper = qx_json_get(print, "paper");
+      if(paper != NULL)
+        rc |= qx_json_set(entry, "paper", qx_json_new_copy(paper));
     }
   }
   const qx_json* film = qx_json_get(change, "film");
@@ -269,7 +278,7 @@ static int focus_frames(qx_json* frames, const qx_json* change) {
     "ccd", "lens", "expected", "peak", "top"};
   const qx_json* list = qx_json_get(change, "frames");
   for(const qx_json* n = list ? list->first : NULL; n != NULL; n = n->next) {
-    qx_json* entry = find_or_make_frame_entry(frames, n);
+    qx_json* entry = find_or_make_frame_entry(frames, n, change);
     qx_json* focus = parse_own_json_text("{}");
     int rc = entry == NULL || focus == NULL ? -1 : 0;
     for(size_t i = 0; rc == 0 && i < sizeof KEYS / sizeof *KEYS; i++)
@@ -324,7 +333,8 @@ static bool is_replaced(const qx_json* old, const qx_json* new_record,
 
 static int raw_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   static const char* const KEYS[] = {"bytes", "sha256", "task", "boot"};
-  qx_json* entry = find_or_make_frame_entry(frames, qx_json_get(change, "n"));
+  qx_json* entry =
+    find_or_make_frame_entry(frames, qx_json_get(change, "n"), change);
   qx_json* raw = parse_own_json_text("{}");
   int rc = entry == NULL || raw == NULL ? -1 : 0;
   rc = rc ? rc
@@ -364,7 +374,7 @@ static int out_frame(qx_json* frames, const qx_json* change, qx_json* gone) {
   const qx_json* out = qx_json_get(change, "out");
   bool existing = qx_json_is_js_truthy(qx_json_get(change, "existing"));
   qx_json* entry = existing ? find_first_frame_entry(frames, n)
-                            : find_or_make_frame_entry(frames, n);
+                            : find_or_make_frame_entry(frames, n, change);
   if(entry == NULL) return existing ? 0 : -1;
   const qx_json* old = qx_json_get(entry, "out");
   int rc = 0;
@@ -398,7 +408,7 @@ static int change_frames(qx_json* frames, const qx_json* change,
       break;
     case CHANGE_FAILED: {
       qx_json* entry =
-        find_or_make_frame_entry(frames, qx_json_get(change, "n"));
+        find_or_make_frame_entry(frames, qx_json_get(change, "n"), change);
       rc = entry ? set_copy_or_remove_when_missing(entry, "failed",
                                                    qx_json_get(change, "why"))
                  : -1;
@@ -647,6 +657,13 @@ static int read_print_frame(const qx_json* entry,
     frame->name = copy_text_lone_surrogates_replaced(name);
     if(frame->name == NULL) return ft_fail(error, "out of memory");
   }
+  const qx_json* paper = qx_json_get(entry, "paper");
+  if(paper != NULL && paper->type == QX_JSON_STRING) {
+    frame->paper_or_null_when_missing =
+      copy_text_lone_surrogates_replaced(paper);
+    if(frame->paper_or_null_when_missing == NULL)
+      return ft_fail(error, "out of memory");
+  }
   return 0;
 }
 
@@ -683,8 +700,10 @@ int qx_scan_record_print_read(const char* record_json,
 }
 
 void qx_scan_record_print_free(qx_scan_record_print* print) {
-  for(size_t i = 0; print->frames != NULL && i < print->frame_count; i++)
+  for(size_t i = 0; print->frames != NULL && i < print->frame_count; i++) {
     free(print->frames[i].name);
+    free(print->frames[i].paper_or_null_when_missing);
+  }
   free(print->frames);
   free(print->stock);
   free(print->paper_or_null_for_stock_print);

@@ -293,12 +293,14 @@ static void write_copy_or(const qx_json* value, bool use_value,
   }
 }
 
-static void write_print(const qx_json* print, const qx_json* frame,
-                        ft_text_buffer* out) {
+static void write_print(const qx_json* print, const qx_json* start_paper,
+                        const qx_json* frame, ft_text_buffer* out) {
   const qx_json* name = member_for_frame(qx_json_get(print, "name"), frame);
   const qx_json* cmyd = member_for_frame(qx_json_get(print, "cmyd"), frame);
   const qx_json* tone = member_for_frame(qx_json_get(print, "tone"), frame);
   const qx_json* rotate = member_for_frame(qx_json_get(print, "rotate"), frame);
+  const qx_json* paper = member_for_frame(qx_json_get(print, "paper"), frame);
+  if(paper == NULL) paper = start_paper;
   ft_append_text(out, ",\"print\":{");
   if(name != NULL) {
     ft_append_text(out, "\"name\":");
@@ -311,6 +313,10 @@ static void write_print(const qx_json* print, const qx_json* frame,
   write_copy_or(tone, qx_json_is_js_truthy(tone), TONE_WHEN_NONE, out);
   ft_append_text(out, ",\"rotate\":");
   write_copy_or(rotate, qx_json_is_js_truthy(rotate), "0", out);
+  if(paper != NULL) {
+    write_member("paper", out);
+    qx_json_write(paper, out);
+  }
   ft_append_text(out, "}");
 }
 
@@ -349,7 +355,9 @@ static void write_frame_entry(const qx_json* in, const qx_json* frame,
   write_member("detail", out);
   write_copy_or(detail, qx_json_is_js_truthy(detail),
                 QX_PRINT_RULES_NOISE_REDUCTION_ON, out);
-  if(qx_json_is_js_truthy(print)) write_print(print, frame, out);
+  if(qx_json_is_js_truthy(print))
+    write_print(print, qx_json_get(qx_json_get(in, "film"), "paper"), frame,
+                out);
   ft_append_text(out, "}");
 }
 

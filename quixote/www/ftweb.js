@@ -322,6 +322,8 @@ const ops = {
   printNew: id => withPut([id], p => (ok(X.ftw_print_new(w, p)), null)),
   printEmulsion: id => withPut([id], p => ok(X.ftw_print_emulsion(w, p))),
   printPaper: paperIdOrEmptyForOwn => withPut([paperIdOrEmptyForOwn], p => (ok(X.ftw_print_paper(w, p)), text())),
+  framePaper: (f, paperIdOrEmptyForNone) => withPut([paperIdOrEmptyForNone], p => (ok(X.ftw_print_frame_paper(w, f, p)), null)),
+  paperOfFrame: f => (ok(X.ftw_print_paper_of(w, f)), text()),
   printFilm: () => (ok(X.ftw_print_film(w)), JSON.parse(text())),
   printGet: f => ints(4, p => (ok(X.ftw_print_get(w, f, p)), 4)),
   clicks: (f, k) => (ok(X.ftw_print_clicks(w, f, k[0], k[1], k[2], k[3])), null),
@@ -347,10 +349,10 @@ const ops = {
     const h = ok(X.ftw_live_rows(w, p, n >> 1, px));
     return { w: px, h, rgba: out() };
   }),
-  stripPrint(edgePx) {
+  stripPrint(edgePx, frameWhosePaper) {
     const p = X.ftw_alloc(8);
     try {
-      const rows = ok(X.ftw_strip_print(w, edgePx, p, p + 4));
+      const rows = ok(X.ftw_strip_print_on_paper_of(w, frameWhosePaper || 0, edgePx, p, p + 4));
       const d = new Int32Array(M.buffer, p, 2);
       return { w: d[0], h: d[1], rows, rgba: out() };
     } finally {
@@ -415,7 +417,8 @@ const ops = {
       (ok(X.ftw_region_sharpness(w, ...a, x0, nx)), JSON.parse(text()))),
   jpegBegin: (frame, cal, meta, faul, thumbEdgePx) =>
     withPut([cal, faul || null, meta], (...a) =>
-      ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumbEdgePx || 0)), jpg: out() })),
+      ({ handle: ok(X.ftw_jpeg_begin(w, frame, ...a, thumbEdgePx || 0)), jpg: out(),
+         paper: (ok(X.ftw_print_paper_of(w, frame)), text()) })),
   feed: (dngHandles, jpegHandles, raw) => withPutWaiting([raw], async (p, n) => {
     const each = async (hs, f, key) => {
       const got = [];

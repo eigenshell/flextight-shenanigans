@@ -58,6 +58,63 @@ static void test_a_new_emulsion_keeps_tone_rotation_and_name(void) {
   qx_out_free(&reply);
 }
 
+static bool is_paper(const qx_print* print, int32_t frame, const char* paper) {
+  return strcmp(qx_print_paper_of_or_null(print, frame, NULL), paper) == 0;
+}
+
+static void test_a_frames_paper_changes_that_frames_print_alone(void) {
+  qx_print print;
+  qx_frame_print first, second, strip;
+  ft_err error = {""};
+  memset(&print, 0, sizeof print);
+  CHECK(qx_print_set_frame_paper(&print, A_FRAME, "", &error) == -1);
+  CHECK(qx_print_paper_of_or_null(&print, A_FRAME, &error) == NULL);
+  CHECK(qx_print_new(&print, "kodak-gold-200", NULL) == 0);
+  CHECK(qx_print_set_frame_paper(&print, A_FRAME, "kodak-royal", NULL) == 0);
+  CHECK(is_paper(&print, A_FRAME, "kodak-royal"));
+  CHECK(is_paper(&print, ANOTHER_FRAME, ""));
+  CHECK(qx_print_make_frame_print(&print, A_FRAME, &first, NULL) == 0);
+  CHECK(qx_print_make_frame_print(&print, ANOTHER_FRAME, &second, NULL) == 0);
+  CHECK(memcmp(&first.finish, &second.finish, sizeof first.finish) != 0);
+  CHECK(qx_print_make_whole_strip_print(&print, A_FRAME, &strip, NULL) == 0);
+  CHECK(memcmp(&strip.finish, &first.finish, sizeof first.finish) == 0);
+  CHECK(qx_print_set_frame_paper(&print, A_FRAME, "ilfochrome", NULL) == -1);
+  CHECK(is_paper(&print, A_FRAME, "kodak-royal"));
+}
+
+static void test_a_new_emulsion_drops_only_the_papers_it_cannot_print(void) {
+  qx_print print;
+  qx_out reply = {0};
+  memset(&print, 0, sizeof print);
+  CHECK(qx_print_new(&print, "kodak-gold-200", NULL) == 0);
+  CHECK(qx_print_set_paper(&print, "kodak-endura", &reply, NULL) == 0);
+  CHECK(qx_print_set_frame_paper(&print, A_FRAME, "kodak-royal", NULL) == 0);
+  CHECK(qx_print_change_emulsion(&print, "kodak-portra-160", &reply, NULL) ==
+        0);
+  CHECK(is_paper(&print, A_FRAME, "kodak-royal"));
+  CHECK(is_paper(&print, ANOTHER_FRAME, "kodak-endura"));
+  CHECK(qx_print_change_emulsion(&print, "generic-neg", &reply, NULL) == 0);
+  CHECK(is_paper(&print, A_FRAME, ""));
+  CHECK(is_paper(&print, ANOTHER_FRAME, ""));
+  qx_out_free(&reply);
+}
+
+static void test_a_scan_record_gives_each_frame_its_paper(void) {
+  static const char RECORD[] =
+    "{\"emulsion\":\"kodak-gold-200\",\"paper\":\"kodak-endura\","
+    "\"frames\":[{\"n\":3,\"cmyd\":[0,0,0,0],\"paper\":\"\"},"
+    "{\"n\":4,\"cmyd\":[0,0,0,0],\"paper\":\"kodak-endura\"}]}";
+  qx_scan_record_print record;
+  qx_print print;
+  memset(&print, 0, sizeof print);
+  CHECK(qx_scan_record_print_read(RECORD, strlen(RECORD), &record, NULL) == 0);
+  CHECK(qx_print_from_scan_record(&print, &record, NULL) == 0);
+  CHECK(is_paper(&print, A_FRAME, ""));
+  CHECK(is_paper(&print, ANOTHER_FRAME, "kodak-endura"));
+  CHECK(print.file.frame_count == 1);
+  qx_scan_record_print_free(&record);
+}
+
 static void test_details_forget_the_oldest_frame_when_full(void) {
   qx_print print;
   ft_err error = {""};
@@ -89,7 +146,8 @@ static void test_the_whole_strip_prints_without_clicks_tone_or_turn(void) {
   CHECK(frame_print.tone.shadows == 60);
   CHECK(frame_print.clockwise_degrees == QUARTER_TURN_DEGREES);
   CHECK_NEAR(frame_print.detail.nr_sensor_sigmas, 3, 1e-12);
-  CHECK(qx_print_make_whole_strip_print(&print, &strip_print, NULL) == 0);
+  CHECK(qx_print_make_whole_strip_print(&print, A_FRAME, &strip_print, NULL) ==
+        0);
   CHECK(strip_print.clicks.cyan == 0);
   CHECK(ft_is_tone_zero(strip_print.tone));
   CHECK(strip_print.clockwise_degrees == 0);
@@ -156,6 +214,9 @@ int main(void) {
   CHECK(find_emulsion_rendering(FT_RENDER_NEGATIVE) != NULL);
   test_every_edit_wants_a_print_first();
   test_a_new_emulsion_keeps_tone_rotation_and_name();
+  test_a_frames_paper_changes_that_frames_print_alone();
+  test_a_new_emulsion_drops_only_the_papers_it_cannot_print();
+  test_a_scan_record_gives_each_frame_its_paper();
   test_details_forget_the_oldest_frame_when_full();
   test_the_whole_strip_prints_without_clicks_tone_or_turn();
   test_a_slide_strip_refuses_a_negative_emulsion();

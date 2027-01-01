@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "ft_print_file.h"
 #include "qx_cli_engine.h"
 #include "qx_cli_preview.h"
 #include "qx_cli_recipe.h"
@@ -49,6 +50,7 @@ typedef struct out_call {
   const char* base;
   const char* libft;
   const qx_json* film;
+  char paper[FT_PRINT_ID_BYTES];
   int32_t cmyd[QX_CLI_RECIPE_NUMBERS_PER_LIST];
   int32_t tone[QX_CLI_RECIPE_NUMBERS_PER_LIST];
   int32_t rotate;
@@ -508,7 +510,7 @@ static int32_t write_out_call(const void* context, ft_text_buffer* out,
   ft_append_text(out, ",\"emulsion\":");
   qx_json_write(qx_json_get(call->film, "emulsion"), out);
   ft_append_text(out, ",\"paper\":");
-  qx_json_write(qx_json_get(call->film, "paper"), out);
+  qx_json_write_string(call->paper, out);
   ft_append_text(out, ",\"cmyd\":");
   write_four_numbers(call->cmyd, out);
   ft_append_text(out, ",\"tone\":");
@@ -534,7 +536,14 @@ static const qx_json* member_for_frame(const qx_json* object, int32_t n) {
 static int32_t ask_recipe(qx_cli_writer* writer, qx_cli_writer_frame* frame,
                           const jpeg_facts* facts, const qx_json* detail,
                           ft_err* error) {
-  out_call call = {frame->base, facts->libft, facts->film, {0}, {0}, 0, detail};
+  out_call call = {frame->base, facts->libft, facts->film, "",
+                   {0},         {0},          0,           detail};
+  if(ftw_print_paper_of(writer->engine, frame->n) < 0) {
+    return ft_fail(error, "print: %s", ftw_error(writer->engine));
+  }
+  snprintf(call.paper, sizeof call.paper, "%.*s",
+           (int)ftw_out_len(writer->engine),
+           (const char*)ftw_out(writer->engine));
   if(ftw_print_get(writer->engine, frame->n, (int*)call.cmyd) < 0 ||
      ftw_print_get_tone(writer->engine, frame->n, (int*)call.tone) < 0) {
     return ft_fail(error, "print: %s", ftw_error(writer->engine));

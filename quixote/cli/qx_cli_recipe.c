@@ -140,7 +140,7 @@ void qx_cli_recipe_of_the_frame(const qx_json* scan, const qx_json* entry,
                                 qx_cli_recipe* recipe) {
   memset(recipe, 0, sizeof *recipe);
   recipe->emulsion_or_null = text_or_null(qx_json_get(scan, "emulsion"));
-  recipe->paper_or_null = text_or_null(qx_json_get(scan, "paper"));
+  recipe->paper_or_null = text_or_null(qx_json_get(entry, "paper"));
   copy_four_numbers(qx_json_get(entry, "cmyd"), recipe->cmyd_clicks);
   copy_four_numbers(qx_json_get(entry, "tone"), recipe->tone);
   recipe->clockwise_degrees = js_int32_of(qx_json_get(entry, "rotate"));

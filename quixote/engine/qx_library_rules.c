@@ -124,7 +124,7 @@ static int32_t call_out(const qx_json* in, ft_text_buffer* out, ft_err* error) {
   ft_append_text(out, ",\"libft\":");
   qx_json_write(qx_json_get(in, "libft"), out);
   write_copy_unless_missing("emulsion", qx_json_get(scan, "emulsion"), out);
-  write_copy_unless_missing("paper", qx_json_get(scan, "paper"), out);
+  write_copy_unless_missing("paper", qx_json_get(entry, "paper"), out);
   write_copy_unless_missing("cmyd", qx_json_get(entry, "cmyd"), out);
   write_copy_unless_missing("tone", qx_json_get(entry, "tone"), out);
   write_copy_unless_missing("rotate", qx_json_get(entry, "rotate"), out);

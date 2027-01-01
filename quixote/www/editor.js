@@ -19,7 +19,7 @@ const ED_HTML = `<div class="ed-work" id="ed-work">
 <div id="ed-bed"><figure id="ed-fb" hidden><canvas id="ed-b" width="0" height="0"></canvas><figcaption>base</figcaption></figure><figure><canvas id="ed-a" width="0" height="0"></canvas><figcaption id="ed-ca"></figcaption></figure></div>
 <aside><h2><em id="ed-tab">—</em>Edit</h2><div class="pan">
 <div class="ed-n"><b id="ed-no">—</b><span id="ed-st" class="vw-st"></span></div>
-<div class="row"><select id="ed-film" aria-label="Film" title="the film stock the whole scan prints as"></select><select id="ed-paper" aria-label="Paper" title="the paper the whole scan prints on"></select></div>
+<div class="row"><select id="ed-film" aria-label="Film" title="the film stock the whole scan prints as"></select><select id="ed-paper" aria-label="Paper" title="the paper this frame prints on"></select></div>
 <div id="ed-keys"></div>
 <div class="row"><button id="ed-tl" title="turn left">↺<kbd></kbd></button><button id="ed-tr" title="turn right">↻<kbd></kbd></button><button id="ed-cmp" aria-pressed="false" title="the base beside it: no C/M/Y/D, no tone sliders, no dust removal">Base / current</button><button id="ed-reset" title="back to base: every slider to 0, dust removal off, noise reduction as a new scan has it">Reset<kbd></kbd></button></div>
 <div class="row"><button class="tog" id="ed-dust" aria-pressed="false">Dust removal</button><button class="tog" id="ed-nr" aria-pressed="false">Noise reduction</button></div>
@@ -37,10 +37,9 @@ function edLog({ id }, topic, by, fields) {
   return printIsSetBy(scanLog(id, topic, { ...fields, by, screen: "editor", changed: isChanged ? undefined : false }), id);
 }
 const edNoiseReductionOf = (detail) => detail.nr_sensor > 0;
-const ED_WHOLE_SCAN_TOPICS = ["film.chosen", "paper.chosen"];
 const ED_SETTING_BY_TOPIC = {
   "film.chosen": ({ scan }) => scan.emulsion,
-  "paper.chosen": ({ scan }) => scan.paper,
+  "paper.chosen": ({ frame }) => frame.paper,
   "frame.colour": ({ frame }) => frame.cmyd.slice(),
   "frame.tone": ({ frame }) => frame.tone.slice(),
   "frame.turned": ({ frame }) => frame.rotate,
@@ -52,7 +51,7 @@ function edKeepAll(opened) {
   for (const topic of Object.keys(ED_SETTING_BY_TOPIC)) opened.kept[topic] = edSettingOrUndefined(opened, topic);
 }
 function edLogSetting(opened, topic, by, fields) {
-  return edLog(opened, topic, by, ED_WHOLE_SCAN_TOPICS.includes(topic) ? fields : { frame: opened.n, ...fields });
+  return edLog(opened, topic, by, topic === "film.chosen" ? fields : { frame: opened.n, ...fields });
 }
 function edLogNotMade(opened, topic, by, to) {
   edLogSetting(opened, topic, by, { from: opened.kept[topic], to, changed: false });
@@ -62,7 +61,8 @@ const edActionBegun = (opened, topic, by) => ({
   notDone: (outcome) => edLogSetting(opened, topic, by, { ...outcome, changed: false }),
 });
 const edFilm = (id) => ({ topic: "film.chosen", to: id, set: ({ scan }) => (scan.emulsion = id) }),
-  edPaper = (id) => ({ topic: "paper.chosen", to: id, set: ({ scan }) => (scan.paper = id) }),
+  edPaper = (id) => ({ topic: "paper.chosen", to: id, set: ({ frame }) => (frame.paper = id) }),
+  edPaperPick = (id) => ({ ...edPaper(id), onAccepted: () => paperPicked(id) }),
   edColour = (cmyd, pressed) => ({ topic: "frame.colour", to: cmyd, pressed, set: ({ frame }) => (frame.cmyd = cmyd) }),
   edTone = (tone, pressed) => ({ topic: "frame.tone", to: tone, pressed, set: ({ frame }) => (frame.tone = tone) }),
   edRotation = (rotate, degrees) => ({ topic: "frame.turned", to: rotate, pressed: { degrees }, set: ({ frame }) => (frame.rotate = rotate) }),
@@ -80,8 +80,8 @@ function edBuild() {
   d.innerHTML = ED_HTML;
   $("lib").prepend(d);
   $("ed-close").onclick = () => edClose();
-  $("ed-film").onchange = () => edChange([edFilm($("ed-film").value)]);
-  $("ed-paper").onchange = () => edChange([edPaper($("ed-paper").value)]);
+  $("ed-film").onchange = () => edFilmPick($("ed-film").value);
+  $("ed-paper").onchange = () => edChange([edPaperPick($("ed-paper").value)]);
   $("ed-tl").onclick = () => edTurn(-90);
   $("ed-tr").onclick = () => edTurn(90);
   $("ed-cmp").onclick = async () => {
@@ -134,7 +134,7 @@ async function edCtrls() {
   $("ed-no").textContent = ed.n;
   $("ed-tab").textContent = NN(ed.n);
   if (!ed.frame) return;
-  const v = await ft("editorView", { emulsion: ed.scan.emulsion, paper: ed.scan.paper, frame: ed.frame });
+  const v = await ft("editorView", { emulsion: ed.scan.emulsion, paper: ed.frame.paper, frame: ed.frame });
   if (ed !== e || thisCall !== edCtrlsLatestCall) return;
   const f = ed.frame,
     on = ed.ready && !vw.renderingFrameKey;
@@ -158,7 +158,7 @@ async function edCtrls() {
   $("ed-nr").disabled = !on;
   $("ed-cmp").disabled = !ed.ready;
   $("ed-cmp").setAttribute("aria-pressed", String(ed.ready && ed.compare));
-  $("ed-note").textContent = "film and paper: the whole scan · noise reduction: in the JPEG (1:1)";
+  $("ed-note").textContent = "film: the whole scan · noise reduction: in the JPEG (1:1)";
   edButtons();
 }
 function edButtons() {
@@ -216,6 +216,7 @@ async function edOpen(id, n) {
       if (q.tasks.some((x) => x.strip === id && /running|waiting|queued/.test(x.state)))
         throw new Error("this scan is still scanning: edit it in its review");
     }
+    await papersRead();
     const r = await scanRead(id),
       v = await vwCheck(r, n, null),
       s = r.scan,
@@ -269,7 +270,7 @@ async function edOpen(id, n) {
   edRedraw();
 }
 async function edRecipe() {
-  return { frame: ed.n, emulsion: ed.scan.emulsion, paper: ed.scan.paper, cmyd: ed.frame.cmyd.slice(), tone: ed.frame.tone.slice(),
+  return { frame: ed.n, emulsion: ed.scan.emulsion, paper: ed.frame.paper, cmyd: ed.frame.cmyd.slice(), tone: ed.frame.tone.slice(),
            rotate: ed.frame.rotate, job: ed.scan.job || ed.scan.detected, edge: (await libSizes()).look_long_side_px };
 }
 async function edReadRowsOneIn(rowStep, firstKeptRow, keptRowCount) {
@@ -379,14 +380,14 @@ async function edDrawNow() {
 }
 
 const edPrintChoices = () =>
-  JSON.stringify([ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate]);
+  JSON.stringify([ed.scan.emulsion, ed.frame.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate]);
 function edSettled(opened, change) {
   opened.changesUnderWay = opened.changesUnderWay.filter((other) => other !== change);
   const { topic, action, from, to } = change,
     isMade = !change.isUndone && (ed === opened || change.isSaved);
   if (!isMade) return action.notDone({ from: opened.kept[topic], to });
   opened.kept[topic] = to;
-  action.done({ from, to, frames_losing_clicks: ED_WHOLE_SCAN_TOPICS.includes(topic) ? 0 : undefined });
+  action.done({ from, to, frames_losing_clicks: topic === "film.chosen" ? 0 : undefined });
 }
 const edIsInRecipe = ({ topic }) => topic !== "frame.noise_reduction";
 function edRefused(opened, changes, refused) {
@@ -422,7 +423,7 @@ async function edChange(changes, by = actedBy(), dragOrNull = null) {
   } catch (e) {
     const refusal = textForUser(e, "this change could not be made: nothing changed");
     if (ed === opened)
-      [ed.scan.emulsion, ed.scan.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate] = JSON.parse(ed.printChoicesAccepted);
+      [ed.scan.emulsion, ed.frame.paper, ed.frame.cmyd, ed.frame.tone, ed.frame.rotate] = JSON.parse(ed.printChoicesAccepted);
     const savingOrNull = edRefused(opened, changes, refusal);
     if (ed !== opened) return;
     await ft("lookSet", await edRecipe()).catch(() => {});
@@ -431,13 +432,20 @@ async function edChange(changes, by = actedBy(), dragOrNull = null) {
     if (!isSaveFailedAndSaid) edSay(refusal, e);
     return;
   }
-  for (const change of changes) edSettled(opened, change);
+  for (const change of changes) {
+    edSettled(opened, change);
+    if (change.onAccepted && !change.isUndone) change.onAccepted();
+  }
   if (ed !== opened) return;
   edSay("");
   const drawn = edCtrls();
   edSave();
   edRedraw();
   await drawn;
+}
+function edFilmPick(id) {
+  const isPaperDropped = !!ed && !!ed.frame && !doesFilmPrintOn(id, ed.frame.paper);
+  return edChange([edFilm(id), ...(isPaperDropped ? [edPaper("")] : [])]);
 }
 async function edReset() {
   const opened = ed,
@@ -557,7 +565,7 @@ let edPendingWrite = null,
   edWriteInFlight = null,
   edKeptValuesSaved = Promise.resolve();
 const edSettingsOf = ({ id, n, scan, frame }) =>
-  ({ id, n, emulsion: scan.emulsion, paper: scan.paper, cmyd: frame.cmyd.slice(), tone: frame.tone.slice(), rotate: frame.rotate, dust: frame.dust,
+  ({ id, n, emulsion: scan.emulsion, paper: frame.paper, cmyd: frame.cmyd.slice(), tone: frame.tone.slice(), rotate: frame.rotate, dust: frame.dust,
      detail: Object.assign({}, frame.detail) });
 function edSave() {
   return edSaveAs(ed, edSettingsOf(ed));

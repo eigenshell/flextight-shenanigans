@@ -4,7 +4,8 @@
 const PRINT_NOT_READ = "the frames' colour settings could not be read: reload the page";
 const kOf = (n) => kk[n] || [0, 0, 0, 0],
   toneOf = (n) => tones[n] || [0, 0, 0, 0],
-  turnOf = (n) => turns[n] || 0;
+  turnOf = (n) => turns[n] || 0,
+  paperOf = (n) => framePapers[n] ?? ((film || openScan || {}).paper || "");
 async function printSync() {
   const G = (printEditGenerations = noPrintEdits());
   nm = {};
@@ -19,11 +20,13 @@ async function printSync() {
     return;
   }
   if (printEditGenerations !== G) return;
+  framePapers = {};
   for (const p of ps) {
     nm[p.n] = p.name;
     kk[p.n] = p.cmyd;
     tones[p.n] = p.tone;
     turns[p.n] = p.rot;
+    framePapers[p.n] = p.paper;
   }
   G.isPrintRead = 1;
   valuesTheEngineHas.clear();
@@ -34,20 +37,35 @@ function printOpen(sc) {
   lastScanStep = p.catch(() => null);
   return p;
 }
-let papers = null,
-  filmPaperKey = "";
+let papers = null;
+const papersRead = async () => (papers ??= await ft("papers")),
+  emulsionOf = (id) => ems.find((e) => e.id === id) || {};
+function papersOfFilm(emulsionId) {
+  const { papers: takesPapers, mode } = emulsionOf(emulsionId);
+  return takesPapers ? (papers || []).filter((p) => p.modes.includes(mode)) : [];
+}
+const doesFilmPrintOn = (emulsionId, paper) => !paper || papersOfFilm(emulsionId).some(({ id }) => id === paper);
+function framesStartOnPaper(emulsionId) {
+  const lastPicked = ls("paper") || "";
+  return doesFilmPrintOn(emulsionId, lastPicked) ? lastPicked : "";
+}
+const paperPicked = (paper) => ls("paper", paper);
+function paperCtrl(n) {
+  const s = $("ppaper");
+  s.value = paperOf(n);
+  s.disabled = !frame(n) || s.options.length < 2;
+}
 async function filmCtrls() {
   let f;
   try {
-    papers = papers || (await ft("papers"));
+    await papersRead();
     f = await ft("printFilm");
   } catch (e) {
     st(textForUser(e, "the film and paper choices could not load: reload the page"), 1);
     return;
   }
-  filmPaperKey = f.emulsion + "+" + f.paper;
   film = f;
-  const em = ems.find((e) => e.id === f.emulsion) || {},
+  const em = emulsionOf(f.emulsion),
     opt = (v, t, on) => {
       const o = document.createElement("option");
       o.value = v;
@@ -60,28 +78,26 @@ async function filmCtrls() {
       .filter((e) => e.mode === em.mode)
       .map((e) => opt(e.id, e.name, e.id === f.emulsion)),
   );
-  const fit = em.papers ? papers.filter((p) => p.modes.includes(em.mode)) : [];
   $("ppaper").replaceChildren(
-    opt("", em.papers ? "No paper" : "No papers for this film", !f.paper),
-    ...fit.map((p) => opt(p.id, p.name, p.id === f.paper)),
+    opt("", em.papers ? "No paper" : "No papers for this film"),
+    ...papersOfFilm(f.emulsion).map((p) => opt(p.id, p.name)),
   );
-  $("ppaper").disabled = !fit.length;
+  paperCtrl(sel);
   if (frame(sel)) keys(sel);
 }
 const readRightBefore = (op, valueOf) => ft(op).then(valueOf).catch(() => NOT_READ);
-async function setFilm(op, id) {
-  const isPaper = op === "printPaper",
-    choice = actionTaken(isPaper ? "paper.chosen" : "film.chosen", { to: id });
+async function setFilm(id) {
+  const choice = actionTaken("film.chosen", { to: id });
   preDrop();
   dragsOver();
-  const chosenRightBefore = readRightBefore("printFilm", (chosen) => (isPaper ? chosen.paper : chosen.emulsion));
+  const chosenRightBefore = readRightBefore("printFilm", ({ emulsion }) => emulsion);
   try {
-    const dropped = await ft(op, id);
-    choice.done({ from: await chosenRightBefore, frames_losing_clicks: isPaper ? 0 : dropped });
-    if (op === "printEmulsion" && dropped > 0)
+    const dropped = await ft("printEmulsion", id);
+    choice.done({ from: await chosenRightBefore, frames_losing_clicks: dropped });
+    if (dropped > 0)
       st(dropped + " frame(s) lost clicks this film cannot take", 1);
   } catch (e) {
-    const refused = textForUser(e, isPaper ? "this paper could not be chosen" : "this film could not be chosen");
+    const refused = textForUser(e, "this film could not be chosen");
     choice.notDone({ from: await chosenRightBefore, refused });
     st(refused, 1);
   }
@@ -95,12 +111,14 @@ async function readPrint(n) {
   const generationsAsked = printEditGenerations,
     clicksGenerationAsked = generationsAsked.k[n],
     toneGenerationAsked = generationsAsked.tone[n],
-    turnGenerationAsked = generationsAsked.t[n];
-  let k, tone, r;
+    turnGenerationAsked = generationsAsked.t[n],
+    paperGenerationAsked = generationsAsked.paper[n];
+  let k, tone, r, paper;
   try {
     k = await ft("printGet", n);
     tone = await ft("printGetTone", n);
     r = await ft("rotation", n);
+    paper = await ft("paperOfFrame", n);
   } catch (e) {
     st(textForUser(e, PRINT_NOT_READ), 1);
     return false;
@@ -109,10 +127,12 @@ async function readPrint(n) {
   if (isPrintLeftBehind) return true;
   const clicksUnchangedSinceAsked = generationsAsked.k[n] === clicksGenerationAsked,
     toneUnchangedSinceAsked = generationsAsked.tone[n] === toneGenerationAsked,
-    turnUnchangedSinceAsked = generationsAsked.t[n] === turnGenerationAsked;
+    turnUnchangedSinceAsked = generationsAsked.t[n] === turnGenerationAsked,
+    paperUnchangedSinceAsked = generationsAsked.paper[n] === paperGenerationAsked;
   if (clicksUnchangedSinceAsked) kk[n] = k;
   if (toneUnchangedSinceAsked) tones[n] = tone;
   if (turnUnchangedSinceAsked) turns[n] = r;
+  if (paperUnchangedSinceAsked) framePapers[n] = paper;
   return true;
 }
 function countEditOnlyOnceThePrintIsRead(n, f) {
@@ -136,7 +156,8 @@ function valueNow(op, n, valueOnThePage) {
   return known ? known.value : valueOnThePage;
 }
 const COLOUR = { topic: "frame.colour", op: "clicks", generation: "k", valueOf: kOf, keep: (n, cmyd) => (kk[n] = cmyd) },
-  TONE = { topic: "frame.tone", op: "tone", generation: "tone", valueOf: toneOf, keep: (n, tone) => (tones[n] = tone) };
+  TONE = { topic: "frame.tone", op: "tone", generation: "tone", valueOf: toneOf, keep: (n, tone) => (tones[n] = tone) },
+  PAPER = { topic: "paper.chosen", op: "framePaper", generation: "paper", valueOf: paperOf, keep: (n, paper) => (framePapers[n] = paper) };
 const printNow = ({ op, valueOf }, n) => valueNow(op, n, valueOf(n)),
   turnNow = (n) => valueNow("rotate", n, turnOf(n)),
   nameNow = (n) => valueNow("setName", n, nm[n] || "");
@@ -188,13 +209,29 @@ function printSet(setting, valueOrNull, stepSaid, dragOrNull = null) {
     { topic, op, generation, keep } = setting,
     edit = actionOrStepOfADrag(dragOrNull, JSON.stringify([openScanId || cur, n]), () => actionTaken(topic, { frame: n })),
     from = printNow(setting, n);
-  if (!valueOrNull || !mayEditThePrint(n, generation)) {
-    edit.notDone(askedFrom(from, valueOrNull || "reset", stepSaid));
-    return;
+  if (valueOrNull === null || !mayEditThePrint(n, generation)) {
+    edit.notDone(askedFrom(from, valueOrNull ?? "reset", stepSaid));
+    return Promise.resolve(false);
   }
   keep(n, valueOrNull);
-  sendEdit(edit, op, n, from, valueOrNull);
+  const isMade = sendEdit(edit, op, n, from, valueOrNull);
   printMoved(n);
+  return isMade;
+}
+async function paperPick(paper) {
+  dragsOver();
+  const isMade = printSet(PAPER, paper);
+  paperCtrl(sel);
+  drawStrip();
+  if (await isMade) paperPicked(paper);
+}
+async function newFrameTakesPaper(n, paper) {
+  try {
+    await ft("framePaper", n, paper);
+    framePapers[n] = paper;
+  } catch (e) {
+    st(textForUser(e, "frame " + n + ": its paper could not be set"), 1);
+  }
 }
 function moveSlider(list, i, value, dragOrNull) {
   const setting = list === "tone" ? TONE : COLOUR;

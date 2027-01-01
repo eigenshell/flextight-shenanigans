@@ -45,8 +45,16 @@ int32_t qx_print_new(qx_print* print, const char* emulsion_id,
   return 0;
 }
 
-static void keep_paper_if_it_prints(ft_print_file* file, const char* paper_id) {
-  if(paper_id[0]) ft_set_print_paper(file, paper_id, NULL);
+static void keep_start_paper_if_it_prints(ft_print_file* file,
+                                          const char* paper_id) {
+  if(ft_set_print_paper(file, paper_id, NULL))
+    ft_set_print_paper(file, "", NULL);
+}
+
+static void keep_frame_paper_if_it_prints(ft_print_file* file, int32_t frame,
+                                          const char* paper_id) {
+  if(ft_set_print_frame_paper(file, frame, paper_id, NULL))
+    ft_set_print_frame_paper(file, frame, "", NULL);
 }
 
 int32_t qx_print_change_emulsion(qx_print* print, const char* emulsion_id,
@@ -57,6 +65,7 @@ int32_t qx_print_change_emulsion(qx_print* print, const char* emulsion_id,
   if(print->has_file == false) return fail_without_a_print(error_or_null);
   if(emulsion == NULL) return ft_fail(error_or_null, "not an emulsion");
   ft_init_print_file(&changed, emulsion->id);
+  keep_start_paper_if_it_prints(&changed, print->file.paper_id_or_empty);
   for(uint32_t i = 0; i < print->file.frame_count; i++) {
     const ft_print_file_frame* frame = &print->file.frames[i];
     if(ft_check_print_clicks(emulsion, frame->clicks, NULL) ||
@@ -67,8 +76,10 @@ int32_t qx_print_change_emulsion(qx_print* print, const char* emulsion_id,
                           frame->clockwise_rotation_degrees, NULL);
     ft_set_print_name(&changed, frame->frame_number, frame->file_name_or_empty,
                       NULL);
+    keep_frame_paper_if_it_prints(
+      &changed, frame->frame_number,
+      ft_get_print_frame_paper(&print->file, frame->frame_number));
   }
-  keep_paper_if_it_prints(&changed, print->file.paper_id_or_empty);
   print->file = changed;
   qx_out_clear(reply);
   return append_text(reply, emulsion->id, error_or_null) ? -1 : dropped;
@@ -80,6 +91,21 @@ int32_t qx_print_set_paper(qx_print* print, const char* paper_id, qx_out* reply,
   if(ft_set_print_paper(&print->file, paper_id, error_or_null)) return -1;
   qx_out_clear(reply);
   return append_text(reply, print->file.paper_id_or_empty, error_or_null);
+}
+
+int32_t qx_print_set_frame_paper(qx_print* print, int32_t frame,
+                                 const char* paper_id, ft_err* error_or_null) {
+  if(print->has_file == false) return fail_without_a_print(error_or_null);
+  return ft_set_print_frame_paper(&print->file, frame, paper_id, error_or_null);
+}
+
+const char* qx_print_paper_of_or_null(const qx_print* print, int32_t frame,
+                                      ft_err* error_or_null) {
+  if(print->has_file == false) {
+    fail_without_a_print(error_or_null);
+    return NULL;
+  }
+  return ft_get_print_frame_paper(&print->file, frame);
 }
 
 int32_t qx_print_film_json(const qx_print* print, qx_out* reply,
@@ -180,6 +206,11 @@ int32_t qx_print_state_json(const qx_print* print, qx_out* reply,
     if(status == 0)
       status = qx_out_append_json_string(reply, frame->file_name_or_empty,
                                          error_or_null);
+    if(status == 0) status = append_text(reply, ",\"paper\":", error_or_null);
+    if(status == 0)
+      status = qx_out_append_json_string(
+        reply, ft_get_print_frame_paper(&print->file, frame->frame_number),
+        error_or_null);
     if(status == 0) status = append_text(reply, "}", error_or_null);
   }
   if(status == 0) status = append_text(reply, "]", error_or_null);
@@ -213,6 +244,11 @@ int32_t qx_print_from_scan_record(qx_print* print,
       return -1;
     if(frame->name != NULL && qx_print_set_name(print, frame->frame_number,
                                                 frame->name, error_or_null))
+      return -1;
+    if(frame->paper_or_null_when_missing != NULL &&
+       qx_print_set_frame_paper(print, frame->frame_number,
+                                frame->paper_or_null_when_missing,
+                                error_or_null))
       return -1;
   }
   return 0;
@@ -269,10 +305,11 @@ int32_t qx_print_clockwise_degrees(const qx_print* print, int32_t frame) {
   return ft_get_print_clockwise_degrees(&print->file, frame);
 }
 
-static const ft_emulsion* choose_stock_on_paper(qx_print* print,
+static const ft_emulsion* choose_stock_on_paper(qx_print* print, int32_t frame,
                                                 ft_err* error_or_null) {
   const ft_emulsion* stock;
   const ft_paper* paper = NULL;
+  const char* paper_id;
   if(print->has_file == false) {
     fail_without_a_print(error_or_null);
     return NULL;
@@ -282,8 +319,8 @@ static const ft_emulsion* choose_stock_on_paper(qx_print* print,
     ft_fail(error_or_null, "not an emulsion");
     return NULL;
   }
-  if(print->file.paper_id_or_empty[0] &&
-     (paper = ft_find_paper(print->file.paper_id_or_empty)) == NULL) {
+  paper_id = ft_get_print_frame_paper(&print->file, frame);
+  if(paper_id[0] && (paper = ft_find_paper(paper_id)) == NULL) {
     ft_fail(error_or_null, "not a paper");
     return NULL;
   }
@@ -296,7 +333,8 @@ static const ft_emulsion* choose_stock_on_paper(qx_print* print,
 int32_t qx_print_make_frame_print(qx_print* print, int32_t frame,
                                   qx_frame_print* frame_print,
                                   ft_err* error_or_null) {
-  const ft_emulsion* emulsion = choose_stock_on_paper(print, error_or_null);
+  const ft_emulsion* emulsion =
+    choose_stock_on_paper(print, frame, error_or_null);
   if(emulsion == NULL) return -1;
   qx_frame_print_init(frame_print, emulsion,
                       emulsion->print_parameters == &print->paper_finish
@@ -310,13 +348,16 @@ int32_t qx_print_make_frame_print(qx_print* print, int32_t frame,
 }
 
 int32_t qx_print_make_whole_strip_print(qx_print* print,
+                                        int32_t frame_whose_paper,
                                         qx_frame_print* frame_print,
                                         ft_err* error_or_null) {
   static const ft_cmyd no_clicks;
   static const ft_tone no_tone;
-  if(qx_print_make_frame_print(print, QX_PRINT_WHOLE_WINDOW_FRAME, frame_print,
+  if(qx_print_make_frame_print(print, frame_whose_paper, frame_print,
                                error_or_null))
     return -1;
+  frame_print->detail =
+    detail_of_frame_or_share_default(print, QX_PRINT_WHOLE_WINDOW_FRAME);
   frame_print->clicks = no_clicks;
   frame_print->tone = no_tone;
   frame_print->clockwise_degrees = 0;
