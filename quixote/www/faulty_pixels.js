@@ -7,6 +7,9 @@ const FP_TRY_LATER = [401, 403, 409];
 const FP_SCAN_RUNS = "A scan is running: the list can be changed when it ends.";
 const FP_VIEWER = "Another device controls the scanner: it can change the list.";
 const FP_FROM_THE_NEXT_SCAN = "Changes apply from the next scan.";
+const FP_MS_PER_DAY = 86400000;
+const FP_MS_PER_MINUTE = 60000;
+const FP_GOOD_PIXEL_STAYS_WITHIN = 5;
 const fpMeasuredParts = new Set();
 let fpState = null,
   fpMeasuredCount = 0,
@@ -18,7 +21,15 @@ let fpState = null,
 const fpIsScanRunning = () => lastQ.tasks.some((t) => !ended(t.state));
 const fpBits = (letters) => FP_CHANNELS.reduce((bits, [letter, bit]) => (letters.includes(letter) ? bits | bit : bits), 0);
 const fpColours = (letters) => FP_CHANNELS.filter(([letter]) => letters.includes(letter)).map(([, , name]) => name).join(", ");
+const fpToday = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * FP_MS_PER_MINUTE) / FP_MS_PER_DAY);
+const fpDate = (daySince1970) =>
+  new Date(daySince1970 * FP_MS_PER_DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const fpName = (entry) => entry.pixel + " " + fpColours(entry.channels);
+
+function fpWhySuggested({ jumps, largest, day }) {
+  return "its dark level jumped " + jumps + " times, by up to " + largest + " units (a good pixel stays within " +
+    FP_GOOD_PIXEL_STAYS_WITHIN + ")" + (day ? ", last on " + fpDate(day) : "");
+}
 
 async function fpGet(path, read) {
   const r = await fetch(path, { headers: H() });
@@ -115,7 +126,7 @@ function fpShow() {
   const { suggested, added, own } = fpState || { suggested: [], added: [], own: [] };
   $("fp-other").textContent = fpWhyNotUsed();
   $("fp-suggested").replaceChildren(...suggested.map((entry) =>
-    fpRow("Pixel " + fpName(entry) + " looks faulty: its dark level flickered or changed in two scans. Add it to the list?",
+    fpRow("Pixel " + fpName(entry) + " looks faulty: " + fpWhySuggested(entry) + ". Add it to the list?",
       entry, ["Add", "add"], ["Ignore", "ignore"])));
   $("fp-added").replaceChildren(...added.map((entry) => fpRow(fpName(entry), entry, ["Remove", "remove"])));
   if (fpState && !added.length) $("fp-added").append(fpElement("p", "None.", "note"));
@@ -214,7 +225,7 @@ SD.onCalibration = async (td, part) => {
   if (!live || part.kv.bin !== "1" || fpMeasuredParts.has(key)) return;
   fpMeasuredParts.add(key);
   try {
-    await ft("darkCollect", part.cal(), part.head, part.faul, boot, id);
+    await ft("darkCollect", part.cal(), part.head, part.faul, boot, id, fpToday());
     fpMeasuredCount++;
   } catch (e) {
     logSay("dark levels", e.message);

@@ -18,6 +18,7 @@ typedef struct qx_dark_calibration {
   size_t faulty_table_bytes;
   uint32_t boot;
   uint32_t task;
+  uint16_t day_since_1970_or_0;
 } qx_dark_calibration;
 
 typedef struct qx_dark_measured {

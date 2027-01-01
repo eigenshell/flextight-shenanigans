@@ -1891,18 +1891,18 @@ GREEN = 1
 DARK_HISTORY_BYTES_BEFORE_THE_TABLE = 26
 
 
-def sightings_kept(s):
+def jumps_kept(s):
     code, history = s.req("GET", "/api/darklevels", raw=True)
     if code == 404:
         return None
-    assert (code, history[:4]) == (200, b"DKH1")
+    assert (code, history[:4]) == (200, b"DKH2")
     at = DARK_HISTORY_BYTES_BEFORE_THE_TABLE
     for _ in range(3):
         at += 1 + 2 * history[at]
-    strays = struct.iter_unpack("<BBHhh",
+    jumpers = struct.iter_unpack("<BBHHH",
                                 history[at + 1:at + 1 + 8 * history[at]])
-    return {(pixel + FIRST_WINDOW_PIXELS_CCD_PIXEL, channel): sightings
-            for channel, sightings, pixel, _, _ in strays}
+    return {(pixel + FIRST_WINDOW_PIXELS_CCD_PIXEL, channel): jumps
+            for channel, jumps, pixel, _, _ in jumpers}
 
 
 def test_every_scan_of_qx_has_its_dark_lines_checked(tools, tmp_path):
@@ -1914,20 +1914,20 @@ def test_every_scan_of_qx_has_its_dark_lines_checked(tools, tmp_path):
     try:
         assert r.returncode == 0, r.stderr
         s.claim()
-        assert sightings_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 1}
+        assert jumps_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 1}
         s.req("DELETE", "/api/session")
         r, out = scan_a_window(tools, s, tmp_path, SAFE_WINDOW_UM)
         assert r.returncode == 0, r.stderr
         for written in out.glob("window-*.dng"):
             written.unlink()
         s.claim()
-        assert sightings_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 1}
+        assert jumps_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 1}
         s.req("DELETE", "/api/session")
         r, _ = scan_a_window(tools, s, tmp_path, SAFE_WINDOW_UM, "--bin", "1",
                              ppi="3460")
         assert r.returncode == 0, r.stderr
         s.claim()
-        assert sightings_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 2}
+        assert jumps_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 2}
         assert s.req("GET", "/api/faulty.txt", raw=True)[0] == 404
     finally:
         s.close()
