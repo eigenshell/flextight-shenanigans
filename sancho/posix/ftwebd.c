@@ -24,7 +24,6 @@
 #include <unistd.h>
 
 #include "addresses.h"
-#include "control.h"
 #include "flash_file.h"
 #include "ft_microcode.h"
 #include "ft_version.h"
@@ -178,9 +177,9 @@ static void sync_the_microcode_flash_when_written(void) {
   g_has_said_the_microcode_sync_failed = is_synced == false;
 }
 
-static uint32_t tick(void) {
+static uint32_t tick(const sc_platform* platform) {
   sc_tls_set_certificate_day(certificate_day_today());
-  uint32_t ms_until_next = sc_app_poll(control_now_ms());
+  uint32_t ms_until_next = sc_app_poll(platform->now_ms(platform->context));
   sync_the_microcode_flash_when_written();
   return ms_until_next;
 }
@@ -235,6 +234,7 @@ static int32_t start_the_connection_table(int listening_nonblocking_fd) {
 }
 
 static void serve_until_stopped(void) {
+  const sc_platform* platform = g_app.platform;
   uint32_t ms_until_tick_due = NO_TICK_DUE;
   for(;;) {
     polled_fds polled;
@@ -248,8 +248,8 @@ static void serve_until_stopped(void) {
     if(ready < 0 && errno != EINTR) continue;
     if((polled.fds[WAKE_FD_INDEX].revents & POLLIN) != 0)
       net_posix_drain_wake();
-    sc_server_poll_is_busy(&g_server, control_now_ms());
-    ms_until_tick_due = tick();
+    sc_server_poll_is_busy(&g_server, platform->now_ms(platform->context));
+    ms_until_tick_due = tick(platform);
   }
 }
 

@@ -219,7 +219,8 @@ def forgejo_answering(open_pull_requests, statuses=()):
 def forgejo_serving(*answers):
     with http.server.ThreadingHTTPServer(
             ("127.0.0.1", 0), forgejo_answering(*answers)) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,),
+                         daemon=True).start()
         yield "http://127.0.0.1:%d" % server.server_port
         server.shutdown()
 
@@ -552,10 +553,12 @@ def test_a_stopped_run_takes_its_jobs_and_containers_with_it(
 
 
 def test_a_run_waits_for_the_one_before_and_then_runs_14_jobs_at_most(
-        tmp_path, git_identity):
-    waiting, running = tmp_path / "waiting", tmp_path / "running"
-    counts, ran = tmp_path / "counts", tmp_path / "ran"
-    running.mkdir()
+        tmp_path, git_identity, monkeypatch):
+    waiting, ran = tmp_path / "waiting", tmp_path / "ran"
+    counts = tmp_path / "counts"
+    monkeypatch.setenv("BASH_FUNC_wait%%", "() { jobs -pr | wc -l "
+                       f">>'{counts}'; builtin wait \"$@\"; }}")
+    counts.write_text("")
     jobs = [f"job{n}" for n in range(20)]
     with open(tmp_path / "lock", "w") as before, ThreadPoolExecutor() as pool:
         fcntl.flock(before, fcntl.LOCK_EX)
@@ -563,9 +566,9 @@ def test_a_run_waits_for_the_one_before_and_then_runs_14_jobs_at_most(
             ci_local_on_a_machine_with, tmp_path, [INTEGRATED_AMD], *jobs,
             flock=f'[ "$1" = -n ] || touch "{waiting}"\n'
                   f'exec {shutil.which("flock")} "$@"',
-            job_body=f'mkdir "{running}/$$"; sleep 0.5\n'
-                     f'ls "{running}" | wc -l >>"{counts}"\n'
-                     f'sleep 0.5; rmdir "{running}/$$"')
+            job_body=f'n="$*"; n=${{n##*-j job}}; n=${{n%% *}}\n'
+                     f'until [ "$(wc -l <"{counts}")" -ge "$n" ] || '
+                     f'grep -q {jobs[-1]} "{ran}"; do sleep 0.02; done')
         while not waiting.exists() and not run.done():
             time.sleep(0.02)
         ran_too_early = ran.read_text()
@@ -575,7 +578,8 @@ def test_a_run_waits_for_the_one_before_and_then_runs_14_jobs_at_most(
     assert ran_too_early == "" and "waiting for it to end" in r.stdout
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.jobs_run == set(jobs[1:])
-    assert max(map(int, counts.read_text().split())) <= 14
+    counted = [int(count) for count in counts.read_text().split()]
+    assert counted[0] == max(counted) == 14, counted
 
 
 def test_forgejo_reads_each_job_alone_so_only_run_may_use_an_alias():

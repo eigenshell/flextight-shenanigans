@@ -50,7 +50,8 @@ def start_https_server(tmp_path, closes_after_each_reply):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(str(certificate), str(key))
     server.socket = context.wrap_socket(server.socket, server_side=True)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,),
+                     daemon=True).start()
     return server
 
 

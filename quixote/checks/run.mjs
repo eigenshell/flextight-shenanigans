@@ -5,14 +5,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { landed, startServerWithTheFilm } from "./film.mjs";
-import { openPage, placesTheMistakeFits, sleep, whenTheMistakeIsLoaded } from "./page.mjs";
+import { openPage, placesTheMistakeFits, whenTheMistakeIsLoaded } from "./page.mjs";
 import { startServer } from "./server.mjs";
 
 const CHECKS_DIR = resolve(process.env.CHECKS_DIR || join(import.meta.dirname, "groups"));
 const CHECK_LIMIT_MS = Number(process.env.CHECK_LIMIT_MS || 20000);
 const START_LIMIT_MS = 20000;
-const LATE_ERRORS_WAITED_FOR_MS = 30;
-const LAST_LATE_ERRORS_WAITED_FOR_MS = 300;
+const LATE_ERRORS_WAITED_FOR_MS = 300;
 const NODE_OPTIONS_OF_A_GROUP = ["--experimental-eventsource", "--no-warnings"];
 const RUNS_ONE_GROUP = "--group";
 const STACK_LINES_SHOWN = 12;
@@ -76,8 +75,13 @@ async function answerWithTheChecksOf(file) {
   const checks = await checksOf(file);
   const answerTo = {
     run: async (name) => ({ name, error: await runCheck(checks[name]) }),
-    lateErrors: async (ms) => {
-      await sleep(ms);
+    lateErrors: async () => {
+      process.channel.unref();
+      await new Promise((over) => {
+        process.once("beforeExit", over);
+        setTimeout(over, LATE_ERRORS_WAITED_FOR_MS).unref();
+      });
+      process.channel.ref();
       return { lateErrors: takeErrorsNotIn(expectedByTheLastCheck) };
     },
   };
@@ -138,7 +142,7 @@ async function runGroup({ file, names }, say) {
         answer = await group.ask("run", name),
         ms = performance.now() - startedAt;
       isUsable = answer.name === name;
-      const { lateErrors = [], error } = isUsable ? await group.ask("lateErrors", left.length ? LATE_ERRORS_WAITED_FOR_MS : LAST_LATE_ERRORS_WAITED_FOR_MS) : {},
+      const { lateErrors = [], error } = isUsable ? await group.ask("lateErrors") : {},
         errors = [answer.error, error, ...lateErrors.map((late) => "an error after the check's end: " + late)].filter(Boolean);
       isUsable &&= !error;
       say(name, ms, errors.join("\n"));

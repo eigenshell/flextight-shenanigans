@@ -18,6 +18,8 @@ const INLINE_SCRIPT = /<script>([\s\S]*?)<\/script>/g;
 const DEFERRED_SCRIPT = /<script src="([^"]+)" defer>/g;
 const ASKED_AGAIN_AFTER_MS = 2;
 const ERRORS_SHOWN_CHARACTERS = 600;
+const PAUSES_FOR_LONGER_ARE_NO_WORK_MS = 300;
+const TURNS_WITHOUT_A_STEP = 20;
 const mistake = process.env.MISTAKE ? JSON.parse(readFileSync(process.env.MISTAKE, "utf8")) : null;
 const sources = new Map();
 const scripts = new Map();
@@ -61,9 +63,11 @@ export async function until(isDone, what = String(isDone), ms = 8000) {
 }
 
 function createClocks(page) {
+  let skippedMs = 0;
   const startedAt = Date.now(),
-    running = new Set(),
-    nowMs = () => startedAt + (Date.now() - startedAt) * page.speed;
+    running = new Map(),
+    nowMs = () => Date.now() + skippedMs,
+    isDueWithin = (ms) => ({ dueAt }) => dueAt <= nowMs() + ms;
   class PageDate extends Date {
     constructor(...given) {
       super(...(given.length ? given : [nowMs()]));
@@ -73,11 +77,12 @@ function createClocks(page) {
     }
   }
   const start = (set, isOnce) => (callback, ms = 0, ...args) => {
-    const timer = set(() => {
-      if (isOnce) running.delete(timer);
-      callback(...args);
-    }, ms / page.speed);
-    running.add(timer);
+    const fire = () => {
+        if (isOnce) stop(timer);
+        callback(...args);
+      },
+      timer = set(fire, ms);
+    running.set(timer, { fire, dueAt: isOnce ? nowMs() + ms : Infinity });
     return timer;
   };
   const stop = (timer) => {
@@ -85,7 +90,12 @@ function createClocks(page) {
     clearTimeout(timer);
   };
   return {
-    stopAll: () => running.forEach(stop),
+    stopAll: () => [...running.keys()].forEach(stop),
+    isAnyDue: () => [...running.values()].some(isDueWithin(PAUSES_FOR_LONGER_ARE_NO_WORK_MS)),
+    advance(ms) {
+      skippedMs += ms;
+      [...running.values()].filter(isDueWithin(0)).forEach(({ fire }) => fire());
+    },
     names: {
       Date: PageDate,
       performance: page.standIns.standIn("performance", { now: () => nowMs() - startedAt }),
@@ -135,7 +145,7 @@ function createReach(page) {
     if (path === "ftweb.wasm") return new Response(null);
     if (!path.startsWith("/")) return new Response(readFileSync(join(WWW, path)));
     if (!page.server) return new Response('{"error": "no scan server"}', { status: 503 });
-    return fetch(page.server.base + path, { ...options, keepalive: undefined });
+    return fetch(page.server.base + path, { ...options, keepalive: undefined }).then(async (answer) => new Response(await answer.blob(), answer));
   };
   return async (address, options = {}) => {
     if (page.isClosed) return neverAnswered();
@@ -143,6 +153,7 @@ function createReach(page) {
       method = options.method ?? "GET",
       goOn = () => answerOf(path, options);
     page.fetched.push(method + " " + path);
+    page.unansweredFetches++;
     if (path === "/api/tasks" && method === "POST") page.posted.push(JSON.parse(options.body));
     try {
       const response = (await page.onFetch?.(path, options, goOn)) ?? (await goOn());
@@ -150,6 +161,8 @@ function createReach(page) {
     } catch (error) {
       if (page.isClosed) return neverAnswered();
       throw error;
+    } finally {
+      page.unansweredFetches--;
     }
   };
 }
@@ -295,12 +308,12 @@ async function loadThePage(page) {
 }
 
 export async function openPage(options = {}) {
-  const { disk = new Disk(), server = null, hash = "", search = "", speed = 1, onFetch = null, onSocket = null, onEvents = null, onOp = null,
+  const { disk = new Disk(), server = null, hash = "", search = "", onFetch = null, onSocket = null, onEvents = null, onOp = null,
     gpu = null, small = false, workerGpu = null, onOpen = null } = options;
   giveBackClosedPages();
   let sayItIsClosed = null;
-  const page = { disk, server, speed, onFetch, onSocket, onEvents, onOp, gpu, workerGpu, isSmall: small, isClosed: false,
-    posted: [], fetched: [], ops: [], saids: [], asked: [], errors: [], unknownCalls: [],
+  const page = { disk, server, onFetch, onSocket, onEvents, onOp, gpu, workerGpu, isSmall: small, isClosed: false,
+    posted: [], fetched: [], ops: [], saids: [], asked: [], errors: [], unknownCalls: [], unansweredFetches: 0,
     whenClosed: new Promise((closed) => (sayItIsClosed = closed)) };
   page.standIns = createStandIns((unknown) => {
     page.unknownCalls.push(unknown);
@@ -339,6 +352,15 @@ export async function openPage(options = {}) {
       throw new Error(error.message + " | the page says: " + page.said() + (errors && " | its errors: " + errors), { cause: error });
     });
   };
+  page.advance = clocks.advance;
+  page.noMoreWork = async () => {
+    for (let quietTurns = 0, before = null; quietTurns < TURNS_WITHOUT_A_STEP; ) {
+      await new Promise(setImmediate);
+      const steps = [disk.steps, page.ops.length, page.fetched.length].join();
+      quietTurns = steps === before && !page.unansweredFetches && !clocks.isAnyDue() ? quietTurns + 1 : 0;
+      before = steps;
+    }
+  };
   page.close = () => {
     if (page.isClosed) return;
     page.isClosed = true;
@@ -352,7 +374,7 @@ export async function openPage(options = {}) {
     if (!page.isClosed) page.window.dispatchEvent(new page.events.Event("pagehide"));
     page.close();
     await new Promise(setImmediate);
-    return openPage({ ...options, disk, speed: page.speed, onFetch: page.onFetch, onSocket: page.onSocket, onEvents: page.onEvents, onOp: page.onOp,
+    return openPage({ ...options, disk, onFetch: page.onFetch, onSocket: page.onSocket, onEvents: page.onEvents, onOp: page.onOp,
       hash: page.location.hash, ...changed });
   };
   onOpen?.(page);
