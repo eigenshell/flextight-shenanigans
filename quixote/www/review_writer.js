@@ -170,7 +170,7 @@ async function wrBegin(q, p) {
   if (jpg) await pvHeld(q.s);
   for (const n of q.todo) {
     if (q.dead) return;
-    const f = { n, base: "", dng: null, jpg: null, heightRows: 0, done: 0, dead: 0, why: "", recipe: null,
+    const f = { n, base: "", dng: null, isNamed: false, jpg: null, heightRows: 0, done: 0, dead: 0, why: "", recipe: null,
                 jpegOnlyFromWholeDng: jpg && dustOf(n) };
     q.fs.push(f);
     f.base = await frameBase(q.dir, n, jpg);
@@ -248,6 +248,9 @@ async function wrDngClose(q, f) {
   }
   wrLog(q, "frame " + f.n + ": closed " + q.s + "/raw/" + f.base + ".dng " + d.bytes +
     " bytes " + d.columns + "x" + d.rows + " sha256=" + d.sha256);
+  const note = copyNoteOrNull(q.s, f.n, taskKey(q.boot, q.id)),
+    unnamed = note ? note.unnamed : [];
+  if (note) copyNoteKeep(q.s, f.n, { ...note, unnamed: [...unnamed, dngPath(f)] });
   await f.dng.sink.close();
   f.dng.done = 1;
   wrFileSay(q, f, "file.closed", { file: dngPath(f), bytes: d.bytes, columns: d.columns, rows: d.rows, sha256: d.sha256 });
@@ -257,11 +260,17 @@ async function wrDngClose(q, f) {
   const ch = scanChange({ op: "raw", n: f.n, base: f.base, bytes: d.bytes, sha256: d.sha256,
                           columns: d.columns, rows: d.rows, task: q.id, boot: q.boot });
   recordFrameWrittenByTask(taskKey(q.boot, q.id), f.n);
-  deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, ch);
+  f.isNamed = deleteTheOlderFilesOnceScanJsonNamesTheNew(q, ch, dngPath(f), unnamed).then((isNamed) => {
+    if (isNamed && note) localStorage.removeItem(copyNoteKey(q.s, f.n));
+    return isNamed;
+  });
 }
-function deleteTheOlderFilesOnceScanJsonNamesTheNew(dir, change) {
-  return Promise.all([change, scanSave()]).then(([r, ok]) =>
-    ok && r ? Promise.all(r.gone.map((g) => scanGone(dir, g))) : null);
+async function deleteTheOlderFilesOnceScanJsonNamesTheNew(q, change, file, unnamed = []) {
+  const [changed] = await Promise.all([change, scanSave()]);
+  const scan = await scanOnTheDisk(q.s, q.dir.library).catch(() => null);
+  if (!changed || !scan || !pathsScanJsonNames(scan).includes(file) || !ctl()) return false;
+  await deleteWhatScanJsonDoesNotName(q.dir, scan, [...changed.gone, ...unnamed]);
+  return true;
 }
 async function wrJpegClose(q, f) {
   const x = f.jpg,
@@ -313,7 +322,7 @@ function wrDone(q, f) {
   const out = f.jpg && f.jpg.done && f.jpg.out;
   if ((out || f.jpegOnlyFromWholeDng) && openScan && openScanId === q.s) {
     const outOfThisDngOrNull = out || null;
-    deleteTheOlderFilesOnceScanJsonNamesTheNew(q.dir, scanChange({ op: "out", n: f.n, out: outOfThisDngOrNull }));
+    deleteTheOlderFilesOnceScanJsonNamesTheNew(q, scanChange({ op: "out", n: f.n, out: outOfThisDngOrNull }), out ? jpegPath(f) : dngPath(f));
     if (!outMadeAsAsked(out, f.n)) outRender(q.s, f.n, !out);
   }
   wrLog(q, "frame " + f.n + ": done " + q.s + "/raw/" + f.base + ".dng" +
@@ -352,10 +361,11 @@ async function wrEnd(q) {
       wrDone(q, f);
     }
   }
+  const isEveryDngNamed = (await Promise.all(q.fs.map((f) => f.isNamed))).every(Boolean);
   writersByWindowTask.delete(q.k);
   addButtonShow();
   SD.feed(q.td, 0);
-  if (!keepSpoolsForTests) SD.remove(q.s, q.name);
+  if (isEveryDngNamed && !keepSpoolsForTests) SD.remove(q.s, q.name);
   q.fin(q.fs.length ? 1 : 0);
   wrShow();
 }

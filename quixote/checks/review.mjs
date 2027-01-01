@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { FOLDER, FRAMES, RECORD, SCAN_ID, SPOOLS } from "./film.mjs";
 
+export const NOTE_OF_FRAME_ONE = "copy:" + SCAN_ID + ":1";
 const SAVED_WITHIN_MS = 15000;
 const IS_AT_REST = `openScanId && openScanId === cur && stripWhoseReviewHandlesItsQueue === cur && frames.length === ${FRAMES} &&
   drawnFrameMarks.length === ${FRAMES} && sel && !calls.size`;
@@ -21,6 +22,8 @@ export async function confirmFrame(page, n) {
   page.$("ok").click();
   await page.until('/confirmed|queued|scanning|done/.test(stateOf(frame(' + n + ")))", "frame " + n + " confirmed");
 }
+export const pressRescan = (page) =>
+  page.$("jobs").querySelectorAll("button").find((button) => button.textContent === "Rescan").click();
 export const frameIsSaved = (page, n) =>
   page.until("framesWithDngInLibrary.includes(" + n + ") && !writersByWindowTask.size && [...stripTasksById.values()].every((j) => j.closed)",
     "frame " + n + " saved", SAVED_WITHIN_MS);

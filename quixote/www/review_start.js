@@ -138,6 +138,7 @@ async function postPlan(frameNumbers, isRescan) {
       return st(p.full, 1);
     }
     const j = Object.assign({ id: o.id }, p.record);
+    noteWhatTheTaskScans(s, j);
     focusStartSay(s, j, scanQueuedSay(s, j, { plannedLine, decisionLines, focusLines }));
     ownSentTaskMergedIntoTheEventThatCameFirst(j);
     if (p.say) st(p.say);
