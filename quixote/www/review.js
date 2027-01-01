@@ -19,7 +19,7 @@ async function review(s) {
   await scanFactsWithoutScanRead();
   film = null;
   framesWrittenByTask.clear();
-  framesWhoseLastDngFailed.clear();
+  framesRecordedAsFailed.clear();
   frames = [];
   undo = { up: [], re: [] };
   dec = {};
@@ -40,7 +40,6 @@ async function review(s) {
   framesToRetry.clear();
   task = null;
   rescan.clear();
-  pressesToTakeBack.clear();
   windowsScannedWhole.clear();
   pvOk = 0;
   pvSay("another scan opened");
@@ -170,7 +169,6 @@ function wire() {
   $("mg").onclick = mergeNext;
   $("un").onclick = () => undoEdit(-1);
   $("rd").onclick = () => undoEdit(1);
-  $("tc").onclick = () => cancelStart();
   $("clr").onclick = clearQ;
   $("kh").onclick = (e) => {
     e.preventDefault();
@@ -183,12 +181,13 @@ function wire() {
       { id, frames: numbers } = stopped,
       stopping = actionTaken("scan.stop", { task: id, frames: numbers });
     stopped.stopPressed = 1;
+    leaveToRetry(numbers, STOPPED);
     if (isScannedInASinglePass(stopped)) stopTheFramesAfter(stopped);
     try {
       const { was } = await api("/api/tasks/" + stopped.id, { method: "DELETE" });
-      const hadEndedAlready = was === "dropped",
-        stopLine = hadEndedAlready ? stopping.notDone() : stopping.done();
-      if (cancelCountdown) cancelStart(stopping.by, [stopLine]);
+      const hadEndedAlready = was === "dropped";
+      if (hadEndedAlready) stopping.notDone();
+      else stopping.done();
       st("stopping …");
       if (hadEndedAlready) untilDone(endATaskTheServerHasDropped(stopped), SAVING);
     } catch (e) {

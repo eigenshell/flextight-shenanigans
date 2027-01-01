@@ -299,6 +299,7 @@ static int32_t call_leave(qx_json* in, ft_text_buffer* out, ft_err* error) {
     if(is_left_unscanned == false) continue;
     qx_json* pending = qx_json_parse(PENDING, sizeof PENDING - 1, NULL);
     if(qx_json_set(entry, "decision", pending) != 0 ||
+       qx_json_set(entry, "failed", qx_json_new_null()) != 0 ||
        qx_json_set(in, SEEN_CHANGED_BY_A_LATER_WRITING_PASS,
                    qx_json_new_bool(true)) != 0)
       return ft_fail(error, "out of memory");

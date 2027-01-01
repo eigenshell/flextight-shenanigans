@@ -42,7 +42,7 @@ async function openTheScanAgainInControl() {
 }
 const SCANNER_NOT_ASKED = "the scan server did not answer: try again";
 const hasUnfinishedScanWork = () =>
-  !!cancelCountdown || !!writersByWindowTask.size || [...workUnderWay.values()].some(({ said }) => said !== DEVELOPING);
+  !!writersByWindowTask.size || [...workUnderWay.values()].some(({ said }) => said !== DEVELOPING);
 let unfinishedWorkTold = { token: "", isUnfinished: false },
   unfinishedWorkTelling = null,
   unansweredTellingsInARow = 0;

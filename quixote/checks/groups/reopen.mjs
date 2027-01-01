@@ -4,14 +4,13 @@ import { createHash } from "node:crypto";
 import { FOLDER, FRAMES, RECORD, SPOOLS } from "../film.mjs";
 import { until } from "../page.mjs";
 import { addSecondScan, confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, hold, NOTE_OF_FRAME_ONE, openEditor,
-  openReview, pressRescan, startScansAtOnce, theReviewIsAtRest } from "../review.mjs";
+  openReview, pressRescan, theReviewIsAtRest } from "../review.mjs";
 
 const SECOND = "2026-12-02_001";
 const SECOND_ID = SECOND + ".preview1";
 const SECOND_RECORD = RECORD.replace(FOLDER, SECOND);
 const ACKNOWLEDGED_BEFORE_THE_RELOAD = 3;
 const LONGEST_PAUSE_BEFORE_A_SECOND_TRY_MS = 2000;
-const LONGER_THAN_THE_CHECK_MS = 60000;
 
 const tasksOf = async (server) => (await (await fetch(server.base + "/api/tasks")).json()).tasks;
 function assertTheDngIsWhole(disk, n) {
@@ -58,13 +57,11 @@ async function theSecondScanStaysAsItWas(t, { isHeld, press }) {
     isAnyHeld = true;
     return held;
   };
-  page.run("countdownMs = " + LONGER_THAN_THE_CHECK_MS);
   press(page);
   await page.until(() => isAnyHeld, "the press waits for the engine");
   page.go("s=" + SECOND);
   await page.until('openScanId === "' + SECOND_ID + '" && frames.length === ' + FRAMES + ' && pvImg && calls.size === 1', "only the held call left");
   await page.noMoreWork();
-  startScansAtOnce(page);
   letGo();
   await theReviewIsAtRest(page, SECOND_ID);
   await page.noMoreWork();
@@ -128,7 +125,6 @@ export const checks = {
     const isAskedForTheList = (path, { method = "GET" }) => path === "/api/tasks" && method === "GET",
       reloaded = await page.reload({ onSocket: null, onEvents: () => isStreamUp,
         onFetch: (path, options) => !isListReadable && isAskedForTheList(path, options) ? new Response("{}", { status: 503 }) : null });
-    startScansAtOnce(reloaded);
     await reloaded.until("stripWhoseReviewHandlesItsQueue === cur && frames.length === " + FRAMES + " && sel", "the review without the list");
     await reloaded.noMoreWork();
     assert.ok(disk.ls(SPOOLS).includes(spool), "the running window's copy is gone: " + disk.ls(SPOOLS));

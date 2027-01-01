@@ -31,7 +31,7 @@ function clearQ() {
       if (dropped) clearing.done(namedNow());
       else clearing.notDone(namedNow());
       for (const j of queuedScans()) {
-        for (const n of j.frames) if (dec[n] === "confirmed") framesToRetry.add(n);
+        leaveToRetry(j.frames, "cleared from the queue");
         stripTasksById.delete(j.id);
       }
       jobs();
@@ -56,6 +56,19 @@ const probing = () =>
   );
 let queueChangesInTurn = Promise.resolve(),
   boxActiveTaskIds = new Set();
+async function queueSettledFor(n) {
+  while (qStale()) await qSync();
+  if (queueTable.state[n] !== "confirmed") return;
+  await queueChangesInTurn;
+  while (qStale()) await qSync();
+}
+async function confirmedFramesQueued(numbers, action) {
+  await orNotDone(action, QUEUE_NOT_READ, async () => {
+    await decisionQueue;
+    for (const n of numbers) await queueSettledFor(n);
+  });
+  return action.isOfTheOpenScan();
+}
 let eventStreamFailuresInARow = 0;
 const SANCHO_STREAM_OPENED_ASK_AGAIN = "scanner:open",
   SANCHO_PART_CHANGED_ASK_ITS_ROUTE = "scanner:changed",

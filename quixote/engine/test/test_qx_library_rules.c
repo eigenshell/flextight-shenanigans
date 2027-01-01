@@ -186,7 +186,7 @@ static void test_leave_undecides_only_confirmed_frames_without_a_raw(void) {
     "{\"n\":4,\"decision\":\"pending\",\"raw\":null}]}}",
     "{\"scan\":{\"schema\":9,\"frames\":["
     "{\"n\":1,\"decision\":\"confirmed\",\"raw\":{\"file\":\"raw/01.dng\"}},"
-    "{\"n\":2,\"decision\":\"pending\",\"raw\":null,\"failed\":\"stopped\"},"
+    "{\"n\":2,\"decision\":\"pending\",\"raw\":null,\"failed\":null},"
     "{\"n\":3,\"decision\":\"skipped\",\"raw\":null},"
     "{\"n\":4,\"decision\":\"pending\",\"raw\":null}]},\"changed\":true}"));
   CHECK(call_gives_exactly(

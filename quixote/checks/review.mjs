@@ -8,12 +8,10 @@ const IS_AT_REST = `openScanId && openScanId === cur && stripWhoseReviewHandlesI
 
 export const theReviewIsAtRest = (page, scanId = SCAN_ID) =>
   page.until(() => page.run("openScanId") === scanId && page.run(IS_AT_REST), "the review of " + scanId + " open and at rest");
-export const startScansAtOnce = (page) => void page.run("countdownMs = 10");
 export async function openReview(t, { film = null, ...options } = {}) {
   const { server, disk } = film ?? (await t.landed());
   disk.local.skipDevelopment ??= "1";
   const page = await t.page({ server, disk, hash: "#s=" + FOLDER, ...options });
-  startScansAtOnce(page);
   await theReviewIsAtRest(page);
   return page;
 }

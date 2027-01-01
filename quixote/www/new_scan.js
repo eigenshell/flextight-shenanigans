@@ -51,7 +51,6 @@ function scannerBusyWith(t) {
 function scanBusy() {
   const live = [...lastQ.tasks, ...(cur ? stripTasksById.values() : [])].find((t) => !t.closed && !ended(t.state));
   if (live) return scannerBusyWith(live);
-  if (cancelCountdown) return "a scan is about to start";
   if (writersByWindowTask.size) return SAVING;
   const [work] = workUnderWay.values();
   return work ? work.said : "";
@@ -135,6 +134,7 @@ async function undecideInTheReview(id) {
       if (f.decision === "pending" && dec[f.n] === "confirmed") {
         dec[f.n] = "pending";
         framesToRetry.delete(f.n);
+        framesRecordedAsFailed.delete(f.n);
       }
   if (!isChanged || (await scanSave())) {
     framesUndecidedSay(openedId, opened, numbers, "undecideInTheReview");
@@ -219,15 +219,15 @@ async function recordReplace({ id }, scan, dir) {
 }
 async function startScan(addToOrNull, { holder, whyNoHolder = "pick a holder", emulsion, jpeg }) {
   const adding = addToOrNull && actionTaken("preview.added", { holder, film: emulsion, paper: framesStartOnPaper(emulsion), jpeg });
-  if (startingScan) {
-    if (adding) adding.notDone({ refused: A_SCAN_IS_STARTING });
-    return st(A_SCAN_IS_STARTING, 1);
+  const refused = startingScan ? A_SCAN_IS_STARTING : isScanAboutToStart() ? SCAN_IS_ABOUT_TO_START : "";
+  if (refused) {
+    if (adding) adding.notDone({ refused });
+    return st(refused, 1);
   }
   startingScan = true;
   idBeingStarted = "";
   addButtonShow();
   if (addToOrNull) st("starting the preview");
-  else endCountdown();
   const hashAtThePress = location.hash,
     handledBefore = stripWhoseReviewHandlesItsQueue,
     { dir } = lib;

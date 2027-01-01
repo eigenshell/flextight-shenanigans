@@ -319,6 +319,8 @@ const vwBrowserFilesLeft = (s) => (e) => {
   return [];
 };
 async function vwLookBeforeDelete(folder) {
+  await decisionQueue;
+  await queueChangesInTurn;
   const s = await folderLook(folder, await libFolder(folder)),
     { tasks } = await api("/api/tasks");
   for (const task of tasks) task.strip = (await libPlace(task.strip)).folder;
@@ -355,9 +357,6 @@ async function vwLookAgreedToDelete(folder) {
     if (agreed && !vwHoldsMoreThan(now, agreed)) return now;
     if (now.question && !(await vwAsk(now.question))) return null;
     agreed = now;
-    if (!(await vwIsOpen(folder))) continue;
-    cancelStart();
-    await queueChangesInTurn;
   }
 }
 async function vwDelete(drawn) {
@@ -367,10 +366,7 @@ async function vwDelete(drawn) {
   try {
     const s = await vwLookAgreedToDelete(drawn.id);
     if (!s) return;
-    if (await vwIsOpen(s.id)) {
-      cancelStart();
-      cur = "";
-    }
+    if (await vwIsOpen(s.id)) cur = "";
     const strips = s.strips || (await vwBrowserFilesOf(s.id).catch(vwBrowserFilesLeft(s)));
     await stopWritersKeepingTheBrowsersCopies("its scan is being deleted", (q) =>
       strips.includes(q.s) || s.previews.some((p) => p.id === q.s));

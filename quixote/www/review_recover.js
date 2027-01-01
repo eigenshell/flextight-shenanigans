@@ -26,7 +26,7 @@ async function recoverQueue(s, queueTouchWhenBack = qTouch) {
           said: [...awaySaid],
           boot: lastQ.boot,
           writing: [...writersByWindowTask.values()].map((w) => [...w.todo]),
-          led_failed: [...framesWhoseLastDngFailed],
+          led_failed: [...framesRecordedAsFailed],
         }),
       (r) => {
         if (s !== cur || queueTouchWhenBack !== qTouch) return [];
@@ -43,7 +43,7 @@ async function recoverQueue(s, queueTouchWhenBack = qTouch) {
   for (const n of left) if (!jobOf(n)) framesToRetry.delete(n);
   jobs();
   drawMarks();
-  maybeStart();
+  await maybeStart();
 }
 const awaySaid = new Set();
 async function recover(s, job) {

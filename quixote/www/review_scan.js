@@ -190,7 +190,7 @@ async function edits() {
   await filmCtrls();
 }
 const framesWrittenByTask = new Map(),
-  framesWhoseLastDngFailed = new Set();
+  framesRecordedAsFailed = new Set();
 const taskKey = (boot, id) => (boot || 0) + "." + id;
 function recordFrameWrittenByTask(key, n) {
   if (!framesWrittenByTask.has(key)) framesWrittenByTask.set(key, new Set());
@@ -201,13 +201,30 @@ async function scanLanded() {
     r = await scanDecode();
   if (!r || openScan !== sc) return;
   framesWrittenByTask.clear();
-  framesWhoseLastDngFailed.clear();
+  framesRecordedAsFailed.clear();
   for (const [boot, task, n] of r.ledger) recordFrameWrittenByTask(taskKey(boot, task), n);
   for (const n of r.failed) {
-    framesWhoseLastDngFailed.add(n);
+    framesRecordedAsFailed.add(n);
     framesToRetry.add(n);
   }
   framesWithDngInLibrary = r.landed;
+}
+const STOPPED = "stopped";
+function leaveToRetry(numbers, why) {
+  for (const n of numbers) {
+    const isScannedOnce = framesWithDngInLibrary.includes(n);
+    if (dec[n] !== "confirmed" || (isScannedOnce && !rescan.has(n))) continue;
+    framesToRetry.add(n);
+    if (isScannedOnce || !why) continue;
+    framesRecordedAsFailed.add(n);
+    scanChange({ op: "failed", n, why });
+  }
+  scanSave();
+}
+function recordNoLongerFailed(n) {
+  if (!framesRecordedAsFailed.delete(n)) return;
+  scanChange({ op: "failed", n, why: null }).then(jobs);
+  scanSave();
 }
 function scanFailed(q, n, why) {
   if (!openScan || openScanId !== q.s) return;
