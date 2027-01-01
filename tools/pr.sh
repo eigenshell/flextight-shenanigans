@@ -3,7 +3,6 @@
 set -eu
 
 DRAFT_PREFIX="WIP: "
-TEXT_CHECK="pr-message / message (pull_request)"
 WATCH_INTERVAL_SECONDS=30
 WATCH_LIMIT_SECONDS=3600
 TOKEN_FILE="$HOME/.config/forgejo/token"
@@ -18,8 +17,9 @@ usage() {
   echo "usage: tools/pr.sh draft|watch|ready|test|untest" >&2
   echo "  draft  push the branch's one commit as a draft PR (opens or updates)" >&2
   echo "         a new PR only when it merges cleanly with every open PR" >&2
-  echo "  watch  wait for Forgejo's check of the PR's text on that commit; exit 0 green, 1 red" >&2
-  echo "  ready  drop the draft mark, only when that check and tools/ci-local.sh are green" >&2
+  echo "  watch  wait for Forgejo's round on a ready PR; exit 0 green, 1 red, and name the red jobs" >&2
+  echo "  ready  drop the draft mark and assign the PR to its author, which starts that round:" >&2
+  echo "         every job, once a commit, on the PR merged with $TRUNK" >&2
   echo "  test   push HEAD as $TEST_BRANCH_PREFIX<branch> and deploy it to the scanner box (idle only)" >&2
   echo "  untest deploy $TRUNK to the scanner box again and delete $TEST_BRANCH_PREFIX<branch>" >&2
   exit 2
@@ -56,8 +56,13 @@ pr_number() {
 }
 
 push_with_title() {
-  local title=$1 out
+  local title=$1 out number head=""
   api_token >/dev/null
+  if number=$(git config "branch.$branch.forgejo-pr"); then
+    head=$(curl -sf -m 20 "$API/pulls/$number" | jq -r 'select(.state == "open").head.sha')
+  fi
+  [ "$head" != "$(git rev-parse HEAD)" ] || die "PR #$number is already at HEAD"
+  [ -z "$head" ] || change_pr "$number" "$title" "[]"
   out=$(git push origin "HEAD:refs/for/main" \
     -o "topic=$branch" -o force-push=true \
     -o "title=$title" \
@@ -65,11 +70,9 @@ push_with_title() {
     echo "$out" >&2
     die "push refused"
   }
-  local number
   number=$(echo "$out" | grep -oE 'pulls/[0-9]+' | head -1 | cut -d/ -f2)
   [ -n "$number" ] || number=$(pr_number)
   git config "branch.$branch.forgejo-pr" "$number"
-  set_title_and_description "$number" "$title"
   echo "PR #$number: $title"
 }
 
@@ -79,18 +82,35 @@ pushes alone cannot change a PR's title or description"
   cat "$TOKEN_FILE"
 }
 
-set_title_and_description() {
-  local number=$1 title=$2
-  jq -n --arg title "$title" --arg body "$(git log -1 --format=%b)" \
-    '{title: $title, body: $body}' |
+change_pr() {
+  local number=$1 title=$2 assignees=$3
+  jq -n --arg title "$title" --arg body "$(git log -1 --format=%b)" --argjson assignees "$assignees" \
+    '{title: $title, body: $body, assignees: $assignees}' |
     curl -sf -m 20 -X PATCH -H "Authorization: token $(api_token)" \
       -H "Content-Type: application/json" --data @- "$API/pulls/$number" \
       >/dev/null || die "PR #$number: the server refused the title and description"
 }
 
-text_check_verdict() {
-  curl -sf -m 20 "$API/commits/$1/statuses?limit=50" | jq -r --arg c "$TEXT_CHECK" \
-    '[.[] | select(.context == $c)] | max_by(.id).status // "pending"'
+refuse_a_text_forgejo_should_not_show() {
+  BASE=main TITLE=$(git log -1 --format=%s) BODY=$(git log -1 --format=%b) .forgejo/pr-message.sh ||
+    die "the text check is red, nothing was pushed or changed on Forgejo"
+}
+
+jobs_of_the_round() {
+  local workflow
+  for workflow in ci gpu; do
+    sed '1,/^jobs:/d' ".forgejo/workflows/$workflow.yml" |
+      sed -nE "s#^  ([a-z-]+):\$#$workflow / \1 (pull_request)#p"
+  done
+}
+
+state_of_each_job() {
+  curl -sf -m 20 "$API/commits/$1/status?limit=50" | jq -r --arg jobs "$(jobs_of_the_round)" '
+    (.statuses // [] | map({(.context): .}) | add // {}) as $now
+    | $jobs | split("\n")[]
+    | ($now[.].status // "pending") as $status
+    | if $now[.].description == "Has been skipped" then "pending" else $status end
+      + " " + (sub("^gpu / .*"; "gpu") | sub("^ci / (?<job>[a-z-]+) .*"; .job))' || echo pending
 }
 
 remote_head() {
@@ -144,6 +164,7 @@ refuse_a_branch_ci_local_has_not_passed() {
 
 cmd_draft() {
   the_one_commit_over_main
+  refuse_a_text_forgejo_should_not_show
   refuse_a_new_pr_conflicting_with_an_open_one
   refuse_a_branch_ci_local_has_not_passed
   tools/ci-image.sh runner
@@ -151,17 +172,21 @@ cmd_draft() {
 }
 
 cmd_watch() {
-  local number sha verdict waited=0
+  local number sha states red job waited=0
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
+  [[ "$(curl -sf -m 20 "$API/pulls/$number" | jq -r .title)" != "$DRAFT_PREFIX"* ]] ||
+    die "PR #$number is a draft, Forgejo runs nothing on it: tools/pr.sh ready"
   while :; do
-    verdict=$(text_check_verdict "$sha")
-    case "$verdict" in
-      success) echo "PR #$number: text check green on ${sha:0:9}"; return 0 ;;
-      pending | running | waiting | "") ;;
-      *) echo "PR #$number: text check $verdict on ${sha:0:9}"; return 1 ;;
-    esac
-    [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "text check still pending after ${WATCH_LIMIT_SECONDS}s"
+    states=$(state_of_each_job "$sha")
+    if ! grep -q '^pending' <<<"$states"; then
+      red=$(sed -n '/^success /!s/^[a-z]* //p' <<<"$states" | xargs)
+      [ -n "$red" ] || { echo "PR #$number: every job green on ${sha:0:9} merged with $TRUNK: the user merges"; return 0; }
+      echo "PR #$number: red on ${sha:0:9}: $red; tools/ci-local.sh runs these again"
+      for job in $red; do green went-red "$job"; done
+      return 1
+    fi
+    [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "round still not over after ${WATCH_LIMIT_SECONDS}s"
     sleep "$WATCH_INTERVAL_SECONDS"
     waited=$((waited + WATCH_INTERVAL_SECONDS))
   done
@@ -169,15 +194,15 @@ cmd_watch() {
 
 cmd_ready() {
   the_one_commit_over_main
-  local number sha verdict
+  refuse_a_text_forgejo_should_not_show
+  local number sha
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
   [ "$(remote_head "$number")" = "$sha" ] || die "PR #$number is not at HEAD: tools/pr.sh draft first"
   refuse_a_branch_ci_local_has_not_passed
-  verdict=$(text_check_verdict "$sha")
-  [ "$verdict" = success ] || die "text check is ${verdict:-pending} on ${sha:0:9}: ready only when green"
-  set_title_and_description "$number" "$(git log -1 --format=%s)"
-  echo "PR #$number ready: tools/pr.sh watch checks its new title, then the user merges"
+  change_pr "$number" "$(git log -1 --format=%s)" \
+    "$(curl -sf -m 20 "$API/pulls/$number" | jq -c '[.user.login]')"
+  echo "PR #$number ready: Forgejo runs every job on it merged with $TRUNK; tools/pr.sh watch, then the user merges when it is green"
 }
 
 scanner_box() {

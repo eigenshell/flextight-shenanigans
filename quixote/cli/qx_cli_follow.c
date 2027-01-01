@@ -133,7 +133,6 @@ static void collect_the_band(qx_cli_follow* follow, const uint8_t* lines,
 
 static void take_window_lines(qx_cli_follow* follow) {
   qx_cli_parts* parts = &follow->parts;
-  const qx_cli_part* part = &parts->parts[QX_CLI_PART_WINDOW_CROP];
   size_t line_bytes = parts->window_line_bytes;
   if(parts->window_lines_length == 0 || line_bytes == 0) return;
   if(follow->has_band_check) {

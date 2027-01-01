@@ -57,8 +57,10 @@ export const checks = {
     for (const change of makesFrameTwoDiffer) {
       const page = await openReview(t);
       await page.run(change);
-      for (const n of [1, 2]) await confirmFrame(page, n);
-      await page.until(() => page.posted.length === 2, "both frames posted");
+      for (const n of [1, 2]) {
+        await confirmFrame(page, n);
+        await page.until(() => page.posted.length === n, "frame " + n + " posted");
+      }
       probed.push(page.posted.map(({ focus }) => !!focus.sweep));
       page.close();
     }
