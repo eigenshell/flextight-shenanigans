@@ -730,8 +730,10 @@ static int call_step(const qx_json* in, ft_text_buffer* out, ft_err* error) {
     }
   }
   for(size_t i = 0; i < count; i++) {
+    bool snapshot_is_newer_than_the_task =
+      tasks[i].id < top || js_includes_number(live, tasks[i].id);
     if(is(tasks[i].state, "queued") &&
-       tasks[i].id < top &&
+       snapshot_is_newer_than_the_task &&
        !in_snapshot(snapshot, tasks[i].id)) {
       write_task_action("drop", tasks[i].id, out);
     }

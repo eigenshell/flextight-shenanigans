@@ -94,7 +94,7 @@ export const checks = {
     await pickPaper(page, 2, PICKED);
     await everythingIsWritten(page);
     page.$("add").click();
-    const papersOfTheNewPreview = () => disk.ls("scans/" + FOLDER + "/").filter((path) => path.endsWith(".json"))
+    const papersOfTheNewPreview = () => disk.ls("scans/" + FOLDER + "/").filter((path) => path.endsWith(".json") && disk.text(path))
       .map((path) => disk.json(path)).find(({ paper }) => paper === PICKED)?.frames.map(({ paper }) => paper);
     await page.until(() => papersOfTheNewPreview()?.length === FRAMES && !page.run("pvOpen()"), "the added preview", PREVIEWED_WITHIN_MS);
     assert.deepEqual(papersOfTheNewPreview(), ALL.map(() => PICKED));
