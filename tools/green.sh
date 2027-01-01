@@ -6,8 +6,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NOT_AGAIN="was green before on this branch: not run again"
 
 usage() {
-  echo "usage: tools/green.sh ledger | has <name> | record <name> | once <command...>" >&2
-  echo "  What was green once on a branch never runs there again, whatever is committed after it." >&2
+  echo "usage: tools/green.sh ledger | has <name> | record <name> | went-red <job> | once <command...>" >&2
+  echo "  What was green once on a branch never runs there again, whatever is committed after it," >&2
+  echo "  but a job that went red on Forgejo (tools/pr.sh watch)." >&2
   exit 2
 }
 
@@ -40,6 +41,13 @@ record() {
   [ -z "$ledger" ] || has "$1" || printf '%s\n' "$1" >>"$ledger"
 }
 
+went_red() {
+  has "job $1" || return 0
+  local other_jobs
+  other_jobs=$(grep '^job ' "$ledger" | grep -vxF "job $1" || true)
+  printf '%s\n' "$other_jobs" >"$ledger"
+}
+
 run_once() {
   local build=plain name
   case "${FT_TEST_CFLAGS:-}" in *-fsanitize*) build=sanitized ;; esac
@@ -60,6 +68,7 @@ case "$action/$#" in
   ledger/0) echo "$ledger" ;;
   has/1) has "$1" ;;
   record/1) record "$1" ;;
+  went-red/1) went_red "$1" ;;
   once/0) usage ;;
   once/*) run_once "$@" ;;
   *) usage ;;

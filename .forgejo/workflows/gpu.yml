@@ -1,10 +1,13 @@
 name: gpu
 
 on:
+  pull_request:
+    types: [assigned, synchronize]
   workflow_dispatch:
 
 jobs:
   page:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
@@ -12,7 +15,7 @@ jobs:
       FT_TEST_GPU: "1"
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - run: uv sync --extra test

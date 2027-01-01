@@ -2,16 +2,19 @@ name: ci
 
 on:
   push:
+  pull_request:
+    types: [assigned, synchronize]
   workflow_dispatch:
 
 jobs:
   format:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out with CI_PUSH_TOKEN, so a pushed format fix starts its own checked run
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ secrets.CI_PUSH_TOKEN || github.token }}
       - name: Format
@@ -40,12 +43,13 @@ jobs:
         run: git diff --exit-code --stat
 
   hygiene:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out the whole history, for the paths each new commit added
-        run: ft-checkout --all-history
+        run: ft-checkout --all-history && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: No vendor data, notes, traces or scans
@@ -82,12 +86,13 @@ jobs:
         run: .forgejo/server-name.sh tree
 
   lint:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: ESLint on quixote/www
@@ -96,13 +101,13 @@ jobs:
         run: make -C quixote/lint first-packet
 
   page:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: Every feature in the page's feature map works in a real browser
@@ -113,12 +118,13 @@ jobs:
         run: make -C quixote/checks node WASI_SDK="$WASI_SDK"
 
   model:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: The page and Sancho never scan a frame twice or lose one
@@ -127,12 +133,13 @@ jobs:
         run: make -C tests/tla check-guard-matters TLA_JAR="$TLA_JAR"
 
   build:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: Build everything, failing on any warning
@@ -147,13 +154,13 @@ jobs:
           fi
 
   browser:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: Sancho's browser platform builds to wasm without warnings; its fibers, its WASI runtime and the page bridge on the wasm scan server pass
@@ -169,12 +176,13 @@ jobs:
           node sancho/browser/test/test_page_bridge.mjs wasm
 
   windows:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: Sancho's Windows platform cross-builds, 32-bit as FlexColor's SCSI calls need, without warnings
@@ -191,12 +199,13 @@ jobs:
           test -s sancho/windows/ftwebd_simulated.exe
 
   pico:
+    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: The Pico's static RAM stays within its budget
@@ -241,7 +250,7 @@ jobs:
         run: python3 .forgejo/flash_budget_issue.py /tmp/sancho-pico-build/flash_budget.json
 
   sanitize:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
@@ -252,7 +261,7 @@ jobs:
         -Wall -Wextra -Wpedantic
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: Sancho tests
@@ -265,7 +274,7 @@ jobs:
         run: make -C quixote/cli test
 
   sanitize-engine:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
@@ -276,7 +285,7 @@ jobs:
         -Wall -Wextra -Wpedantic
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - name: libft tests
@@ -285,13 +294,13 @@ jobs:
         run: make -C quixote/engine test
 
   pytest:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - run: uv sync --extra test
@@ -313,13 +322,13 @@ jobs:
           timeout "$seconds_for_these_files" uv run --extra test pytest -n "$workers" $FILES
 
   pytest-qx:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - run: uv sync --extra test
@@ -330,13 +339,13 @@ jobs:
         run: *pytest_on_these_files
 
   pytest-engine:
-    if: github.event_name != 'push'
+    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
       - name: Check out from Forgejo
-        run: ft-checkout
+        run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
       - run: uv sync --extra test

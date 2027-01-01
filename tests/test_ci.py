@@ -189,7 +189,7 @@ def commit_shared_file(cwd, changed_line, text, message):
     return git(cwd, "rev-parse", "HEAD")
 
 
-def forgejo_answering(open_pull_requests, statuses=()):
+def forgejo_answering(open_pull_requests, statuses=(), log=os.devnull):
     class Forgejo(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             answer = []
@@ -197,8 +197,8 @@ def forgejo_answering(open_pull_requests, statuses=()):
                 answer = open_pull_requests
             if "/files?" in self.path and "page=1" in self.path:
                 answer = [{"filename": "shared.txt"}]
-            if "/statuses?" in self.path:
-                answer = statuses
+            if "/status?" in self.path:
+                answer = {"statuses": statuses}
             if self.path.endswith(f"/pulls/{OTHER_PR_NUMBER}"):
                 answer = open_pull_requests[0]
             body = json.dumps(answer).encode()
@@ -208,7 +208,11 @@ def forgejo_answering(open_pull_requests, statuses=()):
             self.end_headers()
             self.wfile.write(body)
 
-        do_PATCH = do_GET
+        def do_PATCH(self):
+            sent = self.rfile.read(int(self.headers["Content-Length"]))
+            with open(log, "a") as changes:
+                changes.write(json.dumps(json.loads(sent)) + "\n")
+            self.do_GET()
 
         def log_message(self, *args):
             pass
@@ -225,6 +229,13 @@ def forgejo_serving(*answers):
         server.shutdown()
 
 
+def copy_text_check_to(repo):
+    (repo / ".forgejo").mkdir(exist_ok=True)
+    for name in ("pr-message.sh", "attribution.sh", "message-shape.sh",
+                 "server-name.sh"):
+        shutil.copy(ROOT / ".forgejo" / name, repo / ".forgejo" / name)
+
+
 def draft_beside_another_pr(tmp_path, other_line, my_line, open_numbers):
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -239,6 +250,7 @@ def draft_beside_another_pr(tmp_path, other_line, my_line, open_numbers):
         f"{other_head}:refs/pull/{OTHER_PR_NUMBER}/head")
     git(work, "checkout", "-qb", "mine", "main")
     commit_shared_file(work, my_line, "mine\n", "mine")
+    copy_text_check_to(work)
     config = tmp_path / "home" / ".config" / "forgejo"
     config.mkdir(parents=True)
     (config / "token").write_text("token\n")
@@ -285,46 +297,156 @@ def test_draft_refuses_when_an_open_pr_s_head_cannot_be_fetched(
     assert "CI has not passed locally" not in r.stderr
 
 
-def pr_sh_beside_a_text_check(tmp_path, action, text_check, passed_locally):
+def pr_sh(tmp_path, action, statuses=(), passed_locally=True, pr_title="mine",
+          message="mine", pushed=True):
     repo = repo_with_one_commit(tmp_path)
-    git(tmp_path, "init", "-q", "--bare", str(tmp_path / "origin.git"))
-    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    shutil.copytree(ROOT / ".forgejo" / "workflows",
+                    repo / ".forgejo" / "workflows")
+    copy_text_check_to(repo)
+    (repo / "tools").mkdir()
+    (repo / "tools" / "ci-image.sh").symlink_to(shutil.which("true"))
+    origin, log = tmp_path / "origin.git", tmp_path / "log"
+    log.write_text("")
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(origin, "config", "receive.advertisePushOptions", "true")
+    git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "-q", "origin", "HEAD:main")
+    told = origin / "hooks" / "post-receive"
+    told.parent.mkdir(exist_ok=True)
+    told.write_text(f"#!/bin/sh\necho push >>'{log}'\n")
+    told.chmod(0o755)
     git(repo, "checkout", "-qb", BRANCH)
-    git(repo, "commit", "-q", "--allow-empty", "-m", "mine")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
     git(repo, "config", f"branch.{BRANCH}.forgejo-pr", str(OTHER_PR_NUMBER))
     if passed_locally:
-        green(repo, "record", "every job")
+        for name in ("job page", "job lint", "pytest a", "every job"):
+            green(repo, "record", name)
     config = tmp_path / ".config" / "forgejo"
     config.mkdir(parents=True)
     (config / "token").write_text("token\n")
-    pull = {"title": "mine", "head": {"sha": git(repo, "rev-parse", "HEAD")}}
-    statuses = [{"id": n, "status": status,
-                 "context": "pr-message / message (pull_request)"}
-                for n, status in enumerate(("pending", text_check))]
-    with forgejo_serving([pull], statuses) as url:
+    head = git(repo, "rev-parse", "HEAD" if pushed else "HEAD~")
+    pull = {"title": pr_title, "state": "open", "head": {"sha": head},
+            "user": {"login": "author"}}
+    with forgejo_serving([pull], statuses, log) as url:
         (config / "url").write_text(url + "\n")
-        return subprocess.run(
+        done = subprocess.run(
             ["bash", str(ROOT / "tools" / "pr.sh"), action], cwd=repo,
             capture_output=True, text=True, timeout=20,
             env={**outside_ci(), "HOME": str(tmp_path)})
+    done.changes = [line if line == "push" else json.loads(line)
+                    for line in log.read_text().splitlines()]
+    return done
 
 
 @needs_jq
-@pytest.mark.parametrize("action, text_check, passed_locally, exit_code", [
-    ("watch", "success", False, 0),
-    ("watch", "failure", True, 1),
-    ("ready", "success", True, 0),
-    ("ready", "failure", True, 1),
-    ("ready", "pending", True, 1),
-    ("ready", "success", False, 1),
-])
-def test_watch_and_ready_ask_forgejo_for_the_text_check_alone(
-        tmp_path, git_identity, action, text_check, passed_locally, exit_code):
-    r = pr_sh_beside_a_text_check(tmp_path, action, text_check, passed_locally)
-    assert r.returncode == exit_code, r.stdout + r.stderr
-    assert ("CI has not passed locally" in r.stderr) == (
-        action == "ready" and not passed_locally)
+@pytest.mark.parametrize("action", ["draft", "ready"])
+def test_a_red_text_check_leaves_forgejo_untouched(
+        tmp_path, git_identity, action):
+    r = pr_sh(tmp_path, action, message="long " * 20, pushed=action == "ready")
+    assert r.returncode == 1 and "the commit message is too long" in r.stdout
+    assert r.changes == []
+
+
+@needs_jq
+def test_draft_marks_the_pr_a_draft_before_the_push_forgejo_would_test(
+        tmp_path, git_identity):
+    r = pr_sh(tmp_path, "draft", pushed=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.changes == [
+        {"title": "WIP: mine", "body": "", "assignees": []}, "push"]
+
+
+@needs_jq
+@pytest.mark.parametrize("passed_locally", [True, False])
+def test_ready_assigns_the_pr_which_starts_forgejo_s_round(
+        tmp_path, git_identity, passed_locally):
+    r = pr_sh(tmp_path, "ready", pr_title="WIP: mine",
+              passed_locally=passed_locally)
+    assert ("CI has not passed locally" in r.stderr) != passed_locally
+    assert r.changes == passed_locally * [
+        {"title": "mine", "body": "", "assignees": ["author"]}]
+
+
+def round_with(**ended):
+    jobs = re.findall(r"^  ([\w-]+):$", (
+        ROOT / ".forgejo" / "workflows" / "ci.yml").read_text().split(
+            "\njobs:\n")[1], re.M)
+    return [{"context": f"{name} (pull_request)",
+             "status": ended.get(name.split()[-1], "success"), "description": ""}
+            for name in [f"ci / {job}" for job in jobs] + ["gpu / page"]]
+
+
+@needs_jq
+def test_watch_is_green_when_every_job_of_the_round_is(tmp_path, git_identity):
+    r = pr_sh(tmp_path, "watch", round_with())
+    assert r.returncode == 0 and "every job green" in r.stdout, r.stderr
+
+
+@needs_jq
+def test_watch_names_the_red_jobs_and_lets_them_run_again_locally(
+        tmp_path, git_identity):
+    r = pr_sh(tmp_path, "watch", round_with(lint="failure", build="failure"))
+    assert r.returncode == 1 and ": lint build;" in r.stdout, r.stdout + r.stderr
+    ledger = green(tmp_path / "repo", "ledger").stdout.strip()
+    assert Path(ledger).read_text().splitlines() == ["job page"]
+
+
+@needs_jq
+@pytest.mark.parametrize("last_job", [
+    {"status": "pending", "description": "Has started running"},
+    {"status": "success", "description": "Has been skipped"}, None])
+def test_watch_waits_for_a_job_that_has_not_run(
+        tmp_path, git_identity, monkeypatch, last_job):
+    asleep = tmp_path / "asleep"
+    monkeypatch.setenv("BASH_FUNC_sleep%%", f"() {{ touch '{asleep}'; exit 9; }}")
+    *others, last = round_with(lint="failure")
+    r = pr_sh(tmp_path, "watch",
+              others + ([{**last, **last_job}] if last_job else []))
+    assert r.returncode == 9 and asleep.exists(), r.stdout + r.stderr
+
+
+@needs_jq
+def test_watch_says_that_nothing_runs_on_a_draft(tmp_path, git_identity):
+    r = pr_sh(tmp_path, "watch", round_with(), pr_title="WIP: mine")
+    assert r.returncode == 1 and "is a draft" in r.stderr
+
+
+def merge_main_into_a_pr(tmp_path, main_line, event="pull_request"):
+    origin, work, job = (tmp_path / d for d in ("origin", "work", "job"))
+    git(tmp_path, "init", "-q", "-b", "main", str(origin))
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    (origin / "shared.txt").write_text("".join(SHARED_FILE_LINES))
+    git(origin, "add", "shared.txt")
+    git(origin, "commit", "-qm", "before")
+    git(origin, "checkout", "-qb", "pr")
+    head = commit_shared_file(origin, 0, "the PR's\n", "pr")
+    git(origin, "checkout", "-q", "main")
+    commit_shared_file(origin, main_line, "main's\n", "main moved")
+    git(tmp_path, "init", "-q", str(job))
+    git(job, "remote", "add", "origin", f"file://{origin}")
+    git(job, "fetch", "-q", "--depth=1", "origin", head)
+    git(job, "checkout", "-q", "--detach", head)
+    return subprocess.run(
+        [str(ROOT / ".forgejo" / "merge-main.sh")], cwd=job,
+        capture_output=True, text=True,
+        env={**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head}
+    ), (job / "shared.txt").read_text()
+
+
+@pytest.mark.parametrize("event, tested_with_main", [
+    ("pull_request", True), ("push", False), ("workflow_dispatch", False)])
+def test_a_pr_is_tested_merged_with_the_main_of_now(
+        tmp_path, git_identity, event, tested_with_main):
+    r, tested = merge_main_into_a_pr(tmp_path, 9, event)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "the PR's" in tested and ("main's" in tested) == tested_with_main
+
+
+def test_a_pr_that_conflicts_with_main_is_red_and_says_so(
+        tmp_path, git_identity):
+    r, _ = merge_main_into_a_pr(tmp_path, 0)
+    assert r.returncode == 1
+    assert "::error::this PR conflicts with main in shared.txt: " in r.stdout
 
 
 CI_LOCAL_READS = ("tools/*.sh", "tools/site/deps.sh", ".forgejo/ci-image/*",
@@ -603,15 +725,23 @@ def test_every_test_file_runs_in_exactly_one_job():
     assert ran == {f"tests/{p.name}": 1 for p in (ROOT / "tests").glob("test_*.py")}
 
 
-def test_a_pull_request_starts_the_text_check_alone():
-    starts = {w.stem: re.findall(r"^  (\w+):", re.search(
-                  r"^on:\n((?: .*\n)+)", w.read_text(), re.M)[1], re.M)
-              for w in (ROOT / ".forgejo" / "workflows").glob("*.yml")}
-    assert starts == {"pr-message": ["pull_request"], "gpu": ["workflow_dispatch"],
-                      "ci": ["push", "workflow_dispatch"]}
+def test_a_pr_starts_every_job_when_assigned_or_pushed_to_but_not_as_a_draft():
+    workflows = {w.stem: w.read_text() for w in (
+        ROOT / ".forgejo" / "workflows").glob("*.yml")}
+    assert set(workflows) == {"ci", "gpu"}
+    for text in workflows.values():
+        before, jobs = text.split("\njobs:\n")
+        assert ("  pull_request:\n    types: [assigned, synchronize]\n"
+                "  workflow_dispatch:\n") in before
+        for job in re.split(r"^  [\w-]+:\n", jobs, flags=re.M)[1:]:
+            assert re.match(r"    if: \$\{\{ (github.event_name != 'push' && )?"
+                            r"!startsWith\(github.event.pull_request.title, "
+                            r"'WIP:'\) \}\}\n", job), job
+            assert re.search(r"run: ft-checkout( --all-history)? && "
+                             r"\.forgejo/merge-main\.sh\n", job), job
 
 
-def test_local_ci_runs_every_job_but_the_two_only_main_needs():
+def test_local_ci_runs_every_job_but_the_two_only_forgejo_runs():
     script = (ROOT / "tools" / "ci-local.sh").read_text()
     [local] = re.findall(r'^JOBS_LONGEST_FIRST="(.*)"$', script, re.M)
     workflow = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text()
