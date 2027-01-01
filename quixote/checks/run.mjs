@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { landed } from "./film.mjs";
+import { landed, startServerWithTheFilm } from "./film.mjs";
 import { openPage, placesTheMistakeFits, sleep, whenTheMistakeIsLoaded } from "./page.mjs";
 import { startServer } from "./server.mjs";
 
@@ -48,6 +48,7 @@ async function runCheck(check) {
   const t = {
     page: (options) => openPage({ ...options, onOpen: closedAfterwards }),
     server: async (options) => endedAfterwards(await startServer(options)),
+    serverWithTheFilm: async (options) => endedAfterwards(await startServerWithTheFilm(options)),
     async landed(options) {
       const film = await landed(options);
       endedAfterwards(film.server);

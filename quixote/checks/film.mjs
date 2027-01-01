@@ -46,7 +46,7 @@ function drawStrip() {
   return new Uint8Array(samples.buffer);
 }
 let filmFolder = null;
-function startServerWithTheFilm(options = {}) {
+export function startServerWithTheFilm(options = {}) {
   if (!filmFolder) {
     filmFolder = mkdtempSync(join(tmpdir(), "film-"));
     writeFileSync(join(filmFolder, "strip.raw"), drawStrip());
