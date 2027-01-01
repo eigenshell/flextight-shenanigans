@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { FOLDER, FRAMES, RECORD, SPOOLS } from "../film.mjs";
-import { sleep, until } from "../page.mjs";
+import { until } from "../page.mjs";
 import { addSecondScan, confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, hold, openEditor, openReview, startScansAtOnce,
   theReviewIsAtRest } from "../review.mjs";
 
@@ -10,7 +10,7 @@ const SECOND = "2026-12-02_001";
 const SECOND_ID = SECOND + ".preview1";
 const SECOND_RECORD = RECORD.replace(FOLDER, SECOND);
 const ACKNOWLEDGED_BEFORE_THE_RELOAD = 3;
-const TIME_TO_GO_WRONG_MS = 300;
+const LONGEST_PAUSE_BEFORE_A_SECOND_TRY_MS = 2000;
 const LONGER_THAN_THE_CHECK_MS = 60000;
 
 const tasksOf = async (server) => (await (await fetch(server.base + "/api/tasks")).json()).tasks;
@@ -65,11 +65,11 @@ async function theSecondScanStaysAsItWas(t, { isHeld, press }) {
   await page.until(() => isAnyHeld, "the press waits for the engine");
   page.go("s=" + SECOND);
   await page.until('openScanId === "' + SECOND_ID + '" && frames.length === ' + FRAMES + ' && pvImg && calls.size === 1', "only the held call left");
-  await sleep(TIME_TO_GO_WRONG_MS);
+  await page.noMoreWork();
   startScansAtOnce(page);
   letGo();
   await theReviewIsAtRest(page, SECOND_ID);
-  await sleep(TIME_TO_GO_WRONG_MS);
+  await page.noMoreWork();
   await everythingIsWritten(page);
   assert.ok(disk.text(SECOND_RECORD) === before, "the second scan's record changed");
   assert.deepEqual(page.posted, page.posted.filter(({ strip }) => strip !== SECOND_ID));
@@ -132,11 +132,13 @@ export const checks = {
         onFetch: (path, options) => !isListReadable && isAskedForTheList(path, options) ? new Response("{}", { status: 503 }) : null });
     startScansAtOnce(reloaded);
     await reloaded.until("stripWhoseReviewHandlesItsQueue === cur && frames.length === " + FRAMES + " && sel", "the review without the list");
-    await sleep(TIME_TO_GO_WRONG_MS);
+    await reloaded.noMoreWork();
     assert.ok(disk.ls(SPOOLS).includes(spool), "the running window's copy is gone: " + disk.ls(SPOOLS));
     isListReadable = true;
+    reloaded.advance(LONGEST_PAUSE_BEFORE_A_SECOND_TRY_MS);
     await until(() => !disk.ls(SPOOLS).includes(leftover), "the leftover of another run is swept");
     isStreamUp = true;
+    reloaded.advance(LONGEST_PAUSE_BEFORE_A_SECOND_TRY_MS);
     await frameIsSaved(reloaded, 1);
     await everythingIsWritten(reloaded);
     assertTheDngIsWhole(disk, 1);
@@ -167,8 +169,9 @@ export const checks = {
     const spool = disk.ls(SPOOLS).find((path) => path.startsWith(SPOOLS + "w01_"));
     assert.ok(spool);
     isListReadable = true;
+    reloaded.advance(LONGEST_PAUSE_BEFORE_A_SECOND_TRY_MS);
     await reloaded.until("!waitForTheTaskList", "the list is read");
-    await sleep(TIME_TO_GO_WRONG_MS);
+    await reloaded.noMoreWork();
     assert.ok(disk.ls(SPOOLS).includes(spool), "the copy of the window being saved is gone: " + disk.ls(SPOOLS));
     letGo();
     await frameIsSaved(reloaded, 1);
@@ -178,6 +181,7 @@ export const checks = {
 
   async dustthendevelop(t) {
     const { page, disk } = await editorOnAFrameWithDust(t),
+      { held: untilDevelopIsPressed, letGo: developIsPressed } = hold(),
       { held: untilDevelopReads, letGo: developReads } = hold(),
       { held: untilTheSaveIsOver, letGo: saveIsOver } = hold();
     let isSaveUnderWay = false,
@@ -186,7 +190,8 @@ export const checks = {
       if (path !== RECORD || isSaved) return;
       if (what === "close") {
         isSaveUnderWay = true;
-        await Promise.race([untilDevelopReads, sleep(TIME_TO_GO_WRONG_MS)]);
+        await untilDevelopIsPressed;
+        await Promise.race([untilDevelopReads, page.noMoreWork()]);
         isSaved = true;
         setImmediate(saveIsOver);
       } else if (what === "content" && isSaveUnderWay) {
@@ -197,11 +202,13 @@ export const checks = {
     page.$("ed-dust").click();
     await page.until(() => isSaveUnderWay, "the save under way");
     page.$("ed-render").click();
+    developIsPressed();
     await assertDevelopedWithoutDust(page, disk);
   },
 
   async changedwhilesaving(t) {
     const { page, disk } = await editorOnAFrameWithDust(t),
+      { held: untilDevelopIsPressed, letGo: developIsPressed } = hold(),
       { held: untilTheSecondSaveReads, letGo: secondSaveReads } = hold(),
       { held: untilTheFirstSaveIsOver, letGo: firstSaveIsOver } = hold();
     let reads = 0,
@@ -212,7 +219,8 @@ export const checks = {
       if (what !== "content") return;
       reads++;
       if (reads === 1) {
-        await Promise.race([untilTheSecondSaveReads, sleep(TIME_TO_GO_WRONG_MS)]);
+        await untilDevelopIsPressed;
+        await Promise.race([untilTheSecondSaveReads, page.noMoreWork()]);
         isFirstReadOver = true;
       } else if (reads === 2 && !isFirstReadOver) {
         secondSaveReads();
@@ -224,6 +232,7 @@ export const checks = {
     page.$("ed-nr").click();
     await page.until("edPendingWrite", "a second save waits");
     page.$("ed-render").click();
+    developIsPressed();
     await assertDevelopedWithoutDust(page, disk);
     assert.equal(frameInTheRecord(disk, 1).detail.nr_sensor, 0);
   },
@@ -243,7 +252,7 @@ export const checks = {
     page.$("ed-render").click();
     developIsPressed();
     await page.until(() => page.saysInTheEditor.some((text) => text.startsWith("not kept: ")) && !page.$("ed-render").disabled, "Develop is over");
-    await sleep(TIME_TO_GO_WRONG_MS);
+    await page.noMoreWork();
     assert.ok(!page.saysInTheEditor.includes("developed"));
     assert.equal(frameInTheRecord(disk, 1).dust, true);
   },

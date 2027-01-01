@@ -261,6 +261,7 @@ class Visit {
   }
   async step(what, node) {
     if (this.#isOver) return neverAnswered();
+    this.disk.steps++;
     await answeredInALaterTurn();
     if (this.disk.before) await this.disk.before(what, node.path);
     if (this.#isOver) return neverAnswered();
@@ -287,6 +288,7 @@ export class Disk {
   library = folderNode("lib", "");
   privateStorage = folderNode("", PRIVATE_STORAGE);
   permission = "granted";
+  steps = 0;
   isLibraryRemembered = false;
   local = {};
   session = {};

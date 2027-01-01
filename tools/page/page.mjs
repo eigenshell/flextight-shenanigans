@@ -15,7 +15,8 @@ const SERVER = join(ROOT, "sancho", "posix", "ftwebd_simulated");
 const WWW = join(ROOT, "quixote", "www");
 const START_WAIT_MS = 20000;
 const STEP_WAIT_MS = 10000;
-const SETTLE_MS = 300;
+const IS_SHOWN_AND_HAS_NO_WORK = `document.readyState === "complete" && (typeof calls === "undefined" ||
+  (!calls.size && !workUnderWay.size && !!document.querySelector("nav [aria-current=page]")))`;
 const IS_ROOT_AS_IN_A_CI_CONTAINER = process.getuid && process.getuid() === 0;
 const NETWORK_FAILURE = "log: Failed to load resource";
 const VIEWPORTS = {
@@ -137,9 +138,15 @@ class Session {
     this.sessionId = sessionId;
     this.url = url;
     this.problems = [];
+    this.fetches = new Set();
     cdp.listeners.push((message) => {
       if (message.sessionId !== sessionId) return;
-      if (message.method === "Runtime.exceptionThrown") {
+      if (message.method === "Network.requestWillBeSent" && message.params.type === "Fetch") {
+        this.fetches.add(message.params.requestId);
+      } else if (["Network.loadingFinished", "Network.loadingFailed"].includes(message.method) ||
+                 (message.method === "Network.responseReceived" && message.params.response.status >= 400)) {
+        this.fetches.delete(message.params.requestId);
+      } else if (message.method === "Runtime.exceptionThrown") {
         const detail = message.params.exceptionDetails;
         this.problems.push("exception: " + ((detail.exception && detail.exception.description) || detail.text));
       } else if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") {
@@ -162,20 +169,24 @@ class Session {
     return result.result.value;
   }
 
-  async until(expression, what) {
+  async until(expression, what, waitMs = STEP_WAIT_MS, isReady = () => true) {
     const started = Date.now();
-    while (Date.now() - started < STEP_WAIT_MS) {
-      if (await this.evaluate(expression).catch(() => false)) return;
-      await sleep(100);
-    }
+    do {
+      const answer = await this.evaluate(expression).catch(() => false);
+      if (answer && isReady()) return answer;
+      await this.evaluate("new Promise(requestAnimationFrame)").catch(() => sleep(10));
+    } while (Date.now() - started < waitMs);
     throw new Error("timed out waiting for " + what);
+  }
+
+  atRest() {
+    return this.until(IS_SHOWN_AND_HAS_NO_WORK, "the page to be at rest", STEP_WAIT_MS, () => !this.fetches.size);
   }
 
   async open(where) {
     const target = where.startsWith("http") ? where : this.url + (where.startsWith("#") ? where : "#" + where);
     await this.send("Page.navigate", { url: target === this.url + "#" ? this.url : target });
-    await this.until('document.readyState === "complete"', "the page to load");
-    await sleep(SETTLE_MS);
+    await this.atRest();
     return { at: await this.evaluate("location.href") };
   }
 
@@ -188,12 +199,11 @@ class Session {
   }
 
   async click(name) {
-    const box = await this.evaluate("(" + FIND_BY_NAME + ")(" + JSON.stringify(name) + ")");
-    if (!box) throw new Error("click: nothing visible named " + JSON.stringify(name));
+    const box = await this.until("(" + FIND_BY_NAME + ")(" + JSON.stringify(name) + ")", "a control named " + JSON.stringify(name), this.waitMs);
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
       await this.send("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
     }
-    await sleep(SETTLE_MS);
+    await this.atRest();
     return { clicked: box.name };
   }
 
@@ -228,7 +238,9 @@ const FIND_BY_NAME = `(wanted) => {
   if (!el) return null;
   el.scrollIntoView({ block: "center" });
   const r = el.getBoundingClientRect();
-  return { name: nameOf(el), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  const x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
+  if (el.disabled || !hit || !(el.contains(hit) || hit.contains(el))) return null;
+  return { name: nameOf(el), x, y };
 }`;
 
 const SNAPSHOT = `() => {
@@ -287,6 +299,7 @@ async function checkFeature(session, feature, shots) {
   await session.send("Page.navigate", { url: "about:blank" });
   await session.send("Storage.clearDataForOrigin", { origin: new URL(session.url).origin, storageTypes: "all" });
   session.takeProblems();
+  session.waitMs = feature.waitMs;
   await session.viewport("desktop");
   const started = Date.now();
   try {
@@ -294,9 +307,10 @@ async function checkFeature(session, feature, shots) {
     for (const proof of feature.proves) {
       const [kind, value] = Object.entries(proof)[0];
       if (!PROOF_KINDS[kind]) throw new Error("unknown proof " + kind);
-      const holds = await session.until(PROOF_KINDS[kind](value), kind + " " + JSON.stringify(value)).then(() => true, () => false);
+      const holds = await session.until(PROOF_KINDS[kind](value), kind + " " + JSON.stringify(value), session.waitMs).then(() => true, () => false);
       if (!holds) failures.push(kind + " " + JSON.stringify(value));
     }
+    await session.atRest();
     const nested = await session.evaluate("(" + SCROLLING_PARTS + ")()");
     if (nested.length) {
       failures.push("a scrollbar inside the page: " + nested.join(", ") +
@@ -339,7 +353,7 @@ async function daemon() {
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const session = new Session(cdp, sessionId, pageUrl);
-  for (const domain of ["Page", "Runtime", "Log"]) await session.send(domain + ".enable");
+  for (const domain of ["Page", "Runtime", "Log", "Network"]) await session.send(domain + ".enable");
   await session.viewport("desktop");
   const stop = () => {
     for (const child of [chrome, server]) child.kill();

@@ -3,6 +3,7 @@ import base64
 import http.server
 import json
 import os
+import queue
 import shutil
 import subprocess
 import tempfile
@@ -73,7 +74,7 @@ def serve_on_localhost_collecting_posts(path_by_served_name, results):
 
         def do_POST(self):
             length = int(self.headers["content-length"])
-            results.append(self.rfile.read(length).decode())
+            results.put(self.rfile.read(length).decode())
             self.send_response(200)
             self.end_headers()
 
@@ -81,7 +82,8 @@ def serve_on_localhost_collecting_posts(path_by_served_name, results):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,),
+                     daemon=True).start()
     return server
 
 
@@ -122,7 +124,7 @@ def assert_adapter_never_silently_falls_back_to_the_cpu(adapter):
 def posted_by_page_in_chromium(tmp_path, page, path_by_served_name,
                                page_path=None, environment=None,
                                webgpu_flags=None, timeout_seconds=30):
-    results = []
+    results = queue.Queue()
     server = serve_on_localhost_collecting_posts(
         dict(path_by_served_name, **{page: page_path or FIX / page}), results)
     profile = tempfile.mkdtemp(dir=tmp_path)
@@ -133,17 +135,21 @@ def posted_by_page_in_chromium(tmp_path, page, path_by_served_name,
          APP_WINDOW_AS_A_TAB_ALSO_RUNS_THE_OMNIBOX_IN_60_MB +
          "http://127.0.0.1:%d/%s" % (server.server_address[1], page)],
         env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def say_when_chromium_has_ended():
+        chrome.wait()
+        results.put("")
+    threading.Thread(target=say_when_chromium_has_ended, daemon=True).start()
     try:
-        for _ in range(timeout_seconds * 10):
-            if results or chrome.poll() is not None:
-                break
-            threading.Event().wait(0.1)
+        result = results.get(timeout=timeout_seconds)
+    except queue.Empty:
+        result = ""
     finally:
         chrome.kill()
         chrome.wait()
         server.shutdown()
-    assert results, "no result from the page"
-    return results[0]
+    assert result, "no result from the page"
+    return result
 
 
 def run_check_page_in_chromium(tmp_path, page, ref):

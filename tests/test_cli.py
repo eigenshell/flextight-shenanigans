@@ -347,8 +347,7 @@ def test_tls_trusts_on_first_use_refuses_a_new_certificate_and_pins(
         s.close()
 
 
-ENGINE_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 2000
-READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS = 2000
+ENGINE_STALL_PAST_ANY_TEST_MS = 600000
 READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS = 900
 SCAN_OPTIONS = ("scan", "--preview-only", "--emulsion", "generic-neg",
                 "--ppi", "1730")
@@ -450,27 +449,40 @@ def test_a_preview_without_wgpu_native_turns_nothing_and_says_nothing(
     scan = json.loads((folder / "scans" / made["id"] / FIRST_RECORD)
                       .read_text())
     assert scan["frames"] == [] and scan["detected"].count("[frame ") > 0
+    assert not list((tmp_path / "cache" / "qx" / "spool").glob("*/*.rec"))
     for said in ("orient.bin", "wgpu-native", "graphics card", "rotat"):
         assert said not in r.stderr
 
 
 def test_an_engine_that_sleeps_never_fails_the_scan(tools, film, tmp_path):
-    r, _ = scan_previewed(tools, film, tmp_path, env={
-        "QX_TEST_ENGINE_STALL_MS":
-            str(ENGINE_STALL_PAST_THE_SCANNERS_PATIENCE_MS)})
+    scan = subprocess.Popen(
+        [str(tools[1]), *address_options(film), *SCAN_OPTIONS, "--library",
+         str(library(tools, tmp_path))], stderr=subprocess.DEVNULL,
+        env=dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
+                 QX_TEST_ENGINE_STALL_MS=str(ENGINE_STALL_PAST_ANY_TEST_MS)))
+    try:
+        [ended] = film.wait_for(lambda: ledger_as_viewer(film))
+        assert ended["result"] == "done" and scan.poll() is None
+    finally:
+        scan.kill()
+        scan.wait()
+
+
+def test_a_scan_ends_well_once_its_sleeping_engine_wakes(
+        tools, film, tmp_path):
+    r, _ = scan_previewed(tools, film, tmp_path,
+                          env={"QX_TEST_ENGINE_STALL_MS": "200"})
     assert r.returncode == 0, r.stderr
-    assert not list((tmp_path / "cache" / "qx" / "spool").glob("*/*.rec"))
-    assert [t["result"] for t in ledger_as_viewer(film)] == ["done"]
 
 
-def test_a_reader_that_sleeps_fails_the_scan(tools, film, tmp_path):
-    r, _ = scan_previewed(tools, film, tmp_path, env={
-        "QX_TEST_READER_STALL_MS":
-            str(READER_STALL_PAST_THE_SCANNERS_PATIENCE_MS)})
-    assert r.returncode == EXIT_FAILED
-    assert "this computer fell behind the scanner" in r.stderr, r.stderr
-    assert [(t["result"], t["reason"]) for t in ledger_as_viewer(film)] == \
-        [("failed", "this computer fell behind the scanner")]
+def test_a_scan_that_fails_says_why(tools, tmp_path):
+    with Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+                env={"FTIO_FAKE_READ_ERROR_AT_LEAD_LINE": "5"}) as s:
+        r, _ = scan_previewed(tools, s, tmp_path)
+        assert r.returncode == EXIT_FAILED
+        [ended] = ledger_as_viewer(s)
+        assert ended["result"] == "failed" and ended["reason"] in r.stderr, \
+            (ended, r.stderr)
 
 
 def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
@@ -672,8 +684,9 @@ def test_develop_without_the_holders_beside_the_spool_says_how_to_fix_it(
     beside = tmp_path / "spool" / spools.name
     beside.mkdir(parents=True)
     [window] = spools.glob("w*@*.rec")
-    shutil.copy(window, beside)
-    shutil.copy(next(spools.glob("strip@*.rec")), beside)
+    os.link(window, beside / window.name)
+    [strip] = spools.glob("strip@*.rec")
+    os.link(strip, beside / strip.name)
     r = subprocess.run([str(tools[1]), "--library", str(at.parent.parent),
                         "--keep-spool", "develop", str(beside / window.name)],
                        capture_output=True, text=True, timeout=120,
@@ -691,9 +704,13 @@ def job_of_the_scanned_frames(job, scanned_frames=SCANNED_FRAMES):
             "yes" if int(m[2]) in scanned_frames else "no"), job)
 
 
+def copy_or_link_a_dng(source, copy):
+    (os.link if str(source).endswith(".dng") else shutil.copy2)(source, copy)
+
+
 def library_copy_without_its_frames(at, tmp_path):
     folder = tmp_path / "library"
-    shutil.copytree(at.parent.parent, folder)
+    shutil.copytree(at.parent.parent, folder, copy_function=copy_or_link_a_dng)
     again = folder / "scans" / at.name
     sj = scan_record(again)
     scanned_frames = [f["n"] for f in sj["frames"] if f["raw"]]
@@ -737,9 +754,9 @@ def test_develop_writes_a_kept_spool_again(tools, scanned, tmp_path):
     renamed = tmp_path / "spool" / spools.name / (
         "%s_h00000000@%s" % (name.split("_h")[0], rest))
     renamed.parent.mkdir(parents=True)
-    shutil.copy(window, renamed)
+    os.link(window, renamed)
     [strip] = spools.glob("strip@*.rec")
-    shutil.copy(strip, renamed.parent)
+    os.link(strip, renamed.parent / strip.name)
     shutil.copy(spools / "holders.json", renamed.parent)
     r = assert_develop_writes_the_scans_files_again(
         tools, at, again, renamed, 2, tmp_path)
@@ -946,11 +963,11 @@ def add_preview_2_whose_only_frame_is_7(at, first_record="scan.json",
                        (frame["out"], "thumb")):
         old = at / paths[key]
         new = old.with_name("2_07" + old.suffix)
-        shutil.copy(old, new)
+        copy_or_link_a_dng(old, new)
         paths[key] = new.relative_to(at).as_posix()
     strip, *sections = record["job"].split("[frame ")
     [section] = [s for s in sections if s.startswith("2]")]
-    shutil.copy(at / first_preview, at / "raw" / "preview2.dng")
+    os.link(at / first_preview, at / "raw" / "preview2.dng")
     record.update(frames=[frame], proxy="raw/preview2.dng", detected="",
                   job="%s[frame %d%s" % (strip, FRAME_OF_PREVIEW_2,
                                          section[1:]))
@@ -960,7 +977,7 @@ def add_preview_2_whose_only_frame_is_7(at, first_record="scan.json",
 def library_copy(scanned, tmp_path, layout="new"):
     _, at, _, _, _ = scanned
     folder = tmp_path / "library"
-    shutil.copytree(at.parent.parent, folder)
+    shutil.copytree(at.parent.parent, folder, copy_function=copy_or_link_a_dng)
     copied = folder / "scans" / at.name
     if layout != "new":
         rewrite_as_an_old_folder(copied)
