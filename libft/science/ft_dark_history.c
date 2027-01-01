@@ -19,11 +19,12 @@
 #define WARM_PIXELS_THAT_SHOW_THE_DRIFT 25
 #define DRIFT_COMPARABLE_MIN 0.25f
 #define DRIFT_COMPARABLE_MAX 4.0f
-#define STRAY_FROM_ITS_FIRST_LEVEL 3
-#define SIGHTINGS_BELIEVED_OF_ONE_CALIBRATION FT_DEFECT_MAP_ENTRIES_MAX
+#define FLICKER_SIZE_PER_NOISE 2
+#define JUMPS_BELIEVED_OF_ONE_CALIBRATION FT_DEFECT_MAP_ENTRIES_MAX
 #define LEVEL_KEPT_MAX 8191
 
-#define MAGIC "DKH1"
+#define MAGIC "DKH2"
+#define MAGIC_WITH_LEVEL_RANGES "DKH1"
 #define MAGIC_BYTES 4
 #define CODED_LEVEL_STEP_MAX 64
 #define CODED_LEVEL_LOW_BITS_MAX 6
@@ -31,7 +32,6 @@
 #define ESCAPED_LEVEL_BITS 14
 #define ESCAPED_RUN_BITS 13
 #define HEAD_BYTES_BEFORE_THE_COUNTS (MAGIC_BYTES + FT_SCANNER_ID_BYTES + 3 * 4)
-#define STRAY_BYTES 8
 
 typedef char a_run_of_unknown_levels_fits_its_bits
   [FT_CCD_PIXELS_READ < (1 << ESCAPED_RUN_BITS) ? 1 : -1];
@@ -45,7 +45,7 @@ void ft_begin_dark_history(ft_dark_history* history, const char* scanner_id) {
   memcpy(history->scanner_id_or_zeros, scanner_id, length);
   for(uint32_t channel = 0; channel < FT_DARK_CHANNELS; channel++) {
     for(uint32_t pixel = 0; pixel < FT_CCD_PIXELS_READ; pixel++) {
-      history->first_level[channel][pixel] = FT_DARK_LEVEL_UNKNOWN;
+      history->settled_level[channel][pixel] = FT_DARK_LEVEL_UNKNOWN;
     }
   }
 }
@@ -147,18 +147,20 @@ static void judge_channel(ft_dark_lines* dark, ft_dark_workspace* workspace,
                           uint32_t window_first_pixel) {
   float flicker_noise = find_flicker_noise(workspace, pixels);
   float* above = dark->above_neighbours[channel] + window_first_pixel;
-  bool* is_flickering = dark->is_flickering[channel] + window_first_pixel;
+  float* flicker_size = dark->flicker_size_or_0[channel] + window_first_pixel;
   for(uint32_t pixel = NEIGHBOURS_REACH; pixel < pixels - NEIGHBOURS_REACH;
       pixel++) {
     above[pixel] =
       workspace->levels[pixel] - get_neighbours_level(workspace->levels, pixel);
-    is_flickering[pixel] = workspace->noise[pixel] > flicker_noise;
+    float noise = workspace->noise[pixel];
+    flicker_size[pixel] =
+      noise > flicker_noise ? FLICKER_SIZE_PER_NOISE * noise : 0;
   }
 }
 
 static void forget_levels(ft_dark_lines* dark) {
   dark->has_levels = false;
-  memset(dark->is_flickering, 0, sizeof dark->is_flickering);
+  memset(dark->flicker_size_or_0, 0, sizeof dark->flicker_size_or_0);
   for(uint32_t channel = 0; channel < FT_DARK_CHANNELS; channel++) {
     for(uint32_t pixel = 0; pixel < FT_CCD_PIXELS_READ; pixel++) {
       dark->above_neighbours[channel][pixel] = NAN;
@@ -246,70 +248,46 @@ static bool is_judged(const comparison* with, uint32_t channel,
          is_in_defects(&with->listed->ignored, channel, ccd_pixel) == false;
 }
 
-static ft_dark_stray* find_stray_or_null(ft_dark_history* history,
-                                         uint32_t channel, uint32_t pixel) {
-  for(uint32_t index = 0; index < history->stray_count; index++) {
-    ft_dark_stray* stray = &history->strays[index];
-    if(stray->window_pixel == pixel && stray->channel == channel) return stray;
-  }
-  return NULL;
-}
-
-typedef struct level_range {
-  int32_t lowest;
-  int32_t highest;
-  bool is_known;
-} level_range;
-
-static level_range get_earlier_levels(const comparison* with, uint32_t channel,
-                                      uint32_t pixel) {
-  int32_t first = with->history->first_level[channel][pixel];
-  level_range range = {first, first, first != FT_DARK_LEVEL_UNKNOWN};
-  const ft_dark_stray* stray =
-    find_stray_or_null(with->history, channel, pixel);
-  if(stray != NULL && stray->lowest != FT_DARK_LEVEL_UNKNOWN) {
-    range.lowest = stray->lowest;
-    range.highest = stray->highest;
-  }
-  return range;
-}
-
 static float find_drift(const ft_dark_history* history,
                         const ft_dark_lines* dark,
                         ft_dark_workspace* workspace) {
   uint32_t count = 0;
   for(uint32_t channel = 0; channel < FT_DARK_CHANNELS; channel++) {
     for(uint32_t pixel = 0; pixel < FT_CCD_PIXELS_READ; pixel++) {
-      int32_t first = history->first_level[channel][pixel];
+      int32_t settled = history->settled_level[channel][pixel];
       float above = dark->above_neighbours[channel][pixel];
-      if(first < WARM_PIXEL_ABOVE_NEIGHBOURS || isnan(above)) continue;
+      if(settled < WARM_PIXEL_ABOVE_NEIGHBOURS || isnan(above)) continue;
       if(count == FT_CCD_PIXELS_READ) break;
-      workspace->reordered[count++] = above / (float)first;
+      workspace->reordered[count++] = above / (float)settled;
     }
   }
   if(count < WARM_PIXELS_THAT_SHOW_THE_DRIFT) return 1;
   return ft_select_kth_float(workspace->reordered, count, count / 2);
 }
 
-static bool is_seen_faulty(const comparison* with, uint32_t channel,
-                           uint32_t pixel) {
-  if(with->dark->is_flickering[channel][pixel]) return true;
-  if(with->can_compare_levels == false) return false;
-  level_range earlier = get_earlier_levels(with, channel, pixel);
-  if(earlier.is_known == false) return false;
+static float get_level_change_or_0(const comparison* with, uint32_t channel,
+                                   uint32_t pixel) {
+  int16_t settled = with->history->settled_level[channel][pixel];
+  if(with->can_compare_levels == false || settled == FT_DARK_LEVEL_UNKNOWN) {
+    return 0;
+  }
   float above = with->dark->above_neighbours[channel][pixel];
-  float from_lowest = above - with->drift * (float)earlier.lowest;
-  float from_highest = with->drift * (float)earlier.highest - above;
-  return from_lowest > FT_DARK_LEVEL_CHANGE_OF_A_SIGHTING ||
-         from_highest > FT_DARK_LEVEL_CHANGE_OF_A_SIGHTING;
+  float change = fabsf(above - with->drift * (float)settled);
+  return change > FT_DARK_LEVEL_CHANGE_OF_A_JUMP ? change : 0;
 }
 
-static uint32_t count_seen_faulty(const comparison* with) {
+static float get_jump_or_0(const comparison* with, uint32_t channel,
+                           uint32_t pixel) {
+  return fmaxf(get_level_change_or_0(with, channel, pixel),
+               with->dark->flicker_size_or_0[channel][pixel]);
+}
+
+static uint32_t count_jumps(const comparison* with) {
   uint32_t count = 0;
   for(uint32_t channel = 0; channel < FT_DARK_CHANNELS; channel++) {
     for(uint32_t pixel = 0; pixel < FT_CCD_PIXELS_READ; pixel++) {
       if(is_judged(with, channel, pixel) &&
-         is_seen_faulty(with, channel, pixel)) {
+         get_jump_or_0(with, channel, pixel) > 0) {
         count++;
       }
     }
@@ -317,76 +295,55 @@ static uint32_t count_seen_faulty(const comparison* with) {
   return count;
 }
 
-static ft_dark_stray* find_room_for_a_stray_or_null(ft_dark_history* history,
-                                                    bool is_sighting) {
-  if(history->stray_count < FT_DARK_STRAYS_MAX) {
-    return &history->strays[history->stray_count++];
-  }
-  if(is_sighting == false) return NULL;
-  for(uint32_t index = 0; index < history->stray_count; index++) {
-    if(history->strays[index].sightings == 0) return &history->strays[index];
+static ft_dark_jumper* find_jumper_or_null(ft_dark_history* history,
+                                           uint32_t channel, uint32_t pixel) {
+  for(uint32_t index = 0; index < history->jumper_count; index++) {
+    ft_dark_jumper* jumper = &history->jumpers[index];
+    if(jumper->window_pixel == pixel && jumper->channel == channel) {
+      return jumper;
+    }
   }
   return NULL;
 }
 
-static ft_dark_stray* find_or_add_stray_or_null(const comparison* with,
-                                                uint32_t channel,
-                                                uint32_t pixel,
-                                                bool is_sighting) {
-  ft_dark_stray* stray = find_stray_or_null(with->history, channel, pixel);
-  if(stray != NULL) return stray;
-  level_range earlier = get_earlier_levels(with, channel, pixel);
-  stray = find_room_for_a_stray_or_null(with->history, is_sighting);
-  if(stray == NULL) return NULL;
-  stray->channel = (uint8_t)channel;
-  stray->sightings = 0;
-  stray->window_pixel = (uint16_t)pixel;
-  stray->lowest = (int16_t)earlier.lowest;
-  stray->highest = (int16_t)earlier.highest;
-  return stray;
+static ft_dark_jumper* find_room_for_a_jumper_or_null(
+  ft_dark_history* history) {
+  if(history->jumper_count < FT_DARK_JUMPERS_MAX) {
+    return &history->jumpers[history->jumper_count++];
+  }
+  for(uint32_t index = 0; index < history->jumper_count; index++) {
+    ft_dark_jumper* jumper = &history->jumpers[index];
+    if(jumper->jumps < FT_DARK_JUMPS_TO_SUGGEST) return jumper;
+  }
+  return NULL;
 }
 
-static int16_t get_level_without_the_drift(const comparison* with,
-                                           uint32_t channel, uint32_t pixel) {
+static bool remember_jump(const comparison* with, uint32_t channel,
+                          uint32_t pixel, float jump) {
+  ft_dark_jumper* jumper = find_jumper_or_null(with->history, channel, pixel);
+  if(jumper == NULL) {
+    jumper = find_room_for_a_jumper_or_null(with->history);
+    if(jumper == NULL) return false;
+    *jumper = (ft_dark_jumper){.channel = (uint8_t)channel,
+                               .window_pixel = (uint16_t)pixel};
+  }
+  if(jumper->jumps < UINT8_MAX) jumper->jumps++;
+  uint16_t size = (uint16_t)lrintf(fminf(jump, UINT16_MAX));
+  if(size > jumper->largest_jump) jumper->largest_jump = size;
+  jumper->last_day_since_1970_or_0 = with->dark->day_since_1970_or_0;
+  with->history->last_scan_with_a_jump = with->dark->scan;
+  return true;
+}
+
+static bool settle_level(const comparison* with, uint32_t channel,
+                         uint32_t pixel) {
+  int16_t* settled = &with->history->settled_level[channel][pixel];
+  bool is_settled = *settled != FT_DARK_LEVEL_UNKNOWN &&
+                    get_level_change_or_0(with, channel, pixel) == 0;
+  if(with->can_compare_levels == false || is_settled) return false;
   float above = with->dark->above_neighbours[channel][pixel];
-  return (int16_t)lrintf(
+  *settled = (int16_t)lrintf(
     (float)ft_clamp(above / with->drift, -LEVEL_KEPT_MAX, LEVEL_KEPT_MAX));
-}
-
-static bool widen_the_stray(ft_dark_stray* stray, int16_t level) {
-  if(stray->lowest == FT_DARK_LEVEL_UNKNOWN) {
-    stray->lowest = stray->highest = level;
-    return true;
-  }
-  bool is_wider = level < stray->lowest || level > stray->highest;
-  if(level < stray->lowest) stray->lowest = level;
-  if(level > stray->highest) stray->highest = level;
-  return is_wider;
-}
-
-static bool remember_level(const comparison* with, uint32_t channel,
-                           uint32_t pixel, bool is_sighting) {
-  int16_t level = get_level_without_the_drift(with, channel, pixel);
-  int16_t* first = &with->history->first_level[channel][pixel];
-  bool is_new = *first == FT_DARK_LEVEL_UNKNOWN;
-  if(is_new) *first = level;
-  ft_dark_stray* stray = find_stray_or_null(with->history, channel, pixel);
-  int32_t strayed = level > *first ? level - *first : *first - level;
-  if(stray == NULL && strayed > STRAY_FROM_ITS_FIRST_LEVEL) {
-    stray = find_or_add_stray_or_null(with, channel, pixel, is_sighting);
-  }
-  bool is_wider = stray != NULL && widen_the_stray(stray, level);
-  return is_new || is_wider;
-}
-
-static bool remember_sighting(const comparison* with, uint32_t channel,
-                              uint32_t pixel) {
-  ft_dark_stray* stray = find_or_add_stray_or_null(with, channel, pixel, true);
-  if(stray == NULL || stray->sightings >= FT_DARK_SIGHTINGS_TO_SUGGEST) {
-    return false;
-  }
-  stray->sightings++;
-  with->history->last_sighting = with->dark->scan;
   return true;
 }
 
@@ -395,14 +352,11 @@ static bool remember_every_pixel(const comparison* with) {
   for(uint32_t channel = 0; channel < FT_DARK_CHANNELS; channel++) {
     for(uint32_t pixel = 0; pixel < FT_CCD_PIXELS_READ; pixel++) {
       if(is_judged(with, channel, pixel) == false) continue;
-      bool is_sighting = is_seen_faulty(with, channel, pixel);
-      if(is_sighting && remember_sighting(with, channel, pixel)) {
+      float jump = get_jump_or_0(with, channel, pixel);
+      if(jump > 0 && remember_jump(with, channel, pixel, jump)) {
         is_changed = true;
       }
-      if(with->can_compare_levels &&
-         remember_level(with, channel, pixel, is_sighting)) {
-        is_changed = true;
-      }
+      if(settle_level(with, channel, pixel)) is_changed = true;
     }
   }
   return is_changed;
@@ -415,7 +369,7 @@ static uint32_t get_place_of_the_crop_in_its_task(const ft_dark_scan* scan) {
 
 static bool is_counted_already(const ft_dark_history* history,
                                const ft_dark_scan* scan) {
-  const ft_dark_scan* last = &history->last_sighting;
+  const ft_dark_scan* last = &history->last_scan_with_a_jump;
   if(last->task == 0 || scan->boot != last->boot) return false;
   if(scan->task != last->task) return scan->task < last->task;
   return get_place_of_the_crop_in_its_task(scan) <=
@@ -464,46 +418,53 @@ bool ft_remember_dark_lines(ft_dark_history* history, const ft_dark_lines* dark,
        with.drift <= DRIFT_COMPARABLE_MAX)) {
     return is_changed;
   }
-  if(count_seen_faulty(&with) > SIGHTINGS_BELIEVED_OF_ONE_CALIBRATION) {
+  if(count_jumps(&with) > JUMPS_BELIEVED_OF_ONE_CALIBRATION) {
     return is_changed;
   }
   return remember_every_pixel(&with) || is_changed;
 }
 
-static void suggest_pixel(ft_defects* suggested, int32_t ccd_pixel,
-                          uint8_t channel_bit) {
+static void suggest_pixel(ft_suggested_pixels* suggested,
+                          const ft_suggested_pixel* pixel) {
   uint32_t place = 0;
-  while(place < suggested->count && suggested->ccd_pixel[place] < ccd_pixel) {
+  while(place < suggested->count &&
+        suggested->pixels[place].ccd_pixel < pixel->ccd_pixel) {
     place++;
   }
-  if(place < suggested->count && suggested->ccd_pixel[place] == ccd_pixel) {
-    suggested->channel_bits[place] |= channel_bit;
+  ft_suggested_pixel* at = &suggested->pixels[place];
+  if(place < suggested->count && at->ccd_pixel == pixel->ccd_pixel) {
+    at->channel_bits |= pixel->channel_bits;
+    if(pixel->jumps > at->jumps) at->jumps = pixel->jumps;
+    if(pixel->largest_jump > at->largest_jump) {
+      at->largest_jump = pixel->largest_jump;
+    }
+    if(pixel->last_day_since_1970_or_0 > at->last_day_since_1970_or_0) {
+      at->last_day_since_1970_or_0 = pixel->last_day_since_1970_or_0;
+    }
     return;
   }
-  if(suggested->count == FT_DEFECT_MAP_ENTRIES_MAX) return;
-  for(uint32_t index = suggested->count; index > place; index--) {
-    suggested->ccd_pixel[index] = suggested->ccd_pixel[index - 1];
-    suggested->channel_bits[index] = suggested->channel_bits[index - 1];
-  }
-  suggested->ccd_pixel[place] = ccd_pixel;
-  suggested->channel_bits[place] = channel_bit;
+  memmove(at + 1, at, (suggested->count - place) * sizeof *at);
+  *at = *pixel;
   suggested->count++;
 }
 
 void ft_suggest_faulty_pixels(const ft_dark_history* history,
                               const ft_faulty_list* listed,
-                              ft_defects* suggested_out) {
+                              ft_suggested_pixels* suggested_out) {
   suggested_out->count = 0;
-  for(uint32_t index = 0; index < history->stray_count; index++) {
-    const ft_dark_stray* stray = &history->strays[index];
-    int32_t ccd_pixel = get_ccd_pixel(stray->window_pixel);
-    if(stray->sightings < FT_DARK_SIGHTINGS_TO_SUGGEST ||
-       is_in_table(&history->scanners_own, stray->channel, ccd_pixel) ||
-       is_in_defects(&listed->added, stray->channel, ccd_pixel) ||
-       is_in_defects(&listed->ignored, stray->channel, ccd_pixel)) {
+  for(uint32_t index = 0; index < history->jumper_count; index++) {
+    const ft_dark_jumper* jumper = &history->jumpers[index];
+    int32_t ccd_pixel = get_ccd_pixel(jumper->window_pixel);
+    if(jumper->jumps < FT_DARK_JUMPS_TO_SUGGEST ||
+       is_in_table(&history->scanners_own, jumper->channel, ccd_pixel) ||
+       is_in_defects(&listed->added, jumper->channel, ccd_pixel) ||
+       is_in_defects(&listed->ignored, jumper->channel, ccd_pixel)) {
       continue;
     }
-    suggest_pixel(suggested_out, ccd_pixel, (uint8_t)(1u << stray->channel));
+    ft_suggested_pixel pixel = {ccd_pixel, (uint8_t)(1u << jumper->channel),
+                                jumper->jumps, jumper->largest_jump,
+                                jumper->last_day_since_1970_or_0};
+    suggest_pixel(suggested_out, &pixel);
   }
 }
 
@@ -572,7 +533,7 @@ static size_t put_levels(const ft_dark_history* history, level_code code,
                          uint8_t* zeroed_bytes_or_null_to_count) {
   bit_writer writer = {zeroed_bytes_or_null_to_count, 0};
   for(uint32_t channel = 0; channel < FT_DARK_CHANNELS; channel++) {
-    const int16_t* levels = history->first_level[channel];
+    const int16_t* levels = history->settled_level[channel];
     for(uint32_t pixel = 0; pixel < FT_CCD_PIXELS_READ;) {
       if(levels[pixel] != FT_DARK_LEVEL_UNKNOWN) {
         put_level(&writer, levels[pixel], code);
@@ -624,10 +585,10 @@ static uint8_t* put_head(uint8_t* at, const ft_dark_history* history) {
   at += MAGIC_BYTES;
   memcpy(at, history->scanner_id_or_zeros, FT_SCANNER_ID_BYTES);
   at += FT_SCANNER_ID_BYTES;
-  at = put_little_endian32(at, history->last_sighting.boot);
-  at = put_little_endian32(at, history->last_sighting.task);
-  return put_little_endian32(at,
-                             history->last_sighting.crop_or_0_for_the_window);
+  at = put_little_endian32(at, history->last_scan_with_a_jump.boot);
+  at = put_little_endian32(at, history->last_scan_with_a_jump.task);
+  return put_little_endian32(
+    at, history->last_scan_with_a_jump.crop_or_0_for_the_window);
 }
 
 static uint8_t* put_table(uint8_t* at, const ft_faulty_pixels* table) {
@@ -641,15 +602,15 @@ static uint8_t* put_table(uint8_t* at, const ft_faulty_pixels* table) {
   return at;
 }
 
-static uint8_t* put_strays(uint8_t* at, const ft_dark_history* history) {
-  *at++ = (uint8_t)history->stray_count;
-  for(uint32_t index = 0; index < history->stray_count; index++) {
-    const ft_dark_stray* stray = &history->strays[index];
-    *at++ = stray->channel;
-    *at++ = stray->sightings;
-    at = put_little_endian16(at, stray->window_pixel);
-    at = put_little_endian16(at, (uint16_t)stray->lowest);
-    at = put_little_endian16(at, (uint16_t)stray->highest);
+static uint8_t* put_jumpers(uint8_t* at, const ft_dark_history* history) {
+  *at++ = (uint8_t)history->jumper_count;
+  for(uint32_t index = 0; index < history->jumper_count; index++) {
+    const ft_dark_jumper* jumper = &history->jumpers[index];
+    *at++ = jumper->channel;
+    *at++ = jumper->jumps;
+    at = put_little_endian16(at, jumper->window_pixel);
+    at = put_little_endian16(at, jumper->largest_jump);
+    at = put_little_endian16(at, jumper->last_day_since_1970_or_0);
   }
   return at;
 }
@@ -660,7 +621,7 @@ int32_t ft_write_dark_history(const ft_dark_history* history,
   memset(bytes_out, 0, FT_DARK_HISTORY_BYTES_MAX);
   uint8_t* at = put_head(bytes_out, history);
   at = put_table(at, &history->scanners_own);
-  at = put_strays(at, history);
+  at = put_jumpers(at, history);
   size_t head_length = (size_t)(at - bytes_out) + 2;
   level_code code = find_finest_code_that_fits(
     history, FT_DARK_HISTORY_BYTES_MAX - head_length);
@@ -674,7 +635,8 @@ int32_t ft_write_dark_history(const ft_dark_history* history,
 bool ft_is_dark_history(const uint8_t* bytes, size_t length) {
   return length >= HEAD_BYTES_BEFORE_THE_COUNTS &&
          length <= FT_DARK_HISTORY_BYTES_MAX &&
-         memcmp(bytes, MAGIC, MAGIC_BYTES) == 0;
+         (memcmp(bytes, MAGIC, MAGIC_BYTES) == 0 ||
+          memcmp(bytes, MAGIC_WITH_LEVEL_RANGES, MAGIC_BYTES) == 0);
 }
 
 typedef struct byte_reader {
@@ -721,23 +683,44 @@ static bool is_table_taken(byte_reader* reader, ft_faulty_pixels* table) {
   return true;
 }
 
-static bool are_strays_taken(byte_reader* reader, ft_dark_history* history) {
+static bool are_jumpers_taken(byte_reader* reader, ft_dark_history* history) {
   uint32_t count = take_bits(reader, 8);
-  if(count > FT_DARK_STRAYS_MAX) return false;
-  history->stray_count = count;
+  if(count > FT_DARK_JUMPERS_MAX) return false;
+  history->jumper_count = count;
   for(uint32_t index = 0; index < count; index++) {
-    ft_dark_stray* stray = &history->strays[index];
-    stray->channel = (uint8_t)take_bits(reader, 8);
-    stray->sightings = (uint8_t)take_bits(reader, 8);
-    stray->window_pixel = (uint16_t)take_little_endian16(reader);
-    stray->lowest = (int16_t)take_little_endian16(reader);
-    stray->highest = (int16_t)take_little_endian16(reader);
-    if(stray->channel >= FT_DARK_CHANNELS ||
-       stray->window_pixel >= FT_CCD_PIXELS_READ) {
+    ft_dark_jumper* jumper = &history->jumpers[index];
+    jumper->channel = (uint8_t)take_bits(reader, 8);
+    jumper->jumps = (uint8_t)take_bits(reader, 8);
+    jumper->window_pixel = (uint16_t)take_little_endian16(reader);
+    jumper->largest_jump = (uint16_t)take_little_endian16(reader);
+    jumper->last_day_since_1970_or_0 = (uint16_t)take_little_endian16(reader);
+    if(jumper->channel >= FT_DARK_CHANNELS ||
+       jumper->window_pixel >= FT_CCD_PIXELS_READ) {
       return false;
     }
   }
   return true;
+}
+
+static void turn_level_ranges_into_single_jumps(ft_dark_history* history) {
+  uint32_t kept = 0;
+  for(uint32_t index = 0; index < history->jumper_count; index++) {
+    ft_dark_jumper jumper = history->jumpers[index];
+    int16_t lowest = (int16_t)jumper.largest_jump;
+    int16_t highest = (int16_t)jumper.last_day_since_1970_or_0;
+    bool is_range_known = lowest != FT_DARK_LEVEL_UNKNOWN && highest >= lowest;
+    int32_t range = is_range_known ? highest - lowest : 0;
+    if(range > FT_DARK_LEVEL_CHANGE_OF_A_JUMP) {
+      history->settled_level[jumper.channel][jumper.window_pixel] =
+        FT_DARK_LEVEL_UNKNOWN;
+    }
+    if(jumper.jumps == 0) continue;
+    jumper.jumps = 1;
+    jumper.largest_jump = (uint16_t)range;
+    jumper.last_day_since_1970_or_0 = FT_DARK_DAY_UNKNOWN;
+    history->jumpers[kept++] = jumper;
+  }
+  history->jumper_count = kept;
 }
 
 static uint32_t count_ones_up_to_an_escape(byte_reader* reader) {
@@ -786,17 +769,21 @@ static bool is_history_taken(ft_dark_history* history, const uint8_t* bytes,
   ft_begin_dark_history(history, scanner_id);
   byte_reader reader = {bytes, length, 8 * (MAGIC_BYTES + FT_SCANNER_ID_BYTES),
                         false};
-  history->last_sighting.boot = take_little_endian32(&reader);
-  history->last_sighting.task = take_little_endian32(&reader);
-  history->last_sighting.crop_or_0_for_the_window =
+  history->last_scan_with_a_jump.boot = take_little_endian32(&reader);
+  history->last_scan_with_a_jump.task = take_little_endian32(&reader);
+  history->last_scan_with_a_jump.crop_or_0_for_the_window =
     take_little_endian32(&reader);
   level_code code;
-  return is_table_taken(&reader, &history->scanners_own) &&
-         are_strays_taken(&reader, history) &&
-         is_level_code_taken(&reader, &code) &&
-         are_levels_taken(&reader, code, history->first_level[0]) &&
-         are_levels_taken(&reader, code, history->first_level[1]) &&
-         are_levels_taken(&reader, code, history->first_level[2]);
+  bool is_taken = is_table_taken(&reader, &history->scanners_own) &&
+                  are_jumpers_taken(&reader, history) &&
+                  is_level_code_taken(&reader, &code) &&
+                  are_levels_taken(&reader, code, history->settled_level[0]) &&
+                  are_levels_taken(&reader, code, history->settled_level[1]) &&
+                  are_levels_taken(&reader, code, history->settled_level[2]);
+  if(is_taken && memcmp(bytes, MAGIC_WITH_LEVEL_RANGES, MAGIC_BYTES) == 0) {
+    turn_level_ranges_into_single_jumps(history);
+  }
+  return is_taken;
 }
 
 int32_t ft_read_dark_history(ft_dark_history* history, const uint8_t* bytes,

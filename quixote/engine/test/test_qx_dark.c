@@ -38,8 +38,8 @@ static void make_calibration(uint32_t sick_above) {
 static int32_t collect(const char* header) {
   g_task++;
   qx_dark_calibration calibration = {
-    g_samples, sizeof g_samples, header, strlen(header),
-    FAUL,      sizeof FAUL - 1,  3,      g_task};
+    g_samples, sizeof g_samples, header, strlen(header), FAUL, sizeof FAUL - 1,
+    3,         g_task,           20812};
   ft_err error = {""};
   return qx_dark_collect(&g_collector, &calibration, &error);
 }
@@ -83,32 +83,34 @@ static void start(void) {
   g_task = 0;
 }
 
-static void see_the_sick_pixel_twice(void) {
+static void see_the_sick_pixel_jump_twice(void) {
   make_calibration(0);
   CHECK(collect(USUAL_HEADER) == 0);
   make_calibration(30);
   CHECK(collect(USUAL_HEADER) == 0);
+  make_calibration(0);
   CHECK(collect(USUAL_HEADER) == 0);
   CHECK(g_collector.count == 3);
   CHECK(fold("", SCANNER) > 0);
 }
 
+#define HOW_IT_JUMPED ",\"jumps\":2,\"largest\":30,\"day\":20812"
 #define OWN "\"own\":[{\"pixel\":1884,\"channels\":\"rg\"}]"
 #define NOTHING_ELSEWHERE \
   "{\"scanner\":\"AB12345678\",\"list_of_another\":null,"
 #define HISTORY_IS_HERE "\"history_of_another\":null,"
 
-static void test_a_pixel_seen_twice_is_suggested_until_listed(void) {
+static void test_a_pixel_that_jumped_twice_is_suggested_until_listed(void) {
   start();
   CHECK(state_is("", SCANNER,
                  NOTHING_ELSEWHERE HISTORY_IS_HERE
                  "\"added\":[],\"own\":[],\"suggested\":[]}"));
-  see_the_sick_pixel_twice();
+  see_the_sick_pixel_jump_twice();
   CHECK(state_is("", SCANNER,
                  NOTHING_ELSEWHERE HISTORY_IS_HERE
                  "\"added\":[]," OWN
                  ",\"suggested\":[{\"pixel\":" SICK_CCD_PIXEL
-                 ",\"channels\":\"g\"}]}"));
+                 ",\"channels\":\"g\"" HOW_IT_JUMPED "}]}"));
   CHECK(state_is("343 g\n343 b\n", SCANNER,
                  NOTHING_ELSEWHERE HISTORY_IS_HERE
                  "\"added\":[{\"pixel\":343,\"channels\":\"gb\"}]," OWN
@@ -120,8 +122,8 @@ static void test_a_pixel_seen_twice_is_suggested_until_listed(void) {
 
 static void test_nothing_new_leaves_the_history_unwritten(void) {
   start();
-  see_the_sick_pixel_twice();
-  make_calibration(30);
+  see_the_sick_pixel_jump_twice();
+  make_calibration(0);
   CHECK(collect(USUAL_HEADER) == 0);
   CHECK(fold("", SCANNER) == 0);
   CHECK(fold("", SCANNER) == 0);
@@ -151,7 +153,7 @@ static void test_levels_of_another_line_time_are_not_compared(void) {
 
 static void test_another_scanner_uses_neither_the_list_nor_the_history(void) {
   start();
-  see_the_sick_pixel_twice();
+  see_the_sick_pixel_jump_twice();
   CHECK(state_is("2709 g\n# scanner AB12345678\n", "ZZ00000001",
                  "{\"scanner\":\"ZZ00000001\","
                  "\"list_of_another\":\"AB12345678\","
@@ -179,13 +181,13 @@ static void test_a_scanner_without_an_id_leaves_no_history(void) {
 
 static void test_with_the_scanner_off_the_last_state_still_shows(void) {
   start();
-  see_the_sick_pixel_twice();
+  see_the_sick_pixel_jump_twice();
   CHECK(state_is("2709 g\n", "",
                  "{\"scanner\":null,\"list_of_another\":null,"
                  "\"history_of_another\":null,"
                  "\"added\":[{\"pixel\":2709,\"channels\":\"g\"}]," OWN
                  ",\"suggested\":[{\"pixel\":" SICK_CCD_PIXEL
-                 ",\"channels\":\"g\"}]}"));
+                 ",\"channels\":\"g\"" HOW_IT_JUMPED "}]}"));
 }
 
 static void test_a_calibration_that_does_not_fit_its_header_is_refused(void) {
@@ -218,7 +220,7 @@ static void test_the_list_is_changed_as_text(void) {
 }
 
 int main(void) {
-  test_a_pixel_seen_twice_is_suggested_until_listed();
+  test_a_pixel_that_jumped_twice_is_suggested_until_listed();
   test_nothing_new_leaves_the_history_unwritten();
   test_a_binned_scan_is_skipped();
   test_levels_of_another_line_time_are_not_compared();

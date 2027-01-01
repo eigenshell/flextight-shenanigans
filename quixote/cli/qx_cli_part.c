@@ -4,12 +4,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define NO_CROP (-1)
 #define SAMPLE_BYTES 2
 #define COMPANDED_BITS 8
 #define LINEAR_BITS 16
 #define FIRST_BUFFER_BYTES 65536
+#define SECONDS_PER_DAY 86400
 #define WHY_A_SCAN_FAILS_WITHOUT_A_WORD "scan failed"
 
 static int32_t make_room(uint8_t** buffer, size_t length, size_t* capacity,
@@ -168,11 +170,11 @@ static void check_dark_lines(const qx_cli_parts* parts, qx_cli_part* part) {
     return;
   }
   part->is_dark_checked = true;
-  if(ftw_dark_collect(parts->engine,
-                      (const unsigned short*)(const void*)part->cal,
-                      part->cal_length, part->header, part->header_length,
-                      (const char*)part->faul, part->faul_length,
-                      (int)parts->boot, (int)parts->task_id) != 0) {
+  if(ftw_dark_collect(
+       parts->engine, (const unsigned short*)(const void*)part->cal,
+       part->cal_length, part->header, part->header_length,
+       (const char*)part->faul, part->faul_length, (int)parts->boot,
+       (int)parts->task_id, (int)(time(NULL) / SECONDS_PER_DAY)) != 0) {
     fprintf(stderr, "qx: dark lines not checked: %s\n",
             ftw_error(parts->engine));
   }

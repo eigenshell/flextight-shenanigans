@@ -65,6 +65,7 @@ int32_t qx_dark_collect(qx_dark_collector* collector,
   int64_t crop = qx_meta_whole_number_or_minus1(header, header_bytes, "crop");
   lines->scan.boot = calibration->boot;
   lines->scan.task = calibration->task;
+  lines->day_since_1970_or_0 = calibration->day_since_1970_or_0;
   lines->scan.crop_or_0_for_the_window = crop > 0 ? (uint32_t)crop : 0;
   lines->is_stock_line_time =
     qx_meta_whole_number_or_minus1(header, header_bytes, "line_period") ==
@@ -167,14 +168,39 @@ int32_t qx_dark_fold_into_history(const qx_dark_collector* collector,
   return folded;
 }
 
+static int32_t begin_pixel(qx_out* json, bool is_first, int32_t ccd_pixel,
+                           uint8_t channel_bits, ft_err* error) {
+  return qx_out_append_format(
+    json, error, "%s{\"pixel\":%d,\"channels\":\"%s%s%s\"", is_first ? "" : ",",
+    (int)ccd_pixel, (channel_bits & FT_DEFECT_RED) != 0 ? "r" : "",
+    (channel_bits & FT_DEFECT_GREEN) != 0 ? "g" : "",
+    (channel_bits & FT_DEFECT_BLUE) != 0 ? "b" : "");
+}
+
 static int32_t write_pixel(qx_out* json, bool is_first, int32_t ccd_pixel,
                            uint8_t channel_bits, ft_err* error) {
-  return qx_out_append_format(json, error,
-                              "%s{\"pixel\":%d,\"channels\":\"%s%s%s\"}",
-                              is_first ? "" : ",", (int)ccd_pixel,
-                              (channel_bits & FT_DEFECT_RED) != 0 ? "r" : "",
-                              (channel_bits & FT_DEFECT_GREEN) != 0 ? "g" : "",
-                              (channel_bits & FT_DEFECT_BLUE) != 0 ? "b" : "");
+  if(begin_pixel(json, is_first, ccd_pixel, channel_bits, error) != 0) {
+    return -1;
+  }
+  return qx_out_append_format(json, error, "}");
+}
+
+static int32_t write_suggested(qx_out* json,
+                               const ft_suggested_pixels* suggested,
+                               ft_err* error) {
+  if(qx_out_append_format(json, error, ",\"suggested\":[") != 0) return -1;
+  for(uint32_t index = 0; index < suggested->count; index++) {
+    const ft_suggested_pixel* pixel = &suggested->pixels[index];
+    if(begin_pixel(json, index == 0, pixel->ccd_pixel, pixel->channel_bits,
+                   error) != 0 ||
+       qx_out_append_format(
+         json, error, ",\"jumps\":%u,\"largest\":%u,\"day\":%u}",
+         (unsigned)pixel->jumps, (unsigned)pixel->largest_jump,
+         (unsigned)pixel->last_day_since_1970_or_0) != 0) {
+      return -1;
+    }
+  }
+  return qx_out_append_format(json, error, "]");
 }
 
 static int32_t write_pixels(qx_out* json, const char* key,
@@ -253,7 +279,7 @@ static int32_t write_scanner(qx_out* json, const char* key,
 
 static int32_t write_state(const qx_dark_stored* stored, const kept_state* kept,
                            qx_out* json, ft_err* error) {
-  ft_defects suggested;
+  ft_suggested_pixels suggested;
   suggested.count = 0;
   if(kept->is_list_of_another_scanner == false) {
     ft_suggest_faulty_pixels(&kept->history, &kept->list, &suggested);
@@ -271,7 +297,7 @@ static int32_t write_state(const qx_dark_stored* stored, const kept_state* kept,
                    kept->history_of_another_or_empty, error) != 0 ||
      write_pixels(json, "added", &kept->list.added, error) != 0 ||
      write_the_scanners_own(json, &kept->history.scanners_own, error) != 0 ||
-     write_pixels(json, "suggested", &suggested, error) != 0) {
+     write_suggested(json, &suggested, error) != 0) {
     return -1;
   }
   return qx_out_append_format(json, error, "}");

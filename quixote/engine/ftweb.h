@@ -204,7 +204,7 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t cal_bytes,
 int ftw_dark_collect(ftw* w, const unsigned short* cal, size_t cal_bytes,
                      const char* part_head, size_t part_head_bytes,
                      const char* faul_or_null, size_t faul_bytes, int boot,
-                     int task);
+                     int task, int day_since_1970);
 int ftw_dark_fold(ftw* w, const unsigned char* history_or_null,
                   size_t history_bytes, const char* faulty_txt,
                   size_t faulty_txt_bytes, const char* scanner_id_or_empty);

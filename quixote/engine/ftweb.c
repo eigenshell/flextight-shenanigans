@@ -2401,10 +2401,16 @@ int ftw_dark_offsets(ftw* w, const unsigned char* cal, size_t n,
 int ftw_dark_collect(ftw* w, const unsigned short* cal, size_t cal_bytes,
                      const char* part_head, size_t part_head_bytes,
                      const char* faul_or_null, size_t faul_bytes, int boot,
-                     int task) {
-  qx_dark_calibration calibration = {
-    cal,          cal_bytes,  part_head,      part_head_bytes,
-    faul_or_null, faul_bytes, (uint32_t)boot, (uint32_t)task};
+                     int task, int day_since_1970) {
+  qx_dark_calibration calibration = {cal,
+                                     cal_bytes,
+                                     part_head,
+                                     part_head_bytes,
+                                     faul_or_null,
+                                     faul_bytes,
+                                     (uint32_t)boot,
+                                     (uint32_t)task,
+                                     (uint16_t)day_since_1970};
   ft_err error = {""};
   return status_or_fail(
     w, qx_dark_collect(&w->dark_lines_of_new_scans, &calibration, &error),
