@@ -11,13 +11,13 @@ const VW_CSS = `#lib .vw-grid{display:grid;grid-template-columns:repeat(auto-fil
 #lib .vw-say{flex:1 1 100%;font-size:11px;overflow-wrap:anywhere}#lib .vw-say:empty{display:none}#lib .vw-say.err{color:var(--red)}
 #lib .vw-head{justify-content:flex-end}#lib h2{max-width:100%;overflow-wrap:anywhere}#lib .vw-del{background:var(--red);color:#fff}
 #lib.vw-in-folder #vw-top:not(:has(#vw-say:not(:empty),button:not([hidden]))){display:none}
-#lib .vw-covers{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:30px 26px;align-items:start;margin-bottom:26px}
+#lib .vw-covers{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,440px),1fr));gap:30px 26px;align-items:start;margin-bottom:26px}
 #lib .vw-cover{display:block;min-width:0;border:var(--b);box-shadow:var(--s);background:var(--plate);text-decoration:none}
 #lib .vw-cover h3{margin:0;padding:8px 12px;border-top:var(--b);font:900 20px var(--d);letter-spacing:.03em;overflow-wrap:anywhere}
-#lib .vw-sheet{min-height:120px;padding:10px;background:var(--bed);color:var(--paper)}#lib .vw-sheet p{margin:0;padding:38px 0;text-align:center}
-#lib .vw-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}#lib .vw-strip+.vw-strip{margin-top:8px;padding-top:8px;border-top:1px solid #6b6b6b}
-#lib .vw-strip>*{display:block;width:100%;aspect-ratio:1;object-fit:contain}#lib .vw-strip>i{background:var(--bed2)}
-#lib .vw-strip[data-per-row="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}#lib .vw-strip[data-per-row="4"]>*{aspect-ratio:4/3}
+#lib .vw-sheet{padding:10px;background:var(--bed);color:var(--paper)}#lib .vw-sheet:not(:has(.vw-strip)){min-height:120px}#lib .vw-sheet p{margin:0;padding:38px 0;text-align:center}
+#lib .vw-strip{position:relative;background:var(--bed2)}#lib .vw-strip+.vw-strip{margin-top:8px}
+#lib .vw-strip>i{position:absolute}#lib .vw-strip>i:not(:has(img)){background:var(--bed);box-shadow:inset 0 0 0 1px #6b6b6b}
+#lib .vw-strip img{display:block;width:100%;height:100%;object-fit:contain}
 #lib dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,460px)}#lib dialog::backdrop{background:#0006}`;
 const vwIsOnScreen = () => isLibraryAddress(location.hash.slice(1));
 const vwAddressOf = (folder) => "#lib=" + encodeURIComponent(folder);
@@ -173,14 +173,15 @@ async function vwCoverFill(cover, dir, isOvertaken) {
   if (isOvertaken()) return;
   const sheet = cover.querySelector(".vw-sheet");
   vwFreeThumbs(sheet);
-  sheet.replaceChildren(...strips.map(({ per_row: perRow, frames }) => {
+  sheet.replaceChildren(...strips.map(({ width, width_per_height: widthPerHeight, frames }) => {
     const strip = document.createElement("div");
     strip.className = "vw-strip";
-    strip.dataset.perRow = perRow;
-    for (const { thumb } of frames) {
-      const blank = document.createElement("i");
-      if (thumb) blank.dataset.thumb = thumb;
-      strip.append(blank);
+    Object.assign(strip.style, { width: width + "%", aspectRatio: widthPerHeight });
+    for (const { thumb, turn_back: turnBack, left, top, width, height } of frames) {
+      const place = document.createElement("i");
+      Object.assign(place.style, { left: left + "%", top: top + "%", width: width + "%", height: height + "%", rotate: turnBack + "deg" });
+      if (thumb) place.dataset.thumb = thumb;
+      strip.append(place);
     }
     return strip;
   }));
@@ -192,16 +193,16 @@ function vwLoadThumbsOfCoversNearTheScreen(changes, observer) {
   for (const { isIntersecting, target: cover } of changes) {
     if (!isIntersecting) continue;
     observer.unobserve(cover);
-    for (const blank of cover.querySelectorAll("i[data-thumb]")) vwThumbInPlaceOf(blank, cover.dataset.id);
+    for (const place of cover.querySelectorAll("i[data-thumb]")) vwThumbInto(place, cover.dataset.id);
   }
 }
-async function vwThumbInPlaceOf(blank, folder) {
-  const file = await libFolder(folder).then((dir) => libFileAt(dir, blank.dataset.thumb)).then((f) => f.getFile()).catch(() => null);
-  if (!file || !blank.isConnected) return;
+async function vwThumbInto(place, folder) {
+  const file = await libFolder(folder).then((dir) => libFileAt(dir, place.dataset.thumb)).then((f) => f.getFile()).catch(() => null);
+  if (!file || !place.isConnected) return;
   const image = document.createElement("img");
   image.alt = "";
   image.src = URL.createObjectURL(file);
-  blank.replaceWith(image);
+  place.replaceChildren(image);
 }
 
 async function vwFolderDrawing(folder) {
