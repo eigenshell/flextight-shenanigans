@@ -9,7 +9,6 @@
 #include "qx_cli_command.h"
 #include "qx_cli_dmax.h"
 #include "qx_cli_engine.h"
-#include "qx_cli_focusmap.h"
 #include "qx_cli_preview.h"
 #include "qx_cli_white.h"
 #include "qx_text.h"
@@ -27,10 +26,6 @@ typedef struct band_call {
   double px;
   size_t bytes;
 } band_call;
-
-typedef struct found_call {
-  const qx_json* record;
-} found_call;
 
 typedef struct check_change {
   const qx_json* frames;
@@ -57,9 +52,7 @@ static int32_t write_follow_call(const void* context, ft_text_buffer* out,
   const follow_call* call = context;
   ft_append_text(out, "{\"task\":{\"name\":");
   write_member_or_null(call->record, "name", out);
-  ft_append_text(out, ",\"kind\":\"scan\",\"srv\":\"queued\",\"bucket\":");
-  write_member_or_null(call->record, "bucket", out);
-  ft_append_text(out, ",\"body\":");
+  ft_append_text(out, ",\"kind\":\"scan\",\"srv\":\"queued\",\"body\":");
   write_member_or_null(call->record, "body", out);
   ft_append_text(out, ",\"src\":");
   write_member_or_null(call->record, "src", out);
@@ -92,9 +85,7 @@ static void ask_the_checks(qx_cli_follow* follow) {
   qx_json* checks =
     qx_cli_engine_ask(follow->facts.engine, ftw_window, "follow",
                       write_follow_call, &call, &error);
-  const qx_json* edge = qx_json_get(checks, "edge");
   const qx_json* band = qx_json_get(checks, "probe_band");
-  if(qx_json_is_object(edge)) follow->edge = qx_json_new_copy(edge);
   if(band != NULL && band->type == QX_JSON_ARRAY) {
     follow->has_band_check = true;
     follow->band = ask_probe_band_or_null(follow->facts.engine, band);
@@ -108,106 +99,9 @@ void qx_cli_follow_begin(qx_cli_follow* follow,
   follow->facts = *facts;
   qx_cli_parts_begin(&follow->parts, facts->engine);
   ask_the_checks(follow);
-  if(follow->edge == NULL && follow->has_band_check == false) {
+  if(follow->has_band_check == false) {
     qx_cli_parts_keep_lines_of(&follow->parts, NO_LINES_KEPT);
   }
-}
-
-static void say_edge(qx_cli_follow* follow, const char* result) {
-  ftw* engine = follow->facts.engine;
-  const char* what = what_of(follow);
-  ft_err error = {""};
-  qx_json* said = qx_cli_engine_json_answer(
-    engine, ftw_edge_said(engine, what, strlen(what), result, strlen(result)),
-    "edge check", &error);
-  const qx_json* lines = qx_json_get(said, "said");
-  for(const qx_json* line = lines != NULL ? lines->first : NULL; line != NULL;
-      line = line->next) {
-    if(line->type == QX_JSON_STRING) fprintf(stderr, "qx: %s\n", line->string);
-  }
-  qx_json_free(said);
-}
-
-static int32_t engine_text(ftw* engine, int status, char** text,
-                           ft_err* error) {
-  if(status < 0) return ft_fail(error, "%s", ftw_error(engine));
-  *text = qx_cli_engine_text_or_null(engine);
-  return *text != NULL ? 0 : ft_fail(error, "out of memory");
-}
-
-static int32_t begin_the_edge(qx_cli_follow* follow, const qx_cli_part* part,
-                              ft_err* error) {
-  ftw* engine = follow->facts.engine;
-  const qx_cli_part* calibrated =
-    qx_cli_parts_calibration_of(&follow->parts, part);
-  if(calibrated->cal_length == 0) {
-    return ft_fail(error, "no calibration before the image");
-  }
-  if(follow->facts.holder_type[0] != '\0' &&
-     ftw_focusmap_use(engine, follow->facts.holder_type) < 0) {
-    return ft_fail(error, "%s", ftw_error(engine));
-  }
-  const char* meta = follow->facts.preview_meta;
-  if(ftw_edge_begin(engine,
-                    (int)number_or_0(qx_json_get(follow->edge, "bucket")),
-                    (const unsigned short*)(const void*)calibrated->cal,
-                    calibrated->cal_length, part->header, part->header_length,
-                    number_or_0(qx_json_get(follow->edge, "along_mm")),
-                    meta[0] != '\0' ? meta : NULL, strlen(meta)) < 0) {
-    return ft_fail(error, "%s", ftw_error(engine));
-  }
-  follow->is_edge_begun = true;
-  return 0;
-}
-
-static void check_the_edge(qx_cli_follow* follow, const qx_cli_part* part,
-                           const uint8_t* lines, size_t length) {
-  if(follow->edge == NULL || follow->is_edge_bad) return;
-  ftw* engine = follow->facts.engine;
-  ft_err error = {""};
-  char* result = NULL;
-  int32_t status = 0;
-  if(follow->is_edge_begun == false) {
-    status = begin_the_edge(follow, part, &error);
-  }
-  if(status == 0) {
-    status = engine_text(
-      engine,
-      ftw_edge_lines(engine, (const unsigned short*)(const void*)lines, length),
-      &result, &error);
-  }
-  if(status == 0) {
-    say_edge(follow, result);
-  } else {
-    follow->is_edge_bad = true;
-    fprintf(stderr, "qx: %s: edge check: %s (not checked)\n", what_of(follow),
-            error.message);
-  }
-  free(result);
-}
-
-static void end_the_edge(qx_cli_follow* follow) {
-  if(follow->is_edge_begun == false || follow->is_edge_bad) return;
-  ftw* engine = follow->facts.engine;
-  ft_err error = {""};
-  char* result = NULL;
-  char* line = NULL;
-  const char* strip = follow->facts.scan->place.id;
-  int32_t status = engine_text(engine, ftw_edge_end(engine), &result, &error);
-  if(status == 0) {
-    say_edge(follow, result);
-    status = engine_text(
-      engine, ftw_edge_join_strip(engine, strip, strlen(strip)), &line, &error);
-  }
-  if(status == 0 && line[0] != '\0') {
-    qx_cli_focusmap_put_line(follow->facts.client, follow->facts.token, line);
-  }
-  if(status != 0) {
-    fprintf(stderr, "qx: %s: edge check: %s (not checked)\n", what_of(follow),
-            error.message);
-  }
-  free(result);
-  free(line);
 }
 
 static void collect_the_band(qx_cli_follow* follow, const uint8_t* lines,
@@ -242,58 +136,12 @@ static void take_window_lines(qx_cli_follow* follow) {
   const qx_cli_part* part = &parts->parts[QX_CLI_PART_WINDOW_CROP];
   size_t line_bytes = parts->window_line_bytes;
   if(parts->window_lines_length == 0 || line_bytes == 0) return;
-  check_the_edge(follow, part, parts->window_lines, parts->window_lines_length);
   if(follow->has_band_check) {
     collect_the_band(follow, parts->window_lines, parts->window_lines_length,
                      line_bytes);
   }
   follow->lines_seen += (uint32_t)(parts->window_lines_length / line_bytes);
   qx_cli_parts_forget_window_lines(parts);
-}
-
-static int32_t write_found_call(const void* context, ft_text_buffer* out,
-                                ft_err* error) {
-  (void)error;
-  const found_call* call = context;
-  ft_append_text(out, "{\"bucket\":");
-  write_member_or_null(call->record, "bucket", out);
-  ft_append_text(out, ",\"scan\":");
-  write_member_or_null(call->record, "scan", out);
-  ft_append_text(out, ",\"found\":");
-  write_member_or_null(call->record, "found", out);
-  ft_append_text(out, "}");
-  return 0;
-}
-
-static void put_the_probes_peak_into_the_map(qx_cli_follow* follow) {
-  ftw* engine = follow->facts.engine;
-  int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS];
-  qx_cli_engine_local_clock(clock);
-  ft_err error = {""};
-  found_call call = {follow->facts.task->record};
-  char* text = NULL;
-  char* line = NULL;
-  int day = ftw_day(engine, (const int*)clock, QX_CLI_ENGINE_CLOCK_PARTS);
-  int32_t status = 0;
-  if(day < 0) {
-    status = ft_fail(&error, "%s", ftw_error(engine));
-  } else {
-    text = qx_write_into_new_text(write_found_call, &call, &error);
-    status = text != NULL ? 0 : -1;
-  }
-  if(status == 0) {
-    status =
-      engine_text(engine, ftw_focusmap_found(engine, text, strlen(text), day),
-                  &line, &error);
-  }
-  if(status == 0) {
-    qx_cli_focusmap_put_line(follow->facts.client, follow->facts.token, line);
-  } else {
-    fprintf(stderr, "qx: %s: focus map not updated: %s\n", what_of(follow),
-            error.message);
-  }
-  free(text);
-  free(line);
 }
 
 static int32_t write_band_call(const void* context, ft_text_buffer* out,
@@ -402,7 +250,6 @@ static void end_the_band(qx_cli_follow* follow) {
      qx_json_is_js_truthy(found) == false) {
     return;
   }
-  put_the_probes_peak_into_the_map(follow);
   check_only_for_the_record(follow);
 }
 
@@ -435,14 +282,12 @@ void qx_cli_follow_take(qx_cli_follow* follow, const qx_cli_record* record) {
   }
   if(record->type == QX_CLI_RECORD_END &&
      qx_cli_record_ends_task_data(record)) {
-    end_the_edge(follow);
     end_the_band(follow);
   }
 }
 
 void qx_cli_follow_free(qx_cli_follow* follow) {
   qx_cli_parts_free(&follow->parts);
-  qx_json_free(follow->edge);
   qx_json_free(follow->band);
   free(follow->band_lines);
   memset(follow, 0, sizeof *follow);

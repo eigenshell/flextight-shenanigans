@@ -8,10 +8,8 @@ function pull(j) {
   j.td = SD.open({ strip: s, name: j.name, id: j.id, boot: lastQ.boot || 0, live: 1, keep });
   if (j.kind === "preview") pvFollow(j.td);
   else if (j.window) {
-    const td = j.td,
-      checks = windowChecks(j);
-    edgeFollow(j, td, checks);
-    afterFollow(j, td, checks);
+    const td = j.td;
+    afterFollow(j, td);
     if (j.body && j.body.single_pass) filmShiftFollow(j, td);
     focusCropsReceivedSay(s, j, td);
     if (j.kind === "scan") wrFollow(s, j.name, j.id, j.frames, td);
@@ -21,8 +19,8 @@ function pull(j) {
 }
 const windowChecks = (j) =>
   ft("window", "follow", JSON.stringify({
-    task: { name: j.name, kind: j.kind, srv: j.srv, bucket: j.bucket, body: j.body, src: j.src },
-  })).catch(() => ({ edge: null, probe_band: null }));
+    task: { name: j.name, kind: j.kind, srv: j.srv, body: j.body, src: j.src },
+  })).catch(() => ({ probe_band: null }));
 function follow(j) {
   if (task !== j) {
     task = j;

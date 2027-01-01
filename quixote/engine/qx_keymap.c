@@ -21,11 +21,11 @@ static const binding COMMON_TO_EVERY_PRESET[] = {
 };
 
 static const binding QWERTY[] = {
-  {"q", "d+"},          {"a", "d-"},         {"w", "c+"},   {"s", "c-"},
-  {"e", "m+"},          {"d", "m-"},         {"r", "y+"},   {"f", "y-"},
-  {"t", "left"},        {"g", "right"},      {"n", "name"}, {"z", "zoom"},
-  {"c", "split-here"},  {"v", "merge-next"}, {"u", "res+"}, {"j", "res-"},
-  {"m", "probe-focus"}, {"i", "invert"},     {NULL, NULL},
+  {"q", "d+"},         {"a", "d-"},         {"w", "c+"},   {"s", "c-"},
+  {"e", "m+"},         {"d", "m-"},         {"r", "y+"},   {"f", "y-"},
+  {"t", "left"},       {"g", "right"},      {"n", "name"}, {"z", "zoom"},
+  {"c", "split-here"}, {"v", "merge-next"}, {"u", "res+"}, {"j", "res-"},
+  {"i", "invert"},     {NULL, NULL},
 };
 
 static const binding DVORAK[] = {
@@ -33,8 +33,8 @@ static const binding DVORAK[] = {
   {"<", "c+"},         {"o", "c-"},   {".", "m+"},   {">", "m+"},
   {"e", "m-"},         {"p", "y+"},   {"u", "y-"},   {"y", "left"},
   {"i", "right"},      {"b", "name"}, {"f", "zoom"}, {"j", "split-here"},
-  {"k", "merge-next"}, {"g", "res+"}, {"h", "res-"}, {"m", "probe-focus"},
-  {"c", "invert"},     {NULL, NULL},
+  {"k", "merge-next"}, {"g", "res+"}, {"h", "res-"}, {"c", "invert"},
+  {NULL, NULL},
 };
 
 static const binding WITH_CTRL_HELD_IN_EVERY_PRESET[] = {
@@ -81,7 +81,6 @@ static const binding ACTIONS_IN_DIALOG_ORDER[] = {
   {"redo-edit", "redo"},
   {"res+", "resolution up"},
   {"res-", "resolution down"},
-  {"probe-focus", "probe focus on / off"},
   {"invert", "strip printed / as scanned"},
   {NULL, NULL},
 };

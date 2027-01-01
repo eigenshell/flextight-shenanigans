@@ -20,7 +20,6 @@ static const gated_feature gated_until_tested_on_a_scanner[] = {
   {"window", "--window", TEST_ON_THE_REAL_SCANNER_ISSUE},
   {"microcode-send", "microcode send", TEST_ON_THE_REAL_SCANNER_ISSUE},
   {"setup-wifi", "setup wifi", TEST_ON_THE_REAL_SCANNER_ISSUE},
-  {"focusmap-put", "focusmap put", TEST_ON_THE_REAL_SCANNER_ISSUE},
 };
 
 static const gated_feature* gated_feature_or_null(const char* name) {

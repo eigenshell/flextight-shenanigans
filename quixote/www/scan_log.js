@@ -4,7 +4,6 @@
 const SCAN_LOG_LINES_WAITING_MOST = 50000;
 const SCAN_LOG_LINES_NOT_STARTED_MOST = 1000;
 const SCAN_LOG_SCANS_NOT_STARTED_MOST = 100;
-const SCAN_LOG_FOCUS_MAP_AS_IN_ITS_CAUSE = "as in its cause";
 const SCAN_LOG_PAUSES_BY_FAILURES_IN_A_ROW_MS = [8000, 8000, 16000, 32000, 60000];
 const SCAN_LOG_PLACE_AGAIN_AFTER_MS = 8000;
 const SCAN_LOG_WAITS_FOR_OTHERS_MOST_MS = 2000;
@@ -77,7 +76,7 @@ const scanLogs = new Set(),
 const scanLogNew = (dir, folder) => Object.assign(scanLogLines(SCAN_LOG_LINES_WAITING_MOST), {
   dir, folder, name: "", bytes: 0, block: null, file: null, refused: new Map(), unsure: null, failuresInARow: 0,
   failed: { times: 0, why: "" }, isDropped: false, busy: Promise.resolve(), queued: null, cancelTimer: null,
-  lockAsked: new AbortController(), writable: null, batch: null, discard: null, focusMapLine: null });
+  lockAsked: new AbortController(), writable: null, batch: null, discard: null });
 
 const scanLogIsDiscarded = (scanId) => [scanId, scanFolderKnownOf(scanId)].some((folder) => scanLogFoldersDiscarded.has(folder));
 function scanLogLinesOf(scanId) {
@@ -284,16 +283,6 @@ function scanLogOwnLines(log) {
             ...(lines ? [scanLogEntry("log.dropped", { lines }, [])] : [])],
   };
 }
-function scanLogFocusMapOnce(log, entry) {
-  const { focus_map: focusMap } = entry.fields,
-    isRead = entry.topic === "start.scan" && typeof focusMap === "string" && focusMap !== SCAN_LOG_UNREADABLE,
-    known = log.focusMapLine;
-  if (!isRead) return entry;
-  if (known && known.file === log.file && known.fields.focus_map === focusMap)
-    return { fields: { ...entry.fields, focus_map: SCAN_LOG_FOCUS_MAP_AS_IN_ITS_CAUSE }, causes: [...entry.causes, known] };
-  log.focusMapLine = entry;
-  return entry;
-}
 function scanLogEncode(log, nextBlock, lastOrder) {
   const own = scanLogOwnLines(log),
     batch = { name: log.name, position: log.bytes, lines: scanLogWaitingUpTo(log, lastOrder), own },
@@ -307,7 +296,7 @@ function scanLogEncode(log, nextBlock, lastOrder) {
   }
   for (const entry of entries) {
     const { preview } = entry,
-      { fields, causes } = scanLogFocusMapOnce(log, entry),
+      { fields, causes } = entry,
       isAboutThePreview = preview && !("frame" in fields || "frames" in fields || "preview" in fields),
       line = { t: entry.t, topic: entry.topic, fields: isAboutThePreview ? { ...fields, preview } : fields,
                causes: causes.filter((cause) => cause.file === log.file) };

@@ -8,6 +8,4 @@
 int32_t file_write_windows_whole_and_sync(const char* path, const char* bytes,
                                           size_t length_bytes);
 
-int32_t file_write_windows_replace(const char* from_path, const char* to_path);
-
 #endif

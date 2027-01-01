@@ -16,16 +16,13 @@ double ft_get_focus_width_k(double dof95_steps) {
 
 void ft_begin_focus_probe(ft_focus_probe* probe, double dof95_steps,
                           int64_t step_steps, int64_t centre_steps,
-                          double width_ratio, double reference_score,
-                          int32_t lean, int64_t reach_steps) {
-  bool is_bucket_width_measured = width_ratio > 0 && isfinite(width_ratio);
+                          double reference_score, int32_t lean,
+                          int64_t reach_steps) {
   probe->is_single_pass = false;
   probe->prior_centre_steps = centre_steps;
   probe->crop_spacing_steps = step_steps > 0 ? step_steps : 1;
   probe->dof95_steps = dof95_steps;
-  probe->curve_k_model_times_width_ratio =
-    ft_get_focus_width_k(dof95_steps) *
-    (is_bucket_width_measured ? width_ratio : 1.0);
+  probe->curve_k_model = ft_get_focus_width_k(dof95_steps);
   probe->band_reference_score_or_0 =
     reference_score > 0 && isfinite(reference_score) ? reference_score : 0;
   probe->first_side_plus_or_minus_1 = lean < 0 ? -1 : 1;
@@ -46,9 +43,9 @@ uint32_t ft_get_first_focus_crops(const ft_focus_probe* probe,
 
 void ft_begin_single_pass_focus_probe(ft_focus_probe* probe, double dof95_steps,
                                       int64_t step_steps, int64_t centre_steps,
-                                      double width_ratio, int64_t reach_steps) {
-  ft_begin_focus_probe(probe, dof95_steps, step_steps, centre_steps,
-                       width_ratio, 0, 1, reach_steps);
+                                      int64_t reach_steps) {
+  ft_begin_focus_probe(probe, dof95_steps, step_steps, centre_steps, 0, 1,
+                       reach_steps);
   probe->is_single_pass = true;
 }
 
@@ -195,7 +192,7 @@ static bool has_decided_by_reference_rule3(const ft_focus_probe* probe,
                                            const double* scores, uint32_t count,
                                            ft_focus_verdict* verdict) {
   double reference = probe->band_reference_score_or_0;
-  double k = probe->curve_k_model_times_width_ratio;
+  double k = probe->curve_k_model;
   uint32_t best = 0;
   for(uint32_t i = 1; i < count; i++) {
     if(scores[i] > scores[best]) best = i;
@@ -294,7 +291,6 @@ static ft_focus_verdict judge_single_pass(const ft_focus_probe* probe,
   }
   verdict.outcome = FT_PROBE_DONE;
   verdict.why_no_focus = FT_PROBE_WHY_FOUND;
-  verdict.bracketed_curve_k_or_0 = verdict.curve_k;
   return verdict;
 }
 
@@ -360,12 +356,11 @@ ft_focus_verdict ft_judge_focus_probe(const ft_focus_probe* probe) {
     if(fit_concave_log_parabola(x, y, &peak, &top_score, &k)) {
       verdict.focus_peak_steps = peak;
       verdict.in_focus_score_estimate = top_score;
-      verdict.bracketed_curve_k_or_0 = k;
       verdict.curve_k = k;
     } else {
       verdict.focus_peak_steps = x[1];
       verdict.in_focus_score_estimate = y[1];
-      verdict.curve_k = probe->curve_k_model_times_width_ratio;
+      verdict.curve_k = probe->curve_k_model;
     }
     return verdict;
   }
@@ -374,7 +369,7 @@ ft_focus_verdict ft_judge_focus_probe(const ft_focus_probe* probe) {
   uint32_t high = top < end_neighbour_rule_4b ? end_neighbour_rule_4b : top;
   double peak = estimate_peak_from_two_crops(
     (double)offsets[low], scores[low], (double)offsets[high], scores[high],
-    probe->curve_k_model_times_width_ratio);
+    probe->curve_k_model);
   int32_t side = top == count - 1 ? 1 : -1;
   double ahead_rule_4e = side * (peak - (double)offsets[top]);
   if(ahead_rule_4e < MIN_STEPS_AHEAD * (double)step) {

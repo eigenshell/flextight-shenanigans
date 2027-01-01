@@ -24,8 +24,6 @@
 
 #define PAGE_PATH_MAX_BYTES 600
 #define FILE_LINE_BYTES 600
-#define SET_ASIDE_PATH_MAX_BYTES 600
-#define SET_ASIDE_SUFFIX ".bad"
 #define RECORD_FILE_BYTES_AT_MOST (64L * 1024 * 1024)
 #define RECORD_FILE_TOO_LARGE "larger than 64 MiB"
 #define LOG_LINE_START "ftwebd: "
@@ -41,9 +39,9 @@ typedef struct record_file {
 } record_file;
 
 static record_file g_record_files[] = {
-  {"focus.txt", "focus.txt", false},       {"dmax.txt", "dmax.txt", false},
-  {"faulty.txt", "faulty.txt", false},     {"focusmap", "focusmap.txt", false},
-  {"darklevels", "darklevels.dat", false}, {SC_TLS_RECORD_NAME, NULL, false},
+  {"focus.txt", "focus.txt", false},   {"dmax.txt", "dmax.txt", false},
+  {"faulty.txt", "faulty.txt", false}, {"darklevels", "darklevels.dat", false},
+  {SC_TLS_RECORD_NAME, NULL, false},
 };
 
 static const char* www_directory;
@@ -129,21 +127,6 @@ static void reply_page(void* context, sc_api_reply* reply, const char* name,
     return;
   }
   file_reply_windows_static(reply, path, if_none_match);
-}
-
-static void set_record_aside(void* context, const char* name) {
-  const char* file = file_of_record_or_null(name);
-  if(file == NULL) return;
-  char aside[SET_ASIDE_PATH_MAX_BYTES];
-  char line[FILE_LINE_BYTES + SET_ASIDE_PATH_MAX_BYTES];
-  snprintf(aside, sizeof aside, "%s" SET_ASIDE_SUFFIX, file);
-  if(file_write_windows_replace(file, aside) != 0) {
-    snprintf(line, sizeof line, "cannot rename %s to %s (Windows error %lu)",
-             file, aside, (unsigned long)GetLastError());
-  } else {
-    snprintf(line, sizeof line, "%s: kept as %s", file, aside);
-  }
-  log_line(context, line);
 }
 
 static void leave_unreadable_record_in_place(void* context, record_file* record,
@@ -237,7 +220,6 @@ static const sc_platform PLATFORM = {
   .reply_page_or_404 = reply_page,
   .borrow_record_or_null = borrow_record,
   .give_back_record_or_null = give_back_record,
-  .set_aside_record_or_null = set_record_aside,
   .wake = net_windows_wake_hook,
   .append_status = append_status,
 };

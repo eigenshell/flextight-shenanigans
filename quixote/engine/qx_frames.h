@@ -96,9 +96,6 @@ const ft_job* qx_frames_plan_else_base_or_null(const qx_frames* frames);
 
 int32_t qx_frames_find_slot_or_minus1(const ft_job* job, int32_t frame);
 
-void qx_frames_preview_axes(const char* preview_meta, size_t meta_length,
-                            int32_t ccd_centre_pixel, ft_axes* axes);
-
 void qx_frames_preview_axes_else_on(const char* preview_meta,
                                     size_t meta_length,
                                     int32_t ccd_centre_pixel,

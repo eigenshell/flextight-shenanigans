@@ -68,8 +68,6 @@ function scanSync() {
     decision: dec,
     scan_ppi: openScan ? openScan.ppi : 0,
     ppi: framePpiOverride,
-    focus_probe: frameProbeOverride,
-    focus_probe_on: probeOn() ? 1 : 0,
     fastest: frameFastestOverride,
     dust: Object.fromEntries(frames.map((f) => [f.n, dustOf(f.n)])),
     detail: nrs,
@@ -182,7 +180,6 @@ async function edits() {
   dec = r.dec;
   for (const f of sc.frames) if (!fitsTheFolder(f.n) && !f.raw && dec[f.n] === "confirmed") dec[f.n] = "pending";
   framePpiOverride = r.ppi;
-  frameProbeOverride = r.focus_probe;
   frameFastestOverride = r.fastest;
   dusts = r.dust;
   nrs = r.detail;

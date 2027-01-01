@@ -24,7 +24,8 @@ static qx_frames* new_strip(void) {
 
 static void box_at_mm(double along_mm, double along_length_mm, double box[4]) {
   ft_axes axes;
-  qx_frames_preview_axes("", 0, FT_DEFAULT_CCD_CENTRE_PIXEL, &axes);
+  qx_frames_preview_axes_else_on("", 0, FT_DEFAULT_CCD_CENTRE_PIXEL, NULL,
+                                 &axes);
   box[0] = (along_mm - axes.line_0_centre_along_mm) / axes.mm_per_line;
   box[1] = (ACROSS_AT_MM - axes.pixel_0_centre_across_mm) / axes.mm_per_pixel;
   box[2] = along_length_mm / axes.mm_per_line;
@@ -237,11 +238,12 @@ static void test_preview_axes_follow_the_header_ppi(void) {
   static const char AT_266[] = "px=666\nppi=266.6667\nx=2\nbin=12\n";
   static const char AT_525[] = "px=666\nppi=525\nx=2\nbin=12\n";
   ft_axes standard, at_525, at_266;
-  qx_frames_preview_axes("", 0, FT_DEFAULT_CCD_CENTRE_PIXEL, &standard);
-  qx_frames_preview_axes(AT_525, strlen(AT_525), FT_DEFAULT_CCD_CENTRE_PIXEL,
-                         &at_525);
-  qx_frames_preview_axes(AT_266, strlen(AT_266), FT_DEFAULT_CCD_CENTRE_PIXEL,
-                         &at_266);
+  qx_frames_preview_axes_else_on("", 0, FT_DEFAULT_CCD_CENTRE_PIXEL, NULL,
+                                 &standard);
+  qx_frames_preview_axes_else_on(AT_525, strlen(AT_525),
+                                 FT_DEFAULT_CCD_CENTRE_PIXEL, NULL, &at_525);
+  qx_frames_preview_axes_else_on(AT_266, strlen(AT_266),
+                                 FT_DEFAULT_CCD_CENTRE_PIXEL, NULL, &at_266);
   CHECK_NEAR(standard.mm_per_line, 25.4 / 525, 1e-12);
   CHECK_NEAR(at_525.mm_per_line, standard.mm_per_line, 1e-12);
   CHECK_NEAR(at_525.mm_per_pixel, standard.mm_per_pixel, 1e-12);
@@ -255,8 +257,8 @@ static const char PREVIEW_ON_3X6X6[] =
 static void box_on_3x6x6(double along_mm, double across_mm,
                          double across_width_mm, double box[4]) {
   ft_axes axes;
-  qx_frames_preview_axes(PREVIEW_ON_3X6X6, strlen(PREVIEW_ON_3X6X6),
-                         FT_DEFAULT_CCD_CENTRE_PIXEL, &axes);
+  qx_frames_preview_axes_else_on(PREVIEW_ON_3X6X6, strlen(PREVIEW_ON_3X6X6),
+                                 FT_DEFAULT_CCD_CENTRE_PIXEL, NULL, &axes);
   box[0] = (along_mm - axes.line_0_centre_along_mm) / axes.mm_per_line;
   box[1] = (across_mm - axes.pixel_0_centre_across_mm) / axes.mm_per_pixel;
   box[2] = FRAME_ALONG_MM / axes.mm_per_line;
@@ -305,10 +307,11 @@ static void test_preview_meta_without_a_holder_reads_as_offset_0(void) {
   static const char ON_24X217[] =
     "px=666\nppi=525\nx=2\nbin=12\nholder=24x217\n";
   ft_axes without_holder, on_24x217;
-  qx_frames_preview_axes(WITHOUT_HOLDER, strlen(WITHOUT_HOLDER),
-                         FT_DEFAULT_CCD_CENTRE_PIXEL, &without_holder);
-  qx_frames_preview_axes(ON_24X217, strlen(ON_24X217),
-                         FT_DEFAULT_CCD_CENTRE_PIXEL, &on_24x217);
+  qx_frames_preview_axes_else_on(WITHOUT_HOLDER, strlen(WITHOUT_HOLDER),
+                                 FT_DEFAULT_CCD_CENTRE_PIXEL, NULL,
+                                 &without_holder);
+  qx_frames_preview_axes_else_on(ON_24X217, strlen(ON_24X217),
+                                 FT_DEFAULT_CCD_CENTRE_PIXEL, NULL, &on_24x217);
   CHECK(memcmp(&without_holder, &on_24x217, sizeof on_24x217) == 0);
 }
 

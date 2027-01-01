@@ -277,10 +277,8 @@ static int32_t find_the_window(develop_run* run, ft_err* error) {
   int32_t result = 0;
   if(holder[0] == '\0') {
     result = ft_fail(error, "scan %s has no holder", run->scan.place.id);
-  } else if(ftw_focusmap_load(run->engine, NULL, 0) < 0) {
-    result = ft_fail(error, "focus map: %s", ftw_error(run->engine));
   } else {
-    result = qx_cli_tasks_find_planned(run->engine, run->scan.place.id, holder,
+    result = qx_cli_tasks_find_planned(run->engine, run->scan.place.id,
                                        run->named.name, &run->task, error);
   }
   qx_json_free(facts);

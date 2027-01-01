@@ -85,7 +85,7 @@ One image area on a strip.
 _Avoid_: exposure, picture
 
 **Focus curve**:
-The in-focus CCD and lens positions for every scale on one scanner: the scanner's own fit, else the motor positions stored in the scanner, else the built-in lens model.
+The in-focus CCD and lens positions for every scale on one scanner: the one Determine focus stored on the scan server, else the motor positions stored in the scanner, else the built-in lens model.
 _Avoid_: lens curve, focus baseline, optics positions
 
 **Focus offset**:
@@ -100,21 +100,13 @@ _Avoid_: focus calibration, lens fit, autofocus
 The CCD pixel that stays in place while the optical scale changes, counted from window x = 0. FlexColor measures it at calibration and the scanner keeps it in motor position slot 15; without a usable one it is 4000.
 _Avoid_: optical axis, midline
 
-**Motor positions file**:
-FlexColor's export of the scanner's current motor positions: twenty numbered slots of CCD, lens and drum positions. Importing one sets the focus curve; exporting one carries the focus curve and focus map out.
-_Avoid_: positions file, FlexColor focus file, motor table
-
 **Motor positions in the scanner**:
-The same twenty slots in the scanner's flash. The scan server reads them with every preview and never writes them.
+Twenty numbered slots of CCD, lens and drum positions in the scanner's flash, last written by FlexColor. The scan server reads them with every preview and never writes them.
 _Avoid_: flash table, parameter page
 
 **Focus point**:
 One slot of the motor positions that holds a CCD and lens position in focus at one scale; FlexColor's focus curve is the lens fit through four of them.
 _Avoid_: calibration point, control point
-
-**Focus map**:
-The scanner's record of recent focus peaks per holder and scale; where focus starts when nothing closer is known.
-_Avoid_: focus table
 
 **Strip focus**:
 The focus peak found for each frame of one strip, kept with the scan; where the next frame's focus starts.
@@ -125,7 +117,7 @@ Scanning one band of a frame at several focus offsets to find the offset where i
 _Avoid_: focus peek, sweep, focus search, focus run
 
 **Focus verdict**:
-What the focus module concludes from a focus probe or the focus map: next crop, peak found, or no focus (with why). Focus only judges; the caller decides what to scan next.
+What the focus module concludes from a focus probe: next crop, peak found, or no focus (with why). Focus only judges; the caller decides what to scan next.
 _Avoid_: focus decision, focus result
 
 **Dmax**:

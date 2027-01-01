@@ -312,6 +312,7 @@ int32_t ft_plan_scans(ft_job* job,
   bool probes[FT_MAX_FRAMES_PER_STRIP];
   bool speeds_over_dmax[FT_MAX_FRAMES_PER_STRIP];
   double smallest_target = 0;
+  double largest_target = 0;
   uint32_t selected_count = 0;
   for(uint32_t index = 0; index < job->frame_count; index++) {
     const ft_job_frame* frame = &job->frames[index];
@@ -340,7 +341,9 @@ int32_t ft_plan_scans(ft_job* job,
     if(smallest_target == 0 || target < smallest_target) {
       smallest_target = target;
     }
+    if(target > largest_target) largest_target = target;
   }
+  const bool has_one_target = smallest_target == largest_target;
   if(selected_count == 0) return ft_fail(error, "scan: no frames selected");
   for(uint32_t index = 0; index < job->frame_count; index++) {
     job->frames[index].is_included = false;
@@ -354,9 +357,9 @@ int32_t ft_plan_scans(ft_job* job,
   for(uint32_t run_start = 0; run_start < selected_count;
       run_start = run_end + 1) {
     run_end = run_start;
-    while(probes[run_start] == false &&
+    while(has_one_target &&
+          probes[run_start] == false &&
           run_end + 1 < selected_count &&
-          targets[run_end + 1] == targets[run_start] &&
           probes[run_end + 1] == probes[run_start] &&
           speeds_over_dmax[run_end + 1] == speeds_over_dmax[run_start]) {
       run_end++;

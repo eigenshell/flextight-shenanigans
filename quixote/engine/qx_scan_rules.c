@@ -33,10 +33,6 @@ static bool is_string(const qx_json* value) {
   return value != NULL && value->type == QX_JSON_STRING;
 }
 
-static bool is_missing_or_null(const qx_json* value) {
-  return value == NULL || value->type == QX_JSON_NULL;
-}
-
 static const qx_json* member_for_frame(const qx_json* object,
                                        const qx_json* frame_number) {
   if(qx_json_is_object(object) == false || is_number(frame_number) == false)
@@ -325,8 +321,6 @@ static void write_frame_entry(const qx_json* in, const qx_json* frame,
   const qx_json* decision =
     member_for_frame(qx_json_get(in, "decision"), frame);
   const qx_json* ppi = member_for_frame(qx_json_get(in, "ppi"), frame);
-  const qx_json* probe =
-    member_for_frame(qx_json_get(in, "focus_probe"), frame);
   const qx_json* fastest = member_for_frame(qx_json_get(in, "fastest"), frame);
   const qx_json* dust = member_for_frame(qx_json_get(in, "dust"), frame);
   const qx_json* detail = member_for_frame(qx_json_get(in, "detail"), frame);
@@ -342,10 +336,6 @@ static void write_frame_entry(const qx_json* in, const qx_json* frame,
     write_member("ppi", out);
     qx_json_write(ppi, out);
   }
-  write_member("focus_probe", out);
-  bool is_probe_on = qx_json_is_js_truthy(qx_json_get(in, "focus_probe_on"));
-  write_copy_or(probe, is_missing_or_null(probe) == false,
-                is_probe_on ? "1" : "0", out);
   write_member("fastest", out);
   ft_append_text(out, qx_json_is_js_truthy(fastest) ? "true" : "false");
   write_member("hdr", out);

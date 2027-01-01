@@ -142,8 +142,6 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     ["--library", "x", "look", "s", "--frame", "1", "--nr", "maybe"],
     ["--library", "x", "print", "s", "--reset"],
     ["--library", "x", "render", "s", "--frame", "0"],
-    ["--sancho", "https://127.0.0.1:1", "focusmap", "put"],
-    ["--sancho", "https://127.0.0.1:1", "focusmap", "get", "f"],
     ["--sancho", "https://127.0.0.1:1", "faulty"],
     ["--sancho", "https://127.0.0.1:1", "faulty", "put"],
     ["--sancho", "https://127.0.0.1:1", "faulty", "get", "f"],
@@ -166,8 +164,7 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
         "library-make", "render-no-scan", "look-no-frame",
         "clicks-no-frame", "three-clicks", "paper-for-ls", "name-for-look",
         "nr-maybe", "reset-for-print",
-        "frame-zero", "focusmap-put-no-file", "focusmap-get-a-file",
-        "faulty-alone", "faulty-put-no-file", "faulty-get-a-file",
+        "frame-zero", "faulty-alone", "faulty-put-no-file", "faulty-get-a-file",
         "faulty-for-status", "probe-for-status", "window-of-three-numbers",
         "window-without-a-holder", "window-on-autodetect", "log-alone",
         "log-take-over", "log-library", "log-frame"])
@@ -186,7 +183,6 @@ UNTESTED_ON_A_SCANNER = [
                             "--holder", "24x217"]),
     ("microcode-send", "microcode send", ["microcode", "send", "f"]),
     ("setup-wifi", "setup wifi", ["setup", "wifi"]),
-    ("focusmap-put", "focusmap put", ["focusmap", "put", "f"]),
 ]
 
 
@@ -1632,13 +1628,7 @@ def test_a_slowed_scan_says_nothing_of_dmax_or_its_unclipped_white(
     assert list(folder.glob("scans/*/raw/1_%02d.dng" % SHORTEST_FRAME))
 
 
-def the_focus_map(tools, s, tmp_path):
-    r = qx(tools, s, "focusmap", "get", config=tmp_path)
-    assert r.returncode == 0, r.stderr
-    return r.stdout
-
-
-def test_an_unbinned_scan_is_ftdevs_puts_dmax_and_edge_and_is_redone(
+def test_a_scan_puts_dmax_and_a_scan_again_redoes_it(
         tools, ftdev, tmp_path):
     s, scan, folder = one_frame_scan(tools, tmp_path,
                                      {"FTIO_FAKE_DARK_NOISE": "1"},
@@ -1670,16 +1660,6 @@ def test_an_unbinned_scan_is_ftdevs_puts_dmax_and_edge_and_is_redone(
             known = [str(tmp_path / (spool.stem + ".dmax.txt"))]
             Path(known[0]).write_text(table)
         assert (s.cwd / "dmax.txt").read_text() == table
-        text = the_focus_map(tools, s, tmp_path)
-        lines = text.splitlines()
-        assert [x for x in lines if x.split()[2:3] == ["edge"]], lines
-        (tmp_path / "map.txt").write_text(text)
-        r = qx(tools, s, "--json", "focusmap", "put",
-               str(tmp_path / "map.txt"), config=tmp_path,
-               env={"QX_UNTESTED": "focusmap-put"})
-        assert r.returncode == 0, r.stderr
-        assert json_lines(r.stdout) == [{"event": "focusmap", "changed": 1}]
-        assert the_focus_map(tools, s, tmp_path) == text
         [first] = [e["id"] for e in json_lines(scan.stdout)
                    if e["event"] == "task" and e["kind"] == "preview"]
         r = qx(tools, s, "--library", str(folder), "rm", made.name,
@@ -1714,8 +1694,6 @@ def test_a_probe_sweeps_then_focuses_and_records_the_focus(tools, tmp_path):
         [line] = [x for x in sj["focus"].splitlines()
                   if x.startswith("frame %d = " % SHORTEST_FRAME)]
         assert line.split()[5] == str(focus["offset"])
-        lines = the_focus_map(tools, s, tmp_path).splitlines()
-        assert [x for x in lines if x.split()[2:3] == ["peaks"]], lines
     finally:
         s.close()
 

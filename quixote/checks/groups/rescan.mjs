@@ -161,7 +161,7 @@ export const checks = {
     page.go("s=" + SECOND);
     letGo();
     await theReviewIsAtRest(page, SECOND_ID);
-    await page.run('post("/api/tasks", { strip: cur, kind: "preview", name: "strip", then: "wait", holder: focusMapHolderType })');
+    await page.run('post("/api/tasks", { strip: cur, kind: "preview", name: "strip", then: "wait", holder: holderOf() })');
     await page.until('lastQ.tasks.at(-1).strip === cur && lastQ.tasks.at(-1).state === "done"', "the other film's preview");
     await everythingIsWritten(page);
     assert.ok(areCopyAndNoteKept(disk) && !frameInTheRecord(disk, 1).raw);

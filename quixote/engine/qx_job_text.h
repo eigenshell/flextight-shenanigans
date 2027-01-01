@@ -12,7 +12,6 @@ char* qx_job_text_changed(const char* was, size_t was_length, const char* now,
                           size_t now_length);
 
 char* qx_job_text_with_probes(const char* text, size_t length,
-                              const int32_t* frame_and_probe_pairs,
-                              size_t pair_count, int32_t default_probe);
+                              bool is_probe_on);
 
 #endif

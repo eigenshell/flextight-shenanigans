@@ -107,13 +107,7 @@ async function undoStep(dir, step) {
   if (frame(sel)) pick(sel);
   return r;
 }
-const probesNow = (t) =>
-  ft(
-    "jobWithProbes",
-    t,
-    Object.entries(frameProbeOverride).flatMap(([n, v]) => [+n, v ? 1 : 0]),
-    probeOn() ? 1 : 0,
-  );
+const probesNow = (t) => ft("jobWithProbes", t, probeOn());
 const nearest = (f) =>
   queueCallUntilInputHolds(
     "nearest",

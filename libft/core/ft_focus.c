@@ -107,15 +107,6 @@ static double find_ccd_position_with_its_own_focal_length(const ft_lens* lens,
 int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                                  int64_t* ccd_steps, int64_t* lens_steps) {
   if(is_scale_in_range(scale_ppi) == false) return -1;
-  return ft_find_optics_positions_at_any_scale(lens, scale_ppi, ccd_steps,
-                                               lens_steps);
-}
-
-int32_t ft_find_optics_positions_at_any_scale(const ft_lens* lens,
-                                              double scale_ppi,
-                                              int64_t* ccd_steps,
-                                              int64_t* lens_steps) {
-  if(isfinite(scale_ppi) == false || !(scale_ppi > 0)) return -1;
   if(is_lens_finite_and_positive(lens) == false) return -1;
 
   double magnification = lens->pixel_pitch_inches * scale_ppi;

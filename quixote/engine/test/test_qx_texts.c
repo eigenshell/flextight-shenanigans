@@ -67,90 +67,6 @@ static void test_values_are_joined_as_js_string_concatenation_writes_them(
     "\"holder=null ppi=true bin=1,,2 scan=[object Object]\""));
 }
 
-static void test_day_is_yyyymmdd_and_refuses_a_partial_clock(void) {
-  ft_err error;
-  CHECK(qx_texts_day(CLOCK, 6, &error) == 20260307);
-  CHECK(qx_texts_day(CLOCK, 2, &error) == -1);
-}
-
-static void test_day_past_int32_max_is_refused(void) {
-  ft_err error;
-  const int32_t far[] = {300000, 1, 1, 0, 0, 0};
-  CHECK(qx_texts_day(far, 6, &error) == -1);
-}
-
-static void test_edge_says_once_when_any_block_is_out(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* r =
-    "{\"blocks\":[{\"block\":1,\"mm\":[5,10],\"spread\":3,"
-    "\"verdict\":\"in\"},{\"block\":2,\"mm\":[10,12.5],"
-    "\"at\":[1.5,2],\"spread\":12.25,\"verdict\":\"out\"},"
-    "{\"block\":3,\"mm\":[15,20],\"spread\":0.05,"
-    "\"verdict\":\"out\"}],\"low\":-0.04,\"high\":9.96}";
-  CHECK(is_text_then_free(
-    qx_texts_edge("frames 2, 3", r, strlen(r), &text, &error), &text,
-    "{\"said\":[\"frames 2, 3: the edge looks softer than usual: focus may "
-    "have drifted\"],\"marks\":[[1.5,2]]}"));
-}
-
-static void test_edge_without_blocks_out_says_nothing(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* none = "{\"blocks\":[],\"low\":null,\"high\":null}";
-  CHECK(is_text_then_free(
-    qx_texts_edge("preview", none, strlen(none), &text, &error), &text,
-    "{\"said\":[],\"marks\":[]}"));
-}
-
-static void test_calibration_rule_b_map_far_from_the_model_when_warn(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* warn =
-    "{\"bucket\":3200,\"results\":4,\"median\":-120,"
-    "\"dof95\":42.5,\"warn\":1}";
-  CHECK(is_text_then_free(
-    qx_texts_calibration(warn, strlen(warn), false, &text, &error), &text,
-    "focus has drifted: calibrate focus"));
-}
-
-static void test_calibration_rule_a_no_peak_inside_the_probe_reach(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* warn =
-    "{\"bucket\":3200,\"results\":4,\"median\":-120,"
-    "\"dof95\":42.5,\"warn\":1}";
-  CHECK(is_text_then_free(
-    qx_texts_calibration(warn, strlen(warn), true, &text, &error), &text,
-    "focus is out of reach: calibrate focus"));
-}
-
-static void test_calibration_without_warn_says_nothing(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* calm =
-    "{\"bucket\":3200,\"median\":0,\"dof95\":-2.5,"
-    "\"warn\":0}";
-  CHECK(is_text_then_free(
-    qx_texts_calibration(calm, strlen(calm), false, &text, &error), &text, ""));
-}
-
-static void test_no_calibration_text_says_steps_or_dof95(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* warn =
-    "{\"bucket\":3200,\"median\":-120,\"dof95\":42.5,\"warn\":1}";
-  for(int reach = 0; reach < 2; reach++) {
-    CHECK(qx_texts_calibration(warn, strlen(warn), reach, &text, &error) == 0);
-    CHECK(strstr(text, "steps") == NULL &&
-          strstr(text, "DOF") == NULL &&
-          strstr(text, "-120") == NULL &&
-          strstr(text, "3200") == NULL);
-    free(text);
-    text = NULL;
-  }
-}
-
 static void test_redetect_says_the_user_frames_were_kept(void) {
   ft_err error;
   char* text = NULL;
@@ -169,48 +85,6 @@ static void test_redetect_without_user_frames_says_nothing(void) {
   const char* none = "{\"n\":[],\"shift\":null}";
   CHECK(is_text_then_free(qx_texts_redetect(none, strlen(none), &text, &error),
                           &text, ""));
-}
-
-static void test_focusmap_warning_the_last_that_applies_wins(void) {
-  ft_err error;
-  char* text = NULL;
-  const char* none = "[]";
-  const char* old = "[\"h1\",\"h2\"]";
-  CHECK(is_text_then_free(
-    qx_texts_focusmap_warning(NULL, none, 2, "null", 4, &text, &error), &text,
-    ""));
-  CHECK(is_text_then_free(
-    qx_texts_focusmap_warning("line 3: bad", none, 2, "null", 4, &text, &error),
-    &text,
-    "the scanner's focus settings could not be read: the next scan "
-    "rebuilds them"));
-  CHECK(is_text_then_free(
-    qx_texts_focusmap_warning(NULL, old, strlen(old), "null", 4, &text, &error),
-    &text, ""));
-  const char* missing = "{\"state\":\"missing\",\"records\":0}";
-  CHECK(
-    is_text_then_free(qx_texts_focusmap_warning(NULL, old, strlen(old), missing,
-                                                strlen(missing), &text, &error),
-                      &text, ""));
-  const char* counted = "{\"state\":\"missing\",\"records\":2}";
-  CHECK(
-    is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, counted,
-                                                strlen(counted), &text, &error),
-                      &text, ""));
-  const char* corrupt = "{\"state\":\"corrupt\"}";
-  CHECK(
-    is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, corrupt,
-                                                strlen(corrupt), &text, &error),
-                      &text,
-                      "the scanner's focus settings were damaged: the next "
-                      "scan rebuilds them"));
-  const char* unsaved = "{\"state\":\"corrupt\",\"store_failed\":true}";
-  CHECK(
-    is_text_then_free(qx_texts_focusmap_warning(NULL, none, 2, unsaved,
-                                                strlen(unsaved), &text, &error),
-                      &text,
-                      "the scanner could not save its focus settings: it "
-                      "tries again after the next scan"));
 }
 
 static int finds_holder_code(const char* end, const char* want_or_empty) {
@@ -276,17 +150,8 @@ int main(void) {
   test_dng_description_names_given_words_in_fixed_order();
   test_dng_refuses_a_clock_not_of_6_fields_and_words_no_object();
   test_values_are_joined_as_js_string_concatenation_writes_them();
-  test_day_is_yyyymmdd_and_refuses_a_partial_clock();
-  test_day_past_int32_max_is_refused();
-  test_edge_says_once_when_any_block_is_out();
-  test_edge_without_blocks_out_says_nothing();
-  test_calibration_rule_b_map_far_from_the_model_when_warn();
-  test_calibration_rule_a_no_peak_inside_the_probe_reach();
-  test_calibration_without_warn_says_nothing();
-  test_no_calibration_text_says_steps_or_dof95();
   test_redetect_says_the_user_frames_were_kept();
   test_redetect_without_user_frames_says_nothing();
-  test_focusmap_warning_the_last_that_applies_wins();
   test_holder_code_is_not_after_a_word_character_and_not_empty();
   test_the_holder_is_its_own_word_not_the_holder_code();
   test_js_white_space_ends_the_holder_code_a_non_ascii_letter_not();

@@ -56,11 +56,6 @@ bool ft_is_ppi_supported(double ppi, double scale_ceiling_ppi);
 int32_t ft_find_optics_positions(const ft_lens* lens, double scale_ppi,
                                  int64_t* ccd_steps, int64_t* lens_steps);
 
-int32_t ft_find_optics_positions_at_any_scale(const ft_lens* lens,
-                                              double scale_ppi,
-                                              int64_t* ccd_steps,
-                                              int64_t* lens_steps);
-
 int32_t ft_find_focused_optics_positions(const ft_lens* lens, double scale_ppi,
                                          int64_t tandem_offset_steps,
                                          int64_t* ccd_steps,

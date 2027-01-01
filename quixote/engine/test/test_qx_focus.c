@@ -22,7 +22,7 @@ static qx_focus* new_focus(void) { return calloc(1, sizeof(qx_focus)); }
 
 static int64_t crop_spacing_steps(void) {
   qx_focus* focus = new_focus();
-  qx_focus_probe_question question = {PROBE_PPI, PROBE_BIN, 0, 0, 0, 1};
+  qx_focus_probe_question question = {PROBE_PPI, PROBE_BIN, 0, 0, 1};
   qx_focus_probe_verdict verdict;
   qx_focus_judge_probe(focus, &ft_lens_default, &question, &verdict, NULL);
   free(focus);
@@ -44,7 +44,7 @@ static void probe(qx_focus* focus, int64_t step, bool is_flat) {
 }
 
 static qx_focus_probe_verdict decide(const qx_focus* focus) {
-  qx_focus_probe_question question = {PROBE_PPI, PROBE_BIN, 0, 0, 0, 1};
+  qx_focus_probe_question question = {PROBE_PPI, PROBE_BIN, 0, 0, 1};
   qx_focus_probe_verdict verdict;
   CHECK(qx_focus_judge_probe(focus, &ft_lens_default, &question, &verdict,
                              NULL) == 0);
@@ -119,13 +119,12 @@ static void test_a_flat_probe_is_no_focus_because_flat(void) {
 
 static void test_a_bad_probe_question_is_refused(void) {
   qx_focus* focus = new_focus();
-  qx_focus_probe_question question = {0, PROBE_BIN, 0, 0, 0, 1};
+  qx_focus_probe_question question = {0, PROBE_BIN, 0, 0, 1};
   qx_focus_probe_verdict verdict;
   ft_err error = {""};
   CHECK(qx_focus_judge_probe(focus, &ft_lens_default, &question, &verdict,
                              &error) == -1);
-  CHECK(strcmp(error.message,
-               "focus probe: ppi, bin, centre, width, reference") == 0);
+  CHECK(strcmp(error.message, "focus probe: ppi, bin, centre, reference") == 0);
   free(focus);
 }
 
@@ -137,8 +136,7 @@ static void test_the_probe_reply_is_the_json_the_page_reads(void) {
   verdict.outcome = FT_PROBE_NONE;
   verdict.why_no_focus = FT_PROBE_WHY_REACH;
   verdict.crop_spacing_steps = 1700;
-  snprintf(expected, sizeof expected,
-           "{\"none\":\"%s\",\"edge\":1,\"step\":1700}",
+  snprintf(expected, sizeof expected, "{\"none\":\"%s\",\"step\":1700}",
            ft_describe_probe_why(FT_PROBE_WHY_REACH));
   CHECK(qx_focus_reply_probe_verdict(&reply, &verdict, NULL) == 0);
   CHECK(reply.length == strlen(expected));
@@ -155,20 +153,6 @@ static void test_a_found_peak_replies_its_curve_for_the_after_scan_ratio(void) {
   CHECK(qx_focus_reply_probe_verdict(&reply, &verdict, NULL) == 0);
   CHECK(reply.length > 0 && strstr((const char*)reply.bytes, "\"k\":") != NULL);
   qx_out_free(&reply);
-  free(focus);
-}
-
-static void test_calibration_on_an_empty_map_has_no_results(void) {
-  qx_focus* focus = new_focus();
-  qx_focus_calibration_verdict verdict;
-  ft_err error = {""};
-  CHECK(qx_focus_judge_calibration(focus, &ft_lens_default, PROBE_PPI,
-                                   PROBE_BIN, &verdict, NULL) == 0);
-  CHECK(verdict.bucket == ft_get_focusmap_bucket(PROBE_PPI, PROBE_BIN));
-  CHECK(verdict.result_count == 0);
-  CHECK(qx_focus_judge_calibration(focus, &ft_lens_default, PROBE_PPI, 0,
-                                   &verdict, &error) == -1);
-  CHECK(strcmp(error.message, "calibration: ppi and bin") == 0);
   free(focus);
 }
 
@@ -205,7 +189,7 @@ static window_case make_window_case(int32_t scan) {
   c.question.plan = c.plan;
   c.question.scan = scan;
   c.question.step = crop_spacing_steps();
-  c.question.bucket = ft_get_focusmap_bucket(PROBE_PPI, PROBE_BIN);
+  c.question.bucket = 1200;
   c.question.scale = PROBE_PPI * PROBE_BIN;
   return c;
 }
@@ -225,8 +209,7 @@ static void test_a_window_with_a_frame_gets_a_band_in_the_frame(void) {
   CHECK_NEAR(verdict.band_mm, FRAME_MIDDLE_MM, 1e-9);
   CHECK_NEAR(verdict.crop_mm[0], FRAME_ACROSS_START_MM, 1e-9);
   CHECK_NEAR(verdict.crop_mm[2], FRAME_ACROSS_WIDTH_MM, 1e-9);
-  CHECK(verdict.offset_steps == verdict.base_steps);
-  CHECK(!verdict.is_map_trusted);
+  CHECK(verdict.offset_steps == 0);
   free(c.plan);
   free(focus);
 }
@@ -236,8 +219,7 @@ static void test_a_window_without_its_frames_has_no_band(void) {
   window_case c = make_window_case(2);
   qx_focus_window_verdict verdict = judge(focus, &c);
   CHECK(!verdict.has_band);
-  CHECK(verdict.offset_steps == verdict.base_steps);
-  CHECK(!verdict.is_map_trusted);
+  CHECK(verdict.offset_steps == 0);
   free(c.plan);
   free(focus);
 }
@@ -252,10 +234,10 @@ static void test_a_frame_focused_on_this_strip_moves_the_window_offset(void) {
   qx_focus_window_verdict before = judge(focus, &c);
   CHECK(qx_focus_strip_put(focus, FRAME_NUMBER, FRAME_MIDDLE_MM,
                            c.question.bucket,
-                           before.base_steps + FOUND_OFFSET_STEPS, FOUND_TOP,
+                           before.offset_steps + FOUND_OFFSET_STEPS, FOUND_TOP,
                            &reply, NULL) == 0);
   qx_focus_window_verdict after = judge(focus, &c);
-  CHECK(after.offset_steps == after.base_steps + FOUND_OFFSET_STEPS);
+  CHECK(after.offset_steps == FOUND_OFFSET_STEPS);
   CHECK(after.lean == 1);
   qx_focus_probe_start start = qx_focus_plan_probe(focus, &c.question, &after);
   CHECK_NEAR(start.reference, FOUND_TOP, 1e-12);
@@ -359,6 +341,28 @@ static void test_a_single_pass_always_reads_focus_three_times(void) {
   free(focus);
 }
 
+static void test_another_resolution_on_the_strip_forces_a_probe(void) {
+  window_case c = make_window_case(1);
+  qx_focus* focus = new_focus();
+  qx_out reply = {NULL, 0, 0};
+  qx_focus_scan_verdict alone = qx_focus_judge_scan(
+    focus, &ft_lens_default, &c.no_strip, c.plan, 1, &c.request, 3460);
+  CHECK(!alone.is_probe);
+  CHECK(qx_focus_strip_put(focus, 2, FRAME_MIDDLE_MM + 40, alone.bucket, 10, 1,
+                           &reply, NULL) == 0);
+  CHECK(!qx_focus_judge_scan(focus, &ft_lens_default, &c.no_strip, c.plan, 1,
+                             &c.request, 3460)
+           .is_probe);
+  CHECK(qx_focus_strip_put(focus, 2, FRAME_MIDDLE_MM + 40, alone.bucket + 1, 10,
+                           1, &reply, NULL) == 0);
+  CHECK(qx_focus_judge_scan(focus, &ft_lens_default, &c.no_strip, c.plan, 1,
+                            &c.request, 3460)
+          .is_probe);
+  qx_out_free(&reply);
+  free(c.plan);
+  free(focus);
+}
+
 static void test_strip_focus_refuses_a_bad_result(void) {
   qx_focus* focus = new_focus();
   qx_out reply = {NULL, 0, 0};
@@ -386,56 +390,6 @@ static void test_strip_focus_text_skips_numbers_no_frame_can_hold(void) {
   CHECK(read->strip_frames[0].scale_bucket == 7);
   CHECK(read->strip_frames[0].focus_offset_steps == -5);
   free(read);
-}
-
-static void test_the_focus_map_needs_a_holder_before_it_records(void) {
-  qx_focus* focus = new_focus();
-  qx_out reply = {NULL, 0, 0};
-  qx_focus_peak_result peak = {
-    ft_get_focusmap_bucket(PROBE_PPI, PROBE_BIN), 5, 3, 1, 1, 0.5, 20261206};
-  ft_err error = {""};
-  CHECK(!qx_focus_has_holder(focus));
-  CHECK(qx_focus_record_peak(focus, &peak, &reply, &error) == -1);
-  CHECK(strcmp(error.message, "focus map: no holder picked") == 0);
-  CHECK(qx_focus_use_holder(focus, "not-a-holder", &error) == -1);
-  CHECK(strcmp(error.message, "focus map: not a holder type") == 0);
-  CHECK(qx_focus_use_holder(focus, ft_get_holder_id_at(0), NULL) == 0);
-  CHECK(qx_focus_has_holder(focus));
-  CHECK(qx_focus_record_peak(focus, &peak, &reply, NULL) == 0);
-  CHECK(reply.length > 0);
-  CHECK(focus->map.trust_count == 1);
-  qx_out_free(&reply);
-  free(focus);
-}
-
-static void test_an_empty_map_knows_no_unknown_holders(void) {
-  qx_focus* focus = new_focus();
-  qx_out reply = {NULL, 0, 0};
-  CHECK(qx_focus_map_load(focus, NULL, 0, NULL) == 0);
-  CHECK(qx_focus_reply_unknown_holders(focus, &reply, NULL) == 0);
-  CHECK(reply.length == 2 && memcmp(reply.bytes, "[]", 2) == 0);
-  qx_out_free(&reply);
-  free(focus);
-}
-
-static void test_the_edge_check_needs_a_holder_and_a_begin(void) {
-  qx_focus* focus = new_focus();
-  qx_out reply = {NULL, 0, 0};
-  qx_focus_edge_window window = {1, NULL, 0, 64, 2000, 0, NULL};
-  ft_err error = {""};
-  CHECK(qx_focus_edge_begin(focus, &window, &error) == -1);
-  CHECK(strcmp(error.message, "edge check: no holder picked") == 0);
-  CHECK(qx_focus_use_holder(focus, ft_get_holder_id_at(0), NULL) == 0);
-  window.pixels_per_line = 4;
-  CHECK(qx_focus_edge_begin(focus, &window, &error) == -1);
-  CHECK(strcmp(error.message,
-               "edge check: the window's .txt has no px or ppi") == 0);
-  CHECK(qx_focus_edge_add_lines(focus, NULL, 0, &reply, &error) == -1);
-  CHECK(strcmp(error.message, "edge check: not begun") == 0);
-  CHECK(qx_focus_edge_join(focus, true, &reply, &error) == -1);
-  qx_focus_free(focus);
-  qx_focus_free(focus);
-  free(focus);
 }
 
 static void test_3x6x6_focus_crop_lies_inside_the_frame(void) {
@@ -483,7 +437,6 @@ int main(void) {
   test_a_bad_probe_question_is_refused();
   test_the_probe_reply_is_the_json_the_page_reads();
   test_a_found_peak_replies_its_curve_for_the_after_scan_ratio();
-  test_calibration_on_an_empty_map_has_no_results();
   test_a_window_with_a_frame_gets_a_band_in_the_frame();
   test_a_window_without_its_frames_has_no_band();
   test_a_frame_focused_on_this_strip_moves_the_window_offset();
@@ -492,11 +445,9 @@ int main(void) {
   test_strip_focus_text_reads_back_the_same_frames();
   test_strip_focus_text_keeps_the_films_shift();
   test_a_single_pass_always_reads_focus_three_times();
+  test_another_resolution_on_the_strip_forces_a_probe();
   test_strip_focus_refuses_a_bad_result();
   test_strip_focus_text_skips_numbers_no_frame_can_hold();
-  test_the_focus_map_needs_a_holder_before_it_records();
-  test_an_empty_map_knows_no_unknown_holders();
-  test_the_edge_check_needs_a_holder_and_a_begin();
   test_3x6x6_focus_crop_lies_inside_the_frame();
   return TEST_DONE();
 }

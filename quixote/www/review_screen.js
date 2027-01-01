@@ -48,7 +48,7 @@ kbd{font:700 10px var(--m);background:var(--yel);color:var(--ink);border:2px sol
 #toast{position:fixed;right:16px;bottom:16px;left:108px;max-width:480px;margin-left:auto;background:var(--ink);color:var(--paper);box-shadow:8px 8px 0 var(--red);padding:10px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;z-index:5}
 #toast :focus-visible{outline-color:var(--yel)}
 dialog{background:var(--paper);color:var(--ink);border:var(--b);box-shadow:12px 12px 0 var(--ink);padding:18px;max-width:min(92vw,420px)}dialog::backdrop{background:#0006}
-#rv.slim :is(#keys,#fdust,#fnr,#fgap),#rv.slim .row:has(#pfilm){display:none}
+#rv.slim :is(#keys,#fdust,#fnr),#rv.slim .row:has(#pfilm){display:none}
 #km{position:fixed;inset:4% 6% auto;background:var(--plate);border:var(--b);box-shadow:var(--s);padding:12px;z-index:6;columns:2 300px}
 #km .row{column-span:all}#km table{display:contents}#km tr{display:block;break-inside:avoid}#km td{padding:1px 10px 1px 0;border:0}
 #jobs td button{margin-left:10px}.row:has(>#retryall[hidden]){display:none}
@@ -63,13 +63,13 @@ const REVIEW_HTML = `<div class="work" id="rvw"><div class="bar"><div id="flab">
 <div class="row"><select id="pfilm" aria-label="Film" title="the film stock the strip prints as"></select><select id="ppaper" aria-label="Paper" title="the paper this frame prints on"></select></div>
 <div id="keys"></div>
 <div class="row"><button id="tl" title="turn left">↺</button><button id="tr" title="turn right">↻</button><button id="zm" title="zoom 1:1 / fit">1:1</button><select id="fppi" aria-label="Frame resolution"></select></div>
-<div class="ctl"><div class="seg full" role="group" aria-label="Fast or Dmax"><button id="ffast" aria-pressed="false">Fast</button><button id="fdmax" aria-pressed="true">Dmax</button></div><button class="tog" id="fprobe" aria-pressed="false">Probe focus</button><span id="fgap" aria-hidden="true"></span><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>
+<div class="ctl"><div class="seg full" role="group" aria-label="Fast or Dmax"><button id="ffast" aria-pressed="false">Fast</button><button id="fdmax" aria-pressed="true">Dmax</button></div><button class="tog" id="fdust" aria-pressed="false">Dust removal</button><button class="tog" id="fnr" aria-pressed="false">Noise reduction</button></div>
 <p class="note" id="fds" role="status"></p>
 <p class="est"><span>est</span><b id="fest" class="na">—</b></p>
 <div class="row acts step"><button id="prev" aria-label="previous frame">‹<kbd></kbd></button><button id="skip">Skip<kbd></kbd></button><button id="ok" class="ok">Confirm<kbd></kbd></button><button id="next" aria-label="next frame">›<kbd></kbd></button></div>
 <div class="row acts"><button id="sp">Split<kbd></kbd></button><button id="mg">Merge<kbd></kbd></button><button id="un">Undo<kbd></kbd></button><button id="rd">Redo<kbd></kbd></button></div>
 <p class="note"><a href="#" id="kh">keys (?)</a></p></div></aside></div>
-<section><h2>Jobs</h2><div class="row"><button id="retryall" hidden>Retry all failed</button></div><table id="jobs"></table></section><div id="fmw" class="note err" style="white-space:pre-line"></div>
+<section><h2>Jobs</h2><div class="row"><button id="retryall" hidden>Retry all failed</button></div><table id="jobs"></table></section>
 <div id="toast" hidden><span id="tt"></span><button id="tc">Cancel</button></div>
 <dialog id="dlg"><p id="dq"></p><div class="row"><button id="dr">Rescan (R)</button><button id="dk">Keep old crop (K)</button><button id="dx">Cancel (Esc)</button></div></dialog>
 <div id="km" hidden></div>`;

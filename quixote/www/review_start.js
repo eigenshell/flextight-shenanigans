@@ -100,7 +100,7 @@ const enqueue = (todo) =>
     })
     .catch((e) => st(textForUser(e, "the frames could not be queued for scanning: try again"), 1)));
 async function postPlan(frameNumbers, isRescan) {
-  if (!focusMapHolderType)
+  if (!holderOf())
     return st(
       "pick the holder: " +
         ((openScan && openScan.holder.note) || "the barcode named none") +
@@ -108,8 +108,6 @@ async function postPlan(frameNumbers, isRescan) {
       1,
     );
   await scannerSettingsReadAgainForNewSettings().catch((e) => logSay("focus.txt", e.message));
-  await ft("focusmapUse", focusMapHolderType);
-  estRedo();
   const s = cur,
     { dofs, plannedLine, decisionLines } = await planFor(frameNumbers),
     ts = await ft("tasks", s, singlePassIsOn());
@@ -141,7 +139,6 @@ async function postPlan(frameNumbers, isRescan) {
     noteWhatTheTaskScans(s, j);
     focusStartSay(s, j, scanQueuedSay(s, j, { plannedLine, decisionLines, focusLines }));
     ownSentTaskMergedIntoTheEventThatCameFirst(j);
-    if (p.say) st(p.say);
     if (!p.focus) continue;
     scanLog(s, "focus.not_probed", { frames: j.frames, source: p.focus.source, offset: p.focus.offset });
     focusPut(j, p.focus);
@@ -157,9 +154,9 @@ function ownSentTaskMergedIntoTheEventThatCameFirst(j) {
   if (j.srv === "waiting") answer(j);
   return j;
 }
-const FOCUS_MAP_TASK_KEYS = ["src", "bucket", "scan", "step", "width", "reference",
+const FOCUS_TASK_KEYS = ["src", "bucket", "scan", "step", "reference",
   "lean", "frame", "band", "found"];
-const TASK_KEYS_ONLY_THE_SENDING_PAGE_KNOWS = ["body", "keys", "dof", "rescan", ...FOCUS_MAP_TASK_KEYS];
+const TASK_KEYS_ONLY_THE_SENDING_PAGE_KNOWS = ["body", "keys", "dof", "rescan", ...FOCUS_TASK_KEYS];
 const keep = (j) =>
   ss(
     "t:" + cur + ":" + j.name,
@@ -169,7 +166,7 @@ const keep = (j) =>
       sharp: j.sharp,
       more: j.more,
       wait: j.wait,
-      fm: Object.fromEntries(FOCUS_MAP_TASK_KEYS.map((k) => [k, j[k]])),
+      fm: Object.fromEntries(FOCUS_TASK_KEYS.map((k) => [k, j[k]])),
     }),
   );
 const kept = (name) => {

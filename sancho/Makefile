@@ -11,7 +11,7 @@ API_INC = $(CORE_INC) -Iapi
 CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_microcode_upload.c \
 	sc_message.c sc_motion.c sc_stream.c sc_scan.c sc_drum.c sc_run.c sc_safety.c \
 	sc_window.c sc_holder_code.c sc_task.c sc_queue.c sc_ledger.c \
-	sc_session.c sc_focusmap.c sc_data.c sc_motor_positions.c)
+	sc_session.c sc_data.c sc_motor_positions.c)
 POSIX = posix/sc_thread.c
 BROWSER_THREAD = browser/sc_thread_browser.c
 LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS
@@ -228,7 +228,7 @@ TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm \
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = core/test/window.log
 CORE_TESTS = core/test/test_window core/test/test_ledger \
-	core/test/test_session core/test/test_queue core/test/test_focusmap \
+	core/test/test_session core/test/test_queue \
 	core/test/test_data core/test/test_lock core/test/test_connect
 API_TESTS = api/test/test_http api/test/test_ws api/test/test_body \
 	api/test/test_api api/test/test_events api/test/test_caps \
@@ -363,7 +363,6 @@ test: layering prefix $(TESTS) test-setup contract fuzz-replay
 	$(ONCE) ./core/test/test_ledger
 	$(ONCE) ./core/test/test_session
 	$(ONCE) ./core/test/test_queue
-	$(ONCE) ./core/test/test_focusmap
 	$(ONCE) ./core/test/test_lock
 	FTIO_FAKE_DEVS=loader $(ONCE) ./core/test/test_connect
 	$(ONCE) ./core/test/test_data

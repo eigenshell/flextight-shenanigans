@@ -15,6 +15,20 @@ function dfSay(text, isError) {
   say.classList.toggle("note", !isError);
 }
 
+const DF_SOURCES = [
+  [/^$/, "the built-in focus curve"],
+  [/^# motor positions in scanner /, "the focus stored in the scanner"],
+  [/^# motor positions file/, "an imported motor positions file"],
+];
+
+async function dfSourceShow() {
+  if (!ctl()) return;
+  const curve = await storedFocusCurveOrEmpty().catch(() => null);
+  if (curve === null) return;
+  const [, source] = DF_SOURCES.find(([start]) => start.test(curve)) || [null, "the focus determined here"];
+  $("df-source").textContent = "In use: " + source + ".";
+}
+
 function dfAllowButtons() {
   $("df-start").disabled = !!dfRun || !ctl() || lastQ.tasks.some((t) => !ended(t.state));
   $("df-cancel").hidden = !dfRun;
@@ -142,11 +156,9 @@ async function dfFocusTxtFromThreeScales(run) {
 async function dfUse(focusTxt) {
   await api("/api/focus.txt", { method: "PUT", body: focusTxt });
   await ft("lens", focusTxt);
-  const replaced = await mpReplaceLearnedFocus(null);
   await ft("focusStripLoad", "");
   stripFocusPut("");
-  await mpReadSource();
-  if (!replaced.ok) throw new Error("the new focus curve is in use, but the old focus map was not cleared: " + replaced.why);
+  estRedo();
 }
 
 async function dfLeaveNothingBehind(run) {
@@ -168,8 +180,8 @@ async function dfDetermine(run) {
     const { tasks } = await api("/api/tasks");
     for (const { id } of tasks.filter((t) => t.strip === DF_STRIP)) await api("/api/tasks/" + id, { method: "DELETE" });
     await dfFindAFrame(run);
-    const nowKnownScanner = await mpConnectedScannerId();
-    await ft("focusSweepBegin", await mpServerText("/api/focus.txt", true), nowKnownScanner || "");
+    const nowKnownScanner = await connectedScannerId();
+    await ft("focusSweepBegin", await storedFocusCurveOrEmpty(), nowKnownScanner || "");
     const focusTxt = await dfFocusTxtFromThreeScales(run);
     dfStopIfCancelled(run);
     $("df-cancel").disabled = true;
@@ -181,7 +193,7 @@ async function dfDetermine(run) {
     else if (isSaved) dfSay(plainAfterLog("determine focus", e, "Focus: " + e.message), true);
     else dfSay(plainAfterLog("determine focus", e, "Focus not determined: " + e.message + ". The focus curve is unchanged."), true);
   } finally {
-    await scannerSettingsReadAgainForNewSettings().then(mpReadSource).catch((e) => logSay("focus.txt", e.message));
+    await scannerSettingsReadAgainForNewSettings().then(dfSourceShow).catch((e) => logSay("focus.txt", e.message));
     await dfLeaveNothingBehind(run).catch((e) => logSay("determine focus", "not all cleared: " + e.message, NO_SCAN_LOG));
   }
 }
@@ -232,12 +244,18 @@ function dfSettingsBuild() {
   d.id = "df-set";
   d.innerHTML =
     '<div class="row"><b>Focus:</b><button id="df-start">Determine focus</button><button id="df-cancel" hidden>Cancel</button></div>' +
-    '<p id="df-say" class="note">Put in a 35 mm holder with film that has a picture on it. The scanner then finds the sharpest focus at three resolutions.</p>';
+    '<p id="df-say" class="note">Put in a 35 mm holder with film that has a picture on it. The scanner then finds the sharpest focus at three resolutions.</p>' +
+    '<p id="df-source" class="note"></p>';
   host.append(d);
   $("df-start").onclick = dfStart;
   dfAllowButtons();
+  dfSourceShow();
 }
 
 dfSettingsBuild();
-addEventListener("hashchange", () => location.hash === "#settings" && dfAllowButtons());
+addEventListener("hashchange", () => {
+  if (location.hash !== "#settings") return;
+  dfAllowButtons();
+  dfSourceShow();
+});
 addEventListener(SANCHO_STATE_HANDLED, dfAllowButtons);

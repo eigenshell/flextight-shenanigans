@@ -23,7 +23,6 @@
 
 #define LOG_TEXT_BYTES 65536
 #define RECORDS_MAX 4
-#define SET_ASIDE_NAMES_MAX 4
 #define RECORD_NAME_BYTES 32
 #define ANSWER_TEXT_BYTES 16384
 #define REQUEST_PATH_BYTES 256
@@ -50,12 +49,6 @@
 #define REMAKE_FAILED_LOGGED "tls: no certificate for the new names yet"
 #define GOOD_FOCUS_TEXT \
   "film = 1468601\nw = 268105\nfl = 317836\np = 0.00034799\n"
-#define FOCUSMAP_HEAD                                           \
-  "# focusmap 3\n"                                              \
-  "# holder scale peaks offset/date/crops/miss/width/top ...\n" \
-  "# holder scale offset offset conf date\n"                    \
-  "# holder scale edge strips blocks mean_nm m2_nm2\n"
-#define FOCUSMAP_LINE "24x217 4000 offset -350 3 20261114\n"
 #define PREVIEW_THEN_HOME                                                    \
   "{\"strip\":\"a\",\"kind\":\"preview\",\"name\":\"pv\",\"then\":\"home\"," \
   "\"holder\":\"24x217\"}"
@@ -84,8 +77,6 @@ typedef struct answer {
 static pthread_mutex_t g_fake_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_log[LOG_TEXT_BYTES];
 static fake_record g_records[RECORDS_MAX];
-static char g_set_aside[SET_ASIDE_NAMES_MAX][RECORD_NAME_BYTES];
-static uint32_t g_set_aside_count;
 static int32_t g_records_lent;
 static uint8_t g_random_byte;
 static flash_ram g_ram;
@@ -201,19 +192,6 @@ static void give_back_record(void* context, const char* bytes) {
   pthread_mutex_unlock(&g_fake_lock);
 }
 
-static void set_record_aside(void* context, const char* name) {
-  (void)context;
-  pthread_mutex_lock(&g_fake_lock);
-  CHECK(g_set_aside_count < SET_ASIDE_NAMES_MAX);
-  snprintf(g_set_aside[g_set_aside_count++], RECORD_NAME_BYTES, "%s", name);
-  fake_record* record = find_record_locked(name);
-  if(record != NULL) {
-    free(record->bytes_or_null);
-    memset(record, 0, sizeof *record);
-  }
-  pthread_mutex_unlock(&g_fake_lock);
-}
-
 static void wake_nobody(void* context) { (void)context; }
 
 static void append_fake_status(void* context, char* out, size_t capacity) {
@@ -230,7 +208,6 @@ static const sc_platform g_platform = {
   .reply_page_or_404 = reply_no_page,
   .borrow_record_or_null = borrow_record,
   .give_back_record_or_null = give_back_record,
-  .set_aside_record_or_null = set_record_aside,
   .wake = wake_nobody,
   .append_status = append_fake_status,
 };
@@ -280,7 +257,6 @@ static void forget_every_record(void) {
     free(g_records[index].bytes_or_null);
     memset(&g_records[index], 0, sizeof g_records[index]);
   }
-  g_set_aside_count = 0;
   g_records_lent = 0;
   g_log[0] = '\0';
   pthread_mutex_unlock(&g_fake_lock);
@@ -478,16 +454,6 @@ static void sleep_one_look(void) {
   nanosleep(&pause, NULL);
 }
 
-static void poll_until_no_job(void) {
-  for(uint32_t waited_ms = 0; waited_ms < REAL_MS_FOR_A_FAKE_TASK_AT_MOST;
-      waited_ms += REAL_MS_PER_LOOK) {
-    sc_app_poll(read_real_clock(NULL));
-    if(sc_app_has_job() == false) return;
-    sleep_one_look();
-  }
-  CHECK(sc_app_has_job() == false);
-}
-
 static bool is_task_done(void) {
   answer got = route("GET", "/api/tasks", "");
   return strstr(body_of(&got), "\"state\":\"done\"") != NULL;
@@ -538,45 +504,6 @@ static void test_a_bad_lens_record_uses_the_built_in_curve(void) {
   CHECK(is_logged("; the built-in curve\n"));
   CHECK(is_logged("focus.txt: this scanner's fit") == false);
   finish();
-}
-
-static void test_corrupt_focus_map_is_set_aside_and_start_goes_on(void) {
-  prepare();
-  store_record_before_the_start("focusmap", "garbage");
-  CHECK(sc_app_start(&g_config) == 0);
-  CHECK(g_set_aside_count == 1);
-  CHECK(strcmp(g_set_aside[0], "focusmap") == 0);
-  CHECK(count_writes("focusmap") == 0);
-  CHECK(
-    is_logged("the focus map is corrupt (focusmap: the first line is not "
-              "# focusmap 3): an empty one\n"));
-  claim_the_session();
-  answer got = route("GET", "/api/focusmap/status", "");
-  CHECK(got.code == 200);
-  CHECK(strstr(body_of(&got), "\"state\":\"corrupt\",\"records\":0") != NULL);
-  finish();
-}
-
-static void test_a_loaded_focus_map_is_not_set_aside(void) {
-  prepare();
-  store_record_before_the_start("focusmap", FOCUSMAP_HEAD FOCUSMAP_LINE);
-  start();
-  CHECK(g_set_aside_count == 0);
-  CHECK(is_logged("the focus map loaded\n"));
-  finish();
-}
-
-static void test_focus_map_flushed_when_the_last_job_ends(void) {
-  prepare();
-  start();
-  claim_the_session();
-  CHECK(route("PUT", "/api/focusmap", FOCUSMAP_LINE).code == 200);
-  CHECK(route("POST", "/api/tasks", PREVIEW_THEN_HOME).code == 202);
-  poll_until_no_job();
-  sc_app_poll(read_real_clock(NULL));
-  CHECK(count_writes("focusmap") == 1);
-  finish();
-  CHECK(count_writes("focusmap") == 1);
 }
 
 static void check_redirect(const char* host, const char* target,
@@ -791,11 +718,10 @@ static void test_a_stall_logs_the_status_on_the_next_poll(void) {
   finish();
 }
 
-static void test_stop_parks_and_flushes(void) {
+static void test_stop_parks(void) {
   prepare();
   start();
   claim_the_session();
-  CHECK(route("PUT", "/api/focusmap", FOCUSMAP_LINE).code == 200);
   CHECK(route("POST", "/api/tasks", PREVIEW_THEN_WAIT).code == 202);
   wait_until_the_task_is_done_without_polling();
   const char* fake_log_path = getenv("FTIO_FAKE_LOG");
@@ -804,9 +730,7 @@ static void test_stop_parks_and_flushes(void) {
   FILE* emptied = fopen(fake_log_path, "w");
   CHECK(emptied != NULL);
   if(emptied != NULL) fclose(emptied);
-  CHECK(count_writes("focusmap") == 0);
   CHECK(sc_app_stop() == 0);
-  CHECK(count_writes("focusmap") == 1);
   CHECK(is_logged("stopping\n"));
   CHECK(is_logged("stopped\n"));
   static char commands[ANSWER_TEXT_BYTES];
@@ -823,9 +747,9 @@ static void test_body_limits_and_connection_settings(void) {
   prepare();
   start();
   const sc_conn_config* conn = sc_app_conn_config();
-  CHECK(choose("PUT", "/api/focusmap", 16384).destination.place ==
+  CHECK(choose("PUT", "/api/focus.txt", 16384).destination.place ==
         SC_CONN_BODY_IN_MEMORY);
-  CHECK(choose("PUT", "/api/focusmap", 16385).code == 413);
+  CHECK(choose("PUT", "/api/focus.txt", 16385).code == 413);
   CHECK(choose("POST", "/setup/microcode/x", 16385).code == 413);
   CHECK(choose("GET", "/setup/microcode", 16385).code == 413);
   char got_reply[WEBSOCKET_REPLY_BYTES];
@@ -986,9 +910,6 @@ int main(void) {
   test_lens_from_the_record();
   test_no_lens_record_uses_the_built_in_curve();
   test_a_bad_lens_record_uses_the_built_in_curve();
-  test_corrupt_focus_map_is_set_aside_and_start_goes_on();
-  test_a_loaded_focus_map_is_not_set_aside();
-  test_focus_map_flushed_when_the_last_job_ends();
   test_plain_http_redirects_on_host();
   test_an_empty_host_without_a_fallback_gets_400();
   test_microcode_route_is_exact();
@@ -997,7 +918,7 @@ int main(void) {
   test_an_upload_is_written_to_flash_as_it_arrives();
   test_status_line_once_a_minute();
   test_a_stall_logs_the_status_on_the_next_poll();
-  test_stop_parks_and_flushes();
+  test_stop_parks();
   test_body_limits_and_connection_settings();
   test_focus_file_put_is_checked_then_stored();
   test_setup_says_the_system_manages_the_network();

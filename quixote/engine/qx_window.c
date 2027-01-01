@@ -3,7 +3,6 @@
 
 #include <math.h>
 #include <stdbool.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "ft_text.h"
@@ -113,27 +112,6 @@ static bool is_a_scan_still_to_come(const qx_json* task) {
          qx_json_string_is(qx_json_get(task, "srv"), "done") == false;
 }
 
-static void write_edge_check(const qx_json* task, ft_text_buffer* out) {
-  const qx_json* bucket = qx_json_get(task, "bucket");
-  const qx_json* body = qx_json_get(task, "body");
-  const qx_json* along_um = qx_json_get(qx_json_get(body, "window"), "y");
-  bool is_checked = is_a_scan_still_to_come(task) &&
-                    qx_json_is_js_truthy(bucket) &&
-                    qx_json_is_js_truthy(body) &&
-                    along_um != NULL &&
-                    along_um->type == QX_JSON_NUMBER;
-  ft_append_text(out, ",\"edge\":");
-  if(is_checked == false) {
-    ft_append_text(out, "null");
-    return;
-  }
-  ft_append_text(out, "{\"bucket\":");
-  qx_json_write(bucket, out);
-  ft_append_text(out, ",\"along_mm\":");
-  qx_json_write_js_number(along_um->number / QX_WINDOW_UM_PER_MM, out);
-  ft_append_text(out, "}");
-}
-
 static void write_number_or_null(const qx_json* value, ft_text_buffer* out) {
   if(value != NULL && value->type == QX_JSON_NUMBER) {
     qx_json_write(value, out);
@@ -176,10 +154,9 @@ static int32_t call_follow(const qx_json* in, ft_text_buffer* out) {
   ft_append_text(out, "{\"frames\":");
   write_frames_or_null(frames, count, out);
   if(is_window) {
-    write_edge_check(task, out);
     write_probe_band_check(task, out);
   } else {
-    ft_append_text(out, ",\"edge\":null,\"probe_band\":null");
+    ft_append_text(out, ",\"probe_band\":null");
   }
   ft_append_text(out, "}");
   return 0;
@@ -248,35 +225,6 @@ static int32_t call_planned(const qx_json* in, ft_text_buffer* out,
   }
   ft_append_text(out, "{\"planned\":null,\"same_name\":false}");
   return 0;
-}
-
-int32_t qx_window_read_found_peak(const char* task_json, size_t task_json_bytes,
-                                  int32_t date_yyyymmdd,
-                                  qx_focus_peak_result* peak,
-                                  ft_err* error_or_null) {
-  qx_json* task = qx_json_parse(task_json, task_json_bytes, error_or_null);
-  if(task == NULL) return -1;
-  const qx_json* found = qx_json_get(task, "found");
-  int32_t status = 0;
-  if(qx_json_is_object(found) == false) {
-    status = ft_fail(error_or_null, "focus map: the probe found no peak");
-  } else {
-    double offset = number_as_javascript_counts_it(qx_json_get(found, "peak"));
-    double scanned_at =
-      number_as_javascript_counts_it(qx_json_get(task, "scan"));
-    *peak = (qx_focus_peak_result){
-      qx_plan_js_to_int32(
-        number_as_javascript_counts_it(qx_json_get(task, "bucket"))),
-      offset,
-      qx_plan_js_to_int32(
-        number_as_javascript_counts_it(qx_json_get(found, "crops"))),
-      fabs(offset - scanned_at),
-      number_or_0_when_falsy(qx_json_get(found, "width")),
-      number_or_0_when_falsy(qx_json_get(found, "top")),
-      date_yyyymmdd};
-  }
-  qx_json_free(task);
-  return status;
 }
 
 typedef enum call_kind {

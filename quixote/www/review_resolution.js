@@ -48,7 +48,7 @@ function framePpiCtrl(n, locked) {
     (isScannable ? ". " + dmaxSaidByPpi.get(ppi) : "");
 }
 async function framePpiPick(n, ppi) {
-  if (await frameSet(n, ppi, probeOf(n), "frame.resolution")) ls("ppi", "" + ppi);
+  if (await frameResolutionSet(n, ppi)) ls("ppi", "" + ppi);
 }
 function resStep(d) {
   const ps = ppisTheHolderScans(),

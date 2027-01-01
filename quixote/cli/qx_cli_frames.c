@@ -126,7 +126,7 @@ void qx_cli_frames_write_plan_spec(const qx_cli_frames_plan* plan,
   ft_append_text(out, ",");
   qx_json_write_js_number(frames->scan_px, out);
   ft_append_format(out,
-                   "]],\"focus_probe\":{},\"focus_probe_on\":%d,"
+                   "]],\"focus_probe_on\":%d,"
                    "\"fastest\":",
                    frames->is_probe_on ? 1 : 0);
   write_fastest(frames, out);
@@ -419,7 +419,7 @@ static int32_t write_sync_facts(const void* context, ft_text_buffer* out,
   ft_append_text(out, ",\"scan_ppi\":");
   qx_json_write_js_number(frames->scan_ppi, out);
   ft_append_format(out,
-                   ",\"ppi\":{},\"focus_probe\":{},\"focus_probe_on\":%d,"
+                   ",\"ppi\":{},\"focus_probe_on\":%d,"
                    "\"fastest\":",
                    frames->is_probe_on ? 1 : 0);
   write_fastest(frames, out);

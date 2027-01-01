@@ -122,12 +122,6 @@ static void copy_base_in_strip_order(const qx_frames* frames, ft_job* job) {
   sort_frames_into_strip_order(job);
 }
 
-void qx_frames_preview_axes(const char* preview_meta, size_t meta_length,
-                            int32_t ccd_centre_pixel, ft_axes* axes) {
-  qx_frames_preview_axes_else_on(preview_meta, meta_length, ccd_centre_pixel,
-                                 NULL, axes);
-}
-
 void qx_frames_preview_axes_else_on(const char* preview_meta,
                                     size_t meta_length,
                                     int32_t ccd_centre_pixel,

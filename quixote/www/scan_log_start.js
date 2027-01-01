@@ -51,7 +51,6 @@ function scanLogScanValues(scanId, scanOrNull, dir) {
     jpeg: ofTheScan((scan) => scan.jpeg),
     probe_focus: probeOn(),
     skip_development: skipDevelopment(),
-    focus_map: get("/api/focusmap"),
     microcode: mcLastStatusOrNull,
   };
 }

@@ -40,7 +40,6 @@
 #define PATH_BYTES 64
 #define DATE_BYTES 48
 #define FIRST_YEAR_OF_STRUCT_TM 1900
-#define HOLDER_TYPE_BYTES 64
 
 typedef struct reading_thread {
   qx_cli_client client;
@@ -71,7 +70,6 @@ typedef struct scan_run {
   uint32_t spools_made;
   bool is_task_over[QX_CLI_TASKS_MAX];
   uint32_t frames_written;
-  char holder_type[HOLDER_TYPE_BYTES];
   char* holders_json;
   size_t holders_json_length;
   qx_cli_follow* following;
@@ -790,9 +788,8 @@ static void write_one_window(scan_run* run, uint32_t index,
     free(follow);
     return;
   }
-  qx_cli_follow_facts facts = {
-    run->engine, run->client, run->session.token, &run->scan, run->holder_type,
-    run->meta,   posted};
+  qx_cli_follow_facts facts = {run->engine, run->client, run->session.token,
+                               &run->scan, posted};
   qx_cli_follow_begin(follow, &facts);
   run->following = follow;
   qx_cli_writer_begin(writer, run->engine, &run->scan, &task, &hooks);
@@ -930,15 +927,6 @@ static qx_cli_exit write_the_windows(scan_run* run,
   return result == 0 ? QX_CLI_EXIT_OK : QX_CLI_EXIT_FAILED;
 }
 
-static int32_t read_holder_type(scan_run* run, ft_err* error) {
-  qx_json* facts = qx_cli_scan_file_facts(&run->scan, error);
-  if(facts == NULL) return -1;
-  snprintf(run->holder_type, sizeof run->holder_type, "%s",
-           qx_cli_text_member_or_empty(facts, "holder"));
-  qx_json_free(facts);
-  return 0;
-}
-
 static qx_cli_exit post_and_write(scan_run* run) {
   ft_err error = {""};
   qx_cli_frames_choice choice = {run->options->frames_or_null_for_all,
@@ -948,14 +936,13 @@ static qx_cli_exit post_and_write(scan_run* run) {
                                  run->options->is_dust_removed,
                                  run->options->ppi};
   if(qx_cli_frames_set_up(run->engine, &run->scan, run->meta, &choice,
-                          &run->frames, &error) != 0 ||
-     read_holder_type(run, &error) != 0) {
+                          &run->frames, &error) != 0) {
     return fail_with(&error);
   }
   qx_cli_tasks_poster poster = {
     run->client,  run->session.token, run->engine,          &run->scan,
     &run->frames, run->meta,          run->options->is_json};
-  if(qx_cli_tasks_load_focus_map(&poster, &error) != 0) {
+  if(qx_cli_tasks_load_strip_focus(&poster, &error) != 0) {
     return fail_with(&error);
   }
   int32_t posted = qx_cli_tasks_post(&poster, &run->posted, &error);

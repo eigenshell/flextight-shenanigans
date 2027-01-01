@@ -12,7 +12,6 @@ function scanLogTaskOf(boot, id) {
     scanLogTasks.set(key, { boot, scanId: "", task: null, state: undefined, line: null, runningLine: null, focusChosenLine: null, endOnceNotListed: "", tenthsByStep: new Map() });
   return scanLogTasks.get(key);
 }
-const taskStateLine = (boot, id) => scanLogTaskOf(boot, id).line;
 const taskRunningLine = (boot, id) => scanLogTaskOf(boot, id).runningLine;
 const hasNoEndYet = ({ state }) => state !== undefined && !ended(state) && state !== "dropped" && state !== "unknown";
 const scanFoldersHeard = new Map(),

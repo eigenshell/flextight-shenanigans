@@ -24,12 +24,6 @@ int ftw_holders(ftw* w);
 int ftw_holders_load(ftw* w, const char* holders_json, size_t bytes);
 
 int ftw_lens(ftw* w, const char* focus_txt, size_t focus_txt_bytes);
-int ftw_motor_positions_import(ftw* w, const char* motor_positions_file,
-                               size_t file_bytes);
-int ftw_motor_positions_export(ftw* w, const char* focus_txt,
-                               size_t focus_txt_bytes, const char* focusmap,
-                               size_t focusmap_bytes, const char* scanner_id,
-                               size_t scanner_id_bytes);
 int ftw_dmax_load(ftw* w, const char* text, size_t n);
 int ftw_dmax_measure(ftw* w, const unsigned char* cal, size_t cal_n,
                      const char* meta, size_t meta_n, const char* taken,
@@ -179,7 +173,7 @@ int ftw_focus_sweep_add(ftw* w, double offset, const unsigned short* raw,
                         size_t faul_bytes, const char* crop_txt,
                         size_t crop_txt_bytes);
 
-int ftw_probe_judge(ftw* w, double ppi, int bin, double centre, double width,
+int ftw_probe_judge(ftw* w, double ppi, int bin, double centre,
                     double reference, int lean);
 int ftw_region_sharpness(ftw* w, const unsigned short* band_lines_raw,
                          size_t band_lines_bytes, const unsigned short* cal,
@@ -198,25 +192,6 @@ int ftw_film_shift(ftw* w, int frame, int scan_lines_per_line_given,
                    size_t faul_bytes, const char* window_txt,
                    size_t window_txt_bytes);
 int ftw_film_shift_forget(ftw* w);
-
-int ftw_focusmap_load(ftw* w, const char* focusmap_txt_or_null,
-                      size_t focusmap_txt_bytes);
-int ftw_focusmap_unknown(ftw* w);
-int ftw_focusmap_use(ftw* w, const char* holder);
-int ftw_focusmap_peak(ftw* w, int bucket, double offset, int crops, double miss,
-                      double width, double top, int date_yyyymmdd);
-int ftw_focusmap_found(ftw* w, const char* task, size_t task_n, int date);
-
-int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal,
-                   size_t cal_bytes, const char* window_txt,
-                   size_t window_txt_bytes, double first_line_along_mm,
-                   const char* preview_txt_or_null, size_t preview_txt_bytes);
-int ftw_edge_lines(ftw* w, const unsigned short* raw, size_t raw_bytes);
-int ftw_edge_end(ftw* w);
-int ftw_edge_join(ftw* w, int is_new_strip);
-int ftw_edge_join_strip(ftw* w, const char* strip, size_t strip_n);
-
-int ftw_focus_calibration(ftw* w, double ppi, int bin);
 
 void* ftw_alloc(size_t n);
 void ftw_release(void* p);
@@ -248,8 +223,7 @@ int ftw_scan_check(ftw* w, const char* text, size_t n);
 int ftw_job_is_structural(ftw* w, const char* text, size_t n);
 int ftw_job_changed(ftw* w, const char* was, size_t was_n, const char* now,
                     size_t now_n);
-int ftw_job_with_probes(ftw* w, const char* text, size_t n, const int* probes,
-                        int count, int default_probe);
+int ftw_job_with_probes(ftw* w, const char* text, size_t n, int is_probe_on);
 
 int ftw_dust_open(ftw* w, const unsigned char* dust_bin, size_t n);
 int ftw_dust_begin(ftw* w, int columns, int rows, double ppi,
@@ -270,13 +244,7 @@ int ftw_view(ftw* w, const double* numbers, int count);
 
 int ftw_dng_text(ftw* w, const char* words, size_t n, const int* clock,
                  int count);
-int ftw_day(ftw* w, const int* clock, int count);
-int ftw_edge_said(ftw* w, const char* what, size_t what_n, const char* result,
-                  size_t n);
-int ftw_calibration_said(ftw* w, const char* result, size_t n, int is_edge);
 int ftw_redetect_said(ftw* w, const char* result, size_t n);
-int ftw_focusmap_boot(ftw* w, const char* text, size_t n, const char* status,
-                      size_t status_n);
 int ftw_holder_decide_end(ftw* w, const char* choice, size_t choice_n,
                           const char* end, size_t n);
 
@@ -310,8 +278,8 @@ int ftw_probe_check(ftw* w, double band_score, const char* found,
                     size_t found_n);
 int ftw_probe_step(ftw* w, const char* text, size_t n);
 int ftw_probe_answer(ftw* w, double ppi, double bin, double centre,
-                     double width, double reference, int lean, double dof,
-                     const char* what, size_t what_n);
+                     double reference, int lean, double dof, const char* what,
+                     size_t what_n);
 int ftw_frame_names(ftw* w, const char* prefix, size_t prefix_bytes,
                     double frame);
 int ftw_split_cut(ftw* w, double x, double width, double cut, double tap_frame,

@@ -8,13 +8,15 @@
 
 #include "ft_calib.h"
 #include "ft_holder.h"
+#include "ft_scan_request.h"
 #include "ft_sharpness.h"
 #include "ft_stream_detect.h"
+#include "qx_exposure.h"
+#include "qx_flat.h"
 
 #define RAW_BYTES_PER_PIXEL 6
 #define CROP_PX_MAX 20000
 #define CROP_BIN_MAX 12
-#define EDGE_PX_MIN 8
 #define REGION_MIN_LINES_AND_COLUMNS 8
 #define PROBE_REACH_STEPS 4
 #define FOCUS_BAND_MAX_MM 1.0
@@ -28,9 +30,6 @@
 #define STRIP_VALUES_PER_FRAME 4
 #define OFFSET_STEPS_FAR_BEYOND_ANY_FOCUS 1e12
 
-static const char* const EDGE_VERDICT_WORDS[] = {"none", "learning", "in",
-                                                 "out"};
-
 static int64_t round_offset_half_away_from_zero(double offset_steps) {
   return (int64_t)round(offset_steps);
 }
@@ -41,14 +40,6 @@ static int64_t probe_reach_steps(int64_t step) {
            ? reach
            : FT_TANDEM_BRACKET_MAX_FROM_CURVE_STEPS;
 }
-
-static void stop_edge_scan(qx_focus* focus) {
-  ft_free_edge_scan(&focus->edge_scan);
-  qx_flat_free(&focus->edge_flat);
-  focus->is_edge_scanning = false;
-}
-
-void qx_focus_free(qx_focus* focus) { stop_edge_scan(focus); }
 
 void qx_focus_probe_reset(qx_focus* focus) { focus->probe_crop_count = 0; }
 
@@ -197,18 +188,17 @@ static int64_t get_focus_step(const qx_focus* focus, const ft_lens* lens,
 
 static void replay_crops_into_probe(const qx_focus* focus, const ft_lens* lens,
                                     double ppi, int32_t bin,
-                                    double centre_steps, double width,
-                                    double reference, int32_t lean,
-                                    ft_focus_probe* probe) {
+                                    double centre_steps, double reference,
+                                    int32_t lean, ft_focus_probe* probe) {
   double scale = ppi * bin;
   int64_t step = get_focus_step(focus, lens, scale, bin);
   double dof95 = ft_estimate_depth_of_field95_steps(lens, scale, bin);
   int64_t centre = round_offset_half_away_from_zero(centre_steps);
   if(focus->is_single_pass) {
-    ft_begin_single_pass_focus_probe(probe, dof95, step, centre, width,
+    ft_begin_single_pass_focus_probe(probe, dof95, step, centre,
                                      probe_reach_steps(step));
   } else {
-    ft_begin_focus_probe(probe, dof95, step, centre, width, reference, lean,
+    ft_begin_focus_probe(probe, dof95, step, centre, reference, lean,
                          probe_reach_steps(step));
   }
   for(int32_t k = 0; k < focus->probe_crop_count; k++) {
@@ -225,26 +215,20 @@ int32_t qx_focus_judge_probe(const qx_focus* focus, const ft_lens* lens,
   if(!(question->ppi > 0) ||
      question->bin < 1 ||
      !isfinite(question->centre_steps) ||
-     !(question->width >= 0) ||
      !(question->reference >= 0)) {
-    return ft_fail(error_or_null,
-                   "focus probe: ppi, bin, centre, width, reference");
+    return ft_fail(error_or_null, "focus probe: ppi, bin, centre, reference");
   }
   if(focus->probe_crop_count > FT_PROBE_CROPS_MAX)
     return ft_fail(error_or_null, "focus probe: too many crops");
   replay_crops_into_probe(focus, lens, question->ppi, question->bin,
-                          question->centre_steps, question->width,
-                          question->reference, question->lean, &probe);
+                          question->centre_steps, question->reference,
+                          question->lean, &probe);
   ft_focus_verdict probed = ft_judge_focus_probe(&probe);
-  double model = ft_get_focus_width_k(probe.dof95_steps);
   memset(verdict_out, 0, sizeof *verdict_out);
   verdict_out->outcome = probed.outcome;
   verdict_out->next_crop_offset_steps = probed.next_crop_offset_steps;
   verdict_out->peak_steps = probed.focus_peak_steps;
   verdict_out->top = probed.in_focus_score_estimate;
-  verdict_out->width_per_model = probed.bracketed_curve_k_or_0 > 0 && model > 0
-                                   ? probed.bracketed_curve_k_or_0 / model
-                                   : 0.0;
   verdict_out->curve_k = probed.curve_k;
   verdict_out->crop_count = focus->probe_crop_count;
   verdict_out->why_no_focus = probed.why_no_focus;
@@ -265,10 +249,9 @@ int32_t qx_focus_reply_probe_verdict(qx_out* reply,
     case FT_PROBE_DONE:
       status = qx_out_append_format(
         reply, error_or_null,
-        "{\"peak\":%.1f,\"top\":%.6f,\"width\":%.3f,"
-        "\"k\":%.9g,\"crops\":%d,",
-        verdict->peak_steps, verdict->top, verdict->width_per_model,
-        verdict->curve_k, (int)verdict->crop_count);
+        "{\"peak\":%.1f,\"top\":%.6f,\"k\":%.9g,\"crops\":%d,",
+        verdict->peak_steps, verdict->top, verdict->curve_k,
+        (int)verdict->crop_count);
       break;
     case FT_PROBE_NONE:
     default:
@@ -277,47 +260,13 @@ int32_t qx_focus_reply_probe_verdict(qx_out* reply,
                       : qx_out_append_json_string(
                           reply, ft_describe_probe_why(verdict->why_no_focus),
                           error_or_null);
-      status = status ? status
-                      : qx_out_append_format(
-                          reply, error_or_null, ",\"edge\":%d,",
-                          verdict->why_no_focus == FT_PROBE_WHY_REACH);
+      status =
+        status ? status : qx_out_append_format(reply, error_or_null, ",");
       break;
   }
   return status ? status
                 : qx_out_append_format(reply, error_or_null, "\"step\":%ld}",
                                        (long)verdict->crop_spacing_steps);
-}
-
-int32_t qx_focus_judge_calibration(const qx_focus* focus, const ft_lens* lens,
-                                   double ppi, int32_t bin,
-                                   qx_focus_calibration_verdict* verdict_out,
-                                   ft_err* error_or_null) {
-  int64_t median = 0;
-  if(!(ppi > 0) || bin < 1)
-    return ft_fail(error_or_null, "calibration: ppi and bin");
-  memset(verdict_out, 0, sizeof *verdict_out);
-  verdict_out->bucket = ft_get_focusmap_bucket(ppi, bin);
-  verdict_out->dof95_steps =
-    ft_estimate_depth_of_field95_steps(lens, verdict_out->bucket, 1);
-  verdict_out->needs_calibration = ft_needs_focus_calibration(
-    &focus->map, verdict_out->bucket, verdict_out->dof95_steps, &median);
-  verdict_out->result_count =
-    ft_get_focusmap_median(&focus->map, verdict_out->bucket, &median);
-  verdict_out->median_steps = median;
-  return 0;
-}
-
-int32_t qx_focus_reply_calibration_verdict(
-  qx_out* reply, const qx_focus_calibration_verdict* verdict,
-  ft_err* error_or_null) {
-  qx_out_clear(reply);
-  return qx_out_append_format(
-    reply, error_or_null,
-    "{\"bucket\":%ld,\"results\":%u,\"median\":%lld,"
-    "\"dof95\":%.1f,\"warn\":%d}",
-    (long)verdict->bucket, (unsigned)verdict->result_count,
-    (long long)verdict->median_steps, verdict->dof95_steps,
-    verdict->needs_calibration ? 1 : 0);
 }
 
 double qx_focus_band_height_mm(double ppi, int32_t bin) {
@@ -341,6 +290,7 @@ static bool find_focus_crop(const qx_strip_view* strip,
     double low, high,
       middle = frame->along_start_mm + frame->along_length_mm / 2, score;
     if(!frame->is_included || frame->scan_or_0 != question->scan) continue;
+    verdict->band_mm = middle;
     low =
       frame->across_start_mm > reach_low ? frame->across_start_mm : reach_low;
     high = frame->across_start_mm + frame->across_width_mm < reach_high
@@ -366,15 +316,8 @@ static bool find_focus_crop(const qx_strip_view* strip,
   return false;
 }
 
-static int64_t deviation_from_current_base(const qx_focus* focus,
-                                           const qx_focus_strip_frame* result) {
-  int64_t base;
-  ft_get_focusmap_base(&focus->map, focus->holder, result->scale_bucket, &base);
-  return result->focus_offset_steps - base;
-}
-
-static int64_t strip_deviation(const qx_focus* focus,
-                               qx_focus_window_verdict* verdict) {
+static int64_t strip_offset(const qx_focus* focus,
+                            qx_focus_window_verdict* verdict) {
   const qx_focus_strip_frame* frames = focus->strip_frames;
   double band_mm = verdict->band_mm;
   int32_t nearest = -1, second = -1;
@@ -392,18 +335,17 @@ static int64_t strip_deviation(const qx_focus* focus,
   }
   if(nearest < 0) return 0;
   verdict->offset_from_or_null = &frames[nearest];
-  int64_t deviation = deviation_from_current_base(focus, &frames[nearest]);
+  int64_t offset = frames[nearest].focus_offset_steps;
   if(second >= 0 && frames[second].band_middle_along_mm !=
                       frames[nearest].band_middle_along_mm) {
-    double slope = (double)(deviation - deviation_from_current_base(
-                                          focus, &frames[second])) /
+    double slope = (double)(offset - frames[second].focus_offset_steps) /
                    (frames[nearest].band_middle_along_mm -
                     frames[second].band_middle_along_mm);
     double ahead = slope * (band_mm - frames[nearest].band_middle_along_mm);
     verdict->lean = ahead < 0 ? -1 : 1;
     verdict->lean_from_or_null = &frames[second];
   }
-  return deviation;
+  return offset;
 }
 
 static double strip_reference_score(const qx_focus* focus, int32_t frame,
@@ -426,16 +368,10 @@ qx_focus_window_verdict qx_focus_judge_window(
   qx_focus_window_verdict verdict;
   memset(&verdict, 0, sizeof verdict);
   verdict.has_band = find_focus_crop(strip, question, &verdict);
-  verdict.base_source = ft_get_focusmap_base(
-    &focus->map, focus->holder, question->bucket, &verdict.base_steps);
-  verdict.offset_steps =
-    verdict.base_steps +
-    (verdict.has_band ? strip_deviation(focus, &verdict) : 0);
+  verdict.offset_steps = strip_offset(focus, &verdict);
   if(!verdict.has_band) return verdict;
   verdict.dof95_steps = ft_estimate_depth_of_field95_steps(
     lens, question->scale, question->request->bin_or_0_fastest);
-  verdict.is_map_trusted =
-    ft_can_skip_focus_crops(&focus->map, focus->holder, verdict.dof95_steps);
   return verdict;
 }
 
@@ -445,12 +381,10 @@ qx_focus_probe_start qx_focus_plan_probe(
   qx_focus_probe_start start;
   ft_focus_probe probe;
   memset(&start, 0, sizeof start);
-  start.width =
-    ft_get_focusmap_width(&focus->map, focus->holder, question->bucket);
   if(focus->is_single_pass) {
-    ft_begin_single_pass_focus_probe(
-      &probe, verdict->dof95_steps, question->step, verdict->offset_steps,
-      start.width, probe_reach_steps(question->step));
+    ft_begin_single_pass_focus_probe(&probe, verdict->dof95_steps,
+                                     question->step, verdict->offset_steps,
+                                     probe_reach_steps(question->step));
     ft_get_first_single_pass_focus_crops(&probe, start.crop_offsets_steps);
     start.crop_count = FT_PROBE_SINGLE_PASS_FIRST_CROPS;
     return start;
@@ -458,8 +392,8 @@ qx_focus_probe_start qx_focus_plan_probe(
   start.reference = strip_reference_score(focus, verdict->frame,
                                           question->bucket, verdict->band_mm);
   ft_begin_focus_probe(&probe, verdict->dof95_steps, question->step,
-                       verdict->offset_steps, start.width, start.reference,
-                       verdict->lean, probe_reach_steps(question->step));
+                       verdict->offset_steps, start.reference, verdict->lean,
+                       probe_reach_steps(question->step));
   start.crop_count =
     (int32_t)ft_get_first_focus_crops(&probe, start.crop_offsets_steps);
   return start;
@@ -477,6 +411,33 @@ static bool does_scan_probe_before_its_window(const ft_job* plan,
   return false;
 }
 
+static int32_t get_scale_bucket(double ppi, int32_t bin) {
+  return (int32_t)(ppi * bin / 50 + 0.5) * 50;
+}
+
+static bool is_another_resolution_on_the_strip(const qx_focus* focus,
+                                               const ft_lens* lens,
+                                               const ft_job* plan,
+                                               int32_t bucket) {
+  for(int32_t i = 0; i < focus->strip_frame_count; i++) {
+    if(focus->strip_frames[i].scale_bucket != bucket) return true;
+  }
+  const ft_holder* holder = ft_find_holder(plan->holder_type);
+  for(uint32_t i = 0; holder != NULL && i < plan->frame_count; i++) {
+    const ft_job_frame* frame = &plan->frames[i];
+    ft_crop_request other;
+    if(frame->is_included &&
+       frame->scan_or_0 > 0 &&
+       ft_make_scan_request(plan, holder, frame->scan_or_0,
+                            lens->ccd_centre_pixel, &other) == 0 &&
+       get_scale_bucket((double)qx_get_window_ppi(&other),
+                        other.bin_or_0_fastest) != bucket) {
+      return true;
+    }
+  }
+  return false;
+}
+
 qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
                                           const ft_lens* lens,
                                           const qx_strip_view* strip,
@@ -489,7 +450,7 @@ qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
   judged.step =
     get_focus_step(focus, lens, judged.scale, request->bin_or_0_fastest);
   judged.bucket =
-    ft_get_focusmap_bucket((double)window_ppi, request->bin_or_0_fastest);
+    get_scale_bucket((double)window_ppi, request->bin_or_0_fastest);
   qx_focus_window_question question = {
     plan, scan, request, judged.step, judged.bucket, judged.scale};
   static const qx_strip_view SCANNED_AT_THE_MIDDLE_WHATEVER_THE_TEXTURE = {0};
@@ -497,11 +458,10 @@ qx_focus_scan_verdict qx_focus_judge_scan(const qx_focus* focus,
     focus, lens,
     focus->is_single_pass ? &SCANNED_AT_THE_MIDDLE_WHATEVER_THE_TEXTURE : strip,
     &question);
-  if(focus->is_single_pass) judged.window.is_map_trusted = false;
-  bool is_probe_with_band =
-    does_scan_probe_before_its_window(plan, scan) && judged.window.has_band;
-  judged.is_probe = is_probe_with_band && !judged.window.is_map_trusted;
-  judged.is_skipped = is_probe_with_band && judged.window.is_map_trusted;
+  judged.is_probe =
+    judged.window.has_band &&
+    (does_scan_probe_before_its_window(plan, scan) ||
+     is_another_resolution_on_the_strip(focus, lens, plan, judged.bucket));
   if(judged.is_probe)
     judged.probe = qx_focus_plan_probe(focus, &question, &judged.window);
   return judged;
@@ -634,256 +594,4 @@ int32_t qx_focus_strip_put(qx_focus* focus, int32_t frame_number,
   result->focus_offset_steps = round_offset_half_away_from_zero(offset_steps);
   result->in_focus_score = top;
   return write_strip_text(focus, reply, error_or_null);
-}
-
-int32_t qx_focus_map_load(qx_focus* focus, const char* text, size_t length,
-                          ft_err* error_or_null) {
-  ft_err parse_error;
-  if(text == NULL || length == 0) {
-    ft_clear_focusmap(&focus->map);
-    return 0;
-  }
-  if(ft_parse_focusmap(&focus->map, text, length, &parse_error) !=
-     FT_FOCUSMAP_OK) {
-    return ft_fail(error_or_null, "%s", parse_error.message);
-  }
-  return (int32_t)focus->map.trust_count;
-}
-
-int32_t qx_focus_reply_unknown_holders(const qx_focus* focus, qx_out* reply,
-                                       ft_err* error_or_null) {
-  const ft_focusmap* map = &focus->map;
-  const char* previous_holder_in_sorted_records = NULL;
-  int32_t status, count = 0;
-  qx_out_clear(reply);
-  status = qx_out_append_format(reply, error_or_null, "[");
-  for(uint32_t at = 0; status == 0 && at < map->trust_count; at++) {
-    const char* id = map->trusts[at].holder;
-    if(previous_holder_in_sorted_records != NULL &&
-       strcmp(previous_holder_in_sorted_records, id) == 0)
-      continue;
-    previous_holder_in_sorted_records = id;
-    if(ft_find_holder(id) != NULL) continue;
-    status = qx_out_append_format(reply, error_or_null, "%s", count ? "," : "");
-    status =
-      status ? status : qx_out_append_json_string(reply, id, error_or_null);
-    count++;
-  }
-  status = status ? status : qx_out_append_format(reply, error_or_null, "]");
-  return status ? -1 : count;
-}
-
-int32_t qx_focus_use_holder(qx_focus* focus, const char* holder,
-                            ft_err* error_or_null) {
-  if(!ft_is_focusmap_holder(holder) || ft_find_holder(holder) == NULL) {
-    return ft_fail(error_or_null, "focus map: not a holder type");
-  }
-  memcpy(focus->holder, holder, strlen(holder) + 1);
-  return 0;
-}
-
-bool qx_focus_has_holder(const qx_focus* focus) {
-  return focus->holder[0] != 0;
-}
-
-int32_t qx_focus_record_peak(qx_focus* focus, const qx_focus_peak_result* peak,
-                             qx_out* reply, ft_err* error_or_null) {
-  ft_focusmap_trust trust;
-  char line[FT_FOCUSMAP_PEAKS_LINE_BYTES];
-  if(!qx_focus_has_holder(focus))
-    return ft_fail(error_or_null, "focus map: no holder picked");
-  if(!isfinite(peak->offset_steps) ||
-     !(peak->miss_steps >= 0) ||
-     !(peak->width_per_model >= 0) ||
-     !(peak->top >= 0) ||
-     peak->crop_count < 0) {
-    return ft_fail(error_or_null,
-                   "focus map: offset, crops, miss, width and top");
-  }
-  ft_focusmap_peak record;
-  record.offset_from_curve_steps =
-    round_offset_half_away_from_zero(peak->offset_steps);
-  record.date_yyyymmdd = (uint32_t)peak->date_yyyymmdd;
-  record.crop_count = (uint32_t)peak->crop_count;
-  record.miss_from_prior_steps = (uint32_t)(peak->miss_steps + 0.5);
-  record.measured_k_per_model_thousandths_or_0 =
-    (uint32_t)(peak->width_per_model * 1000 + 0.5);
-  record.in_focus_score_millionths_or_0 = (uint32_t)(peak->top * 1e6 + 0.5);
-  switch(ft_record_focusmap_peak(&focus->map, focus->holder, peak->bucket,
-                                 &record, &trust)) {
-    case FT_FOCUSMAP_OK:
-      ft_format_focusmap_peaks(&trust, line);
-      qx_out_clear(reply);
-      return qx_out_append_format(reply, error_or_null, "%s", line);
-    case FT_FOCUSMAP_FULL:
-      return ft_fail(error_or_null, "focus map: full");
-    case FT_FOCUSMAP_BAD:
-      return ft_fail(error_or_null,
-                     "focus map: a bad result (scale, offset, date, bounds)");
-  }
-  return ft_fail(error_or_null, "focus map: an unknown result");
-}
-
-int32_t qx_focus_edge_begin(qx_focus* focus, const qx_focus_edge_window* window,
-                            ft_err* error_or_null) {
-  const ft_focusmap_trust* trust;
-  size_t calibration_lines;
-  ft_err scan_error;
-  stop_edge_scan(focus);
-  if(!qx_focus_has_holder(focus))
-    return ft_fail(error_or_null, "edge check: no holder picked");
-  if(window->pixels_per_line < EDGE_PX_MIN ||
-     window->pixels_per_line > CROP_PX_MAX ||
-     window->ppi < 1) {
-    return ft_fail(error_or_null,
-                   "edge check: the window's .txt has no px or ppi");
-  }
-  if(window->calibration == NULL)
-    return ft_fail(error_or_null, "edge check: no calibration");
-  calibration_lines = window->calibration_bytes /
-                      ((size_t)window->pixels_per_line * RAW_BYTES_PER_PIXEL);
-  if(calibration_lines < 1)
-    return ft_fail(error_or_null, "edge check: no calibration lines");
-  focus->edge_flat.pixels_per_line = window->pixels_per_line;
-  if(qx_flat_begin(&focus->edge_flat, window->calibration, calibration_lines,
-                   NULL, 0, error_or_null)) {
-    stop_edge_scan(focus);
-    return -1;
-  }
-  trust = ft_find_focusmap_trust(&focus->map, focus->holder, window->bucket);
-  if(ft_begin_edge_scan(&focus->edge_scan, (uint32_t)window->pixels_per_line,
-                        (double)window->ppi, window->along_mm,
-                        trust != NULL ? &trust->edges : NULL,
-                        &scan_error) != 0) {
-    stop_edge_scan(focus);
-    return ft_fail(error_or_null, "%s", scan_error.message);
-  }
-  memcpy(focus->edge_holder, focus->holder, sizeof focus->edge_holder);
-  focus->edge_bucket = window->bucket;
-  focus->edge_blocks_told = 0;
-  focus->has_edge_preview_axes = window->preview_axes_or_null != NULL;
-  if(focus->has_edge_preview_axes)
-    focus->edge_preview_axes = *window->preview_axes_or_null;
-  focus->is_edge_scanning = true;
-  return 0;
-}
-
-static int32_t reply_new_edge_blocks(qx_focus* focus, qx_out* reply,
-                                     ft_err* error_or_null) {
-  const ft_edgeband_history* history = &focus->edge_scan.history_copy_at_start;
-  const ft_axes* axes = &focus->edge_preview_axes;
-  double low, high;
-  int32_t status, told_now = 0;
-  qx_out_clear(reply);
-  status = qx_out_append_format(reply, error_or_null, "{\"blocks\":[");
-  for(; status == 0 && focus->edge_blocks_told < focus->edge_scan.count;
-      focus->edge_blocks_told++, told_now++) {
-    const ft_edge_block* block =
-      &focus->edge_scan.blocks[focus->edge_blocks_told];
-    double start_mm = block->block * FT_EDGE_BLOCK_ALONG_MM,
-           end_mm = start_mm + FT_EDGE_BLOCK_ALONG_MM;
-    status = qx_out_append_format(
-      reply, error_or_null, "%s{\"block\":%ld,\"mm\":[%g,%g],",
-      told_now ? "," : "", (long)block->block, start_mm, end_mm);
-    if(status == 0 && focus->has_edge_preview_axes) {
-      status = qx_out_append_format(
-        reply, error_or_null, "\"at\":[%.1f,%.1f],",
-        (start_mm - axes->line_0_centre_along_mm) / axes->mm_per_line,
-        (end_mm - axes->line_0_centre_along_mm) / axes->mm_per_line);
-    }
-    status = status ? status
-                    : qx_out_append_format(
-                        reply, error_or_null,
-                        "\"edges\":%u,\"spread\":", (unsigned)block->edges);
-    if(isfinite(block->spread_um)) {
-      status = status ? status
-                      : qx_out_append_format(reply, error_or_null, "%.2f",
-                                             block->spread_um);
-    } else {
-      status =
-        status ? status : qx_out_append_format(reply, error_or_null, "null");
-    }
-    status = status ? status
-                    : qx_out_append_format(reply, error_or_null,
-                                           ",\"verdict\":\"%s\"}",
-                                           EDGE_VERDICT_WORDS[block->verdict]);
-  }
-  status = status ? status : qx_out_append_format(reply, error_or_null, "],");
-  if(ft_get_edgeband_limits(history, &low, &high)) {
-    status = status
-               ? status
-               : qx_out_append_format(reply, error_or_null,
-                                      "\"low\":%.2f,\"high\":%.2f,", low, high);
-  } else {
-    status = status ? status
-                    : qx_out_append_format(reply, error_or_null,
-                                           "\"low\":null,\"high\":null,");
-  }
-  return status ? status
-                : qx_out_append_format(reply, error_or_null, "\"strips\":%u}",
-                                       (unsigned)history->strip_count);
-}
-
-int32_t qx_focus_edge_add_lines(qx_focus* focus, const uint16_t* raw,
-                                size_t raw_bytes, qx_out* reply,
-                                ft_err* error_or_null) {
-  size_t line_bytes, lines;
-  float* transmittance;
-  if(!focus->is_edge_scanning)
-    return ft_fail(error_or_null, "edge check: not begun");
-  line_bytes = (size_t)focus->edge_scan.line_pixels * RAW_BYTES_PER_PIXEL;
-  lines = raw_bytes / line_bytes;
-  if(raw == NULL || raw_bytes % line_bytes != 0) {
-    return ft_fail(error_or_null, "edge check: not whole lines");
-  }
-  if(lines > 0) {
-    transmittance = malloc(
-      lines * (size_t)focus->edge_scan.line_pixels * 3 * sizeof *transmittance);
-    if(transmittance == NULL) return ft_fail(error_or_null, "out of memory");
-    qx_flat_flatten_lines(&focus->edge_flat, raw, lines, transmittance);
-    ft_add_edge_lines(&focus->edge_scan, transmittance, (uint32_t)lines);
-    free(transmittance);
-  }
-  return reply_new_edge_blocks(focus, reply, error_or_null);
-}
-
-int32_t qx_focus_edge_end(qx_focus* focus, qx_out* reply,
-                          ft_err* error_or_null) {
-  if(!focus->is_edge_scanning)
-    return ft_fail(error_or_null, "edge check: not begun");
-  ft_end_edge_scan(&focus->edge_scan);
-  return reply_new_edge_blocks(focus, reply, error_or_null);
-}
-
-int32_t qx_focus_edge_join(qx_focus* focus, bool is_new_strip, qx_out* reply,
-                           ft_err* error_or_null) {
-  ft_focusmap_trust written;
-  ft_edgeband_history history;
-  const ft_focusmap_trust* trust;
-  char line[FT_FOCUSMAP_LINE_BYTES];
-  uint32_t joined;
-  if(!focus->is_edge_scanning)
-    return ft_fail(error_or_null, "edge check: not begun");
-  trust =
-    ft_find_focusmap_trust(&focus->map, focus->edge_holder, focus->edge_bucket);
-  if(trust != NULL) {
-    history = trust->edges;
-  } else {
-    memset(&history, 0, sizeof history);
-  }
-  joined = ft_join_edge_scan(&focus->edge_scan, &history, is_new_strip);
-  qx_out_clear(reply);
-  if(joined > 0) {
-    if(ft_record_focusmap_edges(&focus->map, focus->edge_holder,
-                                focus->edge_bucket, &history,
-                                &written) != FT_FOCUSMAP_OK) {
-      stop_edge_scan(focus);
-      return ft_fail(error_or_null,
-                     "focus map: the edge history not kept (full)");
-    }
-    ft_format_focusmap_edges(&written, line);
-    qx_out_append_format(reply, error_or_null, "%s", line);
-  }
-  stop_edge_scan(focus);
-  return (int32_t)joined;
 }

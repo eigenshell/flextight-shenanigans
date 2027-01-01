@@ -651,23 +651,14 @@ static int pass_text_file_unless_dash_to(ftw* w, const char* path_or_dash,
   return pass_text_file_to(w, path_or_dash, call);
 }
 
-static int load_focusmap_then_use_holder(ftw* w, const char* map_path_or_dash,
-                                         const char* holder) {
-  if(pass_text_file_unless_dash_to(w, map_path_or_dash, ftw_focusmap_load))
-    return 1;
-  if(ftw_focusmap_use(w, holder) < 0) return report_engine_error(w);
-  return 0;
-}
-
 static int tasks(ftw* w, int argc, char** argv) {
   double px[64];
   int probe[64], n = 0, i;
-  if(argc < 7) return EXIT_BAD_COMMAND_LINE;
+  if(argc < 5) return EXIT_BAD_COMMAND_LINE;
   if(pass_text_file_unless_dash_to(w, argv[2], ftw_lens)) return 1;
-  if(load_focusmap_then_use_holder(w, argv[3], argv[4])) return 1;
-  if(pass_text_file_unless_dash_to(w, argv[5], ftw_focus_strip_load)) return 1;
+  if(pass_text_file_unless_dash_to(w, argv[3], ftw_focus_strip_load)) return 1;
   if(pass_text_file_to(w, argv[0], ftw_job_load)) return 1;
-  for(i = 6; i < argc && n < 64; i++) {
+  for(i = 4; i < argc && n < 64; i++) {
     const char* colon = strchr(argv[i], ':');
     px[n] = atof(argv[i]);
     probe[n++] = colon != NULL && atoi(colon + 1) != 0;
@@ -752,78 +743,14 @@ static int strip_focus(ftw* w, int argc, char** argv) {
 
 static int probe(ftw* w, int argc, char** argv) {
   int rc;
-  if(argc < 6) return EXIT_BAD_COMMAND_LINE;
-  if((rc = replay_crops(w, argc - 6, argv + 6)) != 0) return rc;
+  if(argc < 5) return EXIT_BAD_COMMAND_LINE;
+  if((rc = replay_crops(w, argc - 5, argv + 5)) != 0) return rc;
   if(ftw_probe_judge(w, atof(argv[0]), atoi(argv[1]), atof(argv[2]),
-                     atof(argv[3]), atof(argv[4]), atoi(argv[5])) < 0) {
+                     atof(argv[3]), atoi(argv[4])) < 0) {
     return report_engine_error(w);
   }
   printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
   return 0;
-}
-
-static bool ends_in_newline(const char* text, size_t length) {
-  return length > 0 && text[length - 1] == '\n';
-}
-
-static int focusmap(ftw* w, int argc, char** argv) {
-  int rc;
-  size_t n;
-  const char* out;
-  if(argc < 3) return EXIT_BAD_COMMAND_LINE;
-  if(load_focusmap_then_use_holder(w, argv[0], argv[1])) return 1;
-  if(strcmp(argv[2], "unknown") == 0 && argc == 3) {
-    rc = ftw_focusmap_unknown(w);
-  } else if(strcmp(argv[2], "peak") == 0 && argc == 10) {
-    rc = ftw_focusmap_peak(w, atoi(argv[3]), atof(argv[4]), atoi(argv[5]),
-                           atof(argv[6]), atof(argv[7]), atof(argv[8]),
-                           atoi(argv[9]));
-  } else if(strcmp(argv[2], "calib") == 0 && argc == 5) {
-    rc = ftw_focus_calibration(w, atof(argv[3]), atoi(argv[4]));
-  } else {
-    return EXIT_BAD_COMMAND_LINE;
-  }
-  if(rc < 0) return report_engine_error(w);
-  n = ftw_out_len(w);
-  out = (const char*)ftw_out(w);
-  printf("%.*s%s", (int)n, out, ends_in_newline(out, n) ? "" : "\n");
-  return 0;
-}
-
-static int edge(ftw* w, int argc, char** argv) {
-  char path[1024];
-  size_t nr, nc, nm;
-  void *raw, *cal, *meta;
-  int rc = -1;
-  if(argc != 6) return EXIT_BAD_COMMAND_LINE;
-  if(load_focusmap_then_use_holder(w, argv[0], argv[1])) return 1;
-  raw = read_whole_file_or_null(argv[5], &nr);
-  snprintf(path, sizeof path, "%s.cal", argv[5]);
-  cal = read_whole_file_or_null(path, &nc);
-  snprintf(path, sizeof path, "%s.txt", argv[5]);
-  meta = read_whole_file_or_null(path, &nm);
-  if(raw &&
-     cal &&
-     meta &&
-     ftw_edge_begin(w, atoi(argv[2]), cal, nc, meta, nm, atof(argv[3]), NULL,
-                    0) == 0 &&
-     ftw_edge_lines(w, raw, nr) >= 0) {
-    printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
-    rc = ftw_edge_end(w);
-  }
-  if(rc >= 0) {
-    printf("%.*s\n", (int)ftw_out_len(w), (const char*)ftw_out(w));
-    rc = ftw_edge_join(w, atoi(argv[4]));
-  }
-  if(rc >= 0) printf("%.*s", (int)ftw_out_len(w), (const char*)ftw_out(w));
-  free(raw);
-  free(cal);
-  free(meta);
-  if(!raw || !cal || !meta) {
-    fprintf(stderr, "ftdev: %s: cannot read\n", argv[5]);
-    return 1;
-  }
-  return rc < 0 ? report_engine_error(w) : 0;
 }
 
 static int region(ftw* w, int argc, char** argv) {
@@ -953,19 +880,13 @@ static void usage(void) {
           "       ftdev --dmax-measure scan.raw taken|- [dmax.txt]"
           "\n             (more scans: a call each, its stdout the next"
           " one's dmax.txt)\n"
-          "       ftdev --motor-positions-import FP<serial>.txt\n"
-          "       ftdev --motor-positions-export focus.txt|- focusmap|-"
-          " [scanner ID]\n"
-          "       ftdev --tasks job strip lens|- map|- holder"
+          "       ftdev --tasks job strip lens|-"
           " strip.focus|- px[:1]...\n"
           "       ftdev --keys job px frame...\n"
-          "       ftdev --probe ppi bin centre width reference"
+          "       ftdev --probe ppi bin centre reference"
           " lean item...\n"
           "       ftdev --strip-focus strip.focus|- frame band bucket"
           " offset top\n"
-          "       ftdev --focusmap map|- holder unknown"
-          "|calib ppi bin|peak b o c m w t d\n"
-          "       ftdev --edge map|- holder bucket along new window.raw\n"
           "       ftdev --region x0 nx window.raw\n"
           "       ftdev --edit job meta add x y w h|split f at|"
           "merge f|set snapshot|box f x y w h|redetect old\n"
@@ -1110,46 +1031,6 @@ static int dmax_measure(ftw* w, int argc, char** argv) {
   return rc;
 }
 
-static int motor_positions_import(ftw* w, int argc, char** argv) {
-  if(argc != 1) return EXIT_BAD_COMMAND_LINE;
-  if(pass_text_file_to(w, argv[0], ftw_motor_positions_import)) return 1;
-  fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
-  printf("\n");
-  return 0;
-}
-
-static char* read_text_file_unless_dash_or_null(const char* path_or_dash,
-                                                size_t* length) {
-  *length = 0;
-  if(strcmp(path_or_dash, "-") == 0) return calloc(1, 1);
-  char* text = read_whole_file_or_null(path_or_dash, length);
-  if(text == NULL) fprintf(stderr, "ftdev: %s: cannot read\n", path_or_dash);
-  return text;
-}
-
-static int motor_positions_export(ftw* w, int argc, char** argv) {
-  if(argc != 2 && argc != 3) return EXIT_BAD_COMMAND_LINE;
-  const char* scanner_id = argc == 3 ? argv[2] : "";
-  size_t focus_txt_length, focusmap_length;
-  char* focus_txt =
-    read_text_file_unless_dash_or_null(argv[0], &focus_txt_length);
-  char* focusmap =
-    read_text_file_unless_dash_or_null(argv[1], &focusmap_length);
-  int rc = focus_txt == NULL || focusmap == NULL ? 1
-           : ftw_motor_positions_export(w, focus_txt, focus_txt_length,
-                                        focusmap, focusmap_length, scanner_id,
-                                        strlen(scanner_id)) < 0
-             ? report_engine_error(w)
-             : 0;
-  if(rc == 0) {
-    fwrite(ftw_out(w), 1, ftw_out_len(w), stdout);
-    printf("\n");
-  }
-  free(focus_txt);
-  free(focusmap);
-  return rc;
-}
-
 static int listed_ppis(ftw* w, int argc, char** argv) {
   (void)w;
   (void)argv;
@@ -1197,16 +1078,12 @@ static const struct {
   {"--dmax", dmax},
   {"--listed-ppis", listed_ppis},
   {"--dmax-measure", dmax_measure},
-  {"--motor-positions-import", motor_positions_import},
-  {"--motor-positions-export", motor_positions_export},
   {"--tasks", tasks},
   {"--single-pass-tasks", single_pass_tasks},
   {"--keys", keys},
   {"--keys-of-scan", keys_of_scan},
   {"--strip-focus", strip_focus},
   {"--probe", probe},
-  {"--focusmap", focusmap},
-  {"--edge", edge},
   {"--exposure-advice", exposure_advice},
   {"--region", region},
   {"--resolutions", resolutions},

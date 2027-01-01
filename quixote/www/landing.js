@@ -119,12 +119,6 @@ async function landing() {
   }
   const holdersRefusal = await holdersShow();
   if (holdersRefusal) st(holdersRefusal, 1);
-  try {
-    await mapBoot();
-    if (fm.warn) st(fm.warn, 1);
-  } catch (e) {
-    st(plainAfterLog("focusmap", e, "the scanner's focus settings could not be read"), 1);
-  }
   let ids = [];
   try {
     ids = await recentShow();

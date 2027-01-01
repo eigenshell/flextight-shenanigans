@@ -179,13 +179,9 @@ int qx_plan_sizes_read(const char* text, size_t length,
         px = number_as_passed_to_wasm(key->next);
       if(is_same) break;
     }
-    const qx_json* probe =
-      member_named_by_number(qx_json_get(spec, "focus_probe"), n);
-    if(probe == NULL || probe->type == QX_JSON_NULL)
-      probe = qx_json_get(spec, "focus_probe_on");
     sizes->target_long_side_px_or_0_unplanned[sizes->count] = px;
     sizes->focus_probe_before_window[sizes->count] =
-      qx_plan_js_to_int32(number_as_passed_to_wasm(probe));
+      qx_json_is_js_truthy(qx_json_get(spec, "focus_probe_on"));
     sizes->speed_over_dmax[sizes->count] = qx_json_is_js_truthy(
       member_named_by_number(qx_json_get(spec, "fastest"), n));
     if(ppi != NULL && ppi->type == QX_JSON_NUMBER && ppi->number == 1220)
@@ -290,7 +286,6 @@ static const record_field RECORD_FIELDS[] = {
   {"bucket", "bucket", NULL},
   {"scan", "scan", NULL},
   {"step", "step", NULL},
-  {"width", "width", "0"},
   {"reference", "reference", "0"},
   {"lean", "lean", "1"},
   {"frame", "frame", "0"},
@@ -333,17 +328,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   }
   write_member_unless_undefined("rescan", qx_json_get(p->input, "rescan"),
                                 buffer);
-  ft_append_text(buffer, ",\"sharp\":[],\"more\":[]},\"say\":");
-  if(qx_json_is_js_truthy(qx_json_get(t, "skipped"))) {
-    char said[256];
-    ft_text_buffer say = {said, sizeof said, 0};
-    write_frames_said(p->frames, &say);
-    ft_append_text(&say, ": using focus map.");
-    qx_json_write_string(said, buffer);
-  } else {
-    ft_append_text(buffer, "\"\"");
-  }
-  ft_append_text(buffer, ",\"focus\":");
+  ft_append_text(buffer, ",\"sharp\":[],\"more\":[]},\"focus\":");
   if(qx_json_string_is(qx_json_get(t, "source"), "offset")) {
     ft_append_text(buffer, "{\"offset\":");
     write_json_or_null(scan, buffer);
@@ -531,14 +516,12 @@ char* qx_plan_probe_check(double band_score, const char* found_json,
   return qx_write_into_new_text(write_check, &check, error);
 }
 
-static const char* const FOUND_KEYS_BESIDE_PEAK[] = {"top", "width", "crops",
-                                                     "k"};
+static const char* const FOUND_KEYS_BESIDE_PEAK[] = {"top", "k"};
 
 typedef struct answer_parts {
   const qx_json* decide;
   const char* frames_said;
   const qx_plan_probe_asked* asked;
-  bool is_single_pass;
 } answer_parts;
 
 static void write_optics_at(const answer_parts* p, double offset,
@@ -552,30 +535,6 @@ static void write_optics_at(const answer_parts* p, double offset,
   }
   ft_append_format(buffer, ",\"ccd\":%lld,\"lens\":%lld", (long long)ccd,
                    (long long)lens);
-}
-
-static void write_last_focus_kept(const answer_parts* p, double half,
-                                  ft_text_buffer* buffer, ft_text_buffer* say) {
-  const qx_json* d = p->decide;
-  double offset = qx_plan_js_math_round(p->asked->centre_steps);
-  write_number_member("offset", offset, buffer);
-  write_number_member("half", half, buffer);
-  ft_append_text(buffer, ",\"focus_body\":{\"offset\":");
-  qx_json_write_number(offset, buffer);
-  ft_append_text(buffer, "},\"found\":null,\"focus\":{\"offset\":");
-  qx_json_write_number(offset, buffer);
-  write_number_member("scale", p->asked->ppi * p->asked->bin, buffer);
-  ft_append_text(buffer, ",\"source\":\"offset\"");
-  write_optics_at(p, offset, buffer);
-  write_number_member("expected", offset, buffer);
-  ft_append_format(
-    buffer,
-    ",\"peak\":null,\"top\":null,\"check\":null},\"act\":\"focus\","
-    "\"calibration\":%d",
-    qx_json_is_js_truthy(qx_json_get(d, "edge")) ? 1 : 0);
-  ft_append_text(say, ": ");
-  write_as_js_text(qx_json_get(d, "none"), say, false);
-  ft_append_text(say, " Scanned at the last known focus.");
 }
 
 static int32_t write_answer(const void* context, ft_text_buffer* buffer,
@@ -595,7 +554,7 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
   if(next != NULL && next->type != QX_JSON_NULL) {
     ft_append_text(buffer, ",\"focus_body\":{\"sweep\":[");
     qx_json_write(next, buffer);
-    ft_append_text(buffer, "]},\"act\":\"sweep\",\"calibration\":null}");
+    ft_append_text(buffer, "]},\"act\":\"sweep\"}");
     return 0;
   }
   ft_append_text(&say, p->frames_said);
@@ -630,16 +589,15 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
     ft_append_text(buffer, ",\"top\":");
     write_json_or_null(qx_json_get(d, "top"), buffer);
     ft_append_text(buffer, ",\"check\":null}");
-    ft_append_text(buffer, ",\"act\":\"focus\",\"calibration\":0");
-  } else if(p->is_single_pass) {
-    write_last_focus_kept(p, half, buffer, &say);
+    ft_append_text(buffer, ",\"act\":\"focus\"");
   } else {
-    ft_append_format(
-      buffer, ",\"act\":\"drop\",\"calibration\":%s",
-      qx_json_is_js_truthy(qx_json_get(d, "edge")) ? "1" : "null");
+    ft_append_text(buffer, ",\"act\":\"drop\"");
     ft_append_text(&say, ": ");
     write_as_js_text(qx_json_get(d, "none"), &say, false);
-    ft_append_text(&say, " Not scanned; Confirm sends them again.");
+    ft_append_text(
+      &say,
+      " Not scanned. Try Determine focus in Setup, or Confirm to scan "
+      "again.");
   }
   ft_append_text(buffer, ",\"say\":");
   qx_json_write_string(said, buffer);
@@ -647,32 +605,20 @@ static int32_t write_answer(const void* context, ft_text_buffer* buffer,
   return 0;
 }
 
-static char* answer(const char* decide_json, size_t length,
-                    const qx_plan_probe_asked* asked, const char* frames_said,
-                    bool is_single_pass, ft_err* error) {
+char* qx_plan_answer(const char* decide_json, size_t length,
+                     const qx_plan_probe_asked* asked, const char* frames_said,
+                     ft_err* error) {
   qx_json* d = parse(decide_json, length, error);
   if(d == NULL) return NULL;
   char* text = NULL;
   if(qx_json_is_object(d) == false) {
     ft_fail(error, "answer: the focus probe's result is no object");
   } else {
-    answer_parts p = {d, frames_said, asked, is_single_pass};
+    answer_parts p = {d, frames_said, asked};
     text = qx_write_into_new_text(write_answer, &p, error);
   }
   qx_json_free(d);
   return text;
-}
-
-char* qx_plan_answer(const char* decide_json, size_t length,
-                     const qx_plan_probe_asked* asked, const char* frames_said,
-                     ft_err* error) {
-  return answer(decide_json, length, asked, frames_said, false, error);
-}
-
-char* qx_plan_single_pass_answer(const char* decide_json, size_t length,
-                                 const qx_plan_probe_asked* asked,
-                                 const char* frames_said, ft_err* error) {
-  return answer(decide_json, length, asked, frames_said, true, error);
 }
 
 typedef struct probe_step {

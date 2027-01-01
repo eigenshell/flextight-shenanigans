@@ -213,7 +213,7 @@ The scan server keeps no scan data (and no image in memory past the page's
 ack): a preview or scan task's lines go to the page through its data
 stream (below), and the page writes them into its library. A task's
 `strip` is the page's scan id, a label only. Its own files are the
-scanner's: `focus.txt`, `dmax.txt`, `faulty.txt`, `focusmap.txt` and
+scanner's: `focus.txt`, `dmax.txt`, `faulty.txt` and
 `darklevels.dat`. Every file
 ftwebd writes goes to `<file>.tmp` and is renamed over it: a GET racing
 a write gets the old file or the new one, whole.
@@ -349,8 +349,8 @@ token). Bodies are JSON or text, at most 16 KiB (413), the microcode's
 64 KiB, and never chunked (400). HTTP/1.1 connections are kept (one TLS
 handshake for many requests) until the peer closes, sends `Connection:
 close`, or idles 30 s; the event stream and the data socket keep theirs
-to themselves. `GET /api/tasks` and `GET /api/focusmap` come chunked
-(rendered a task or a record at a time, never copied whole); the rest carry a
+to themselves. `GET /api/tasks` comes chunked
+(rendered a task at a time, never copied whole); the rest carry a
 `Content-Length`. The routes are `libsancho.a`'s (`sancho/api/sc_api.c`, the
 Pico's too); the app adds the microcode's and the setup portal's
 (`sancho/app/sc_portal.c`: here it says the system manages the network;
@@ -384,14 +384,11 @@ TLS runs on the loop only.
 | `DELETE /api/tasks/{id}` | 200 `{"ok":true,"was":"dropped"}` (queued or ended) or `"stopping"` (running or waiting: aborted, parked); 404 |
 | `DELETE /api/tasks?state=queued` | 200 `{"dropped":n}` |
 | `GET /api/tasks/events?since=rev` | *viewer*; SSE, `id:` the event's number: `event: queue` (the snapshot, as `GET /api/tasks`), `event: session` (`{rev, has_controller, epoch}`), `event: line` (`{id, text}`: a task's progress in the `progress ...` grammar (libft/core/ft_progress.h: `progress calibration k/n` for the calibration floods, then `progress lines k/n` for the image's), and its scanner's words); without `since` or `Last-Event-ID`: the latest queue and session events first; a `: keepalive` comment while nothing happens; one controller stream (a newer one takes over, the older ends) and two viewers' (a third: 503) at a time |
-| `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next task on (a running task keeps its curve); GET 404: none (the built-in curve). `# scanner <id>` names the scanner it belongs to: the scan server writes that line in `focus.txt`, `dmax.txt` and `focusmap.txt` once the scanner is known, and with another scanner connected the file counts as none (logged) until new data replaces it |
+| `GET\|PUT /api/focus.txt` | the lens model; PUT checked with libft (422), used from the next task on (a running task keeps its curve); GET 404: none (the built-in curve). Without one of its own the scan server fits it to the motor positions it reads from the scanner with a preview; it never writes them. `# scanner <id>` names the scanner it belongs to: the scan server writes that line in `focus.txt` and `dmax.txt` once the scanner is known, and with another scanner connected the file counts as none (logged) until new data replaces it |
 | `GET\|PUT /api/dmax.txt` | the Dmax the page measured from the calibration lines (one row per optical scale, `libft/science/ft_dmax_text.h`); PUT checked with libft (422); GET 404: none measured yet (the page shows #N/A) |
 | `GET\|PUT /api/faulty.txt` | faulty CCD pixels the scanner does not list itself: one a line, the CCD pixel and then its channels (`2710 g`; `r`, `g`, `b`, several as `gb`, none for all three), `#` starts a comment, 64 at most; pixels are numbered as in the scanner's own Faul Pixs table: column `c` of a window at bin 1 that starts at `x` is pixel `x + c + 143` (`libft/science/ft_faulty_pixels.h`); PUT checked with libft (422 with the line's number, the stored list stays), an empty body clears it, used from the next task on (a running task keeps its list); GET 404: none stored. `# scanner <id>` names the scanner the list belongs to: the scan server writes it when a list has none and the scanner is known, and with another scanner connected the list is not used (logged). `# ignored <pixel> <channels>` is a pixel the user does not want suggested |
 | `GET\|PUT /api/darklevels` | the dark levels of earlier scans, by which the page and `qx` find pixels to suggest (`libft/science/ft_dark_history.h`), 16364 bytes at most; the scan server only keeps them: the client that receives a scan's records measures its calibration, and puts the new history once no task runs. PUT 409: a task runs, try again after it; 422: not such a history. GET 404: none stored |
 | `GET /api/ledger` | *viewer*; the last 4 tasks that ended (and ran), oldest first: `[{"boot":B,"id":7,"scan":H,"kind":"scan","frame":3,"result":"done","reason":"","whole":true}]` (scan: the task's strip label's FNV-1a 32-bit hash; frame: its first frame, 0 for a preview; id: its low 16 bits; whole: its window was scanned to its end). RAM only: empty after a restart |
-| `GET\|PUT /api/focusmap[?store=1]` | the focus map, text (chunked: a record a piece; `focusmap.h`); PUT merges lines, all or none: 200 `{"ok":true,"changed":n}`; 400 a bad line; 507 full. Kept in RAM, written whole to `focusmap.txt` at a job's end and on a clean stop; `store=1` (a restore) writes it at once too: 500 when that store fails (still merged; `dirty` and `store_failed` set) |
-| `DELETE /api/focusmap` | empties the focus map and writes it to `focusmap.txt` at once: 200 `{"ok":true}`; 500 when the store fails (empty in RAM; `dirty` and `store_failed` set) |
-| `GET /api/focusmap/status` | `{"state":"missing\|loaded\|corrupt","records","dirty","store_failed"}` (state: how the map started) |
 
 ## Linux
 

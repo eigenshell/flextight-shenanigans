@@ -17,7 +17,6 @@
 #include "sc_conn.h"
 #include "sc_data.h"
 #include "sc_events.h"
-#include "sc_focusmap.h"
 #include "sc_ledger.h"
 #include "sc_net.h"
 #include "sc_platform.h"
@@ -125,7 +124,6 @@ static mbedtls_ssl_config g_client_settings;
 static sc_api g_api;
 static sc_queue g_queue;
 static sc_ledger g_ledger;
-static sc_focusmap g_focusmap;
 static sc_events g_events;
 static sc_data g_data;
 
@@ -425,13 +423,11 @@ static void start_the_api(void) {
   queue.ledger = &g_ledger;
   sc_ledger_init(&g_ledger, BOOT_ID);
   sc_queue_init(&g_queue, &queue);
-  sc_focusmap_init(&g_focusmap, NULL, NULL);
   sc_events_init(&g_events, BOOT_ID);
   sc_api_config api;
   memset(&api, 0, sizeof api);
   api.queue = &g_queue;
   api.ledger = &g_ledger;
-  api.focusmap = &g_focusmap;
   api.events = &g_events;
   api.platform = &g_platform;
   api.controller_alive_ms = API_ALIVE_MS;
@@ -445,7 +441,6 @@ static void start_the_api(void) {
 static void stop_the_api(void) {
   sc_queue_destroy(&g_queue);
   sc_ledger_destroy(&g_ledger);
-  sc_focusmap_destroy(&g_focusmap);
 }
 
 static uint32_t network_order(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
