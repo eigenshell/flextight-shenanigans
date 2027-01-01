@@ -291,6 +291,7 @@ async function libReady() {
         resolve();
       };
     });
+  addButtonShow();
   return libPermissionClickWait;
 }
 

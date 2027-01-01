@@ -36,8 +36,8 @@ table{width:100%;border-collapse:collapse}th,td{padding:10px 4px;border-bottom:3
 #vlog{font-size:12px;margin-top:12px}#vlog pre{font:11px/1.35 var(--m);white-space:pre-wrap;word-break:break-all;background:var(--bed);color:#eee;border:var(--b);padding:8px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head><body>
-<nav aria-label="screens"><b>vd_stack</b><a href="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib"><i>03</i>Library</a><a href="#settings"><i>04</i>Setup</a></nav><div>
-<header><b>vd_stack</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#">new scan</a><button id="add" hidden disabled>Add scan</button><a href="#settings">settings</a></header>
+<nav aria-label="screens"><b>vd_stack</b><a href="#" data-leads-to="#"><i>01</i>Scan</a><a><i>02</i>Review</a><a href="#lib" data-leads-to="#lib"><i>03</i>Library</a><a href="#settings" data-leads-to="#settings"><i>04</i>Setup</a></nav><div>
+<header><b>vd_stack</b><span id="crumb">scan</span><b id="wn" class="err"></b><span id="vw" hidden>viewer <button id="tko">Take over</button></span><a href="#" data-leads-to="#">new scan</a><button id="add" hidden disabled>Add scan</button><a href="#settings" data-leads-to="#settings">settings</a></header>
 <main id="landing"><div class="land">
 <section class="film"><h2>Film</h2><div class="row"><select id="holder" aria-label="Holder"></select><select id="em" aria-label="Emulsion"></select></div></section>
 <section id="output"><h2>Library</h2></section>
@@ -82,10 +82,10 @@ async function claim(force){const r=await fetch("/api/session"+(force?"?force=1"
 const ls=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
 let cur="",ems=[];
 function today(){const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())}
-let booted=null,holdersRefused="";
+let booted=null,holdersRefused="",hasAScreenOpened=false;
 const boot=()=>booted=booted||(async()=>{ems=await ft("emulsions");await holdersFromTheScanServer().catch(e=>{holdersRefused=holdersRefusalSaid(e);st(holdersRefused,1)});if(ctl())await scannerSettingsRead()})();
 const isLibraryAddress=h=>h==="lib"||h.startsWith("lib=");
-async function route(){await PR;if(mcHold())return;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
+async function route(){await PR;if(mcHold()||await isSentBackToTheScanNotToLeave())return;hasAScreenOpened=true;const h=location.hash.slice(1),s=h.startsWith("s=")?decodeURIComponent(h.slice(2)):"";
  if(typeof edClose==="function"&&location.hash!==edOpenedAt)asActor("page",edClose);document.body.classList.toggle("rvon",!!s);$("add").hidden=!s;$("landing").hidden=!!h;$("settings").hidden=h!=="settings";$("lib").hidden=!isLibraryAddress(h);$("rv").style.display=s?"block":"none";$("crumb").textContent=s||(isLibraryAddress(h)?"library":"scan");
  const lastStrip=s||ls("last"),railLinks=document.querySelectorAll("nav a");railLinks[1].hidden=!lastStrip;if(lastStrip)railLinks[1].href="#s="+encodeURIComponent(lastStrip);railLinks.forEach((a,i)=>a.setAttribute("aria-current",i==(s?1:isLibraryAddress(h)?2:h?3:0)&&"page"));
  if(s){const[o]=await Promise.all([libOpenLatest(s),boot().catch(e=>st(plainAfterLog("engine",e,"the page could not start: reload it"),1))]);if(location.hash.slice(1)!==h)return;cur=o.id;hashOfTheReview=location.hash;crumbShow(o.id);ls("last",o.folder);await review(o.id);if(holdersRefused)st(holdersRefused,1)}else if(isLibraryAddress(h)){try{await boot()}catch(e){st(plainAfterLog("engine",e,"the page could not start: reload it"),1)}await libView()}else if(!h){cur="";await landing()}}

@@ -76,6 +76,9 @@ async function review(s) {
   if (snapOrNull) receiveEveryScanTheOpeningPageCannotFollowYet(snapOrNull);
   try {
     await openScanThenFollowItsQueue(s, snapOrNull, touched, opened);
+  } catch (e) {
+    reviewOpenedOrNotSay(s, false);
+    throw e;
   } finally {
     if (scanBeingOpenedOrNull === opening) {
       scanBeingOpenedOrNull = null;
@@ -84,7 +87,15 @@ async function review(s) {
   }
 }
 const isStreaming = (task) => /^(running|waiting)$/.test(task.state);
-let scanBeingOpenedOrNull = null;
+let scanBeingOpenedOrNull = null,
+  folderOfTheReviewNotOpened = "";
+function reviewOpenedOrNotSay(s, isOpened) {
+  if (s !== cur) return;
+  const folder = scanFolderKnownOf(s);
+  if (!isOpened) folderOfTheReviewNotOpened = folder;
+  else if (folder === folderOfTheReviewNotOpened) folderOfTheReviewNotOpened = "";
+  addButtonShow();
+}
 function receiveEveryScanTheOpeningPageCannotFollowYet(q) {
   if (!scanBeingOpenedOrNull || !ctl()) return;
   const { strip } = scanBeingOpenedOrNull;
@@ -97,6 +108,7 @@ function receiveEveryScanTheOpeningPageCannotFollowYet(q) {
 async function openScanThenFollowItsQueue(s, snapOrNull, touched, opened) {
   const ok = await scanOpen(s, !!snapOrNull);
   opened(ok);
+  reviewOpenedOrNotSay(s, ok);
   reviewIsOpened(s);
   if (!ok || s !== cur) return;
   const snap = snapOrNull || lastQ;
@@ -183,6 +195,7 @@ function wire() {
       { id, frames: numbers } = stopped,
       stopping = actionTaken("scan.stop", { task: id, frames: numbers });
     stopped.stopPressed = 1;
+    addButtonShow();
     leaveToRetry(numbers, STOPPED);
     if (isScannedInASinglePass(stopped)) stopTheFramesAfter(stopped);
     try {

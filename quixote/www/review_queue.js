@@ -102,6 +102,7 @@ function watchQ() {
     onLine(d.text, d.id);
   });
   me.onerror = () => {
+    addButtonShow();
     if (eventSourceGaveUpReconnecting(me))
       retryPause(eventStreamFailuresInARow++).p.then(() => eventStream === me && watchQ());
   };
@@ -166,7 +167,7 @@ function qApply(q, acts) {
       case "pull": pull(j); break;
       case "follow": follow(j); break;
       case "answer": answer(j); break;
-      case "done": untilDone(done(j), SAVING); break;
+      case "done": untilDone(done(j), j.kind === "preview" ? SCAN_IS_ABOUT_TO_START : SAVING); break;
       case "drop": taskGoneSay(q.boot, j, "dropped"); stripTasksById.delete(x); break;
       case "show": jobs(); drawMarks(); break;
       case "start": queueFull = 0; maybeStart(); break;
@@ -174,6 +175,9 @@ function qApply(q, acts) {
   }
   focusCropsScoredBeforeAReloadKeep();
   addButtonShow();
+  const id = scanNotToLeave(),
+    isOnTheScreen = id === cur && location.hash.startsWith("#s=");
+  if (id && hasAScreenOpened && !isOnTheScreen) isSentBackToTheScanNotToLeave();
 }
 const hasAScanFinishedSince = (before, now, s) =>
   before.boot === now.boot &&
