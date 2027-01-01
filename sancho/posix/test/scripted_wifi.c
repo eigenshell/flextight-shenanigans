@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sc_app.h"
@@ -53,6 +54,11 @@ static sc_portal_wifi g_wifi;
 
 static uint32_t now_ms(void) { return g_platform->now_ms(g_platform->context); }
 
+static uint32_t radio_takes_ms(uint32_t usual_ms) {
+  const char* given = getenv("FTWEBD_SIMULATED_RADIO_TAKES_MS");
+  return given != NULL ? (uint32_t)strtoul(given, NULL, 10) : usual_ms;
+}
+
 static void log_line(const char* line) {
   g_platform->log(g_platform->context, line);
 }
@@ -70,7 +76,7 @@ static int32_t scripted_scan_results(void* ctx, sc_setup_network* out,
   *is_busy = false;
   if(radio->has_scanned == false) return 0;
   uint32_t count = SCRIPTED_COUNT;
-  if(now_ms() - radio->scan_started_ms < SCRIPTED_SCAN_MS) {
+  if(now_ms() - radio->scan_started_ms < radio_takes_ms(SCRIPTED_SCAN_MS)) {
     *is_busy = true;
     count = NETWORKS_SHOWN_WHILE_SCANNING;
   }
@@ -116,7 +122,7 @@ static sc_setup_join scripted_join_poll(void* ctx, sc_setup_reason* reason,
     *reason = SC_SETUP_REASON_OTHER;
     return SC_SETUP_JOIN_FAILED;
   }
-  if(now_ms() - radio->join_started_ms < SCRIPTED_JOIN_MS)
+  if(now_ms() - radio->join_started_ms < radio_takes_ms(SCRIPTED_JOIN_MS))
     return SC_SETUP_JOIN_BUSY;
   *reason = radio->reason;
   memcpy(ipv4, ADDRESS_A_SCRIPTED_JOIN_GETS,

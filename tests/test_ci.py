@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import fcntl
 import http.server
 import json
 import os
@@ -7,6 +8,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -100,7 +104,6 @@ def test_the_top_level_make_builds_libft_once_and_no_directory_again():
 @pytest.mark.parametrize("command, refused", [
     ("uv run --extra test pytest -n 2", True),
     ("python3 -m pytest", True),
-    ("pytest tests/test_page.py -k end_to_end", True),
     ("uv run --extra test pytest tests/test_gpu.py", True),
     ("make -s test", True),
     ("cd sancho && make check", True),
@@ -318,7 +321,8 @@ def green(cwd, *args, **env):
                           text=True, env={**outside_ci(), **env})
 
 
-def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True):
+def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True,
+                               **stand_ins):
     repo = tmp_path / "repo"
     for path in (p for reads in CI_LOCAL_READS for p in ROOT.glob(reads)):
         copy = repo / path.relative_to(ROOT)
@@ -330,11 +334,18 @@ def ci_local_on_a_machine_with(tmp_path, gpus, *jobs, gpu_tier_green=True):
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(repo, "checkout", "-qb", BRANCH)
     sysfs_drm_of(tmp_path, gpus)
-    return ci_local_again(tmp_path, *jobs, gpu_tier_green=gpu_tier_green)
+    return ci_local_again(tmp_path, *jobs, gpu_tier_green=gpu_tier_green,
+                          **stand_ins)
 
 
-def ci_local_again(tmp_path, *jobs, gpu_tier_green=True):
+def ci_local_again(tmp_path, *jobs, gpu_tier_green=True, docker="exit 0",
+                   job_body="", timeout=None, flock=None):
     repo = tmp_path / "repo"
+    script = repo / "tools" / "ci-local.sh"
+    text = script.read_text()
+    lock = "=/run/user/$UID/ci-local.lock\n"
+    assert "\nSECONDS_AT_MOST=180\n" in text and lock in text
+    text = text.replace(lock, f"={tmp_path}/lock\n")
     stand_ins = tmp_path / "bin"
     stand_ins.mkdir(exist_ok=True)
     ran = tmp_path / "ran"
@@ -343,27 +354,29 @@ def ci_local_again(tmp_path, *jobs, gpu_tier_green=True):
     names.write_text("")
     gpu_tier_exit = 0 if gpu_tier_green else 1
     for name, body in {
-            "docker": "exit 0",
+            **({"timeout": timeout} if timeout else {}),
+            **({"flock": flock} if flock else {}),
+            "docker": docker,
             "forgejo-runner":
                 f'echo "$*" >>"{ran}"\n'
                 'for arg; do case "$prev" in -C) dir=$arg ;; -W) file=$arg ;; '
                 'esac; prev=$arg; done\n'
                 f'(cd "$dir" && grep "^name:" "$file") >>"{names}"\n'
+                f'{job_body}\n'
                 f'case "$*" in *gpu.yml*) exit {gpu_tier_exit} ;; esac',
             }.items():
         (stand_ins / name).write_text(f"#!/bin/sh\n{body}\n")
         (stand_ins / name).chmod(0o755)
     done = subprocess.run(
-        ["bash", "tools/ci-local.sh", *jobs], cwd=repo, capture_output=True,
-        text=True, timeout=60,
+        ["bash", "-c", text, "tools/ci-local.sh", *jobs], cwd=repo,
+        capture_output=True, text=True, timeout=60,
         env={**os.environ, "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
-             "XDG_RUNTIME_DIR": str(tmp_path),
              "SYSFS_DRM": str(tmp_path / "drm"),
              "PATH": f"{stand_ins}:{os.environ['PATH']}"})
     done.may_be_drafted = green(repo, "has", "every job").returncode == 0
     runs = ran.read_text().splitlines()
     done.gpu_tier_runs = [line for line in runs if "gpu.yml" in line]
-    done.jobs_run = {re.search(r" -j (\w+)", line).group(1) for line in runs}
+    done.jobs_run = {re.search(r" -j ([\w-]+)", line).group(1) for line in runs}
     done.workflow_names = names.read_text().splitlines()
     return done
 
@@ -390,30 +403,11 @@ def test_local_ci_runs_the_gpu_workflow_on_the_gpu_with_the_least_vram(
     r = ci_local_on_a_machine_with(tmp_path, gpus)
     assert r.returncode == 0, r.stdout + r.stderr
     [run] = r.gpu_tier_runs
-    assert run.endswith("/workflows/gpu.yml -j  "
-                        "--env FT_PAGE_END_TO_END=skip"), run
-    assert f"--device=/dev/dri/{node}" in run
-    assert "gpu green" in r.stdout and "SKIPPED" not in r.stdout
-    assert "gpu ran without the page end to end" in \
-        r.stdout.splitlines()[-1], r.stdout
-    assert r.may_be_drafted
-
-
-def test_asking_local_ci_for_the_gpu_tier_runs_its_page_step_too(
-        tmp_path, git_identity):
-    r = ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD], "gpu")
-    assert r.returncode == 0, r.stdout + r.stderr
-    [run] = r.gpu_tier_runs
     assert run.endswith("/workflows/gpu.yml -j "), run
-    assert not r.may_be_drafted
-
-
-def test_only_the_gpu_workflow_s_page_step_can_be_left_out():
-    workflow = (ROOT / ".forgejo" / "workflows" / "gpu.yml").read_text()
-    steps = re.split(r"^      - ", workflow, flags=re.M)[1:]
-    can_be_left_out = [s for s in steps if re.search(r"^        if:", s, re.M)]
-    assert can_be_left_out == [s for s in steps if "tests/test_page.py" in s]
-    assert "if: ${{ env.FT_PAGE_END_TO_END != 'skip' }}" in can_be_left_out[0]
+    assert f"--device=/dev/dri/{node}" in run
+    assert "--memory=512m --memory-swap=512m --cpus=1 " in run
+    assert "gpu green" in r.stdout and "SKIPPED" not in r.stdout
+    assert r.may_be_drafted
 
 
 def test_a_red_gpu_tier_keeps_the_branch_from_being_drafted(tmp_path, git_identity):
@@ -442,6 +436,129 @@ def test_asking_for_the_gpu_tier_without_a_hardware_gpu_fails(
     assert r.returncode == 1
     assert "no hardware GPU" in r.stderr
     assert not r.may_be_drafted
+
+
+RUN_WITHOUT_A_LIMIT = 'case "$1" in -k) shift 3 ;; *) shift ;; esac; exec "$@"'
+
+
+def test_local_ci_names_the_job_over_its_time_or_memory(
+        tmp_path, git_identity):
+    limits = tmp_path / "limits"
+    script = (ROOT / "tools" / "ci-local.sh").read_text()
+    [jobs] = re.findall(r'^JOBS_LONGEST_FIRST="(.*)"$', script, re.M)
+    until_every_job_has_started = (
+        f'until [ "$(wc -l <"{limits}")" -ge {len(jobs.split())} ]; '
+        'do sleep 0.1; done')
+    r = ci_local_on_a_machine_with(
+        tmp_path, [INTEGRATED_AMD],
+        timeout='if [ "$1" = -k ]; then '
+                f'echo "$2 $3" >>"{limits}"; {until_every_job_has_started}; fi\n'
+                'case "$*" in *"-j pytest "*) exit 124 ;; esac\n' +
+                RUN_WITHOUT_A_LIMIT,
+        docker='case "$*" in "events "*/pico | "events "*/page) echo oom ;; '
+               '"events "*/model) exit 1 ;; esac',
+        job_body='case "$*" in *"-j pico "* | *"-j lint "*) exit 1 ;; esac')
+    assert r.returncode == 1 and not r.may_be_drafted
+    said = r.stdout.splitlines()
+    assert "   pytest went over time: stopped, the run has 180 s" in said
+    assert "   model FAILED: Docker did not say whether it was killed for memory" in said
+    for start in ("   pico was killed for memory after ",
+                  "   page was killed for memory after ", "   lint FAILED in "):
+        assert [line for line in said if line.startswith(start)], said
+    for line in limits.read_text().splitlines():
+        kill_after, stop_after = map(int, line.split())
+        assert kill_after + stop_after < 180
+    assert "failed on" in r.stderr
+    again = ci_local_again(tmp_path, timeout=RUN_WITHOUT_A_LIMIT)
+    assert again.jobs_run == {"pytest", "pico", "page", "model", "lint"}
+
+
+def test_a_job_that_ends_without_a_word_is_not_green(tmp_path, git_identity):
+    r = ci_local_on_a_machine_with(
+        tmp_path, [INTEGRATED_AMD], timeout=RUN_WITHOUT_A_LIMIT,
+        job_body='case "$*" in *"-j lint "*) kill -9 $PPID ;; esac')
+    assert r.returncode == 1 and not r.may_be_drafted
+    assert "lint ended without saying green or red" in r.stderr
+
+
+def test_a_stopped_run_takes_its_jobs_and_containers_with_it(
+        tmp_path, git_identity):
+    asked, job = tmp_path / "asked", tmp_path / "job"
+    r = ci_local_on_a_machine_with(
+        tmp_path, [INTEGRATED_AMD], "lint", timeout=RUN_WITHOUT_A_LIMIT,
+        docker=f'echo "$*" >>"{asked}"\n'
+               'case "$*" in "ps -aq --filter label=ci-local") echo c1 ;; esac',
+        job_body=f'echo $$ >"{job}"; kill $(ps -o ppid= -p $PPID); '
+                 'exec sleep 60')
+    assert r.returncode == 143, r.stdout + r.stderr
+    assert not Path("/proc", job.read_text().strip()).exists()
+    asked = asked.read_text().splitlines()
+    assert [line for line in asked if line.startswith("rm ")] == ["rm -f c1"] * 2
+    assert asked[-1] == "rm -f c1", asked
+
+
+def test_a_run_waits_for_the_one_before_and_then_runs_14_jobs_at_most(
+        tmp_path, git_identity):
+    waiting, running = tmp_path / "waiting", tmp_path / "running"
+    counts, ran = tmp_path / "counts", tmp_path / "ran"
+    running.mkdir()
+    jobs = [f"job{n}" for n in range(20)]
+    with open(tmp_path / "lock", "w") as before, ThreadPoolExecutor() as pool:
+        fcntl.flock(before, fcntl.LOCK_EX)
+        run = pool.submit(
+            ci_local_on_a_machine_with, tmp_path, [INTEGRATED_AMD], *jobs,
+            flock=f'[ "$1" = -n ] || touch "{waiting}"\n'
+                  f'exec {shutil.which("flock")} "$@"',
+            job_body=f'mkdir "{running}/$$"; sleep 0.5\n'
+                     f'ls "{running}" | wc -l >>"{counts}"\n'
+                     f'sleep 0.5; rmdir "{running}/$$"')
+        while not waiting.exists() and not run.done():
+            time.sleep(0.02)
+        ran_too_early = ran.read_text()
+        green(tmp_path / "repo", "record", "job job0")
+        fcntl.flock(before, fcntl.LOCK_UN)
+        r = run.result()
+    assert ran_too_early == "" and "waiting for it to end" in r.stdout
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.jobs_run == set(jobs[1:])
+    assert max(map(int, counts.read_text().split())) <= 14
+
+
+def test_forgejo_reads_each_job_alone_so_only_run_may_use_an_alias():
+    for workflow in (ROOT / ".forgejo" / "workflows").glob("*.yml"):
+        aliases = re.findall(r"^.*(?:: |- )\*\w+$", workflow.read_text(), re.M)
+        assert all(re.match(r" +run: \*", line) for line in aliases), aliases
+
+
+def test_both_sanitize_jobs_build_with_the_same_flags():
+    flags = [re.search(r"CFLAGS: >-\n((?: {8}-.*\n)+)", ci_job(job)).group(1)
+             for job in ("sanitize", "sanitize-engine")]
+    assert flags[0] == flags[1]
+
+
+def test_every_test_file_runs_in_exactly_one_job():
+    ran = Counter()
+    for workflow in (ROOT / ".forgejo" / "workflows").glob("*.yml"):
+        jobs = re.split(r"^  [\w-]+:$", workflow.read_text(), flags=re.M)
+        for job in jobs:
+            ran.update(set(re.findall(r"tests/test_\w+\.py", job)))
+    assert ran == {f"tests/{p.name}": 1 for p in (ROOT / "tests").glob("test_*.py")}
+
+
+def test_local_ci_runs_every_job_of_a_pull_request():
+    script = (ROOT / "tools" / "ci-local.sh").read_text()
+    [local] = re.findall(r'^JOBS_LONGEST_FIRST="(.*)"$', script, re.M)
+    workflow = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text()
+    jobs = re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n")[1], re.M)
+    not_in_a_pull_request = {
+        job for job in jobs
+        if "if: github.event_name != 'pull_request'" in ci_job(job)}
+    assert set(local.split()) == set(jobs) - not_in_a_pull_request | {"gpu"}
+    gpu = (ROOT / ".forgejo" / "workflows" / "gpu.yml").read_text()
+    one_slot_a_container = re.findall(
+        r"^  ([\w-]+):$", gpu.split("\njobs:\n")[1], re.M)
+    assert one_slot_a_container == ["page"]
+    assert "matrix:" not in workflow + gpu
 
 
 def commit_something_else(repo):
@@ -539,13 +656,17 @@ def test_a_green_on_one_branch_holds_there_alone(branch, where, env):
 
 @pytest.mark.parametrize("job, name, runs_again", [
     ("pytest", "pytest tests/test_ci.py::test_a", True),
-    ("pytest", "pytest tests/test_page.py::test_a", False),
-    ("gpu", "pytest tests/test_page.py::test_a", True),
-    ("gpu", "job gpu with the page end to end", True),
-    ("sanitize", "make sanitized:libft ./test/test_ft", True),
+    ("pytest", "pytest tests/test_gpu.py::test_a", False),
+    ("gpu", "pytest tests/test_gpu.py::test_a", True),
+    ("sanitize", "make sanitized:sancho ./core/test/test_lock", True),
+    ("sanitize", "make sanitized:libft ./test/test_ft", False),
     ("sanitize", "make plain:sancho/pico/test ./test_scsi_sanitized", True),
+    ("sanitize-engine", "make sanitized:libft ./test/test_ft", True),
+    ("sanitize-engine", "make sanitized:sancho ./core/test/test_lock", False),
+    ("pytest-qx", "pytest tests/test_cli.py::test_a", True),
+    ("pytest-qx", "pytest tests/test_ftwebd.py::test_a", False),
     ("sanitize", "make plain:libft ./test/test_ft", False),
-    ("pico", "make plain:sancho/pico/test ./test_scsi", True),
+    ("pico", "job pico", True),
     ("pico", "make plain:sancho/pico/test ./test_scsi_sanitized", False),
     ("lint", "job pytest", False),
 ])

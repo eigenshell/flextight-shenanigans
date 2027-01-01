@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import base64
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -566,6 +567,7 @@ def server_keeping_data_until_acked(binary, tmp_path, **kw):
 
 
 PAGE_LAG_FAILS_THE_SCAN_WITHIN_S = 4
+LONGER_THAN_THE_SCANNER_EVER_WAITS_FOR_THE_PAGE_S = 2.5
 
 
 def test_data_a_page_that_stops_acking_mid_scan_fails_the_scan(
@@ -622,11 +624,16 @@ def test_data_the_simulated_scanner_waits_by_the_page_clock_it_is_given(
         d = DataSocket(s)
         d.open(tid)
         s.wait_for(lambda: s.task(tid)["state"] == "running")
-        time.sleep(PAGE_LAG_FAILS_THE_SCAN_WITHIN_S)
+        time.sleep(LONGER_THAN_THE_SCANNER_EVER_WAITS_FOR_THE_PAGE_S)
         assert "the page let the scanner wait" not in s.output()
-        with open(clock, "ab") as f:
-            f.write(record.pack(0, 2100))
-        s.wait_for(lambda: "the page let the scanner wait" in s.output())
+        page_ms = itertools.count(2100, 2100)
+
+        def fell_behind_once_the_page_clock_goes_on():
+            with open(clock, "ab") as f:
+                f.write(record.pack(0, next(page_ms)))
+            assert s.req("GET", "/api/tasks")[0] == 200
+            return "the page let the scanner wait" in s.output()
+        s.wait_for(fell_behind_once_the_page_clock_goes_on)
         d.close()
         assert s.wait(tid)["state"] == "failed"
     finally:

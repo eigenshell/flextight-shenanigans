@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
 import vm from "node:vm";
 import { createDatabase, createDrawing, createLocation, createLocks, createNavigator, createSilentEvents, createStorage,
   createWindowMeasures } from "./browser.mjs";
@@ -20,6 +21,8 @@ const ERRORS_SHOWN_CHARACTERS = 600;
 const mistake = process.env.MISTAKE ? JSON.parse(readFileSync(process.env.MISTAKE, "utf8")) : null;
 const sources = new Map();
 const scripts = new Map();
+setFlagsFromString("--expose-gc");
+export const giveBackClosedPages = vm.runInNewContext("gc");
 let engineModule = null;
 let sayTheMistakeIsLoaded = () => {};
 
@@ -294,6 +297,7 @@ async function loadThePage(page) {
 export async function openPage(options = {}) {
   const { disk = new Disk(), server = null, hash = "", search = "", speed = 1, onFetch = null, onSocket = null, onEvents = null, onOp = null,
     gpu = null, small = false, workerGpu = null, onOpen = null } = options;
+  giveBackClosedPages();
   let sayItIsClosed = null;
   const page = { disk, server, speed, onFetch, onSocket, onEvents, onOp, gpu, workerGpu, isSmall: small, isClosed: false,
     posted: [], fetched: [], ops: [], saids: [], asked: [], errors: [], unknownCalls: [],

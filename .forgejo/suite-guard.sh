@@ -9,7 +9,7 @@ refuse() {
 }
 if echo "$command_text" | grep -qE '(^|[;&|(]|uv run( [^;&|]*)?|python3? -m) *pytest( |$)'; then
   echo "$command_text" | grep -qE 'tests/test_[a-z0-9_]+\.py' || refuse "pytest on the whole suite"
-  ! echo "$command_text" | grep -qE 'tests/test_(page|gpu)\.py' || refuse "test_page and test_gpu are the GPU tier's"
+  ! echo "$command_text" | grep -qE 'tests/test_gpu\.py' || refuse "test_gpu is the GPU tier's"
 fi
 if echo "$command_text" | grep -qE '(^|[;&|(]) *make( -[sjk][0-9]*)* (test|check)( |$|[;&|)])'; then
   refuse "make test at the top level"
