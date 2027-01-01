@@ -97,7 +97,7 @@ function fpAllowButtons() {
 }
 
 function fpMarkSetup(isSuggesting) {
-  for (const link of document.querySelectorAll('a[href="#settings"]')) {
+  for (const link of document.querySelectorAll('[data-leads-to="#settings"]')) {
     const mark = link.querySelector(".fp-mark");
     if (mark && !isSuggesting) mark.remove();
     if (mark || !isSuggesting) continue;

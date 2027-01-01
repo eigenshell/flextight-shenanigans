@@ -59,6 +59,7 @@ async function theSecondScanStaysAsItWas(t, { isHeld, press }) {
   };
   press(page);
   await page.until(() => isAnyHeld, "the press waits for the engine");
+  page.run("lastQ.is_park_failed = true");
   page.go("s=" + SECOND);
   await page.until('openScanId === "' + SECOND_ID + '" && frames.length === ' + FRAMES + ' && pvImg && calls.size === 1', "only the held call left");
   await page.noMoreWork();

@@ -108,10 +108,43 @@ function whyAddScanIsOff() {
     (frames.some((f) => !fitsTheFolder(f.n + 1)) ? FOLDER_IS_FULL : "") ||
     whyThePreviewIsNotSaved(latestAsTheReviewHoldsIt(), lastQ);
 }
+const STAY_WHILE_SCANNING = "scanning: stop it or wait until it is done";
+function scanNotToLeave() {
+  const isWaitingForPermission = libPermissionClickWait && lib.permission !== "granted";
+  if (!ctl() || startingScan || isWaitingForPermission || lastQ.is_park_failed || eventStream?.readyState !== EventSource.OPEN) return "";
+  const live = lastQ.tasks.find((t) => !ended(t.state) && t.strip !== DF_STRIP &&
+    !stripTasksById.get(t.id)?.stopPressed && scanFolderKnownOf(t.strip) !== folderOfTheReviewNotOpened);
+  if (live) return live.strip;
+  return isScanAboutToStart() ? openScanId : "";
+}
+async function addressOfTheScanNotToLeave() {
+  const id = scanNotToLeave();
+  return id && "#s=" + encodeURIComponent((await libPlace(id).catch(() => ({ folder: id }))).folder);
+}
+async function isSentBackToTheScanNotToLeave() {
+  const address = await addressOfTheScanNotToLeave();
+  if (!address || location.hash === address) return false;
+  const isItsReviewShown = hashOfTheReview === address && $("rv").style.display === "block";
+  if (isItsReviewShown) {
+    history.pushState(null, "", address);
+    st(STAY_WHILE_SCANNING, 1);
+  } else location.hash = address;
+  return true;
+}
+function waysOutShow() {
+  const why = scanNotToLeave() ? STAY_WHILE_SCANNING : "";
+  for (const link of document.querySelectorAll("[data-leads-to]")) {
+    if (why) link.removeAttribute("href");
+    else link.setAttribute("href", link.dataset.leadsTo);
+    link.classList.toggle("greyed", !!why);
+    link.title = why;
+  }
+}
 function addButtonShow() {
   const why = whyAddScanIsOff();
   $("add").disabled = !!why;
   $("add").title = why;
+  waysOutShow();
   retryButtonsShow();
   unfinishedWorkTell();
 }

@@ -163,6 +163,7 @@ export const checks = {
     await theReviewIsAtRest(page, SECOND_ID);
     await page.run('post("/api/tasks", { strip: cur, kind: "preview", name: "strip", then: "wait", holder: holderOf() })');
     await page.until('lastQ.tasks.at(-1).strip === cur && lastQ.tasks.at(-1).state === "done"', "the other film's preview");
+    await page.until("stripTasksById.get(lastQ.tasks.at(-1).id)?.closed && !isScanAboutToStart()", "the other film's preview taken in");
     await everythingIsWritten(page);
     assert.ok(areCopyAndNoteKept(disk) && !frameInTheRecord(disk, 1).raw);
     const unsaved = disk.copy();

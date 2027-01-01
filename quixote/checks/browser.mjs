@@ -87,16 +87,18 @@ export function createDatabase({ standIn }, disk, visit) {
 }
 
 export function createLocation({ standIn }, { base, search, hash, hashChanged }) {
-  let shown = hash;
+  const entries = [hash];
+  let shown = 0;
+  const showNext = (next) => entries.splice(++shown, Infinity, next);
   const location = standIn("location", {
     get hash() {
-      return shown;
+      return entries[shown];
     },
     set hash(wanted) {
       const name = String(wanted).replace(/^#/, ""),
         next = name && "#" + name;
-      if (next === shown) return;
-      shown = next;
+      if (next === entries[shown]) return;
+      showNext(next);
       hashChanged();
     },
     search,
@@ -104,9 +106,16 @@ export function createLocation({ standIn }, { base, search, hash, hashChanged })
     host: new URL(base).host,
   });
   const history = standIn("history", {
-    length: 1,
     replaceState(state, title, address) {
-      shown = String(address).replace(/^[^#]*/, "");
+      entries[shown] = String(address).replace(/^[^#]*/, "");
+    },
+    pushState(state, title, address) {
+      showNext(String(address).replace(/^[^#]*/, ""));
+    },
+    back() {
+      const left = entries[shown];
+      shown = Math.max(0, shown - 1);
+      if (entries[shown] !== left) hashChanged();
     },
   });
   return { location, history };
