@@ -505,11 +505,12 @@ static int decode_frame(const qx_json* entry, qx_json* read) {
       rc |=
         set_copy_or_remove_when_missing(qx_json_get(read, KEPT[i]), key, value);
   }
-  static const char* const FLAGS[] = {"dust", "fastest"};
-  for(size_t i = 0; i < sizeof FLAGS / sizeof *FLAGS; i++)
-    if(qx_json_is_js_truthy(qx_json_get(entry, FLAGS[i])))
-      rc |=
-        qx_json_set(qx_json_get(read, FLAGS[i]), key, qx_json_new_bool(true));
+  if(qx_json_is_js_truthy(qx_json_get(entry, "fastest")))
+    rc |=
+      qx_json_set(qx_json_get(read, "fastest"), key, qx_json_new_bool(true));
+  bool is_dust_removed = qx_json_is_js_truthy(qx_json_get(entry, "dust"));
+  rc |= qx_json_set(qx_json_get(read, "dust"), key,
+                    qx_json_new_bool(is_dust_removed));
   const qx_json* detail = qx_json_get(entry, "detail");
   rc |= qx_json_set(qx_json_get(read, "detail"), key,
                     qx_json_is_object(detail) ? qx_json_new_copy(detail)

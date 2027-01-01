@@ -28,7 +28,7 @@ const ppiOf = (n) => framePpiOverride[n] || (openScan ? openScan.ppi : 0),
     fastest: frameFastestOverride,
   });
 let dusts = {};
-const dustOf = (n) => !!dusts[n];
+const dustOf = (n) => dusts[n] !== false;
 let NR_ON = null,
   NR_OFF = null,
   PRINT_RESET = null;

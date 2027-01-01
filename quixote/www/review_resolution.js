@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 "use strict";
 
-const FRAMES_START_AT_PPI_BEFORE_ANY_PICK = 1730,
+const FRAMES_START_AT_PPI_BEFORE_ANY_PICK = 3460,
   DMAX_OFF_PPI = 1220,
   dmaxOff = (ppi) => ppi === DMAX_OFF_PPI,
   framesStartAtPpi = () => +ls("ppi") || FRAMES_START_AT_PPI_BEFORE_ANY_PICK,

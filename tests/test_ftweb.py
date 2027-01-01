@@ -4075,7 +4075,7 @@ def test_wasm_library_and_print_rules_the_cli_shares(wasm):
     assert detail_on == {"nr_sensor": 1, "nr_chroma": 2}
     assert detail_off == {"nr_sensor": 0, "nr_chroma": 0}
     assert reset == {"cmyd": [0, 0, 0, 0], "tone": [0, 0, 0, 0], "detail": detail_on,
-                     "dust": False}
+                     "dust": True}
     assert name == {"name": "", "auto": "roll_frame03"}
     assert names == {"auto": ["s_frame01", "s_frame100"]}
     assert unknown["error"] == "no print rule nothing"

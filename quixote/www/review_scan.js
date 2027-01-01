@@ -71,7 +71,7 @@ function scanSync() {
     focus_probe: frameProbeOverride,
     focus_probe_on: probeOn() ? 1 : 0,
     fastest: frameFastestOverride,
-    dust: dusts,
+    dust: Object.fromEntries(frames.map((f) => [f.n, dustOf(f.n)])),
     detail: nrs,
     print: printEditGenerations.isPrintRead ? { name: nm, cmyd: kk, tone: tones, rotate: turns } : undefined,
     film,

@@ -266,7 +266,7 @@ static void test_decode_maps_by_number_ledger_failed_and_landed_ascending(
     qx_scan_record_decode(frames, strlen(frames), &error),
     "{\"dec\":{\"3\":\"confirmed\",\"1\":\"skipped\",\"2\":\"pending\"},"
     "\"ppi\":{\"1\":3200},\"focus_probe\":{\"3\":0},\"fastest\":{\"3\":true},"
-    "\"dust\":{\"3\":true},"
+    "\"dust\":{\"3\":true,\"1\":false,\"2\":false},"
     "\"detail\":{\"3\":{\"b\":1,\"a\":2},\"1\":{},\"2\":{}},"
     "\"ledger\":[[5,9,3],[null,2,1],[null,4,2]],\"failed\":[1],"
     "\"landed\":[2,3]}"));
@@ -279,7 +279,8 @@ static void test_decode_detail_that_is_no_object_is_an_empty_object(void) {
   CHECK(
     is_and_free(qx_scan_record_decode(frames, strlen(frames), &error),
                 "{\"dec\":{\"1\":\"pending\"},\"ppi\":{},\"focus_probe\":{},"
-                "\"fastest\":{},\"dust\":{},\"detail\":{\"1\":{}},"
+                "\"fastest\":{},\"dust\":{\"1\":false},"
+                "\"detail\":{\"1\":{}},"
                 "\"ledger\":[],"
                 "\"failed\":[],\"landed\":[]}"));
 }

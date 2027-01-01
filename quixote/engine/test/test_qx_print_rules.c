@@ -34,11 +34,12 @@ static void test_detail_is_noise_reduction_on_or_off(void) {
     call_gives_exactly("detail", "{}", "{\"nr_sensor\":0,\"nr_chroma\":0}"));
 }
 
-static void test_reset_is_no_clicks_noise_reduction_on_and_no_dust(void) {
+static void test_reset_is_no_clicks_with_noise_reduction_and_dust_removal_on(
+  void) {
   CHECK(call_gives_exactly("reset", "{}",
                            "{\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],"
                            "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
-                           "\"dust\":false}"));
+                           "\"dust\":true}"));
 }
 
 static void test_name_is_trimmed_and_empty_when_it_is_the_auto_name(void) {
@@ -72,7 +73,7 @@ static void test_an_unknown_call_or_bad_json_is_refused(void) {
 
 int main(void) {
   test_detail_is_noise_reduction_on_or_off();
-  test_reset_is_no_clicks_noise_reduction_on_and_no_dust();
+  test_reset_is_no_clicks_with_noise_reduction_and_dust_removal_on();
   test_name_is_trimmed_and_empty_when_it_is_the_auto_name();
   test_names_are_the_auto_names_of_the_frames();
   test_an_unknown_call_or_bad_json_is_refused();

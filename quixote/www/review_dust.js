@@ -42,8 +42,10 @@ async function pvDust(n) {
   try {
     await job;
   } catch (e) {
-    pvDustErr.set(n, textForUser(e, "it could not run: the JPEG still gets it"));
-    st("frame " + n + ": dust removal on the preview: " + pvDustErr.get(n), e);
+    const why = textForUser(e, "it could not run"),
+      isSaidForAnotherFrame = [...pvDustErr.values()].includes(why);
+    pvDustErr.set(n, why);
+    if (!isSaidForAnotherFrame) st("frame " + n + ": dust removal on the preview: " + why, e);
   } finally {
     pvDusting.delete(n);
     dustSay(n);
