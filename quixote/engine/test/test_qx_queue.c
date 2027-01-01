@@ -468,6 +468,24 @@ static void test_step_keeps_a_queued_task_newer_than_the_snapshot(void) {
     "[\"show\"]]}"));
 }
 
+#define NEWEST_TASK_QUEUED_HERE_AND_NOT_IN_THE_SNAPSHOT(ids_listed_before)     \
+  "{\"q\":{\"boot\":1,\"rev\":9,\"tasks\":[]},\"last\":{\"boot\":1,\"rev\":8}" \
+  ","                                                                          \
+  "\"live\":" ids_listed_before                                                \
+  ",\"strip\":\"s\",\"review\":true,"                                          \
+  "\"control\":true,\"reviewed\":\"s\",\"tasks\":[{\"id\":3,"                  \
+  "\"kind\":\"scan\",\"state\":\"queued\"}],\"kept\":[],\"now\":1}"
+
+static void test_step_drops_the_newest_queued_task_only_once_it_was_listed(
+  void) {
+  CHECK(call_gives_exactly(
+    "step", NEWEST_TASK_QUEUED_HERE_AND_NOT_IN_THE_SNAPSHOT("[3]"),
+    "{\"do\":[[\"seen\",[]],[\"warn\"],[\"drop\",3],[\"show\"]]}"));
+  CHECK(call_gives_exactly(
+    "step", NEWEST_TASK_QUEUED_HERE_AND_NOT_IN_THE_SNAPSHOT("[]"),
+    "{\"do\":[[\"seen\",[]],[\"warn\"],[\"show\"]]}"));
+}
+
 static void test_step_a_preview_ended_while_live_is_not_closed_unseen(void) {
   CHECK(call_gives_exactly(
     "step",
@@ -648,6 +666,7 @@ int main(void) {
   test_step_followed_task_ends_once_and_preview_stays_running();
   test_step_keeps_a_queued_task_newer_than_the_snapshot();
   test_step_a_preview_ended_while_live_is_not_closed_unseen();
+  test_step_drops_the_newest_queued_task_only_once_it_was_listed();
   test_step_stamps_a_wait_only_for_crops_not_seen_waiting();
   test_step_refuses_to_stamp_a_wait_without_now();
   test_table_keys_a_frame_by_its_js_string();

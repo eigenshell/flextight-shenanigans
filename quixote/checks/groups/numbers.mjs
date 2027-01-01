@@ -86,7 +86,6 @@ export const checks = {
     await halfAFrame(page, 1);
     await confirmFrame(page, 2);
     await page.until('jobOf(2) && jobOf(2).state === "queued"', "frame 2 waits");
-    await page.run("queueChangesInTurn");
     page.$("clr").click();
     await page.until("!jobOf(2)", "the queue cleared");
     assert.equal(labels(page), "1,B,C");
@@ -165,7 +164,7 @@ export const checks = {
       page = await openReview(t, { film });
     for (const n of [3, 1]) await scanFrame(page, n);
     page.$("add").click();
-    await page.until(() => disk.at(SECOND_RECORD) && disk.json(SECOND_RECORD).frames.length === FRAMES && !page.run("pvOpen()"),
+    await page.until(() => disk.at(SECOND_RECORD) && disk.text(SECOND_RECORD) && disk.json(SECOND_RECORD).frames.length === FRAMES && !page.run("pvOpen()"),
       "the second strip's preview", PREVIEWED_WITHIN_MS);
     await theReviewIsAtRest(page, SCAN_ID.replace("preview1", "preview2"));
     const second = disk.json(SECOND_RECORD);
@@ -173,6 +172,8 @@ export const checks = {
     assert.equal(second.first_frame, 4);
     assert.equal(labels(page), "A,B,C");
     page.run("framePpiOverride[5] = Math.min(...longSidePxByPpi.keys())");
+    const { x, y, w, h } = page.run("frame(5)");
+    await page.run("crop(frame(5), " + JSON.stringify({ x, y, w: w / 2, h: h / 2 }) + ")");
     await scanFrame(page, 5);
     assert.equal(rawFileOf(disk, 5, SECOND_RECORD), "raw/2_03.dng");
     assert.deepEqual(numbersInTheRecord(disk), [2, null, 1]);
