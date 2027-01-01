@@ -24,11 +24,12 @@ const undoTrim = (u = undo) =>
   );
 async function undoPush(e) {
   if (!e) return;
+  const steps = undo;
   while (qStale()) await qSync();
-  undo.re = [];
+  steps.re = [];
   e.started = startedNow();
-  undo.up.push(e);
-  await undoTrim();
+  steps.up.push(e);
+  await undoTrim(steps);
   editButtons();
 }
 function undoClear() {
@@ -72,18 +73,17 @@ async function undoStep(dir, step) {
   if (refusal) return refuse(refusal, 1);
   const here = await undoSnap(e.op, e.nums),
     was = frame(sel),
-    isOfTheOpenScan = step.isOfTheOpenScan(),
     boxesBefore = frameBoxes();
   let r;
   try {
-    await ft("frameLabels", frameLabels());
-    r = await ft("framesSet", await probesNow(e.text));
+    r = await editOf(step, "framesSet", await probesNow(e.text));
   } catch (err) {
+    if (!step.isOfTheOpenScan()) return step.notDone({ edit });
     return refuse(textForUser(err, dir < 0 ? "this edit could not be undone" : "this edit could not be redone"), 1);
   }
-  if (!isOfTheOpenScan) step.notDone({ edit });
   const framesReadAfterTheStep = async () => {
     while (qStale()) await qSync();
+    if (!step.isOfTheOpenScan()) return;
     from.pop();
     if (here) {
       here.started = startedNow();
@@ -99,6 +99,7 @@ async function undoStep(dir, step) {
       line = step.done({ edit, ...boxes, changed: isChanged }, framesMoved.map((n) => latestBoxLine(n, step.scanId)));
     if (line) boxesAreSetBy(line, step.scanId, framesMoved);
   });
+  if (!step.isOfTheOpenScan()) return;
   if (!frame(sel) && was && frames.length) await nearest(was);
   st("");
   await printSync();

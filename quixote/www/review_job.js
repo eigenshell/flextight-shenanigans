@@ -33,6 +33,7 @@ async function putJob() {
     return;
   }
   const s = cur,
+    scan = openScan,
     spec = planSpec(
       frames.map((f) => f.n),
       1,
@@ -45,7 +46,7 @@ async function putJob() {
     if (!r) return;
     scanPlannedSay(s, planned, decisionLines, r);
     await planFromJobTextAsReloadWould(r.text);
-    if (!openScan) return;
+    if (!openScan || openScan !== scan) return;
     openScan.job = r.text;
     scanPrune();
     scanSave();

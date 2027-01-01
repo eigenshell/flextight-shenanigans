@@ -223,7 +223,6 @@ def test_post_during_a_scan_is_409_without_a_lock_failure(binary, tmp_path):
         assert post(s, SYNTHETIC) == busy
         sock_all(s, pv)
         assert s.wait(pv)["state"] == "done"
-        sock_all(s, sh)
         assert s.wait(sh)["state"] == "failed"
         assert s.p.poll() is None
         assert LOCK_CHECKER_SAYS not in s.output()
