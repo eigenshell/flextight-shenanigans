@@ -9,7 +9,7 @@ const whyNothingCanBeAdded = ({ id, firstFrame }) =>
   !LABEL_THE_SCAN_SERVER_TAKES.test(id)
     ? "the scan server only takes folder names of up to 53 letters, digits, dots, _ and -"
     : fitsTheFolder(firstFrame) ? "" : FOLDER_IS_FULL;
-const whyItDoesNotFitTheFolder = (n) => "frame " + n + ": " + FOLDER_IS_FULL + ": press New scan";
+const whyItDoesNotFitTheFolder = (n) => frameSaid(n) + ": " + FOLDER_IS_FULL + ": press New scan";
 function sayUnlessItFitsTheFolder(n) {
   if (!fitsTheFolder(n)) st(whyItDoesNotFitTheFolder(n), 1);
   return fitsTheFolder(n);

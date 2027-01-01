@@ -74,7 +74,7 @@ async function recover(s, job) {
       stripTasksById.set(x.id, { id: x.id, kind: x.kind, op: x.kind, name: x.name, frames: x.frames,
                      state: x.state, srv: x.state, closed: 1 });
       await api("/api/tasks/" + x.id, { method: "DELETE" }).catch((e) =>
-        st(plainAfterLog("recover", e, "frames " + x.frames.join(", ") + " could not be stopped: " + e.message), 1));
+        st(plainAfterLog("recover", e, "frames " + x.frames.map(frameLabel).join(", ") + " could not be stopped: " + e.message), 1));
     }
   await libReady();
   if (s !== cur) return true;

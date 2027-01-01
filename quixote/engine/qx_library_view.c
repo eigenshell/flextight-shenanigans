@@ -758,7 +758,7 @@ static void write_tile(heap_text* out, const qx_json* scan,
   frame_state classified = classify_frame(frame, look);
   const char* state = frame_state_words(classified);
   heap_text label = {NULL, 0, 0, false};
-  grow_padded_to_two_digits(&label, member(frame, "n"));
+  grow_padded_to_two_digits(&label, member(frame, "number"));
   const qx_json* name = member(frame, "name");
   if(qx_json_is_js_truthy(name)) {
     grow_text(&label, " ");
@@ -766,6 +766,8 @@ static void write_tile(heap_text* out, const qx_json* scan,
   }
   grow_text(out, "{\"n\":");
   grow_json_or_null(out, member(frame, "n"));
+  grow_text(out, ",\"number\":");
+  grow_json_or_null(out, member(frame, "number"));
   grow_text_then_json_text(out, ",\"label\":", &label);
   grow_text(out, ",\"state\":\"");
   grow_text(out, state);
@@ -1165,9 +1167,7 @@ static void write_why_frame_cannot_open(heap_text* why, const qx_json* read,
   }
   const qx_json* f = find_frame(member(scan, "frames"), n);
   if(f == NULL || qx_json_is_js_truthy(member(f, "raw")) == false) {
-    grow_text(why, "frame ");
-    grow_js_string_of(why, n);
-    grow_text(why, " has no raw in scan.json");
+    grow_text(why, "the frame has no raw in scan.json");
     return;
   }
   const qx_json* raw = member(f, "raw");
@@ -1523,9 +1523,7 @@ char* qx_library_view_merge(const char* text, size_t length, ft_err* error) {
     frame = find_frame(member(scan, "frames"), member(want, "n"));
     if(frame == NULL || qx_json_is_object(frame) == false) {
       frame = NULL;
-      grow_text(&why, "frame ");
-      grow_js_string_of(&why, member(want, "n"));
-      grow_text(&why, " is no longer in scan.json");
+      grow_text(&why, "the frame is no longer in scan.json");
     }
   }
   if(frame != NULL && merge_choices(scan, frame, want) != 0)

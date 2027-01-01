@@ -11,6 +11,7 @@
 #include "ft_preview.h"
 #include "ft_scan_plan.h"
 #include "ft_scan_request.h"
+#include "qx_json.h"
 #include "qx_meta.h"
 
 #define FRAME_MIN_ALONG_MM 3.0
@@ -214,19 +215,57 @@ static double median_sorting_in_place(double* values, int32_t count) {
 
 typedef enum frame_fit { FIT_OK, FIT_TOO_SMALL, FIT_OVERLAP } frame_fit;
 
-static int32_t check_frame_fits(const ft_job* job, int32_t slot,
+typedef struct frame_said {
+  char words[QX_FRAMES_LABEL_BYTES + sizeof "the new frame"];
+} frame_said;
+
+static frame_said say_frame(const qx_frames* frames, int32_t frame) {
+  frame_said said;
+  for(int32_t i = 0; i < frames->label_count; i++) {
+    if(frames->labels[i].frame != frame) continue;
+    snprintf(said.words, sizeof said.words, "frame %s", frames->labels[i].text);
+    return said;
+  }
+  if(frames->label_count > 0)
+    snprintf(said.words, sizeof said.words, "the new frame");
+  else
+    snprintf(said.words, sizeof said.words, "frame %d", (int)frame);
+  return said;
+}
+
+static int32_t fail_not_in_the_job(const qx_frames* frames, int32_t frame,
+                                   ft_err* error_or_null) {
+  return ft_fail(error_or_null, "%s is not in the job",
+                 say_frame(frames, frame).words);
+}
+
+int32_t qx_frames_take_labels(qx_frames* frames, const char* labels_by_n_json,
+                              size_t length, ft_err* error_or_null) {
+  qx_json* labels = qx_json_parse(labels_by_n_json, length, error_or_null);
+  if(labels == NULL) return -1;
+  frames->label_count = 0;
+  for(const qx_json* label = qx_json_is_object(labels) ? labels->first : NULL;
+      label != NULL && frames->label_count < FT_MAX_FRAMES_PER_STRIP;
+      label = label->next) {
+    qx_frames_label* taken = &frames->labels[frames->label_count++];
+    ft_text_buffer text = {taken->text, sizeof taken->text, 0};
+    taken->frame = (int32_t)strtol(label->key, NULL, 10);
+    qx_json_write_js_text(label, &text);
+  }
+  qx_json_free(labels);
+  return 0;
+}
+
+static int32_t check_frame_fits(const qx_frames* frames, const ft_job* job,
+                                int32_t slot,
                                 int32_t number_or_minus1_for_new_frame,
                                 ft_err* error_or_null) {
   const ft_job_frame* frame = &job->frames[slot];
-  char where[32];
+  frame_said where = {"the new frame"};
   frame_fit fit = FIT_OK;
   int32_t other = -1;
-  if(number_or_minus1_for_new_frame > 0) {
-    snprintf(where, sizeof where, "frame %d",
-             (int)number_or_minus1_for_new_frame);
-  } else {
-    snprintf(where, sizeof where, "the new frame");
-  }
+  if(number_or_minus1_for_new_frame > 0)
+    where = say_frame(frames, number_or_minus1_for_new_frame);
   if(!(frame->along_length_mm >= FRAME_MIN_ALONG_MM) ||
      !(frame->across_width_mm >= FRAME_MIN_ACROSS_MM))
     fit = FIT_TOO_SMALL;
@@ -243,11 +282,13 @@ static int32_t check_frame_fits(const ft_job* job, int32_t slot,
     case FIT_TOO_SMALL:
       return ft_fail(error_or_null,
                      "%s: %.1f x %.1f mm is under the minimum (%.0f x %.0f mm)",
-                     where, frame->along_length_mm, frame->across_width_mm,
-                     FRAME_MIN_ALONG_MM, FRAME_MIN_ACROSS_MM);
+                     where.words, frame->along_length_mm,
+                     frame->across_width_mm, FRAME_MIN_ALONG_MM,
+                     FRAME_MIN_ACROSS_MM);
     case FIT_OVERLAP:
-      return ft_fail(error_or_null, "%s: it overlaps frame %d", where,
-                     (int)job->frames[other].number);
+      return ft_fail(
+        error_or_null, "%s: it overlaps %s", where.words,
+        say_frame(frames, (int32_t)job->frames[other].number).words);
   }
   return 0;
 }
@@ -493,7 +534,7 @@ int32_t qx_frames_move_box(qx_frames* frames, const ft_lens* lens,
   int32_t slot;
   if(begin_edit(frames, edit, error_or_null)) return -1;
   if(qx_frames_find_slot_or_minus1(&frames->base, frame) < 0)
-    return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
+    return fail_not_in_the_job(frames, frame, error_or_null);
   get_strip_preview_axes(frames, lens, preview_meta, meta_length, &axes);
   copy_base_in_strip_order(frames, &job);
   slot = qx_frames_find_slot_or_minus1(&job, frame);
@@ -573,8 +614,8 @@ int32_t qx_frames_add(qx_frames* frames, const ft_lens* lens, const double* box,
   copy_base_in_strip_order(frames, &job);
   job.frames[job.frame_count++] = added;
   sort_frames_into_strip_order(&job);
-  if(check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, made), -1,
-                      error_or_null) ||
+  if(check_frame_fits(frames, &job, qx_frames_find_slot_or_minus1(&job, made),
+                      -1, error_or_null) ||
      install_base(frames, lens, &job, 1, error_or_null))
     return -1;
   ask_recut(edit, made);
@@ -591,8 +632,7 @@ int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
   int32_t slot, made;
   if(begin_edit(frames, edit, error_or_null)) return -1;
   slot = qx_frames_find_slot_or_minus1(&frames->base, frame);
-  if(slot < 0)
-    return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
+  if(slot < 0) return fail_not_in_the_job(frames, frame, error_or_null);
   if(frames->base.frame_count >= FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(error_or_null, "no room for another frame (64 at most)");
   get_strip_preview_axes(frames, lens, preview_meta, meta_length, &axes);
@@ -604,8 +644,8 @@ int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
   if(!(at_mm - start_mm >= FRAME_MIN_ALONG_MM) ||
      !(end_mm - at_mm >= FRAME_MIN_ALONG_MM))
     return ft_fail(error_or_null,
-                   "frame %d: the split leaves a part under %.0f mm along",
-                   (int)frame, FRAME_MIN_ALONG_MM);
+                   "%s: the split leaves a part under %.0f mm along",
+                   say_frame(frames, frame).words, FRAME_MIN_ALONG_MM);
   copy_base_in_strip_order(frames, &job);
   slot = qx_frames_find_slot_or_minus1(&job, frame);
   made = (int32_t)job.next_frame_number;
@@ -619,10 +659,10 @@ int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
   make_user_edited(&job.frames[slot]);
   job.frames[job.frame_count++] = right_part;
   sort_frames_into_strip_order(&job);
-  if(check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, frame), frame,
-                      error_or_null) ||
-     check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, made), made,
-                      error_or_null) ||
+  if(check_frame_fits(frames, &job, qx_frames_find_slot_or_minus1(&job, frame),
+                      frame, error_or_null) ||
+     check_frame_fits(frames, &job, qx_frames_find_slot_or_minus1(&job, made),
+                      made, error_or_null) ||
      install_base(frames, lens, &job, 1, error_or_null))
     return -1;
   ask_recut(edit, frame);
@@ -671,15 +711,15 @@ int32_t qx_frames_merge(qx_frames* frames, const ft_lens* lens, int32_t frame,
   ft_job_frame unioned;
   if(begin_edit(frames, edit, error_or_null)) return -1;
   if(qx_frames_find_slot_or_minus1(&frames->base, frame) < 0)
-    return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
+    return fail_not_in_the_job(frames, frame, error_or_null);
   copy_base_in_strip_order(frames, &job);
   slot = qx_frames_find_slot_or_minus1(&job, frame);
   next = slot + 1;
   if(next >= (int32_t)job.frame_count)
     return ft_fail(error_or_null,
-                   "frame %d is the last frame in strip order: nothing to "
+                   "%s is the last frame in strip order: nothing to "
                    "merge it with",
-                   (int)frame);
+                   say_frame(frames, frame).words);
   int32_t own = (int32_t)job.frames[slot].number;
   int32_t neighbour = (int32_t)job.frames[next].number;
   made = own < neighbour ? own : neighbour;
@@ -689,8 +729,8 @@ int32_t qx_frames_merge(qx_frames* frames, const ft_lens* lens, int32_t frame,
   remove_slot(&job, slot);
   job.frames[job.frame_count++] = unioned;
   sort_frames_into_strip_order(&job);
-  if(check_frame_fits(&job, qx_frames_find_slot_or_minus1(&job, made), made,
-                      error_or_null) ||
+  if(check_frame_fits(frames, &job, qx_frames_find_slot_or_minus1(&job, made),
+                      made, error_or_null) ||
      install_base(frames, lens, &job, 0, error_or_null))
     return -1;
   ask_drop(edit, retired);
@@ -711,7 +751,8 @@ static void shift_into_holder(ft_job_frame* frame, double along_mm,
     frame->across_start_mm = holder->width_mm - frame->across_width_mm;
 }
 
-static int32_t check_shift_made_no_new_overlap(const ft_job_frame* before,
+static int32_t check_shift_made_no_new_overlap(const qx_frames* frames,
+                                               const ft_job_frame* before,
                                                const ft_job_frame* after,
                                                int32_t count,
                                                ft_err* error_or_null) {
@@ -719,8 +760,9 @@ static int32_t check_shift_made_no_new_overlap(const ft_job_frame* before,
     for(int32_t k = i + 1; k < count; k++)
       if(frames_overlap(&after[i], &after[k]) &&
          frames_overlap(&before[i], &before[k]) == false)
-        return ft_fail(error_or_null, "frame %d: it overlaps frame %d",
-                       (int)after[i].number, (int)after[k].number);
+        return ft_fail(error_or_null, "%s: it overlaps %s",
+                       say_frame(frames, (int32_t)after[i].number).words,
+                       say_frame(frames, (int32_t)after[k].number).words);
   return 0;
 }
 
@@ -813,8 +855,8 @@ int32_t qx_frames_redetect(qx_frames* frames, const ft_lens* lens,
   for(int32_t i = 0; i < installed_count; i++) job.frames[i] = installed[i];
   job.next_frame_number = (uint32_t)next_number;
   sort_frames_into_strip_order(&job);
-  if(check_shift_made_no_new_overlap(user_before_shift, user, user_count,
-                                     error_or_null))
+  if(check_shift_made_no_new_overlap(frames, user_before_shift, user,
+                                     user_count, error_or_null))
     return -1;
   if(install_base(frames, lens, &job, 0, error_or_null)) return -1;
   edit->drops_every_preview_not_in_the_job = true;

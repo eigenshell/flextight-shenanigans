@@ -21,9 +21,9 @@ int32_t qx_cli_viewer_check_scan_name(const char* scan_name, ft_err* error);
 
 int32_t qx_cli_viewer_find_places(ftw* engine, const char* library_folder,
                                   const char* scan_name,
-                                  int32_t frame_or_0_for_every_preview,
-                                  qx_cli_place** places, uint32_t* count,
-                                  ft_err* error);
+                                  int32_t number_or_0_for_every_preview,
+                                  int32_t* n_or_0, qx_cli_place** places,
+                                  uint32_t* count, ft_err* error);
 
 qx_cli_exit qx_cli_viewer_list(const char* library_folder, bool is_json);
 

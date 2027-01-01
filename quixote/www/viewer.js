@@ -291,23 +291,27 @@ async function vwBrowserFilesOf(folder) {
 }
 async function vwHeldByThisBrowser(look) {
   const strips = await vwBrowserFilesOf(look.id),
-    unsaved = new Set();
+    unsaved = new Set(),
+    labels = new Map();
   for (const strip of strips) {
     const { id } = await libPlace(strip),
       { scan } = look.previews.find((p) => p.id === id) || {},
       isSavedFrom = (n, task, boot) =>
         !!scan && scan.frames.some((f) => f.n === n && f.raw && f.raw.task === task && f.raw.boot === boot);
     for (const [name, task, boot] of await SD.list(strip, true))
-      for (const n of (await windowFrames(name)) || []) if (!isSavedFrom(n, task, boot)) unsaved.add(n);
+      for (const n of (await windowFrames(name)) || []) if (!isSavedFrom(n, task, boot)) {
+        unsaved.add(n);
+        labels.set(n, frameNumber(n, scan));
+      }
   }
-  return { strips, unsaved: [...unsaved].sort((a, b) => a - b) };
+  return { strips, labels, unsaved: [...unsaved].sort((a, b) => a - b) };
 }
-function vwUnsavedText({ strips, unsaved }) {
+function vwUnsavedText({ strips, labels, unsaved }) {
   if (!strips) return " This browser may hold frames of it that are not saved yet: they are deleted too.";
   if (!unsaved.length) return "";
   return unsaved.length === 1
-    ? " This browser still has a scan of frame " + unsaved[0] + " that is not in the folder: it is deleted too."
-    : " This browser still has scans of frames " + unsaved.join(", ") +
+    ? " This browser still has a scan of frame " + labels.get(unsaved[0]) + " that is not in the folder: it is deleted too."
+    : " This browser still has scans of frames " + unsaved.map((n) => labels.get(n)).join(", ") +
       " that are not in the folder: they are deleted too.";
 }
 const vwBrowserFilesLeft = (s) => (e) => {
@@ -430,7 +434,7 @@ async function vwFrame(id, tile, dir) {
   if (tile.edit) {
     const viewButton = document.createElement("button");
     viewButton.textContent = "View";
-    viewButton.onclick = () => edOpen(id, tile.n);
+    viewButton.onclick = () => edOpen(id, tile.n, tile.number);
     cap.append(viewButton);
   }
   cap.append(said);
@@ -490,7 +494,8 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
   const develop = (topic, fields, linesOfTheSettings = []) => {
     developLine = scanLog(id, topic, { frame: n, ...fields }, [developLine, ...linesOfTheSettings]);
   };
-  let rendering = false,
+  let said = "a frame",
+    rendering = false,
     cleaner = null,
     isRemovingDust = false,
     written = "";
@@ -512,6 +517,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
       s = r.scan,
       f = s.frames.find((answer) => answer.n === n),
       rowsPerBand = (await libSizes()).render_band_rows;
+    said = "frame " + f.number;
     if (whyDustIsLeftOut) f.dust = false;
     const file = async (path) => {
         try {
@@ -537,7 +543,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
         log(f.raw.file + ": short read at row " + row + ": " + got + " of " + want + " bytes");
         return new Error("this frame's raw file is incomplete");
       };
-    log("frame " + n + ": begin " + f.raw.file + " -> " + jpgPath + " " + layout.columns + "x" +
+    log(said + ": begin " + f.raw.file + " -> " + jpgPath + " " + layout.columns + "x" +
       layout.rows + " row " + layout.rowBytes + " bytes, dust " + (f.dust ? "on" : "off") +
       ", nr " + (f.detail.nr_sensor > 0 ? "on" : "off"));
     develop("develop.started", { file: jpgPath, columns: layout.columns, rows: layout.rows, dust: !!f.dust,
@@ -552,7 +558,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
       if (answer.jpg.length) await jpg.put(answer.jpg);
       say("developing " + Math.floor((50 * (row + want / layout.rowBytes)) / layout.rows) + " %");
     }
-    log("frame " + n + ": measure pass done in " + Math.round(performance.now() - renderStartedAt) + " ms");
+    log(said + ": measure pass done in " + Math.round(performance.now() - renderStartedAt) + " ms");
     if (f.dust) {
       cleaner = await removingDust(() => {
         if (layout.rowBytes !== layout.columns * 6) {
@@ -598,7 +604,7 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
     if (!vw.libftVersion) vw.libftVersion = await ft("version");
     await vwRecord(id, n, await libRule("out", { scan: s, n, file: jpgPath, thumb: thumbPath, libft: vw.libftVersion }),
                    { columns: layout.columns, rows: layout.rows }, library);
-    log("frame " + n + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
+    log(said + ": wrote " + jpgPath + " + " + thumbPath + " with libft " + vw.libftVersion +
       " in " + Math.round(performance.now() - renderStartedAt) + " ms");
     develop("develop.done", { file: jpgPath, ms: Math.round(performance.now() - renderStartedAt) });
     say(whyDustIsLeftOut ? "developed without dust removal: " + whyDustIsLeftOut : VW_DEVELOPED);
@@ -607,11 +613,11 @@ async function vwRenderNow(id, n, tell, library, askedLineOrNull, { isDustOption
     for (const stagedFile of open) await stagedFile.abort();
     const why = (e && e.message) || String(e);
     if (isRemovingDust && isDustOptional) {
-      log("frame " + n + ": dust removal failed: " + why + ": developed again without it");
+      log(said + ": dust removal failed: " + why + ": developed again without it");
       return textForUser(e, "it could not run");
     }
     develop("develop.failed", { why });
-    log("frame " + n + ": failed: " + why + (written ? " (" + written + ", scan.json not updated)" : ""));
+    log(said + ": failed: " + why + (written ? " (" + written + ", scan.json not updated)" : ""));
     say((written ? "developed, but not recorded in the library: " : "not developed: ") +
       textForUser(e, "open the frame in the Library and press Develop"), e);
   } finally {

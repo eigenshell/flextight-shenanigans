@@ -775,7 +775,7 @@ def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
                    config=tmp_path)
     assert r.returncode == 0, r.stderr
     after = scan_record(again)
-    assert after["schema"] == 12
+    assert after["schema"] == 13
     assert {tuple(f["cmyd"]) for f in after["frames"]} == {(6, 0, -3, 12)}
     made = [f["out"]["cmyd"] for f in after["frames"] if f["out"]]
     assert made and all(cmyd == [6, 0, -3, 12] for cmyd in made), made
@@ -955,7 +955,7 @@ def add_preview_2_whose_only_frame_is_7(at, first_record="scan.json",
                                         first_preview="raw/preview.dng"):
     record = scan_record(at, first_record)
     [frame] = [f for f in record["frames"] if f["n"] == 2]
-    frame["n"] = FRAME_OF_PREVIEW_2
+    frame["n"] = frame["number"] = FRAME_OF_PREVIEW_2
     for paths, key in ((frame["raw"], "file"), (frame["out"], "file"),
                        (frame["out"], "thumb")):
         old = at / paths[key]
@@ -1376,7 +1376,8 @@ def test_develop_writes_a_second_previews_own_frames(tools, scanned,
     folder, again = library_copy(scanned, tmp_path)
     record = scan_record(again)
     first_frame = len(record["frames"]) + 1
-    record["frames"] = [dict(f, n=f["n"] + first_frame - 1, raw=None,
+    record["frames"] = [dict(f, n=f["n"] + first_frame - 1,
+                              number=f["n"] + first_frame - 1, raw=None,
                              out=None) for f in record["frames"]]
     record["job"] = job_of_the_scanned_frames(record["job"])
     for key in ("job", "detected"):

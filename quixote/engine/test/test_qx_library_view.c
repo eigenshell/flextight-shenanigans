@@ -104,7 +104,8 @@ static void test_words_refuse_input_that_is_not_json(void) {
 static const char SCAN[] =
   "{\"created\":\"2026-11-26T10:00:00\",\"emulsion\":\"generic-neg\","
   "\"paper\":\"\",\"ppi\":1730.5,\"proxy\":\"raw/preview.dng\",\"frames\":["
-  "{\"n\":1,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
+  "{\"n\":1,\"number\":1,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
+  "\"dust\":false,"
   "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
   "\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":100,\"columns\":4000,"
   "\"rows\":3000},"
@@ -113,10 +114,12 @@ static const char SCAN[] =
   "\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
   "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},"
   "\"earlier\":[\"out/01-2.jpg\"]},"
-  "{\"n\":2,\"name\":\"b\",\"cmyd\":[1,0,0,0],\"rotate\":90,\"dust\":true,"
+  "{\"n\":2,\"number\":2,\"name\":\"b\",\"cmyd\":[1,0,0,0],\"rotate\":90,"
+  "\"dust\":true,"
   "\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},"
   "\"raw\":{\"file\":\"raw/02_2.dng\",\"bytes\":7},\"out\":null},"
-  "{\"n\":3,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
+  "{\"n\":3,\"number\":3,\"name\":\"\",\"cmyd\":[0,0,0,0],\"rotate\":0,"
+  "\"dust\":false,"
   "\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"raw\":null,"
   "\"out\":null}]}";
 
@@ -192,15 +195,15 @@ static void test_tiles_note_names_when_film_paper_and_missing_preview(void) {
 static void test_tiles_without_the_strips_preview_still_offer_edit(void) {
   char input[4096];
   tiles_input(input, sizeof input, "missing", false);
-  CHECK(
-    view_output_contains(qx_library_view_tiles, input,
-                         "{\"n\":1,\"label\":\"01\",\"state\":\"developed\","
-                         "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
-                         "3000 px (12.0 MP)\",\"edit\":true,"
-                         "\"thumb\":\"out/thumbs/01.jpg\"}"));
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
-    "{\"n\":2,\"label\":\"02 b\",\"state\":\"raw changed\""));
+    "{\"n\":1,\"number\":1,\"label\":\"01\",\"state\":\"developed\","
+    "\"size\":\"1730.5 ppi \xc2\xb7 4000 \xc3\x97 "
+    "3000 px (12.0 MP)\",\"edit\":true,"
+    "\"thumb\":\"out/thumbs/01.jpg\"}"));
+  CHECK(view_output_contains(
+    qx_library_view_tiles, input,
+    "{\"n\":2,\"number\":2,\"label\":\"02 b\",\"state\":\"raw changed\""));
   CHECK(view_output_contains(
     qx_library_view_tiles, input,
     "\"unknown\":\"files this scan does not name (left as they "
@@ -214,10 +217,10 @@ static void test_tiles_offer_edit_on_a_whole_raw(void) {
                              "\"state\":\"developed\",\"size\":\"1730.5 ppi "
                              "\xc2\xb7 4000 \xc3\x97 3000 px (12.0 MP)\","
                              "\"edit\":true"));
-  CHECK(
-    view_output_contains(qx_library_view_tiles, input,
-                         "{\"n\":3,\"label\":\"03\",\"state\":\"not scanned\","
-                         "\"size\":\"\",\"edit\":false"));
+  CHECK(view_output_contains(
+    qx_library_view_tiles, input,
+    "{\"n\":3,\"number\":3,\"label\":\"03\",\"state\":\"not scanned\","
+    "\"size\":\"\",\"edit\":false"));
 }
 
 static void test_tiles_of_a_read_only_library_offer_no_edit(void) {
@@ -239,9 +242,10 @@ static void test_brief_tiles_hold_scanned_frames_and_only_troubles(void) {
   CHECK(view_gives_exactly(
     qx_library_view_tiles, input,
     "{\"note\":\"\",\"bad\":false,\"tiles\":["
-    "{\"n\":1,\"label\":\"01\",\"state\":\"developed\",\"trouble\":\"\","
+    "{\"n\":1,\"number\":1,\"label\":\"01\",\"state\":\"developed\","
+    "\"trouble\":\"\","
     "\"edit\":true,\"thumb\":\"out/thumbs/01.jpg\"},"
-    "{\"n\":2,\"label\":\"02 b\",\"state\":\"raw changed\","
+    "{\"n\":2,\"number\":2,\"label\":\"02 b\",\"state\":\"raw changed\","
     "\"trouble\":\"raw changed\",\"edit\":false,\"thumb\":null}],"
     "\"unknown\":\"files this scan does not name (left as they are, "
     "never used): a, b\"}"));
@@ -429,7 +433,7 @@ static void test_frame(void) {
            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":%s},\"n\":3}",
            SCAN);
   CHECK(view_gives_exactly(qx_library_view_frame, input,
-                           "{\"why\":\"frame 3 has no raw in scan.json\"}"));
+                           "{\"why\":\"the frame has no raw in scan.json\"}"));
   snprintf(input, sizeof input,
            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":%s},\"n\":1,"
            "\"names\":[\"01.jpg\",\"01-2.jpg\",\"01-3.jpg\",\"thumbs\"]}",
@@ -514,7 +518,7 @@ static void test_merge(void) {
   CHECK(view_gives_exactly(qx_library_view_merge,
                            "{\"read\":{\"state\":\"ok\",\"why\":\"\",\"scan\":{"
                            "\"frames\":[]}},\"want\":{\"n\":4}}",
-                           "{\"why\":\"frame 4 is no longer in scan.json\","
+                           "{\"why\":\"the frame is no longer in scan.json\","
                            "\"scan\":null}"));
 }
 

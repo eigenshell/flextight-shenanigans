@@ -46,6 +46,7 @@ function doEdit(op, touched, run, action, fieldsOf) {
       causes = (touched || []).map((n) => latestBoxLine(n, action.scanId));
     let r;
     try {
+      await ft("frameLabels", frameLabels());
       r = await run();
     } catch (e) {
       const refused = frameEditWhy(e);
@@ -84,7 +85,7 @@ async function crop(f, b, edge) {
     }
     const { answer, answeredBy } = await ask(
       "Frame " +
-        f.n +
+        frameLabel(f.n) +
         " is already " +
         (stateOf(f) === "done" ? "scanned" : stateOf(f)) +
         ". A new crop needs a rescan.",
@@ -119,6 +120,7 @@ async function cropNow(f, b, move, answers) {
       drawBig();
     };
   try {
+    await ft("frameLabels", frameLabels());
     await ft("frameBox", f.n, [b.x, b.y, b.w, b.h], meta);
   } catch (e) {
     move.notDone({ from, refused: frameEditWhy(e) }, causes);
@@ -180,7 +182,7 @@ async function mergeNext() {
     return;
   }
   if (!next) {
-    const refused = "frame " + f.n + " is the last frame: nothing to merge";
+    const refused = frameSaid(f.n) + " is the last frame: nothing to merge";
     merge.notDone({ refused }, [latestBoxLine(f.n)]);
     return st(refused, 1);
   }

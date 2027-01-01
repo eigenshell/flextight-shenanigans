@@ -62,7 +62,7 @@ function drawMarks() {
       x.stroke();
       x.restore();
     }
-    drawnFrameMarks.push({ n: f.n, state: s, on, text: f.n + " " + s });
+    drawnFrameMarks.push({ n: f.n, state: s, on, label: frameLabel(f.n), text: frameLabel(f.n) + " " + s });
   }
   if (stripBarRubberBand && stripBarRubberBand.moved) {
     const x0 = Math.min(stripBarRubberBand.x0, stripBarRubberBand.x1),
@@ -97,7 +97,7 @@ function drawFrameLabels() {
       t.className = m.on ? "fl on" : "fl";
       t.style.setProperty("--c", FRAME_STATE_COLOURS[m.state]);
       t.style.left = x0 + (f.x + f.w / 2) * scale + "px";
-      t.textContent = m.n;
+      t.textContent = m.label;
       t.title = m.state;
       t.onclick = () => pickAsAsked(frame(m.n));
       return t;

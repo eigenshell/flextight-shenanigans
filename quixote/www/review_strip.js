@@ -180,5 +180,5 @@ async function liveUp() {
     r = await doEdit("add", null, frameDrawn, actionTaken("frame.added", { to: box }), fieldsOf);
   if (!r) return;
   await pick(r.n[0]);
-  st("frame " + r.n[0] + " drawn: confirm it to scan it");
+  st(frameSaid(r.n[0]) + " drawn: confirm it to scan it");
 }

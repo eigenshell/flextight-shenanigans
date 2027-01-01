@@ -50,8 +50,9 @@ int32_t qx_cli_library_places_named(ftw* engine, const char* library,
                                     uint32_t* count, ft_err* error);
 
 int32_t qx_cli_library_place_of_frame(ftw* engine, const char* library,
-                                      const char* name, int32_t frame,
-                                      qx_cli_place* place, ft_err* error);
+                                      const char* name, int32_t number,
+                                      qx_cli_place* place, int32_t* n,
+                                      ft_err* error);
 
 int32_t qx_cli_library_first_frame(ftw* engine, const char* library,
                                    const qx_cli_place* place,
@@ -79,7 +80,9 @@ int32_t qx_cli_library_fail_naming_the_record(const qx_cli_place* place,
                                               const char* engine_words,
                                               ft_err* error);
 
-const qx_json* qx_cli_library_frame_or_null(const qx_json* scan, int32_t frame);
+const qx_json* qx_cli_library_frame_or_null(const qx_json* scan, int32_t n);
+
+int32_t qx_cli_library_frame_number_or_0(const qx_json* scan, int32_t n);
 
 int32_t qx_cli_library_scan_file_path(const char* library,
                                       const qx_cli_place* place,

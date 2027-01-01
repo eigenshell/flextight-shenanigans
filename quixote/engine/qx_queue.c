@@ -8,6 +8,7 @@
 
 #include "ft_label.h"
 #include "ft_text.h"
+#include "qx_frame_label.h"
 #include "qx_json.h"
 #include "qx_text.h"
 #include "qx_window.h"
@@ -28,6 +29,7 @@ typedef struct page_facts {
   const qx_json* retry_frames;
   const qx_json* record_frames;
   const qx_json* task_map;
+  const qx_json* labels_by_n;
 } page_facts;
 
 static const qx_json* get(const qx_json* object, const char* key) {
@@ -172,6 +174,7 @@ static void facts_read(const qx_json* in, page_facts* page) {
   page->retry_frames = get(in, "failed");
   page->record_frames = get(in, "record");
   page->task_map = get(in, "tasks");
+  page->labels_by_n = get(in, "labels");
 }
 
 typedef struct unique_numbers {
@@ -218,9 +221,10 @@ static void write_comma_unless_first(bool* first, ft_text_buffer* out) {
   *first = false;
 }
 
-static void write_frame(double number, ft_text_buffer* out) {
+static void write_frame(const page_facts* page, const qx_json* n,
+                        ft_text_buffer* out) {
   ft_append_text(out, "frame ");
-  qx_json_write_js_number(number, out);
+  qx_frame_label_write(page->labels_by_n, n, out);
 }
 
 static int write_as_json_string(ft_text_buffer* out, qx_write_function* write,
@@ -232,8 +236,9 @@ static int write_as_json_string(ft_text_buffer* out, qx_write_function* write,
   return 0;
 }
 
-static void write_decision(const page_facts* page, double number,
+static void write_decision(const page_facts* page, const qx_json* n,
                            const char* decision_word, ft_text_buffer* out) {
+  double number = n->number;
   const qx_json* job = first_open_window_task_of_frame(page, number);
   const char* state = shown_state_of_frame(page, number);
   bool confirm = strcmp(decision_word, "confirmed") == 0;
@@ -243,7 +248,7 @@ static void write_decision(const page_facts* page, double number,
       return;
     }
     ft_append_text(out, "\"");
-    write_frame(number, out);
+    write_frame(page, n, out);
     ft_append_text(out,
                    " is in the job scanning now: Stop ends that job "
                    "(its frames to retry)\"");
@@ -252,7 +257,7 @@ static void write_decision(const page_facts* page, double number,
   if(is_started_state(state) && strcmp(decision_word, "pending") == 0) {
     char said[200];
     ft_text_buffer text = {said, sizeof said, 0};
-    write_frame(number, &text);
+    write_frame(page, n, &text);
     ft_append_format(&text, " is %s: its decision stays", state);
     qx_json_write_string(said, out);
     return;
@@ -414,7 +419,7 @@ static int call_table(const qx_json* in, ft_text_buffer* out, ft_err* error) {
     static const char* const DECISIONS[] = {"confirmed", "skipped", "pending"};
     for(size_t d = 0; d < 3; d++) {
       ft_append_format(out, ",\"%s\":", DECISIONS[d]);
-      write_decision(&page, f->number, DECISIONS[d], out);
+      write_decision(&page, f, DECISIONS[d], out);
     }
     const char* held = shown_state_of_frame(&page, f->number);
     bool state_stays_whatever_is_decided = strcmp(held, "scanning") == 0 ||
@@ -880,8 +885,7 @@ static void write_frames_named(const recover_facts* facts, const said_record* s,
                                 ? facts->page->frame_numbers_in_strip_order
                                 : s->task_frames_or_null;
   if(candidates == NULL) {
-    ft_append_text(out, "frame ");
-    write_js_string_of(get(s->record, "frame"), out);
+    write_frame(facts->page, get(s->record, "frame"), out);
     return;
   }
   size_t count = 0;
@@ -893,7 +897,7 @@ static void write_frames_named(const recover_facts* facts, const said_record* s,
   FOR_EACH_MEMBER(n, candidates) {
     if(!is_frame_named(facts, s, n)) continue;
     if(!first) ft_append_text(out, ", ");
-    write_js_string_of(n, out);
+    qx_frame_label_write(facts->page->labels_by_n, n, out);
     first = false;
   }
 }
@@ -1211,7 +1215,7 @@ static int call_undo_refusal(const qx_json* in, ft_text_buffer* out) {
     if(is_frame_started(&page, n) &&
        !js_includes_number(get(in, "before"), n) &&
        !js_includes_number(page.rescan_frames, n)) {
-      write_frame(n, out);
+      write_frame(&page, m, out);
       ft_append_format(
         out, " is %s since: %s would change it",
         js_includes_number(page.written_frames, n) ? "done" : "queued",

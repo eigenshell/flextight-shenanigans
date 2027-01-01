@@ -30,7 +30,8 @@ export const frameIsSaved = (page, n) =>
 export async function openEditor(page, n, folder = FOLDER) {
   page.go("lib=" + folder);
   await page.until('$("lib") && document.querySelectorAll("#lib figure").length', "the scan in the Library");
-  await page.run('edOpen("' + folder + '.preview1", ' + n + ")");
+  const { number } = frameInTheRecord(page.disk, n, RECORD.replace(FOLDER, folder));
+  await page.run('edOpen("' + folder + '.preview1", ' + n + ", " + number + ")");
   await page.until("ed && ed.ready", "frame " + n + " in the editor");
 }
 export const everythingIsWritten = (page) => page.run("scanFlush().then(() => Promise.all(scanWriteQueues.values()))");

@@ -22,7 +22,7 @@
 
 typedef struct qx_cli_writer_hooks {
   void* context;
-  void (*say)(void* context, int32_t frame, const char* text, bool is_bad);
+  void (*say)(void* context, int32_t number, const char* text, bool is_bad);
   void (*file_written)(void* context, const char* scan_folder,
                        const char* inside_the_scan);
   void (*stop_task)(void* context, uint32_t task_id);
@@ -53,6 +53,7 @@ typedef struct qx_cli_writer_sink {
 
 typedef struct qx_cli_writer_frame {
   int32_t n;
+  int32_t number;
   char base[QX_CLI_WRITER_BASE_BYTES];
   qx_cli_writer_sink dng;
   qx_cli_writer_sink jpeg;

@@ -78,7 +78,7 @@ static void test_record_refuses_a_broken_scan_or_a_gone_frame(void) {
     "record",
     "{\"read\":{\"state\":\"ok\",\"scan\":{\"frames\":[{\"n\":2}]}},"
     "\"n\":1,\"out\":{\"file\":\"out/a.jpg\"}}",
-    "{\"why\":\"frame 1 is no longer in scan.json: out/a.jpg not recorded\","
+    "{\"why\":\"the frame is no longer in scan.json: out/a.jpg not recorded\","
     "\"scan\":null,\"change\":null}"));
 }
 

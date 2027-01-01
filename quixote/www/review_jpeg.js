@@ -41,8 +41,8 @@ function nrSet(n, on) {
   if (jpegMadeTheOtherWay) outRender(openScanId, n, !e.out.dust);
 }
 function outRender(id, n, isDustOptional = false) {
-  const say = (m, bad) => wrSay(n, "frame " + n + ": " + m, bad, id);
-  logSay("render", "frame " + n + ": queued, dust " + (dustOf(n) ? "on" : "off") + ", nr " + (nrOn(n) ? "on" : "off"), id);
+  const say = (m, bad) => wrSay(n, frameSaid(n) + ": " + m, bad, id);
+  logSay("render", frameSaid(n) + ": queued, dust " + (dustOf(n) ? "on" : "off") + ", nr " + (nrOn(n) ? "on" : "off"), id);
   say("its JPEG will be redone");
   const stillMadeTheOtherWay = () => {
     const e = openScanId === id && openScan && openScan.frames.find((x) => x.n === n);

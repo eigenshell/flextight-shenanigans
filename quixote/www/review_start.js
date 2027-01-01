@@ -29,8 +29,8 @@ async function maybeStart({ isAfterConfirm = false } = {}) {
     return scanNotStartedAndWhy(
       cur,
       longSidePxByPpi.size
-        ? "frame " + nopx + ": this holder does not scan " + ppiOf(nopx) + " ppi: pick another resolution, then Confirm"
-        : "no resolution for frame " + nopx,
+        ? frameSaid(nopx) + ": this holder does not scan " + ppiOf(nopx) + " ppi: pick another resolution, then Confirm"
+        : "no resolution for " + frameSaid(nopx),
     );
   if (waitForTheTaskList) return scanNotStartedAndWhy(cur, TASK_LIST_NOT_READ);
   if (cancelCountdown) cancelCountdown();
@@ -120,6 +120,7 @@ async function postPlan(frameNumbers, isRescan) {
       rescan: isRescan,
       dofs,
       asked: frameNumbers,
+      labels: frameLabels(),
     });
     if (!p) continue;
     const focusLines = focusLinesTheTaskStartsFrom(s, p.record);

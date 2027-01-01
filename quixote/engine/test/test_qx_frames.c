@@ -65,6 +65,22 @@ static void test_an_added_frame_asks_for_its_preview(void) {
   free(frames);
 }
 
+static void test_a_refusal_says_the_frames_by_their_labels(void) {
+  static const char LABELS[] = "{\"1\":\"C\"}";
+  qx_frames* frames = new_strip();
+  qx_frames_edit edit;
+  ft_err error = {""};
+  CHECK(add_frame_at_mm(frames, FIRST_FRAME_AT_MM, &edit, &error) == 0);
+  CHECK(qx_frames_take_labels(frames, LABELS, sizeof LABELS - 1, &error) == 0);
+  CHECK(add_frame_at_mm(frames, FIRST_FRAME_AT_MM + 1, &edit, &error) == -1);
+  CHECK(strcmp(error.message, "the new frame: it overlaps frame C") == 0);
+  CHECK(qx_frames_merge(frames, &ft_lens_default, 1, &edit, &error) == -1);
+  CHECK(strcmp(error.message,
+               "frame C is the last frame in strip order: nothing to merge it "
+               "with") == 0);
+  free(frames);
+}
+
 static void test_a_merge_keeps_the_lower_number_and_drops_the_other(void) {
   qx_frames* frames = new_strip();
   qx_frames_edit edit;
@@ -449,6 +465,7 @@ int main(void) {
   load_repo_holders();
   test_every_edit_wants_a_job_first();
   test_an_added_frame_asks_for_its_preview();
+  test_a_refusal_says_the_frames_by_their_labels();
   test_a_merge_keeps_the_lower_number_and_drops_the_other();
   test_the_edit_reply_carries_the_numbers_and_the_job();
   test_a_detected_frame_brings_the_film_base();

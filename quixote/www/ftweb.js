@@ -313,6 +313,7 @@ const ops = {
   frameMerge: (f, meta) =>
     withPut([meta || null], (...m) => (ok(X.ftw_frame_merge(w, f, ...m)), JSON.parse(text()))),
   framesSet: t => withPut([t], (...a) => (ok(X.ftw_frames_set(w, ...a)), JSON.parse(text()))),
+  frameLabels: (labelsByN) => withPut([JSON.stringify(labelsByN)], (...a) => (ok(X.ftw_frame_labels(w, ...a)), null)),
   framesRedetect: (oldJobText, meta) =>
     withPut([oldJobText, meta || null], (...a) => (ok(X.ftw_frames_redetect(w, ...a)), JSON.parse(text()))),
   printLoad: t => load(X.ftw_print_load)(t),

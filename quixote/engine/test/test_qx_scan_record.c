@@ -7,7 +7,7 @@
 #include "test/ftest.h"
 
 #define NEW_ENTRY(n, rest)                                                     \
-  "{\"n\":" n                                                                  \
+  "{\"n\":" n ",\"number\":" n                                                 \
   ",\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"               \
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","                             \
   "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,"                        \
@@ -39,7 +39,7 @@ static void test_new_record_from_the_landings_choices(void) {
   ft_err error;
   CHECK(is_and_free(
     qx_scan_record_new(args, strlen(args), "1.2", &error),
-    "{\"schema\":12,\"created\":\"2026-01-05T09:07:03\","
+    "{\"schema\":13,\"created\":\"2026-01-05T09:07:03\","
     "\"versions\":{\"libft\":\"1.2\",\"sancho\":\"0.9\"},"
     "\"holder\":{\"choice\":\"auto\",\"type\":null,\"code\":null,"
     "\"note\":\"\"},\"ppi\":1730,\"jpeg\":true,\"emulsion\":\"portra400\","
@@ -104,7 +104,7 @@ static void test_sync_defaults_as_js_or_print_once_read_and_film(void) {
                    "\"print\":{\"cmyd\":[1,0,0,0],"
                    "\"tone\":[0,9,0,0],\"rotate\":90}}],"
                    "\"film\":{\"emulsion\":\"e\",\"paper\":\"\"}}"),
-    "{\"frames\":[{\"n\":2,\"decision\":\"pending\",\"ppi\":null,"
+    "{\"frames\":[{\"n\":2,\"number\":2,\"decision\":\"pending\",\"ppi\":null,"
     "\"focus_probe\":null,\"fastest\":true,\"hdr\":true,\"name\":\"\","
     "\"cmyd\":[1,0,0,0],\"tone\":[0,9,0,0],"
     "\"rotate\":90,\"paper\":\"\",\"dust\":true,\"detail\":{\"nr_sensor\":0,"

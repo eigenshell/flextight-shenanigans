@@ -114,6 +114,5 @@ const inRun = (f) => {
     return !!j && j.state !== "queued" && stateOf(f) !== "done";
   },
   inRunSaid = (f) =>
-    "frame " +
-    f.n +
+    frameSaid(f.n) +
     " is in the job scanning now: Stop ends that job (its frames to retry)";

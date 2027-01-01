@@ -326,12 +326,12 @@ static void print_four_numbers(const char* what, const qx_json* list_or_null) {
   printf("\n");
 }
 
-static void print_view_words(const qx_cli_place* place, int32_t frame,
-                             const qx_json* view, const qx_json* scan,
-                             const qx_json* entry) {
+static void print_view_words(const qx_cli_place* place, const qx_json* view,
+                             const qx_json* scan, const qx_json* entry) {
   const qx_json* papers = qx_json_get(view, "papers");
   const char* paper = qx_cli_text_member_or_empty(entry, "paper");
-  printf("scan %s frame %d: %s\n", place->id, (int)frame,
+  printf("scan %s frame %d: %s\n", place->id,
+         (int)qx_cli_recipe_number_or_nan(entry, "number"),
          qx_cli_text_member_or_empty(view, "state"));
   printf("film: %s\n", qx_cli_text_member_or_empty(scan, "emulsion"));
   print_choices("film", qx_json_get(view, "films"), NULL);
@@ -371,7 +371,7 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
   if(options->is_json) {
     qx_cli_json_field fields[] = {
       {"id", QX_CLI_FIELD_TEXT, place->id, 0, NULL},
-      {"frame", QX_CLI_FIELD_NUMBER, NULL, options->frame, NULL},
+      {"frame", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "number")},
       {"emulsion", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(scan, "emulsion")},
       {"paper", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "paper")},
       {"cmyd", QX_CLI_FIELD_JSON, NULL, 0, qx_json_get(entry, "cmyd")},
@@ -387,7 +387,7 @@ static int32_t show_the_view(ftw* engine, const qx_cli_look_options* options,
     }
     qx_cli_print_json_line("look", fields, kept);
   } else {
-    print_view_words(place, options->frame, view, scan, entry);
+    print_view_words(place, view, scan, entry);
   }
   qx_json_free(view);
   return 0;
@@ -646,7 +646,8 @@ static int32_t write_the_compare(ftw* engine,
     begin_the_look(engine, opened, scan, entry, looker, &layout, error);
   bool is_dust_removed = qx_json_is_js_truthy(qx_json_get(entry, "dust"));
   if(result == 0 && is_dust_removed) {
-    qx_cli_develop_tell(options->is_json, options->frame,
+    qx_cli_develop_tell(options->is_json,
+                        (int32_t)qx_cli_recipe_number_or_nan(entry, "number"),
                         "dust removal: starting the GPU", false);
     result = clean_the_look(
       engine, looker, qx_cli_recipe_number_or_nan(layout, "look_ppi"), error);
@@ -683,17 +684,18 @@ static bool has_changes(const qx_cli_look_options* options) {
          settings->has_rotate;
 }
 
-static int32_t look_at_the_frame(ftw* engine,
-                                 const qx_cli_look_options* options,
+static int32_t look_at_the_frame(ftw* engine, const qx_cli_look_options* asked,
                                  ft_err* error) {
+  qx_cli_look_options found = *asked;
+  const qx_cli_look_options* options = &found;
   if(qx_cli_viewer_check_scan_name(options->scan_name, error) != 0 ||
      qx_cli_library_check(options->library_folder, engine, error) != 0) {
     return -1;
   }
   qx_cli_place place;
   if(qx_cli_library_place_of_frame(engine, options->library_folder,
-                                   options->scan_name, options->frame, &place,
-                                   error) != 0) {
+                                   options->scan_name, asked->frame, &place,
+                                   &found.frame, error) != 0) {
     return -1;
   }
   qx_cli_recipe_frame opened;

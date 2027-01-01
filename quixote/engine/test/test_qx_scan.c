@@ -7,67 +7,69 @@
 #include "test/ftest.h"
 
 static const char SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING[] =
-  "{\"schema\":12,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\":"
-  "\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"auto"
-  "\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"jpeg"
-  "\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip.dng"
-  "\",\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[{\"n\":1,\"dec"
-  "ision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,"
-  "\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate"
-  "\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma"
-  "\":0},\"focus\":null,\"raw\":{\"file\":\"raw/01.dng\",\"bytes\":10,\"sha256"
-  "\":\"abababababababababababababababababababababababababababababababab\",\"t"
-  "ask\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":"
-  "{\"file\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jpg\",\"libft\":\"1.0.0-"
-  "alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"ton"
-  "e\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_"
-  "chroma\":2}},\"earlier\":[]},{\"n\":2,\"decision\":\"confirmed\",\"ppi\":nu"
-  "ll,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmy"
-  "d\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false"
-  ",\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"fil"
-  "e\":\"raw/02.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababab"
-  "ababababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null"
-  ",\"rows\":null},\"failed\":null,\"out\":null,\"earlier\":[]},{\"n\":3,\"dec"
-  "ision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,"
-  "\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate"
-  "\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma"
-  "\":0},\"focus\":null,\"raw\":{\"file\":\"raw/03.dng\",\"bytes\":10,\"sha256"
-  "\":\"abababababababababababababababababababababababababababababababab\",\"t"
-  "ask\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":"
-  "null,\"earlier\":[]},{\"n\":4,\"decision\":\"confirmed\",\"ppi\":null,\"foc"
-  "us_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0"
-  ",0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detai"
-  "l\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"ra"
-  "w/04.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababababababab"
-  "ababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows"
-  "\":null},\"failed\":null,\"out\":{\"file\":\"out/04.jpg\",\"thumb\":\"out/t"
-  "humbs/04.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\",\"pape"
-  "r\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,"
-  "\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\":5,\"de"
-  "cision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,"
-  "\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate"
-  "\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma"
-  "\":0},\"focus\":null,\"raw\":{\"file\":\"raw/05.dng\",\"bytes\":10,\"sha256"
-  "\":\"abababababababababababababababababababababababababababababababab\",\"t"
-  "ask\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":"
-  "{\"file\":\"out/05.jpg\",\"thumb\":\"out/thumbs/05.jpg\",\"libft\":\"1.0.0-"
-  "alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"ton"
-  "e\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_"
-  "chroma\":2}},\"earlier\":[]},{\"n\":6,\"decision\":\"confirmed\",\"ppi\":nu"
-  "ll,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmy"
-  "d\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false"
-  ",\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"fil"
-  "e\":\"raw/06.dng\",\"bytes\":10,\"sha256\":\"ababababababababababababababab"
-  "ababababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null"
-  ",\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/06.jpg\",\"thumb\":"
-  "\"out/thumbs/06.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\""
-  ",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\""
-  ":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\""
-  ":7,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,\"fastest\":f"
-  "alse,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"ro"
-  "tate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chr"
-  "oma\":0},\"focus\":null,\"raw\":null,\"failed\":null,\"out\":null,\"earlier"
-  "\":[]}]}";
+  "{\"schema\":13,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
+  ":\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"au"
+  "to\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"j"
+  "peg\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip"
+  ".dng\",\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[{\"n\":1,"
+  "\"number\":1,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,"
+  "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":"
+  "[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sens"
+  "or\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/01.dng\",\""
+  "bytes\":10,\"sha256\":\"ababababababababababababababababababababababababab"
+  "ababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"f"
+  "ailed\":null,\"out\":{\"file\":\"out/01.jpg\",\"thumb\":\"out/thumbs/01.jp"
+  "g\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\","
+  "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail"
+  "\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\":2,\"number\":"
+  "2,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\""
+  ":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],"
+  "\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"n"
+  "r_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/02.dng\",\"bytes\":10"
+  ",\"sha256\":\"abababababababababababababababababababababababababababababab"
+  "abab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"failed\":nu"
+  "ll,\"out\":null,\"earlier\":[]},{\"n\":3,\"number\":3,\"decision\":\"confi"
+  "rmed\",\"ppi\":null,\"focus_probe\":null,\"fastest\":false,\"hdr\":false,"
+  "\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\""
+  ":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus"
+  "\":null,\"raw\":{\"file\":\"raw/03.dng\",\"bytes\":10,\"sha256\":\"abababa"
+  "babababababababababababababababababababababababababababab\",\"task\":7,\"b"
+  "oot\":1,\"columns\":null,\"rows\":null},\"failed\":null,\"out\":null,\"ear"
+  "lier\":[]},{\"n\":4,\"number\":4,\"decision\":\"confirmed\",\"ppi\":null,"
+  "\"focus_probe\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd"
+  "\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false"
+  ",\"detail\":{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"fi"
+  "le\":\"raw/04.dng\",\"bytes\":10,\"sha256\":\"abababababababababababababab"
+  "abababababababababababababababababab\",\"task\":7,\"boot\":1,\"columns\":n"
+  "ull,\"rows\":null},\"failed\":null,\"out\":{\"file\":\"out/04.jpg\",\"thum"
+  "b\":\"out/thumbs/04.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra"
+  "400\",\"paper\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\""
+  "dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]}"
+  ",{\"n\":5,\"number\":5,\"decision\":\"confirmed\",\"ppi\":null,\"focus_pro"
+  "be\":null,\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0]"
+  ",\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detail\":"
+  "{\"nr_sensor\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/0"
+  "5.dng\",\"bytes\":10,\"sha256\":\"abababababababababababababababababababab"
+  "abababababababababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows\""
+  ":null},\"failed\":null,\"out\":{\"file\":\"out/05.jpg\",\"thumb\":\"out/th"
+  "umbs/05.jpg\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\",\"pape"
+  "r\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false"
+  ",\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\":6,\""
+  "number\":6,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,\""
+  "fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0"
+  ",0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor"
+  "\":0,\"nr_chroma\":0},\"focus\":null,\"raw\":{\"file\":\"raw/06.dng\",\"by"
+  "tes\":10,\"sha256\":\"abababababababababababababababababababababababababab"
+  "abababababab\",\"task\":7,\"boot\":1,\"columns\":null,\"rows\":null},\"fai"
+  "led\":null,\"out\":{\"file\":\"out/06.jpg\",\"thumb\":\"out/thumbs/06.jpg"
+  "\",\"libft\":\"1.0.0-alpha1\",\"emulsion\":\"portra400\",\"paper\":\"\",\""
+  "cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"dust\":false,\"detail\""
+  ":{\"nr_sensor\":1,\"nr_chroma\":2}},\"earlier\":[]},{\"n\":7,\"number\":7,"
+  "\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,\"fastest\":fal"
+  "se,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rot"
+  "ate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sensor\":0,\"nr_chr"
+  "oma\":0},\"focus\":null,\"raw\":null,\"failed\":null,\"out\":null,\"earlie"
+  "r\":[]}]}";
 
 typedef void record_change_function(qx_json* record);
 
@@ -141,6 +143,11 @@ static void code_none(qx_json* r) {
   set_string(qx_json_get(r, "holder"), "code", "\"none\"");
 }
 static void n_twice(qx_json* r) { set_string(frame_of(r, 1), "n", "1"); }
+static void number_twice(qx_json* r) {
+  set_string(frame_of(r, 1), "number", "1");
+}
+static void number_0(qx_json* r) { set_string(frame_of(r, 1), "number", "0"); }
+static void no_number(qx_json* r) { qx_json_remove(frame_of(r, 1), "number"); }
 static void jpeg_yes(qx_json* r) { set_string(r, "jpeg", "\"yes\""); }
 static void frames_object(qx_json* r) { set_string(r, "frames", "{}"); }
 static void thumb_out(qx_json* r) {
@@ -202,6 +209,9 @@ static void test_check_says_each_unfit_value_by_its_path(void) {
   CHECK(check_says(code_lower,
                    "holder.code is not XXXX (hex), \"none\" or \"unclear\""));
   CHECK(check_says(n_twice, "frame 1 is there twice"));
+  CHECK(check_says(number_twice, "two frames have the number 1"));
+  CHECK(check_says(number_0, "frames[1].number is not a whole number from 1"));
+  CHECK(check_says(no_number, "frames[1].number is missing"));
   CHECK(check_says(jpeg_yes, "jpeg is not true or false"));
   CHECK(check_says(frames_object, "frames is not a list"));
   CHECK(
@@ -270,12 +280,12 @@ static void test_broken_or_read_only_state_says_why(void) {
                    "scan.json has no schema (a whole number from 1)"));
   CHECK(state_says("{\"schema\":0}", "broken",
                    "scan.json has no schema (a whole number from 1)"));
-  CHECK(state_says("{\"schema\":13}", "read-only",
-                   "made by a newer version of this page (scan schema 13, "
-                   "this page knows 12)"));
+  CHECK(state_says("{\"schema\":14}", "read-only",
+                   "made by a newer version of this page (scan schema 14, "
+                   "this page knows 13)"));
   CHECK(state_says("{\"schema\":1e21}", "read-only",
                    "made by a newer version of this page (scan schema "
-                   "1e+21, this page knows 12)"));
+                   "1e+21, this page knows 13)"));
   CHECK(state_says("{\"schema\":5,\"rating\":1}", "broken",
                    "scan.json rating is an unknown key"));
 }
@@ -305,7 +315,13 @@ static void remove_the_papers_of_the_frames(qx_json* r) {
   for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next)
     qx_json_remove(f, "paper");
 }
+static void as_v12_without_numbers(qx_json* r) {
+  set_string(r, "schema", "12");
+  for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next)
+    qx_json_remove(f, "number");
+}
 static void as_v11_with_one_paper_for_the_strip(qx_json* r) {
+  as_v12_without_numbers(r);
   remove_the_papers_of_the_frames(r);
   set_string(r, "schema", "11");
   set_string(r, "emulsion", "\"kodak-gold-200\"");
@@ -316,12 +332,14 @@ static void with_two_papers(qx_json* r) {
   set_string(frame_of(r, 1), "paper", "\"kodak-endura\"");
 }
 static void as_v10_with_clicks(qx_json* r) {
+  as_v12_without_numbers(r);
   remove_the_papers_of_the_frames(r);
   set_string(r, "schema", "10");
   set_string(frame_of(r, 0), "cmyd", "[-1,0,99,-99]");
   set_string(qx_json_get(frame_of(r, 0), "out"), "cmyd", "[1,-2,0,10]");
 }
 static void as_v9_without_tone(qx_json* r) {
+  as_v12_without_numbers(r);
   remove_the_papers_of_the_frames(r);
   set_string(r, "schema", "9");
   for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next) {
@@ -692,6 +710,19 @@ static void test_v11_paper_of_the_strip_becomes_the_paper_of_every_frame(void) {
   qx_json_free(value);
 }
 
+static void test_v12_frames_get_the_number_their_files_have(void) {
+  qx_json* value = read_changed_expecting_ok(as_v12_without_numbers);
+  qx_json* scan = qx_json_get(value, "scan");
+  CHECK(qx_json_get(scan, "schema")->number == QX_SCAN_SCHEMA);
+  for(int i = 0; i < 7; i++)
+    CHECK(qx_json_get(frame_of(scan, i), "number")->number == i + 1);
+  CHECK(qx_json_string_is(
+    qx_json_get(qx_json_get(frame_of(scan, 3), "raw"), "file"), "raw/04.dng"));
+  qx_json_free(value);
+  CHECK(state_says("{\"schema\":12,\"frames\":[{}]}", "broken",
+                   "scan.json created is missing"));
+}
+
 static void test_v12_frames_keep_two_papers(void) {
   qx_json* value = read_changed_expecting_ok(with_two_papers);
   qx_json* scan = qx_json_get(value, "scan");
@@ -729,6 +760,7 @@ int main(void) {
   test_v10_clicks_of_frames_and_jpegs_become_thirds();
   test_v11_clicks_stay_as_they_are();
   test_v11_paper_of_the_strip_becomes_the_paper_of_every_frame();
+  test_v12_frames_get_the_number_their_files_have();
   test_v12_frames_keep_two_papers();
   test_v3_frame_without_detail_is_brought_up_then_checked();
   test_v5_frames_get_planned_for_dmax();

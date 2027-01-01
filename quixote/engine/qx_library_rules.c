@@ -142,7 +142,6 @@ static int32_t call_out(const qx_json* in, ft_text_buffer* out, ft_err* error) {
 
 typedef struct record_refusal {
   const qx_json* read;
-  const qx_json* n;
   const qx_json* file;
   bool is_frame_gone;
 } record_refusal;
@@ -152,9 +151,7 @@ static int32_t write_refusal_words(const void* context, ft_text_buffer* out,
   (void)error;
   const record_refusal* refusal = context;
   if(refusal->is_frame_gone) {
-    ft_append_text(out, "frame ");
-    qx_json_write_js_text(refusal->n, out);
-    ft_append_text(out, " is no longer in scan.json: ");
+    ft_append_text(out, "the frame is no longer in scan.json: ");
   } else {
     ft_append_text(out, "scan.json ");
     qx_json_write_js_text(qx_json_get(refusal->read, "state"), out);
@@ -229,7 +226,7 @@ static int32_t call_record(qx_json* in, ft_text_buffer* out, ft_err* error) {
   const qx_json* record = qx_json_get(in, "out");
   if(qx_json_is_object(record) == false)
     return ft_fail(error, "record: out is not an object");
-  record_refusal refusal = {read, n, qx_json_get(record, "file"), false};
+  record_refusal refusal = {read, qx_json_get(record, "file"), false};
   if(qx_json_string_is(qx_json_get(read, "state"), "ok") == false)
     return write_record_refusal(&refusal, out, error);
   qx_json* scan = qx_json_get(read, "scan");

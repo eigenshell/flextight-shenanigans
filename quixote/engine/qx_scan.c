@@ -94,6 +94,7 @@ static const field OUT_JPEG_AND_RECIPE[] = {
 
 static const field FRAME[] = {
   {"n", KIND_FRAME_NUMBER, false, NULL},
+  {"number", KIND_FRAME_NUMBER, false, NULL},
   {"decision", KIND_DECISION, false, NULL},
   {"ppi", KIND_FINITE_NUMBER, true, NULL},
   {"focus_probe", KIND_FOCUS_PROBE, true, NULL},
@@ -442,24 +443,32 @@ static bool check_value(const qx_json* value, const field* rule,
   return false;
 }
 
+static bool fail_when_held_by_two_frames(const qx_json* frames, const char* key,
+                                         const char* before, const char* after,
+                                         ft_text_buffer* why) {
+  for(const qx_json* frame = frames->first; frame != NULL;
+      frame = frame->next) {
+    double number = qx_json_get(frame, key)->number;
+    for(const qx_json* earlier = frames->first; earlier != frame;
+        earlier = earlier->next) {
+      if(qx_json_get(earlier, key)->number != number) continue;
+      ft_append_text(why, before);
+      qx_json_write_js_whole(number, why);
+      ft_append_text(why, after);
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool check_record_and_frame_numbers_once(const qx_json* record,
                                                 ft_text_buffer* why) {
   if(check_object(record, SCAN, NULL, why) == false) return false;
   const qx_json* frames = qx_json_get(record, "frames");
-  for(const qx_json* frame = frames->first; frame != NULL;
-      frame = frame->next) {
-    double n = qx_json_get(frame, "n")->number;
-    for(const qx_json* before = frames->first; before != frame;
-        before = before->next) {
-      if(qx_json_get(before, "n")->number == n) {
-        ft_append_text(why, "frame ");
-        qx_json_write_js_whole(n, why);
-        ft_append_text(why, " is there twice");
-        return false;
-      }
-    }
-  }
-  return true;
+  return fail_when_held_by_two_frames(frames, "n", "frame ", " is there twice",
+                                      why) &&
+         fail_when_held_by_two_frames(frames, "number",
+                                      "two frames have the number ", "", why);
 }
 
 static int32_t write_why_record_does_not_fit(const void* context,
@@ -791,6 +800,17 @@ static int bring_up_v11_to_v12(qx_json* record) {
   return qx_json_set(record, "schema", qx_json_new_number(12));
 }
 
+static int bring_up_v12_to_v13(qx_json* record) {
+  for(qx_json* frame = first_frame_or_null(record); frame != NULL;
+      frame = frame->next) {
+    const qx_json* number_of_its_files = qx_json_get(frame, "n");
+    if(number_of_its_files == NULL) continue;
+    if(qx_json_set(frame, "number", qx_json_new_copy(number_of_its_files)) != 0)
+      return -1;
+  }
+  return qx_json_set(record, "schema", qx_json_new_number(13));
+}
+
 typedef struct scan_state {
   const char* state;
   const char* why;
@@ -881,6 +901,7 @@ char* qx_scan_state(const char* scan_json, size_t scan_json_length_bytes) {
   if(rc == 0 && number <= 9) rc = bring_up_v9_to_v10(record);
   if(rc == 0 && number <= 10) rc = bring_up_v10_to_v11(record);
   if(rc == 0 && number <= 11) rc = bring_up_v11_to_v12(record);
+  if(rc == 0 && number <= 12) rc = bring_up_v12_to_v13(record);
   if(rc != 0) {
     qx_json_free(record);
     return NULL;

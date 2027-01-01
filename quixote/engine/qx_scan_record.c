@@ -16,7 +16,8 @@
 enum { TIME_PART_COUNT = 6, NUMBER_TEXT_BYTES = 40 };
 
 static const char NEW_FRAME_ENTRY[] =
-  "{\"n\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":null,"
+  "{\"n\":0,\"number\":0,\"decision\":\"pending\",\"ppi\":null,\"focus_probe\":"
+  "null,"
   "\"fastest\":false,\"hdr\":false,\"name\":\"\","
   "\"cmyd\":[0,0,0,0],\"tone\":[0,0,0,0],\"rotate\":0,\"paper\":\"\","
   "\"dust\":false,\"detail\":{\"nr_sensor\":1,\"nr_chroma\":2},"
@@ -168,6 +169,7 @@ static qx_json* find_or_make_frame_entry(qx_json* frames, const qx_json* n,
   const qx_json* paper = qx_json_get(change, "new_frame_paper");
   if(entry == NULL ||
      qx_json_set(entry, "n", qx_json_new_copy(n)) != 0 ||
+     qx_json_set(entry, "number", qx_json_new_copy(n)) != 0 ||
      (paper != NULL &&
       qx_json_set(entry, "paper", qx_json_new_copy(paper)) != 0)) {
     qx_json_free(entry);

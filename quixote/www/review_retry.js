@@ -48,7 +48,7 @@ function retryButtonsShow() {
 function scanAgainButton(n, kind) {
   const button = document.createElement("button");
   button.textContent = SCAN_AGAIN_WORDS[kind];
-  button.setAttribute("aria-label", SCAN_AGAIN_WORDS[kind] + " frame " + n);
+  button.setAttribute("aria-label", SCAN_AGAIN_WORDS[kind] + " " + frameSaid(n));
   button.onclick = () => scanFramesAgain([n], kind);
   return button;
 }

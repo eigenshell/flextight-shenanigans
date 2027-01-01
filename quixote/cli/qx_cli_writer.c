@@ -13,6 +13,7 @@
 #include "qx_cli_preview.h"
 #include "qx_cli_recipe.h"
 #include "qx_cli_replay.h"
+#include "qx_frame_label.h"
 #include "qx_text.h"
 
 #define INSIDE_THE_SCAN_BYTES \
@@ -81,10 +82,10 @@ typedef struct not_written_call {
   const char* why;
 } not_written_call;
 
-static void say(qx_cli_writer* writer, int32_t frame, bool is_bad,
+static void say(qx_cli_writer* writer, int32_t number, bool is_bad,
                 const char* format, ...) __attribute__((format(printf, 4, 5)));
 
-static void say(qx_cli_writer* writer, int32_t frame, bool is_bad,
+static void say(qx_cli_writer* writer, int32_t number, bool is_bad,
                 const char* format, ...) {
   char text[SAY_BYTES];
   va_list arguments;
@@ -92,7 +93,7 @@ static void say(qx_cli_writer* writer, int32_t frame, bool is_bad,
   vsnprintf(text, sizeof text, format, arguments);
   va_end(arguments);
   if(writer->hooks.say != NULL) {
-    writer->hooks.say(writer->hooks.context, frame, text, is_bad);
+    writer->hooks.say(writer->hooks.context, number, text, is_bad);
   }
 }
 
@@ -193,6 +194,8 @@ static int32_t write_not_written_call(const void* context, ft_text_buffer* out,
   }
   ft_append_text(out, "],\"frames\":");
   write_numbers(&frames, out);
+  ft_append_text(out, ",\"labels\":");
+  qx_frame_label_write_all(writer->scan->scan, out);
   ft_append_text(out, ",\"why\":");
   qx_json_write_string(call->why, out);
   ft_append_text(out, "}");
@@ -235,13 +238,17 @@ static int32_t write_frame_failed(const void* context, ft_text_buffer* out,
   return 0;
 }
 
+static int32_t number_of_frame(const qx_cli_writer* writer, int32_t n) {
+  return qx_cli_library_frame_number_or_0(writer->scan->scan, n);
+}
+
 static void record_frame_failed(qx_cli_writer* writer, int32_t n,
                                 const char* why) {
   frame_change change = {n, why, NULL};
   ft_err error = {""};
   if(qx_cli_scan_file_change(writer->scan, write_frame_failed, &change,
                              &error) != 0) {
-    say(writer, n, true, "%s", error.message);
+    say(writer, number_of_frame(writer, n), true, "%s", error.message);
   }
 }
 
@@ -264,7 +271,7 @@ static void drop_frame(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   bool had_files = frame->dng.path[0] != '\0' || frame->jpeg.path[0] != '\0';
   let_go_of(writer, frame);
   if(had_files) record_frame_failed(writer, frame->n, why);
-  say(writer, frame->n, true, "frame %d: %s%s", (int)frame->n, why,
+  say(writer, frame->number, true, "frame %d: %s%s", (int)frame->number, why,
       had_files ? ": nothing kept" : "");
   ask_to_stop_once_every_frame_failed(writer);
 }
@@ -302,7 +309,7 @@ static void finish_frame(qx_cli_writer* writer, qx_cli_writer_frame* frame) {
     ft_err error = {""};
     if(qx_cli_scan_file_change(writer->scan, write_out_change, &change,
                                &error) != 0) {
-      say(writer, frame->n, true, "%s", error.message);
+      say(writer, frame->number, true, "%s", error.message);
     }
   }
   char jpeg[JPEG_WORDS_BYTES] = "";
@@ -314,7 +321,7 @@ static void finish_frame(qx_cli_writer* writer, qx_cli_writer_frame* frame) {
              "; its JPEG follows from the DNG, with dust removal");
   }
   bool has_why = frame->why[0] != '\0';
-  say(writer, frame->n, has_why, "wrote %s/raw/%s.dng%s%s%s",
+  say(writer, frame->number, has_why, "wrote %s/raw/%s.dng%s%s%s",
       writer->scan->place.folder, frame->base, jpeg, has_why ? "; " : "",
       frame->why);
 }
@@ -392,7 +399,7 @@ static int32_t find_frame_base(qx_cli_writer* writer,
   const char* prefix = writer->scan->place.prefix;
   qx_json* names = qx_cli_engine_json_answer(
     writer->engine,
-    ftw_frame_names(writer->engine, prefix, strlen(prefix), frame->n),
+    ftw_frame_names(writer->engine, prefix, strlen(prefix), frame->number),
     "frame names", error);
   if(names == NULL) return -1;
   const qx_json* list = qx_json_get(names, "names");
@@ -437,7 +444,7 @@ static int32_t write_dng_words(const void* context, ft_text_buffer* out,
 }
 
 static qx_json* ask_dng_text(qx_cli_writer* writer, const qx_json* facts,
-                             const qx_cli_part* window, int32_t n,
+                             const qx_cli_part* window, int32_t number,
                              ft_err* error) {
   char ppi[HEADER_WORD_BYTES] = "";
   char bin[HEADER_WORD_BYTES] = "";
@@ -452,7 +459,7 @@ static qx_json* ask_dng_text(qx_cli_writer* writer, const qx_json* facts,
     writer->scan->place.id,
     emulsion != NULL && emulsion->type == QX_JSON_STRING ? emulsion->string
                                                          : "",
-    n};
+    number};
   char* text = qx_write_into_new_text(write_dng_words, &words, error);
   if(text == NULL) return NULL;
   int32_t clock[QX_CLI_ENGINE_CLOCK_PARTS];
@@ -473,7 +480,7 @@ static int32_t begin_dng(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   const qx_cli_part* window = qx_cli_parts_window_or_null(&writer->parts);
   const qx_cli_part* calibrated =
     qx_cli_parts_calibration_of(&writer->parts, window);
-  qx_json* words = ask_dng_text(writer, facts, window, frame->n, error);
+  qx_json* words = ask_dng_text(writer, facts, window, frame->number, error);
   if(words == NULL) return -1;
   const char* description = text_or_empty(words, "description");
   const char* date = text_or_empty(words, "date");
@@ -565,7 +572,7 @@ static int32_t begin_jpeg(qx_cli_writer* writer, qx_cli_writer_frame* frame,
   const qx_json* detail =
     member_for_frame(qx_json_get(facts->decoded, "detail"), frame->n);
   if(qx_json_is_object(detail) == false) {
-    return ft_fail(error, "frame %d: no detail in %s", (int)frame->n,
+    return ft_fail(error, "frame %d: no detail in %s", (int)frame->number,
                    writer->scan->place.record);
   }
   if(ask_recipe(writer, frame, facts, detail, error) != 0) return -1;
@@ -665,6 +672,7 @@ static int32_t begin_each_frame(qx_cli_writer* writer, const qx_json* facts,
     qx_cli_writer_frame* frame = &writer->frames[writer->frame_count++];
     memset(frame, 0, sizeof *frame);
     frame->n = writer->todo[index];
+    frame->number = number_of_frame(writer, frame->n);
     bool is_dusted = qx_json_is_js_truthy(member_for_frame(dust, frame->n));
     frame->has_jpeg = is_jpeg && is_dusted == false;
     frame->is_jpeg_left_for_dust_removal = is_jpeg && is_dusted;
@@ -675,7 +683,7 @@ static int32_t begin_each_frame(qx_cli_writer* writer, const qx_json* facts,
     if(frame->has_jpeg && begin_jpeg(writer, frame, jpeg, error) != 0) {
       return -1;
     }
-    say(writer, frame->n, false, "writing %s/raw/%s.dng",
+    say(writer, frame->number, false, "writing %s/raw/%s.dng",
         writer->scan->place.folder, frame->base);
   }
   return 0;
