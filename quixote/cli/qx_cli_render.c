@@ -68,7 +68,10 @@ typedef struct record_facts {
 } record_facts;
 
 static void tell(const render_run* run, const char* text, bool is_bad) {
-  qx_cli_develop_tell(run->is_json, run->frame, text, is_bad);
+  qx_cli_develop_tell(
+    run->is_json,
+    qx_cli_library_frame_number_or_0(run->opened.scan, run->frame), text,
+    is_bad);
 }
 
 static int32_t scan_path(const render_run* run, const char* inside,
@@ -447,9 +450,11 @@ static void say_failed(const render_run* run, const ft_err* error) {
              qx_cli_text_member_or_empty(run->opened.check, "jpg_path"),
              run->place->record, error->message);
   } else {
-    snprintf(words, sizeof words,
-             "frame %d not rendered: %s; out/ and %s left as they were",
-             (int)run->frame, error->message, run->place->record);
+    snprintf(
+      words, sizeof words,
+      "frame %d not rendered: %s; out/ and %s left as they were",
+      (int)qx_cli_library_frame_number_or_0(run->opened.scan, run->frame),
+      error->message, run->place->record);
   }
   tell(run, words, true);
 }
@@ -572,13 +577,14 @@ qx_cli_exit qx_cli_render(const qx_cli_render_options* options) {
     return QX_CLI_EXIT_FAILED;
   }
   ft_err error = {""};
-  int32_t frame = options->frame_or_0_for_the_unrendered;
+  int32_t frame = 0;
   qx_cli_place* places = NULL;
   uint32_t count = 0;
   qx_cli_exit result;
   if(qx_cli_viewer_find_places(engine, options->library_folder,
-                               options->scan_name, frame, &places, &count,
-                               &error) != 0) {
+                               options->scan_name,
+                               options->frame_or_0_for_the_unrendered, &frame,
+                               &places, &count, &error) != 0) {
     fprintf(stderr, "qx: %s\n", error.message);
     result = QX_CLI_EXIT_FAILED;
   } else if(frame > 0) {

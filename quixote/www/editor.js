@@ -127,12 +127,13 @@ let edCtrlsLatestCall = 0;
 async function edCtrls() {
   if (!ed) return;
   const e = ed,
+    { number } = ed,
     thisCall = ++edCtrlsLatestCall;
-  $("ed-title").textContent = ed.said + " · frame " + NN(ed.n) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "") +
+  $("ed-title").textContent = ed.said + " · frame " + NN(number) + (ed.frame && ed.frame.name ? " " + ed.frame.name : "") +
     (ed.frame && ed.scan ? " · " + (ed.frame.ppi || ed.scan.ppi) + " ppi" : "") +
     (ed.layout ? " · " + ed.layout.columns + " × " + ed.layout.rows + " px" : "");
-  $("ed-no").textContent = ed.n;
-  $("ed-tab").textContent = NN(ed.n);
+  $("ed-no").textContent = number;
+  $("ed-tab").textContent = NN(number);
   if (!ed.frame) return;
   const v = await ft("editorView", { emulsion: ed.scan.emulsion, paper: ed.frame.paper, frame: ed.frame });
   if (ed !== e || thisCall !== edCtrlsLatestCall) return;
@@ -173,7 +174,7 @@ function edLogStart(id, scanEditedBefore) {
   scanLogStart(id, false);
   scanLogStartBlock(id);
 }
-async function edOpen(id, n) {
+async function edOpen(id, n, number) {
   edOpenedAt = location.hash;
   const by = actedBy();
   dragsOver();
@@ -196,7 +197,7 @@ async function edOpen(id, n) {
     logOpening({ changed: false });
     return;
   }
-  ed = { id, said, n, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", dustError: null, compare: false,
+  ed = { id, said, n, number, openGeneration, scan: null, frame: null, rawFile: null, layout: null, ready: false, dustState: "", dustError: null, compare: false,
          changesUnderWay: [], kept: {}, lastSavedOrNull: null };
   logOpening({});
   $("ed").hidden = false;
@@ -205,7 +206,7 @@ async function edOpen(id, n) {
   edFit();
   for (const c of ["ed-a", "ed-b"]) $(c).width = $(c).height = 0;
   await edCtrls();
-  logSay("editor", "open " + id + " frame " + n, id);
+  logSay("editor", "open " + id + " frame " + number, id);
   edSay("opening…");
   try {
     if (!libWritable()) throw new Error("no library open for writing (the Library card)");
@@ -256,15 +257,15 @@ async function edOpen(id, n) {
     }
     ed.printChoicesAccepted = edPrintChoices();
     ed.ready = true;
-    logSay("editor", "frame " + n + " opened in " + Math.round(performance.now() - openStartedAt) + " ms" +
+    logSay("editor", "frame " + number + " opened in " + Math.round(performance.now() - openStartedAt) + " ms" +
       (b.lookPpi ? " at " + b.lookPpi + " ppi" : "") + (f.dust ? ", dust " + ed.dustState : ""), id);
     const dustFailed = f.dust && ed.dustState !== "ok";
     edSay(dustFailed ? "dust removal: " + ed.dustState : "", dustFailed && ed.dustError);
   } catch (e) {
     if (openGeneration !== edLatestOpen) return;
     if (ed.dustState === "busy") ed.dustState = textForUser(e, ED_DUST_FAILED);
-    logSay("editor", "frame " + n + ": open failed: " + ((e && e.message) || e), id);
-    edSay("frame " + n + ": " + textForUser(e, "it could not be opened: open it again"), e);
+    logSay("editor", "frame " + number + ": open failed: " + ((e && e.message) || e), id);
+    edSay("frame " + number + ": " + textForUser(e, "it could not be opened: open it again"), e);
   }
   await edCtrls();
   edRedraw();
@@ -652,11 +653,11 @@ function edStep(direction) {
     edLog(ed, "frame.picked", actedBy(), { from: ed.n, changed: false });
     return;
   }
-  const framesWithRaw = ed.scan.frames.filter((x) => x.raw).map((x) => x.n),
-    index = framesWithRaw.indexOf(ed.n) + direction,
+  const framesWithRaw = ed.scan.frames.filter((x) => x.raw),
+    index = framesWithRaw.findIndex((x) => x.n === ed.n) + direction,
     isThere = index >= 0 && index < framesWithRaw.length;
-  edLog(ed, "frame.picked", actedBy(), { from: ed.n, to: isThere ? framesWithRaw[index] : ed.n });
-  if (isThere) edOpen(ed.id, framesWithRaw[index]);
+  edLog(ed, "frame.picked", actedBy(), { from: ed.n, to: isThere ? framesWithRaw[index].n : ed.n });
+  if (isThere) edOpen(ed.id, framesWithRaw[index].n, framesWithRaw[index].number);
 }
 async function edClose() {
   if (!ed && (!$("ed") || $("ed").hidden)) return;

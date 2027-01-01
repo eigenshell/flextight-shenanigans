@@ -33,9 +33,9 @@ async function scanDirs(s) {
     throw new Error("the scan's folder could not be opened: " + libErr(e), { cause: e });
   }
 }
-async function frameBase(d, n, withJpeg) {
+async function frameBase(d, number, withJpeg) {
   const at = withJpeg ? [[d.raw, ".dng"], [d.out, ".jpg"], [d.thumbs, ".jpg"]] : [[d.raw, ".dng"]],
-    c = await ft("frameNames", d.prefix, n);
+    c = await ft("frameNames", d.prefix, number);
   for (const b of c.names) {
     let taken = false;
     for (const [dir, x] of at) {

@@ -122,8 +122,8 @@ async function pick(n, onPicking = () => {}) {
   pickNextSealedFrame = 0;
   bigPrint = null;
   for (const id of OFFERED_FOR_A_PICKED_FRAME) $(id).disabled = false;
-  $("fno").textContent = n;
-  $("ftab").textContent = NN(n);
+  $("fno").textContent = frameLabel(n);
+  $("ftab").textContent = NN(frameLabel(n));
   $("name").placeholder = autoName(n);
   $("name").value = nm[n] || "";
   keys(n);

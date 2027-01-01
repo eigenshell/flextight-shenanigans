@@ -11,13 +11,13 @@ const tag = (stateClass, text) =>
 function jobs() {
   qLate(STALE_JOBS);
   const t = $("jobs"),
-    ns = frames.map((f) => f.n).join();
+    ns = frames.map((f) => f.n + " " + frameLabel(f.n)).join();
   if (t.dataset.ns !== ns || !t.rows.length) {
     t.innerHTML = "<tr><th>Frame</th><th>Name</th><th>State</th></tr>";
     jobRows = new Map();
     for (const f of frames) {
       const r = t.insertRow();
-      r.insertCell().textContent = f.n;
+      r.insertCell().textContent = frameLabel(f.n);
       r.insertCell();
       r.insertCell();
       jobRows.set(f.n, r);

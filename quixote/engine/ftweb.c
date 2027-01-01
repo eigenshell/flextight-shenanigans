@@ -781,6 +781,12 @@ int ftw_job_json(ftw* w, const char* preview_txt, size_t n) {
     &error);
 }
 
+int ftw_frame_labels(ftw* w, const char* labels_by_n_json, size_t n) {
+  ft_err error = {""};
+  return status_or_fail(
+    w, qx_frames_take_labels(&w->frames, labels_by_n_json, n, &error), &error);
+}
+
 int ftw_frame_box(ftw* w, int frame, const double* box, const char* preview_txt,
                   size_t n) {
   static qx_frames_edit edit;

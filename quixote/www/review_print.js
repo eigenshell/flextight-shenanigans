@@ -174,7 +174,7 @@ async function sendEdit(edit, op, n, from, to) {
     engine.value = to;
     isMade = true;
   } catch (e) {
-    const refused = textForUser(e, "frame " + n + ": this change could not be made: nothing changed");
+    const refused = textForUser(e, frameSaid(n) + ": this change could not be made: nothing changed");
     edit.notDone({ from: engine.value, to, refused });
     isThePageRight = await resync(n, refused);
   } finally {
@@ -230,7 +230,7 @@ async function newFrameTakesPaper(n, paper) {
     await ft("framePaper", n, paper);
     framePapers[n] = paper;
   } catch (e) {
-    st(textForUser(e, "frame " + n + ": its paper could not be set"), 1);
+    st(textForUser(e, frameSaid(n) + ": its paper could not be set"), 1);
   }
 }
 function moveSlider(list, i, value, dragOrNull) {
@@ -264,7 +264,7 @@ async function setName() {
   }
   let nameRightBefore = nameNow(n);
   try {
-    const named = await printRule("name", { strip: (await libPlace(cur)).folder, n, typed });
+    const named = await printRule("name", { strip: (await libPlace(cur)).folder, n: frameLabel(n), typed });
     if (!naming.isOfTheOpenScan()) return naming.notDone();
     nameRightBefore = readRightBefore("printState", (state) => (state.find((p) => p.n === n) || { name: "" }).name);
     await ft("setName", n, named.name);
@@ -274,7 +274,7 @@ async function setName() {
     scanSave();
     st("");
   } catch (e) {
-    const refused = textForUser(e, "frame " + n + ": the name could not be set");
+    const refused = textForUser(e, frameSaid(n) + ": the name could not be set");
     naming.notDone({ from: await nameRightBefore, refused });
     st(refused, 1);
   }

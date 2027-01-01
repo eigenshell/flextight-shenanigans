@@ -202,6 +202,7 @@ async function redetectNow(followed) {
   const old = jobBeforePreviewAgain;
   jobBeforePreviewAgain = "";
   try {
+    await ft("frameLabels", frameLabels());
     const r = await ft("framesRedetect", old, meta),
       matched = (await ft("jobJson", meta)).frames,
       before = frameBoxes();

@@ -45,7 +45,7 @@ async function pvDust(n) {
     const why = textForUser(e, "it could not run"),
       isSaidForAnotherFrame = [...pvDustErr.values()].includes(why);
     pvDustErr.set(n, why);
-    if (!isSaidForAnotherFrame) st("frame " + n + ": dust removal on the preview: " + why, e);
+    if (!isSaidForAnotherFrame) st(frameSaid(n) + ": dust removal on the preview: " + why, e);
   } finally {
     pvDusting.delete(n);
     dustSay(n);

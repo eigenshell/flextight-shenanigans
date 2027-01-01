@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "ft_text.h"
+#include "qx_frame_label.h"
 #include "qx_json.h"
 #include "qx_text.h"
 
@@ -160,17 +161,9 @@ static int32_t write_frames_not_written_and_why(const void* context,
                                                 ft_err* error) {
   (void)error;
   const qx_json* in = context;
-  const qx_json* frames = qx_json_get(in, "frames");
   const qx_json* why = qx_json_get(in, "why");
-  size_t count =
-    frames != NULL && frames->type == QX_JSON_ARRAY ? frames->count : 0;
-  ft_append_text(out, count > 1 ? "frames " : "frame ");
-  bool is_first = true;
-  FOR_EACH_MEMBER(frame, frames) {
-    if(is_first == false) ft_append_text(out, ", ");
-    is_first = false;
-    if(is_number(frame)) qx_json_write_js_number(frame->number, out);
-  }
+  qx_frame_label_write_list(qx_json_get(in, "labels"),
+                            qx_json_get(in, "frames"), out);
   ft_append_text(out, ": not written: ");
   if(why != NULL && why->type == QX_JSON_STRING)
     ft_append_text(out, why->string);

@@ -14,6 +14,12 @@
 #include "qx_out.h"
 
 #define QX_FRAMES_PLANNER_DEFAULT_PPI 2000
+#define QX_FRAMES_LABEL_BYTES 16
+
+typedef struct qx_frames_label {
+  int32_t frame;
+  char text[QX_FRAMES_LABEL_BYTES];
+} qx_frames_label;
 
 typedef struct qx_frames {
   ft_job base;
@@ -22,6 +28,8 @@ typedef struct qx_frames {
   bool has_plan;
   uint32_t film_base_generation;
   uint32_t first_frame_number;
+  qx_frames_label labels[FT_MAX_FRAMES_PER_STRIP];
+  int32_t label_count;
 } qx_frames;
 
 typedef struct qx_frames_edit {
@@ -40,6 +48,9 @@ typedef struct qx_frames_edit {
 
 int32_t qx_frames_load(qx_frames* frames, const char* text, size_t length,
                        ft_err* error_or_null);
+
+int32_t qx_frames_take_labels(qx_frames* frames, const char* labels_by_n_json,
+                              size_t length, ft_err* error_or_null);
 
 int32_t qx_frames_load_plan(qx_frames* frames, const char* text, size_t length,
                             ft_err* error_or_null);

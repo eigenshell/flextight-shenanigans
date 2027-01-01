@@ -9,6 +9,7 @@
 #include "ft_focus.h"
 #include "ft_focus_probe.h"
 #include "ft_text.h"
+#include "qx_frame_label.h"
 #include "qx_json.h"
 #include "qx_text.h"
 #include "qx_window.h"
@@ -65,16 +66,6 @@ static void write_as_js_text(const qx_json* value, ft_text_buffer* buffer,
     case QX_JSON_OBJECT:
       ft_append_text(buffer, "[object Object]");
       break;
-  }
-}
-
-static void write_frames_said(const qx_json* frames, ft_text_buffer* buffer) {
-  ft_append_text(buffer,
-                 frames != NULL && frames->count > 1 ? "frames " : "frame ");
-  for(const qx_json* m = frames != NULL ? frames->first : NULL; m != NULL;
-      m = m->next) {
-    if(m != frames->first) ft_append_text(buffer, ", ");
-    write_as_js_text(m, buffer, true);
   }
 }
 
@@ -351,7 +342,7 @@ static int32_t write_task(const void* context, ft_text_buffer* buffer,
   const qx_json* asked = qx_json_get(p->input, "asked");
   char said[256];
   ft_text_buffer full = {said, sizeof said, 0};
-  write_frames_said(asked, &full);
+  qx_frame_label_write_list(qx_json_get(p->input, "labels"), asked, &full);
   bool is_many = asked != NULL && asked->count > 1;
   ft_append_text(&full, is_many ? " wait for the scanner to finish"
                                 : " waits for the scanner to finish");

@@ -49,6 +49,7 @@ int ftw_frame_add(ftw* w, const double* preview_box_x_y_w_h,
 int ftw_frame_split(ftw* w, int frame, double at, const char* preview_txt,
                     size_t n);
 int ftw_frame_merge(ftw* w, int frame, const char* preview_txt, size_t n);
+int ftw_frame_labels(ftw* w, const char* labels_by_n_json, size_t n);
 int ftw_frames_redetect(ftw* w, const char* old_text, size_t n,
                         const char* preview_txt, size_t m);
 

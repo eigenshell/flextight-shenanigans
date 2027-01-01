@@ -423,9 +423,27 @@ int32_t qx_cli_library_places_named(ftw* engine, const char* library,
   return 0;
 }
 
+static const qx_json* first_of(const qx_json* list) {
+  return list != NULL && list->type == QX_JSON_ARRAY ? list->first : NULL;
+}
+
+static const qx_json* frame_with_number_or_null(const qx_json* scan,
+                                                const char* key,
+                                                int32_t number) {
+  for(const qx_json* entry = first_of(qx_json_get(scan, "frames"));
+      entry != NULL; entry = entry->next) {
+    const qx_json* own = qx_json_get(entry, key);
+    if(own != NULL && own->type == QX_JSON_NUMBER && own->number == number) {
+      return entry;
+    }
+  }
+  return NULL;
+}
+
 int32_t qx_cli_library_place_of_frame(ftw* engine, const char* library,
-                                      const char* name, int32_t frame,
-                                      qx_cli_place* place, ft_err* error) {
+                                      const char* name, int32_t number,
+                                      qx_cli_place* place, int32_t* n,
+                                      ft_err* error) {
   qx_cli_place* places = NULL;
   uint32_t count = 0;
   if(qx_cli_library_places_named(engine, library, name, &places, &count,
@@ -440,27 +458,26 @@ int32_t qx_cli_library_place_of_frame(ftw* engine, const char* library,
     if(state == NULL) {
       result = -1;
     } else if(qx_cli_library_is_opened_or_say_why(&places[index], state) &&
-              is_found == false &&
-              qx_cli_library_frame_or_null(qx_json_get(state, "scan"), frame) !=
-                NULL) {
-      *place = places[index];
-      is_found = true;
+              is_found == false) {
+      const qx_json* entry =
+        frame_with_number_or_null(qx_json_get(state, "scan"), "number", number);
+      is_found = entry != NULL;
+      if(is_found) {
+        *place = places[index];
+        *n = (int32_t)qx_json_get(entry, "n")->number;
+      }
     }
     qx_json_free(state);
   }
   free(places);
   if(result == 0 && is_found == false) {
-    result = ft_fail(error, "scan %s: no frame %d", name, (int)frame);
+    result = ft_fail(error, "scan %s: no frame %d", name, (int)number);
   }
   return result;
 }
 
 static const char* const FRAME_FILE_FOLDERS[FOLDERS_WITH_FRAME_FILES] = {
   "", "raw/", "out/", "out/thumbs/"};
-
-static const qx_json* first_of(const qx_json* list) {
-  return list != NULL && list->type == QX_JSON_ARRAY ? list->first : NULL;
-}
 
 static void write_comma_unless_first(bool* is_first, ft_text_buffer* buffer) {
   if(*is_first == false) ft_append_text(buffer, ",");
@@ -781,16 +798,16 @@ bool qx_cli_library_is_opened_or_say_why(const qx_cli_place* place,
   return false;
 }
 
-const qx_json* qx_cli_library_frame_or_null(const qx_json* scan,
-                                            int32_t frame) {
-  for(const qx_json* entry = first_of(qx_json_get(scan, "frames"));
-      entry != NULL; entry = entry->next) {
-    const qx_json* n = qx_json_get(entry, "n");
-    if(n != NULL && n->type == QX_JSON_NUMBER && n->number == frame) {
-      return entry;
-    }
-  }
-  return NULL;
+const qx_json* qx_cli_library_frame_or_null(const qx_json* scan, int32_t n) {
+  return frame_with_number_or_null(scan, "n", n);
+}
+
+int32_t qx_cli_library_frame_number_or_0(const qx_json* scan, int32_t n) {
+  const qx_json* number =
+    qx_json_get(qx_cli_library_frame_or_null(scan, n), "number");
+  return number != NULL && number->type == QX_JSON_NUMBER
+           ? (int32_t)number->number
+           : 0;
 }
 
 int32_t qx_cli_library_scan_file_path(const char* library,

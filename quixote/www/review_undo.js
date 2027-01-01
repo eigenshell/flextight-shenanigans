@@ -74,6 +74,7 @@ async function undoStep(dir, step) {
     boxesBefore = frameBoxes();
   let r;
   try {
+    await ft("frameLabels", frameLabels());
     r = await ft("framesSet", await probesNow(e.text));
   } catch (err) {
     return refuse(textForUser(err, dir < 0 ? "this edit could not be undone" : "this edit could not be redone"), 1);

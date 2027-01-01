@@ -127,7 +127,7 @@ async function viewerQ(q) {
     if (x.strip !== cur) continue;
     const r = t.insertRow();
     r.insertCell().textContent = x.kind;
-    r.insertCell().textContent = x.frames.join(", ");
+    r.insertCell().textContent = x.frames.map(frameLabel).join(", ");
     r.insertCell().innerHTML = tag(
       x.state,
       x.state + (x.reason ? ": " + x.reason : ""),

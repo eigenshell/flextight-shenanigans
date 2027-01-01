@@ -84,6 +84,12 @@ _Avoid_: roll
 One image area on a strip.
 _Avoid_: exposure, picture
 
+**Frame number**:
+The number in the names of a frame's files and wherever the frame is shown, 1 to
+99 in one scan folder. The scan record keeps it beside the frame's place in the
+record, which nobody is shown.
+_Avoid_: index, n
+
 **Focus curve**:
 The in-focus CCD and lens positions for every scale on one scanner: the one Determine focus stored on the scan server, else the motor positions stored in the scanner, else the built-in lens model.
 _Avoid_: lens curve, focus baseline, optics positions

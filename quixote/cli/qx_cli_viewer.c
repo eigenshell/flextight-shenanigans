@@ -365,24 +365,25 @@ int32_t qx_cli_viewer_check_scan_name(const char* scan_name, ft_err* error) {
 
 int32_t qx_cli_viewer_find_places(ftw* engine, const char* library_folder,
                                   const char* scan_name,
-                                  int32_t frame_or_0_for_every_preview,
-                                  qx_cli_place** places, uint32_t* count,
-                                  ft_err* error) {
+                                  int32_t number_or_0_for_every_preview,
+                                  int32_t* n_or_0, qx_cli_place** places,
+                                  uint32_t* count, ft_err* error) {
   *places = NULL;
   *count = 0;
+  *n_or_0 = 0;
   if(qx_cli_viewer_check_scan_name(scan_name, error) != 0 ||
      qx_cli_library_check(library_folder, engine, error) != 0) {
     return -1;
   }
-  if(frame_or_0_for_every_preview == 0) {
+  if(number_or_0_for_every_preview == 0) {
     return qx_cli_library_places_named(engine, library_folder, scan_name,
                                        places, count, error);
   }
   *places = malloc(sizeof **places);
   if(*places == NULL) return ft_fail(error, "out of memory");
   if(qx_cli_library_place_of_frame(engine, library_folder, scan_name,
-                                   frame_or_0_for_every_preview, *places,
-                                   error) != 0) {
+                                   number_or_0_for_every_preview, *places,
+                                   n_or_0, error) != 0) {
     free(*places);
     *places = NULL;
     return -1;

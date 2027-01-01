@@ -193,4 +193,4 @@ function newRun() {
 const what = (j) =>
   j.kind === "preview"
     ? "preview"
-    : "frame" + (j.frames.length > 1 ? "s " : " ") + j.frames.join(", ");
+    : "frame" + (j.frames.length > 1 ? "s " : " ") + j.frames.map(frameLabel).join(", ");

@@ -85,6 +85,7 @@ qx_cli_exit qx_cli_dust_frames(const qx_cli_render_options* options) {
     return QX_CLI_EXIT_FAILED;
   }
   ft_err error = {""};
+  qx_cli_render_options chosen = *options;
   char adapter_name[QX_CLI_GPU_ADAPTER_NAME_BYTES];
   qx_cli_place* places = NULL;
   uint32_t count = 0;
@@ -92,12 +93,13 @@ qx_cli_exit qx_cli_dust_frames(const qx_cli_render_options* options) {
   if(qx_cli_dust_open_the_gpu(adapter_name, &error) != 0 ||
      qx_cli_viewer_find_places(
        engine, options->library_folder, options->scan_name,
-       options->frame_or_0_for_the_unrendered, &places, &count, &error) != 0) {
+       options->frame_or_0_for_the_unrendered,
+       &chosen.frame_or_0_for_the_unrendered, &places, &count, &error) != 0) {
     fprintf(stderr, "qx: %s\n", error.message);
     exit_code = QX_CLI_EXIT_FAILED;
   }
   for(uint32_t index = 0; index < count; index++) {
-    if(dust_a_preview(engine, options, &places[index]) != QX_CLI_EXIT_OK) {
+    if(dust_a_preview(engine, &chosen, &places[index]) != QX_CLI_EXIT_OK) {
       exit_code = QX_CLI_EXIT_FAILED;
     }
   }
