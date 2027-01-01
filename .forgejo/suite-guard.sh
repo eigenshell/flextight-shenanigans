@@ -4,7 +4,7 @@ set -eu
 
 command_text=$(cat)
 refuse() {
-  echo "$1: the suites run in CI. tools/pr.sh draft, then tools/pr.sh watch (once the PR is ready it waits for the GPU tier too); locally, one named test file at most" >&2
+  echo "$1: tools/ci-local.sh runs the suites, then tools/pr.sh draft; by hand, one named test file at most" >&2
   exit 1
 }
 if echo "$command_text" | grep -qE '(^|[;&|(]|uv run( [^;&|]*)?|python3? -m) *pytest( |$)'; then

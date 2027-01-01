@@ -3,8 +3,7 @@
 set -eu
 
 DRAFT_PREFIX="WIP: "
-PR_WORKFLOWS="ci pr-message"
-READY_PR_WORKFLOWS="gpu"
+TEXT_CHECK="pr-message / message (pull_request)"
 WATCH_INTERVAL_SECONDS=30
 WATCH_LIMIT_SECONDS=3600
 TOKEN_FILE="$HOME/.config/forgejo/token"
@@ -19,8 +18,8 @@ usage() {
   echo "usage: tools/pr.sh draft|watch|ready|test|untest" >&2
   echo "  draft  push the branch's one commit as a draft PR (opens or updates)" >&2
   echo "         a new PR only when it merges cleanly with every open PR" >&2
-  echo "  watch  wait for CI on that commit (once ready, the GPU tier too); exit 0 green, 1 red" >&2
-  echo "  ready  drop the draft mark, only when CI is green on that commit" >&2
+  echo "  watch  wait for Forgejo's check of the PR's text on that commit; exit 0 green, 1 red" >&2
+  echo "  ready  drop the draft mark, only when that check and tools/ci-local.sh are green" >&2
   echo "  test   push HEAD as $TEST_BRANCH_PREFIX<branch> and deploy it to the scanner box (idle only)" >&2
   echo "  untest deploy $TRUNK to the scanner box again and delete $TEST_BRANCH_PREFIX<branch>" >&2
   exit 2
@@ -89,62 +88,13 @@ set_title_and_description() {
       >/dev/null || die "PR #$number: the server refused the title and description"
 }
 
-required_checks() {
-  local workflow
-  for workflow in $1; do
-    sed -n '/^jobs:/,$p' ".forgejo/workflows/$workflow.yml" |
-      sed -nE "s#^  ([a-z_-]+):\$#$workflow / \1 (pull_request)#p"
-  done
-}
-
-ci_verdict() {
-  local statuses check state
-  statuses=$(curl -sf -m 20 "$API/commits/$1/statuses?limit=50") || {
-    echo pending
-    return
-  }
-  while IFS= read -r check; do
-    state=$(echo "$statuses" | jq -r --arg c "$check" \
-      '[.[] | select(.context == $c)] | max_by(.id).status // "pending"')
-    case "$state" in
-      success) ;;
-      pending | running | waiting | "") echo pending; return ;;
-      *) echo "failed: $check"; return ;;
-    esac
-  done < <(required_checks "$2")
-  echo green
-}
-
-local_job_of() {
-  case "$1" in
-    "gpu / "*) echo gpu ;;
-    "ci / "*) echo "$1" | sed -E 's#^ci / ([a-z_-]+) .*#\1#' ;;
-  esac
-}
-
-let_red_jobs_run_again_locally() {
-  local commit=$1 statuses check state job
-  statuses=$(curl -sf -m 20 "$API/commits/$commit/statuses?limit=50") || return 0
-  while IFS= read -r check; do
-    state=$(echo "$statuses" | jq -r --arg c "$check" \
-      '[.[] | select(.context == $c)] | max_by(.id).status // "pending"')
-    case "$state" in failure | error) ;; *) continue ;; esac
-    job=$(local_job_of "$check")
-    [ -z "$job" ] || green went-red "$job" "$commit"
-  done < <(required_checks "$2")
+text_check_verdict() {
+  curl -sf -m 20 "$API/commits/$1/statuses?limit=50" | jq -r --arg c "$TEXT_CHECK" \
+    '[.[] | select(.context == $c)] | max_by(.id).status // "pending"'
 }
 
 remote_head() {
   curl -sf -m 20 "$API/pulls/$1" | jq -r .head.sha
-}
-
-workflows_for() {
-  local title
-  title=$(curl -sf -m 20 "$API/pulls/$1" | jq -r .title)
-  case "$title" in
-    "$DRAFT_PREFIX"*) echo "$PR_WORKFLOWS" ;;
-    *) echo "$PR_WORKFLOWS $READY_PR_WORKFLOWS" ;;
-  esac
 }
 
 local_branch_of() {
@@ -201,19 +151,17 @@ cmd_draft() {
 }
 
 cmd_watch() {
-  local number sha verdict workflows waited=0
+  local number sha verdict waited=0
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
-  workflows=$(workflows_for "$number")
   while :; do
-    verdict=$(ci_verdict "$sha" "$workflows")
+    verdict=$(text_check_verdict "$sha")
     case "$verdict" in
-      green) echo "PR #$number: CI green on ${sha:0:9}"; return 0 ;;
-      failed*) echo "PR #$number: CI $verdict on ${sha:0:9}"
-        let_red_jobs_run_again_locally "$sha" "$workflows"
-        return 1 ;;
+      success) echo "PR #$number: text check green on ${sha:0:9}"; return 0 ;;
+      pending | running | waiting | "") ;;
+      *) echo "PR #$number: text check $verdict on ${sha:0:9}"; return 1 ;;
     esac
-    [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "CI still pending after ${WATCH_LIMIT_SECONDS}s"
+    [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "text check still pending after ${WATCH_LIMIT_SECONDS}s"
     sleep "$WATCH_INTERVAL_SECONDS"
     waited=$((waited + WATCH_INTERVAL_SECONDS))
   done
@@ -225,10 +173,11 @@ cmd_ready() {
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
   [ "$(remote_head "$number")" = "$sha" ] || die "PR #$number is not at HEAD: tools/pr.sh draft first"
-  verdict=$(ci_verdict "$sha" "$PR_WORKFLOWS")
-  [ "$verdict" = green ] || die "CI is $verdict on ${sha:0:9}: ready only when green"
+  refuse_a_branch_ci_local_has_not_passed
+  verdict=$(text_check_verdict "$sha")
+  [ "$verdict" = success ] || die "text check is ${verdict:-pending} on ${sha:0:9}: ready only when green"
   set_title_and_description "$number" "$(git log -1 --format=%s)"
-  echo "PR #$number ready: tools/pr.sh watch waits for the GPU tier, then the user merges"
+  echo "PR #$number ready: tools/pr.sh watch checks its new title, then the user merges"
 }
 
 scanner_box() {

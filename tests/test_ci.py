@@ -18,8 +18,6 @@ import pytest
 
 from tests.conftest import ROOT, needs_cc, run_make
 
-JOBS_BRANCH_PROTECTION_REQUIRES = {"format", "hygiene", "lint", "sanitize"}
-
 
 def ci_job(name):
     workflow = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text()
@@ -59,8 +57,7 @@ def test_no_workflow_needs_github_com_to_start_a_job():
         assert "run: ft-checkout" in text, workflow.name
 
 
-def test_a_required_job_runs_every_pico_host_test_over_the_sdk():
-    assert "sanitize" in JOBS_BRANCH_PROTECTION_REQUIRES
+def test_the_sanitize_job_runs_every_pico_host_test_over_the_sdk():
     assert "run: make -C sancho/pico/test sanitize" in ci_job("sanitize")
     image = (ROOT / ".forgejo" / "ci-image" / "Dockerfile").read_text()
     assert re.search(r"^\s+PICO_SDK_PATH=/opt/pico-sdk\b", image, re.M)
@@ -116,7 +113,7 @@ def test_agents_leave_the_suites_to_ci(command, refused):
                            input=command, capture_output=True, text=True)
     assert (guard.returncode != 0) == refused, guard.stderr
     if refused:
-        assert "tools/pr.sh watch" in guard.stderr
+        assert "tools/ci-local.sh" in guard.stderr
 
 
 CODENAME_CHECKED_AS_USERS_SEE_IT = [
@@ -192,7 +189,7 @@ def commit_shared_file(cwd, changed_line, text, message):
     return git(cwd, "rev-parse", "HEAD")
 
 
-def forgejo_answering(open_pull_requests):
+def forgejo_answering(open_pull_requests, statuses=()):
     class Forgejo(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             answer = []
@@ -200,6 +197,10 @@ def forgejo_answering(open_pull_requests):
                 answer = open_pull_requests
             if "/files?" in self.path and "page=1" in self.path:
                 answer = [{"filename": "shared.txt"}]
+            if "/statuses?" in self.path:
+                answer = statuses
+            if self.path.endswith(f"/pulls/{OTHER_PR_NUMBER}"):
+                answer = open_pull_requests[0]
             body = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -207,15 +208,17 @@ def forgejo_answering(open_pull_requests):
             self.end_headers()
             self.wfile.write(body)
 
+        do_PATCH = do_GET
+
         def log_message(self, *args):
             pass
     return Forgejo
 
 
 @contextmanager
-def forgejo_serving(open_pull_requests):
+def forgejo_serving(*answers):
     with http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0), forgejo_answering(open_pull_requests)) as server:
+            ("127.0.0.1", 0), forgejo_answering(*answers)) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         yield "http://127.0.0.1:%d" % server.server_port
         server.shutdown()
@@ -281,6 +284,48 @@ def test_draft_refuses_when_an_open_pr_s_head_cannot_be_fetched(
     assert "CI has not passed locally" not in r.stderr
 
 
+def pr_sh_beside_a_text_check(tmp_path, action, text_check, passed_locally):
+    repo = repo_with_one_commit(tmp_path)
+    git(tmp_path, "init", "-q", "--bare", str(tmp_path / "origin.git"))
+    git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    git(repo, "push", "-q", "origin", "HEAD:main")
+    git(repo, "checkout", "-qb", BRANCH)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "mine")
+    git(repo, "config", f"branch.{BRANCH}.forgejo-pr", str(OTHER_PR_NUMBER))
+    if passed_locally:
+        green(repo, "record", "every job")
+    config = tmp_path / ".config" / "forgejo"
+    config.mkdir(parents=True)
+    (config / "token").write_text("token\n")
+    pull = {"title": "mine", "head": {"sha": git(repo, "rev-parse", "HEAD")}}
+    statuses = [{"id": n, "status": status,
+                 "context": "pr-message / message (pull_request)"}
+                for n, status in enumerate(("pending", text_check))]
+    with forgejo_serving([pull], statuses) as url:
+        (config / "url").write_text(url + "\n")
+        return subprocess.run(
+            ["bash", str(ROOT / "tools" / "pr.sh"), action], cwd=repo,
+            capture_output=True, text=True, timeout=20,
+            env={**outside_ci(), "HOME": str(tmp_path)})
+
+
+@needs_jq
+@pytest.mark.parametrize("action, text_check, passed_locally, exit_code", [
+    ("watch", "success", False, 0),
+    ("watch", "failure", True, 1),
+    ("ready", "success", True, 0),
+    ("ready", "failure", True, 1),
+    ("ready", "pending", True, 1),
+    ("ready", "success", False, 1),
+])
+def test_watch_and_ready_ask_forgejo_for_the_text_check_alone(
+        tmp_path, git_identity, action, text_check, passed_locally, exit_code):
+    r = pr_sh_beside_a_text_check(tmp_path, action, text_check, passed_locally)
+    assert r.returncode == exit_code, r.stdout + r.stderr
+    assert ("CI has not passed locally" in r.stderr) == (
+        action == "ready" and not passed_locally)
+
+
 CI_LOCAL_READS = ("tools/*.sh", "tools/site/deps.sh", ".forgejo/ci-image/*",
                   ".forgejo/workflows/*.yml")
 GIB = 1 << 30
@@ -308,7 +353,6 @@ def sysfs_drm_of(tmp_path, gpus):
 
 GREEN = ROOT / "tools" / "green.sh"
 BRANCH = "topic/one"
-RED_COMMIT = "4" * 40
 
 
 def outside_ci():
@@ -363,7 +407,8 @@ def ci_local_again(tmp_path, *jobs, gpu_tier_green=True, docker="exit 0",
                 'esac; prev=$arg; done\n'
                 f'(cd "$dir" && grep "^name:" "$file") >>"{names}"\n'
                 f'{job_body}\n'
-                f'case "$*" in *gpu.yml*) exit {gpu_tier_exit} ;; esac',
+                f'case "$*" in *gpu.yml*) [ {gpu_tier_exit} = 0 ] || exit 1 ;; esac\n'
+                'echo "[ci/job] 🏁  Job succeeded"',
             }.items():
         (stand_ins / name).write_text(f"#!/bin/sh\n{body}\n")
         (stand_ins / name).chmod(0o755)
@@ -481,6 +526,15 @@ def test_a_job_that_ends_without_a_word_is_not_green(tmp_path, git_identity):
     assert "lint ended without saying green or red" in r.stderr
 
 
+def test_a_job_the_runner_skips_is_not_green(tmp_path, git_identity):
+    r = ci_local_on_a_machine_with(
+        tmp_path, [INTEGRATED_AMD],
+        job_body='case "$*" in *gpu.yml*) echo "[gpu/page] Skipping job"; '
+                 'echo "[gpu/page]   | Job succeeded"; exit 0 ;; esac')
+    assert r.returncode == 1 and not r.may_be_drafted
+    assert "gpu FAILED: the runner skipped it" in r.stdout
+
+
 def test_a_stopped_run_takes_its_jobs_and_containers_with_it(
         tmp_path, git_identity):
     asked, job = tmp_path / "asked", tmp_path / "job"
@@ -545,15 +599,20 @@ def test_every_test_file_runs_in_exactly_one_job():
     assert ran == {f"tests/{p.name}": 1 for p in (ROOT / "tests").glob("test_*.py")}
 
 
-def test_local_ci_runs_every_job_of_a_pull_request():
+def test_a_pull_request_starts_the_text_check_alone():
+    starts = {w.stem: re.findall(r"^  (\w+):", re.search(
+                  r"^on:\n((?: .*\n)+)", w.read_text(), re.M)[1], re.M)
+              for w in (ROOT / ".forgejo" / "workflows").glob("*.yml")}
+    assert starts == {"pr-message": ["pull_request"], "gpu": ["workflow_dispatch"],
+                      "ci": ["push", "workflow_dispatch"]}
+
+
+def test_local_ci_runs_every_job_but_the_two_only_main_needs():
     script = (ROOT / "tools" / "ci-local.sh").read_text()
     [local] = re.findall(r'^JOBS_LONGEST_FIRST="(.*)"$', script, re.M)
     workflow = (ROOT / ".forgejo" / "workflows" / "ci.yml").read_text()
     jobs = re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n")[1], re.M)
-    not_in_a_pull_request = {
-        job for job in jobs
-        if "if: github.event_name != 'pull_request'" in ci_job(job)}
-    assert set(local.split()) == set(jobs) - not_in_a_pull_request | {"gpu"}
+    assert set(local.split()) == set(jobs) - {"build", "windows"} | {"gpu"}
     gpu = (ROOT / ".forgejo" / "workflows" / "gpu.yml").read_text()
     one_slot_a_container = re.findall(
         r"^  ([\w-]+):$", gpu.split("\njobs:\n")[1], re.M)
@@ -590,17 +649,6 @@ def test_only_the_red_job_runs_again(tmp_path, git_identity):
     assert len(fixed.gpu_tier_runs) == 1
     assert not green_already & (fixed.jobs_run - {"gpu"})
     assert fixed.may_be_drafted
-
-
-def test_a_job_red_on_forgejo_runs_again_once_and_no_other_does(
-        tmp_path, git_identity):
-    ci_local_on_a_machine_with(tmp_path, [INTEGRATED_AMD])
-    repo = tmp_path / "repo"
-    assert green(repo, "went-red", "pytest", RED_COMMIT).returncode == 0
-    assert green(repo, "has", "every job").returncode == 1
-    assert ci_local_again(tmp_path).jobs_run == {"pytest"}
-    assert green(repo, "went-red", "pytest", RED_COMMIT).stdout == ""
-    assert ci_local_again(tmp_path).jobs_run == set()
 
 
 @pytest.fixture
@@ -652,28 +700,6 @@ def test_a_green_on_one_branch_holds_there_alone(branch, where, env):
         git(branch, "checkout", "-q", "main")
     green(branch, "once", "./a_test.sh", **env)
     assert times_ran(branch) == 2
-
-
-@pytest.mark.parametrize("job, name, runs_again", [
-    ("pytest", "pytest tests/test_ci.py::test_a", True),
-    ("pytest", "pytest tests/test_gpu.py::test_a", False),
-    ("gpu", "pytest tests/test_gpu.py::test_a", True),
-    ("sanitize", "make sanitized:sancho ./core/test/test_lock", True),
-    ("sanitize", "make sanitized:libft ./test/test_ft", False),
-    ("sanitize", "make plain:sancho/pico/test ./test_scsi_sanitized", True),
-    ("sanitize-engine", "make sanitized:libft ./test/test_ft", True),
-    ("sanitize-engine", "make sanitized:sancho ./core/test/test_lock", False),
-    ("pytest-qx", "pytest tests/test_cli.py::test_a", True),
-    ("pytest-qx", "pytest tests/test_ftwebd.py::test_a", False),
-    ("sanitize", "make plain:libft ./test/test_ft", False),
-    ("pico", "job pico", True),
-    ("pico", "make plain:sancho/pico/test ./test_scsi_sanitized", False),
-    ("lint", "job pytest", False),
-])
-def test_a_red_job_frees_only_its_own_tests(branch, job, name, runs_again):
-    green(branch, "record", name)
-    green(branch, "went-red", job, RED_COMMIT)
-    assert (green(branch, "has", name).returncode != 0) == runs_again
 
 
 def test_pytest_skips_what_was_green_and_reruns_what_was_red(tmp_path):
@@ -943,5 +969,5 @@ def test_a_branch_named_after_the_nickname_can_still_be_deleted(
     assert git(tmp_path / "origin.git", "for-each-ref") == ""
 
 
-def test_ci_checks_the_server_s_name_in_a_required_job():
+def test_ci_checks_the_server_s_name():
     assert "run: .forgejo/server-name.sh tree" in ci_job("hygiene")

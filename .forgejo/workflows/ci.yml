@@ -2,8 +2,7 @@ name: ci
 
 on:
   push:
-  pull_request:
-
+  workflow_dispatch:
 
 jobs:
   format:
@@ -52,23 +51,18 @@ jobs:
       - name: No vendor data, notes, traces or scans
         env:
           BEFORE: ${{ github.event.before }}
-          BASE: ${{ github.base_ref }}
         run: |
           git config --global --add safe.directory "$PWD"
-          if [ -n "$BASE" ]; then
-            range="origin/$BASE..HEAD"
-          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             range="$BEFORE..HEAD"
           else
             range="origin/main..HEAD"
           fi
           .forgejo/hygiene.sh "$range"
-      - name: The Pico's RAM budget never rises, checked by the base branch's copy of the check
-        env:
-          BASE: ${{ github.base_ref }}
+      - name: The Pico's RAM budget never rises, checked by main's copy of the check
         run: |
           git config --global --add safe.directory "$PWD"
-          base="origin/${BASE:-main}"
+          base=origin/main
           if git cat-file -e "$base:.forgejo/ram-ceiling.sh" 2>/dev/null; then
             bash <(git show "$base:.forgejo/ram-ceiling.sh") check "$base"
           else
@@ -133,7 +127,6 @@ jobs:
         run: make -C tests/tla check-guard-matters TLA_JAR="$TLA_JAR"
 
   build:
-    if: github.event_name != 'pull_request'
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
@@ -176,7 +169,6 @@ jobs:
           node sancho/browser/test/test_page_bridge.mjs wasm
 
   windows:
-    if: github.event_name != 'pull_request'
     runs-on: docker
     container:
       image: ft-ci:f8cb81ed2d9a
@@ -267,7 +259,7 @@ jobs:
         run: make -C sancho test
       - name: Sancho's Linux platform tests
         run: make -C sancho/posix test
-      - name: Every Pico host test, the SDK's lwIP ones included, in a job branch protection requires
+      - name: Every Pico host test, the SDK's lwIP ones included
         run: make -C sancho/pico/test sanitize
       - name: qx's HTTP, event stream, trust, record and WebSocket readers
         run: make -C quixote/cli test
