@@ -11,6 +11,7 @@
 
 #include "ft_focus.h"
 #include "ft_geom.h"
+#include "ft_motor_positions_page.h"
 #include "ft_preview.h"
 #include "io_host.h"
 #include "io_scsi.h"
@@ -357,6 +358,31 @@ static uint32_t read_environment_number_or(const char* name,
   return text != NULL ? (uint32_t)strtoul(text, NULL, 10) : otherwise;
 }
 
+static bool read_motor_positions_page_file(uint8_t* page, size_t length) {
+  const char* path = getenv("FTIO_FAKE_MOTOR_POSITIONS_PAGE");
+  FILE* file = path != NULL ? fopen(path, "rb") : NULL;
+  if(file == NULL) return false;
+  size_t copied = fread(page, 1, length, file);
+  fclose(file);
+  if(copied < length) memset(page + copied, 0xff, length - copied);
+  return true;
+}
+
+static int32_t get_ccd_centre_pixel(void) {
+  static int32_t centre_or_0_not_read;
+  if(centre_or_0_not_read != 0) return centre_or_0_not_read;
+  uint8_t page[FT_MOTOR_POSITIONS_PAGE_BYTES];
+  ft_motor_positions_page positions;
+  centre_or_0_not_read = FT_DEFAULT_CCD_CENTRE_PIXEL;
+  if(read_motor_positions_page_file(page, sizeof page) &&
+     ft_read_motor_positions_page(page, sizeof page, &positions)) {
+    centre_or_0_not_read = ft_get_usable_ccd_centre_pixel(
+      positions.slot_ccd_optic_drum_steps[FT_MOTOR_POSITIONS_CCD_CENTRE_SLOT]
+                                         [FT_MOTOR_POSITIONS_DRUM]);
+  }
+  return centre_or_0_not_read;
+}
+
 static bool is_motor_positions_read(const uint8_t* cdb) {
   return cdb[0] == READ_BUFFER_OPCODE &&
          cdb[2] == MOTOR_POSITIONS_SEGMENT_HIGH_BYTE &&
@@ -365,13 +391,7 @@ static bool is_motor_positions_read(const uint8_t* cdb) {
 }
 
 static void put_the_motor_positions_into(uint8_t* data, uint32_t data_len) {
-  const char* path = getenv("FTIO_FAKE_MOTOR_POSITIONS_PAGE");
-  if(path == NULL) return;
-  FILE* page = fopen(path, "rb");
-  if(page == NULL) return;
-  size_t copied = fread(data, 1, data_len, page);
-  fclose(page);
-  if(copied < data_len) memset(data + copied, 0xff, data_len - copied);
+  if(read_motor_positions_page_file(data, data_len) == false) return;
   static uint32_t reads;
   reads++;
   if(read_environment_number_or("FTIO_FAKE_MOTOR_POSITIONS_READ_MISREAD", 0) ==
@@ -768,14 +788,14 @@ static int is_open_cell(long code, long cell) {
 static double get_code_centre_across_mm(void) {
   double ccd_pixel = ft_get_ccd_pixel_from_output(
     CODE_DRAWN_AT_FIRST_PIXEL, CODE_CENTRE_PIXEL_AT_525_PPI, CODE_DRAWN_AT_BIN);
-  return ft_get_across_mm_from_ccd_pixel(ccd_pixel,
-                                         CODE_DRAWN_AT_PPI * CODE_DRAWN_AT_BIN);
+  return ft_get_across_mm_from_ccd_pixel(
+    ccd_pixel, CODE_DRAWN_AT_PPI * CODE_DRAWN_AT_BIN, get_ccd_centre_pixel());
 }
 
 static double get_code_centre_output_pixel(void) {
   double scale_ppi = g_film_window.ppi * g_film_window.bin;
-  double ccd_pixel =
-    ft_get_ccd_pixel_from_mm(get_code_centre_across_mm(), scale_ppi);
+  double ccd_pixel = ft_get_ccd_pixel_from_mm(
+    get_code_centre_across_mm(), scale_ppi, get_ccd_centre_pixel());
   double first_ccd_pixel = ft_get_ccd_pixel_from_output(
     g_film_window.first_pixel, 0, g_film_window.bin);
   return (ccd_pixel - first_ccd_pixel) / g_film_window.bin;
@@ -1920,8 +1940,8 @@ static double get_across_mm_of_pixel(uint32_t pixel) {
   double ccd_pixel = ft_get_ccd_pixel_from_output(g_film_window.first_pixel,
                                                   pixel, g_film_window.bin) +
                      binned_pixel_centre_ccd_pixels;
-  return ft_get_across_mm_from_ccd_pixel(ccd_pixel,
-                                         g_film_window.ppi * g_film_window.bin);
+  return ft_get_across_mm_from_ccd_pixel(
+    ccd_pixel, g_film_window.ppi * g_film_window.bin, get_ccd_centre_pixel());
 }
 
 static bool prepare_film_rows(uint32_t pixels) {

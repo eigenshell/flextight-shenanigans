@@ -41,9 +41,9 @@ int32_t qx_focus_sweep_begin(qx_focus_sweep* focus, const char* focus_txt,
 }
 
 int32_t qx_focus_sweep_begin_preview(
-  qx_focus_sweep* focus, const uint16_t* calibration, size_t calibration_bytes,
-  const char* faulty_text, size_t faulty_text_length, const char* meta,
-  size_t meta_length, ft_film film, ft_err* error_or_null) {
+  qx_focus_sweep* focus, int32_t ccd_centre_pixel, const uint16_t* calibration,
+  size_t calibration_bytes, const char* faulty_text, size_t faulty_text_length,
+  const char* meta, size_t meta_length, ft_film film, ft_err* error_or_null) {
   char holder_id[FT_HOLDER_ID_MAX];
   qx_focus_sweep_free(focus);
   bool has_holder =
@@ -57,9 +57,9 @@ int32_t qx_focus_sweep_begin_preview(
                    "this holder is too wide for the highest resolution: use a "
                    "35 mm holder");
   }
-  return qx_stream_begin(&focus->preview, calibration, calibration_bytes,
-                         faulty_text, faulty_text_length, meta, meta_length,
-                         film, focus->holder, error_or_null);
+  return qx_stream_begin(&focus->preview, ccd_centre_pixel, calibration,
+                         calibration_bytes, faulty_text, faulty_text_length,
+                         meta, meta_length, film, focus->holder, error_or_null);
 }
 
 static int32_t leave_frames_in_the_detector(void* taker,
@@ -139,7 +139,7 @@ static int32_t reply_crops_to_scan(const qx_focus_sweep* focus,
   double scale = FT_FOCUS_SWEEP_SCALES_ASCENDING_PPI[focus->scale_index];
   double first_mm, last_mm;
   ft_get_holder_ccd_reach_mm(focus->holder, scale, EVERY_CCD_PIXEL_BIN,
-                             &first_mm, &last_mm);
+                             focus->lens.ccd_centre_pixel, &first_mm, &last_mm);
   double window_start = fmax(first_mm, 0) + FT_CROP_REACH_ROUNDING_INSET_MM;
   double window_end =
     fmin(last_mm, focus->holder->width_mm) - FT_CROP_REACH_ROUNDING_INSET_MM;

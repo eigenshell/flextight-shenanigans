@@ -216,6 +216,11 @@ int32_t ft_parse_scan_metadata(const char* text, size_t text_length,
                 key, FT_EVERY_FRAME_AT_STRIP_PPI_KEY,
                 FT_EVERY_FRAME_AT_STRIP_PPI_KEY_OF_OLDER_FILES)) {
       is_valid = parse_0_or_1(value, &metadata->every_frame_at_strip_ppi);
+    } else if(strcmp(key, FT_CCD_CENTRE_KEY) == 0) {
+      is_valid = parse_whole_integer(value, &number) &&
+                 number >= 1 &&
+                 number <= FT_CCD_PIXELS_READ;
+      metadata->ccd_centre_pixel_or_0_not_recorded = (int32_t)number;
     } else if(strcmp(key, "film") == 0) {
       is_valid = ft_parse_film(value, &metadata->film);
     } else if(strcmp(key, "holder") == 0) {
@@ -274,15 +279,17 @@ static int64_t get_aligned_row_from_along_mm(const ft_scan_metadata* metadata,
 }
 
 static int64_t get_output_column_from_across_mm(
-  const ft_scan_metadata* metadata, double across_mm, double scale_ppi) {
+  const ft_scan_metadata* metadata, double across_mm, double scale_ppi,
+  int32_t ccd_centre_pixel) {
   double ccd_pixel = ft_get_ccd_pixel_from_holder_mm(
-    ft_find_holder(metadata->holder), across_mm, scale_ppi);
+    ft_find_holder(metadata->holder), across_mm, scale_ppi, ccd_centre_pixel);
   return round_half_up_to_int64((ccd_pixel - FT_CCD_PIXEL_AT_WINDOW_X_0) /
                                 metadata->bin) -
          metadata->first_output_pixel_across;
 }
 
 int32_t ft_locate_scan_frame(const ft_scan_metadata* metadata, uint32_t index,
+                             int32_t ccd_centre_pixel_if_not_recorded,
                              int64_t box[FT_FRAME_BOX_COUNT], ft_err* error) {
   const ft_scan_frame* preview = NULL;
   for(uint32_t slot = 0; slot < metadata->frame_count; slot++) {
@@ -295,14 +302,17 @@ int32_t ft_locate_scan_frame(const ft_scan_metadata* metadata, uint32_t index,
   }
   int32_t row_offset = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / metadata->bin;
   double scale_ppi = metadata->ppi * metadata->bin;
+  int32_t ccd_centre_pixel = metadata->ccd_centre_pixel_or_0_not_recorded;
+  if(ccd_centre_pixel == 0) ccd_centre_pixel = ccd_centre_pixel_if_not_recorded;
   int64_t first_row = get_aligned_row_from_along_mm(
     metadata, preview->along_start_mm, row_offset);
   int64_t end_row = get_aligned_row_from_along_mm(
     metadata, preview->along_start_mm + preview->length_mm, row_offset);
   int64_t first_column = get_output_column_from_across_mm(
-    metadata, preview->across_start_mm, scale_ppi);
+    metadata, preview->across_start_mm, scale_ppi, ccd_centre_pixel);
   int64_t end_column = get_output_column_from_across_mm(
-    metadata, preview->across_start_mm + preview->width_mm, scale_ppi);
+    metadata, preview->across_start_mm + preview->width_mm, scale_ppi,
+    ccd_centre_pixel);
   int64_t aligned_lines = metadata->planned_lines_or_0;
   if(aligned_lines > 2 * row_offset) aligned_lines -= 2 * row_offset;
   if(first_row < 0) first_row = 0;

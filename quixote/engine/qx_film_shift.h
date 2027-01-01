@@ -22,6 +22,7 @@ typedef struct qx_film_shift_question {
   const qx_focus_raw_scan* first_lines;
   int32_t scan_lines_per_line_given;
   double last_shift_mm;
+  int32_t ccd_centre_pixel;
 } qx_film_shift_question;
 
 typedef struct qx_film_shift {

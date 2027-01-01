@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "ft_format.h"
+#include "ft_geom.h"
+#include "ft_motor_positions_page.h"
 #include "ft_scan_request.h"
 
 #define CROPS_PER_EXTENSION 3
@@ -229,6 +231,12 @@ size_t ft_write_lens(const ft_lens* lens, char* text, size_t capacity) {
     length += ft_format(
       text + length, capacity - length, "correct = %.17g %.17g\n",
       lens->correction_scale_ppi[i], lens->correction_tandem_steps[i]);
+  }
+  if(lens->ccd_centre_pixel != FT_DEFAULT_CCD_CENTRE_PIXEL &&
+     length < capacity) {
+    length += ft_format(text + length, capacity - length, "slot = %d 0 0 %d\n",
+                        FT_MOTOR_POSITIONS_CCD_CENTRE_SLOT,
+                        (int)lens->ccd_centre_pixel);
   }
   return length;
 }

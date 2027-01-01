@@ -47,10 +47,10 @@ typedef int32_t qx_stream_take_frame(void* taker,
 
 void qx_stream_free(qx_stream* stream);
 
-int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
-                        size_t calibration_bytes, const char* faulty_text,
-                        size_t faulty_text_length, const char* meta,
-                        size_t meta_length, ft_film film,
+int32_t qx_stream_begin(qx_stream* stream, int32_t ccd_centre_pixel,
+                        const uint16_t* calibration, size_t calibration_bytes,
+                        const char* faulty_text, size_t faulty_text_length,
+                        const char* meta, size_t meta_length, ft_film film,
                         const ft_holder* holder, ft_err* error_or_null);
 
 int32_t qx_stream_feed(qx_stream* stream, const uint16_t* raw, size_t raw_bytes,

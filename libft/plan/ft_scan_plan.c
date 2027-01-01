@@ -215,7 +215,8 @@ int32_t ft_find_scan_candidates(const ft_scan_frame* frames,
       continue;
     }
     double first_mm, last_mm;
-    ft_get_holder_ccd_reach_mm(options->holder, ppi, bin, &first_mm, &last_mm);
+    ft_get_holder_ccd_reach_mm(options->holder, ppi, bin,
+                               lens->ccd_centre_pixel, &first_mm, &last_mm);
     int32_t off = find_frame_wholly_off_the_reach_or_minus1(frames, frame_count,
                                                             first_mm, last_mm);
     if(off >= 0) {

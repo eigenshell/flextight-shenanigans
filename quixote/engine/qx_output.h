@@ -40,6 +40,7 @@ typedef struct qx_output_window {
   size_t faulty_text_length;
   const char* meta;
   size_t meta_length;
+  int32_t ccd_centre_pixel;
 } qx_output_window;
 
 void qx_output_free(qx_output* output);

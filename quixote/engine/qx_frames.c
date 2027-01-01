@@ -123,12 +123,14 @@ static void copy_base_in_strip_order(const qx_frames* frames, ft_job* job) {
 }
 
 void qx_frames_preview_axes(const char* preview_meta, size_t meta_length,
-                            ft_axes* axes) {
-  qx_frames_preview_axes_else_on(preview_meta, meta_length, NULL, axes);
+                            int32_t ccd_centre_pixel, ft_axes* axes) {
+  qx_frames_preview_axes_else_on(preview_meta, meta_length, ccd_centre_pixel,
+                                 NULL, axes);
 }
 
 void qx_frames_preview_axes_else_on(const char* preview_meta,
                                     size_t meta_length,
+                                    int32_t ccd_centre_pixel,
                                     const ft_holder* strip_holder_or_null,
                                     ft_axes* axes) {
   long x = qx_meta_whole_number_or_minus1(preview_meta, meta_length, "x");
@@ -143,14 +145,16 @@ void qx_frames_preview_axes_else_on(const char* preview_meta,
   ft_preview preview = *ft_find_preview("standard");
   if(ppi > 0) preview.ppi_along_and_across = ppi;
   ft_get_preview_axes(&preview, holder_or_null,
-                      x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, axes);
+                      x >= 0 ? x : FT_PREVIEW_FIRST_PIXEL, ccd_centre_pixel,
+                      axes);
 }
 
-static void get_strip_preview_axes(const qx_frames* frames,
+static void get_strip_preview_axes(const qx_frames* frames, const ft_lens* lens,
                                    const char* preview_meta, size_t meta_length,
                                    ft_axes* axes) {
   qx_frames_preview_axes_else_on(
-    preview_meta, meta_length, ft_find_holder(frames->base.holder_type), axes);
+    preview_meta, meta_length, lens->ccd_centre_pixel,
+    ft_find_holder(frames->base.holder_type), axes);
 }
 
 static double round_to_job_text_grid_mm(double mm) {
@@ -496,7 +500,7 @@ int32_t qx_frames_move_box(qx_frames* frames, const ft_lens* lens,
   if(begin_edit(frames, edit, error_or_null)) return -1;
   if(qx_frames_find_slot_or_minus1(&frames->base, frame) < 0)
     return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
-  get_strip_preview_axes(frames, preview_meta, meta_length, &axes);
+  get_strip_preview_axes(frames, lens, preview_meta, meta_length, &axes);
   copy_base_in_strip_order(frames, &job);
   slot = qx_frames_find_slot_or_minus1(&job, frame);
   job.frames[slot].along_start_mm =
@@ -564,7 +568,7 @@ int32_t qx_frames_add(qx_frames* frames, const ft_lens* lens, const double* box,
   if(begin_edit(frames, edit, error_or_null)) return -1;
   if(frames->base.frame_count >= FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(error_or_null, "no room for another frame (64 at most)");
-  get_strip_preview_axes(frames, preview_meta, meta_length, &axes);
+  get_strip_preview_axes(frames, lens, preview_meta, meta_length, &axes);
   memset(&added, 0, sizeof added);
   preview_box_to_holder_mm(&axes, box, &added);
   cut_to_the_holder(&added, &frames->base);
@@ -597,7 +601,7 @@ int32_t qx_frames_split(qx_frames* frames, const ft_lens* lens, int32_t frame,
     return ft_fail(error_or_null, "frame %d is not in the job", (int)frame);
   if(frames->base.frame_count >= FT_MAX_FRAMES_PER_STRIP)
     return ft_fail(error_or_null, "no room for another frame (64 at most)");
-  get_strip_preview_axes(frames, preview_meta, meta_length, &axes);
+  get_strip_preview_axes(frames, lens, preview_meta, meta_length, &axes);
   start_mm =
     round_to_job_text_grid_mm(frames->base.frames[slot].along_start_mm);
   at_mm = round_to_job_text_grid_mm(preview_along_to_holder_mm(&axes, at));
@@ -946,7 +950,7 @@ int32_t qx_frames_job_json(const qx_frames* frames, const ft_lens* lens,
   int32_t scans[FT_MAX_FRAMES_PER_STRIP], scan_count = 0, status;
   ft_axes axes;
   if(frames->has_base == false) return fail_without_a_job(error_or_null);
-  get_strip_preview_axes(frames, preview_meta, meta_length, &axes);
+  get_strip_preview_axes(frames, lens, preview_meta, meta_length, &axes);
   for(uint32_t i = 0;
       plan && plan->target_long_side_pixels_or_0 > 0 && i < plan->frame_count;
       i++) {

@@ -895,6 +895,7 @@ int32_t sc_run_scan(io_scanner_handle scanner, const sc_scan_request* request,
   result->line_bytes = block_length;
   result->wanted_lines_after_cap = wanted;
   result->is_calibration_reused = request->is_calibration_reused;
+  result->ccd_centre_pixel_or_0 = request->ccd_centre_pixel_or_0;
   result->line_period_byte = travel.line_period_byte;
   int64_t lead = kept_lead_lines(descriptor);
   sc_say(message, SC_MESSAGE_OUT,

@@ -459,7 +459,8 @@ static void test_3x6x6_focus_crop_lies_inside_the_frame(void) {
   CHECK(ft_plan_scans(&job, target_pixels, false, &ft_lens_default, holder,
                       &error) == 1);
   CHECK(ft_validate_job(&job, &ft_lens_default, &error) == 0);
-  CHECK(ft_make_scan_request(&job, holder, 1, &request) == 0);
+  CHECK(ft_make_scan_request(&job, holder, 1, FT_DEFAULT_CCD_CENTRE_PIXEL,
+                             &request) == 0);
   qx_focus_scan_verdict judged =
     qx_focus_judge_scan(focus, &ft_lens_default, &no_strip, &job, 1, &request,
                         (int64_t)request.ppi);

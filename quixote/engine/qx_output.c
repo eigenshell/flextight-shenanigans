@@ -320,7 +320,8 @@ int32_t qx_output_jpeg_begin(qx_output* output, int32_t frame,
     return ft_fail(error_or_null, "jpeg: a thumb's long edge is >= 0");
   if(ft_parse_scan_metadata(window->meta, window->meta_length, &m, &e))
     return fail_because(error_or_null, &e);
-  if(ft_locate_scan_frame(&m, (uint32_t)frame, box, &e))
+  if(ft_locate_scan_frame(&m, (uint32_t)frame, window->ccd_centre_pixel, box,
+                          &e))
     return fail_because(error_or_null, &e);
   row = (size_t)m.pixels_per_line * RAW_BYTES_PER_PIXEL;
   if(!window->calibration ||
@@ -669,7 +670,8 @@ int32_t qx_output_dng_begin(qx_output* output, int32_t frame,
   } else {
     if(ft_parse_scan_metadata(window->meta, window->meta_length, &m, &e))
       return fail_because(error_or_null, &e);
-    if(ft_locate_scan_frame(&m, (uint32_t)frame, box, &e))
+    if(ft_locate_scan_frame(&m, (uint32_t)frame, window->ccd_centre_pixel, box,
+                            &e))
       return fail_because(error_or_null, &e);
     px = m.pixels_per_line;
     x = (long)m.first_output_pixel_across;

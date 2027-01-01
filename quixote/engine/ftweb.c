@@ -1372,7 +1372,8 @@ int ftw_detail(ftw* w, int frame, double nr_sensor, double nr_chroma) {
 int ftw_jpeg_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                    const char* faul, size_t faul_n, const char* meta,
                    size_t meta_n, int thumb_long_edge) {
-  qx_output_window window = {cal, cal_n, faul, faul_n, meta, meta_n};
+  qx_output_window window = {
+    cal, cal_n, faul, faul_n, meta, meta_n, w->lens.ccd_centre_pixel};
   qx_frame_print print;
   const ft_output* srgb;
   ft_err error = {""};
@@ -1415,7 +1416,8 @@ int ftw_dng_begin(ftw* w, int frame, const unsigned short* cal, size_t cal_n,
                   const char* faul, size_t faul_n, const char* meta,
                   size_t meta_n, const char* description, size_t description_n,
                   const char* date_time, size_t date_time_n) {
-  qx_output_window window = {cal, cal_n, faul, faul_n, meta, meta_n};
+  qx_output_window window = {
+    cal, cal_n, faul, faul_n, meta, meta_n, w->lens.ccd_centre_pixel};
   ft_err error = {""};
   return status_or_fail(
     w,
@@ -1831,8 +1833,8 @@ int ftw_stream_begin(ftw* w, const unsigned short* cal, size_t cal_n,
   preview_free(w);
   ft_free_image(&w->strip_balance_image);
   w->strip_balance_measured_for = NO_BALANCE;
-  if(qx_stream_begin(&w->stream, cal, cal_n, faul, faul_n, meta, meta_n, film,
-                     h, &error))
+  if(qx_stream_begin(&w->stream, w->lens.ccd_centre_pixel, cal, cal_n, faul,
+                     faul_n, meta, meta_n, film, h, &error))
     return fail_e(w, &error);
   qx_frames_begin_strip(&w->frames, h->id, film, (uint32_t)first_frame);
   return 0;
@@ -1978,7 +1980,9 @@ static int out_frames_cut_by_the_ccd(ftw* w, const ft_job* j,
     const ft_job_frame* f = &j->frames[i];
     ft_text_buffer say = {said, sizeof said, 0};
     if(!f->is_included || f->scan_or_0 != scan) continue;
-    if(ft_say_frame_cut_by_the_ccd(f, h, &say) == false) continue;
+    if(ft_say_frame_cut_by_the_ccd(f, h, w->lens.ccd_centre_pixel, &say) ==
+       false)
+      continue;
     rc = outf(w, cut_count++ ? "," : ",\"cut\":[");
     rc = rc ? rc : out_json_string(w, said);
   }
@@ -2013,8 +2017,9 @@ static int out_scan_task(ftw* w, const ft_job* named_after, const ft_job* j,
   long ppi;
   int i, n = 0, rc, has_target_px = 0;
 
-  if(ft_make_scan_request(j, h, scan, &q) != 0 ||
-     ft_make_scan_request(named_after, h, scan, &q_named_after) != 0)
+  if(ft_make_scan_request(j, h, scan, w->lens.ccd_centre_pixel, &q) != 0 ||
+     ft_make_scan_request(named_after, h, scan, w->lens.ccd_centre_pixel,
+                          &q_named_after) != 0)
     return fail(w, "tasks: a scan without a frame");
   if(has_a_bin(&q) == false) {
     snprintf(w->err, sizeof w->err, "tasks: no bin for %g ppi", q.ppi);
@@ -2193,7 +2198,8 @@ int ftw_frame_estimate(ftw* w, const char* planned_job_text, size_t text_bytes,
      !f->is_included ||
      f->scan_or_0 <= 0 ||
      h == NULL ||
-     ft_make_scan_request(j, h, f->scan_or_0, &q) != 0 ||
+     ft_make_scan_request(j, h, f->scan_or_0, w->lens.ccd_centre_pixel, &q) !=
+       0 ||
      has_a_bin(&q) == false)
     return outf(w, "{\"seconds\":null}") ? -1 : 0;
   qx_strip_view strip_view = qx_stream_strip_view(&w->stream);
@@ -2286,8 +2292,8 @@ int ftw_focus_sweep_preview_begin(ftw* w, const unsigned short* cal,
   return status_or_fail(
     w,
     qx_focus_sweep_begin_preview(
-      &w->focus_sweep, cal, cal_n, faul, faul_n, meta, meta_n,
-      slide ? FT_FILM_SLIDE : FT_FILM_NEGATIVE, &error),
+      &w->focus_sweep, w->lens.ccd_centre_pixel, cal, cal_n, faul, faul_n, meta,
+      meta_n, slide ? FT_FILM_SLIDE : FT_FILM_NEGATIVE, &error),
     &error);
 }
 
@@ -2364,7 +2370,8 @@ int ftw_film_shift(ftw* w, int frame, int scan_lines_per_line_given,
                                      &j->frames[at],
                                      &scan,
                                      scan_lines_per_line_given,
-                                     w->focus.film_shift_mm};
+                                     w->focus.film_shift_mm,
+                                     w->lens.ccd_centre_pixel};
   qx_film_shift found;
   qx_out strip_text = {NULL, 0, 0};
   ft_err error = {""};
@@ -2445,7 +2452,9 @@ int ftw_edge_begin(ftw* w, int bucket, const unsigned short* cal, size_t cal_n,
                    const char* preview_txt, size_t preview_n) {
   ft_axes preview_axes;
   bool has_preview = preview_txt != NULL && preview_n > 0;
-  if(has_preview) qx_frames_preview_axes(preview_txt, preview_n, &preview_axes);
+  if(has_preview)
+    qx_frames_preview_axes(preview_txt, preview_n, w->lens.ccd_centre_pixel,
+                           &preview_axes);
   qx_focus_edge_window window = {
     bucket,
     cal,

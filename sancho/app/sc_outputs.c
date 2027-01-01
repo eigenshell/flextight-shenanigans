@@ -21,6 +21,7 @@
 #define DESCRIPTOR_LAMP_OFFSET 76
 #define MESSAGE_LINE_CAPACITY_BYTES SC_EVENTS_LINE_MAX
 #define RECORD_TEXT_CAPACITY_BYTES 512
+#define CCD_CENTRE_TEXT_BYTES 32
 #define PPI_TEXT_BYTES 24
 #define CALIBRATION_TEXT_BYTES 24
 #define RESOLUTION_FIELD_PER_PPI ((uint32_t)FT_RESOLUTION_FIELD_PER_PPI)
@@ -287,28 +288,33 @@ static int32_t push_header_record(void* context, const uint8_t* descriptor,
   } else if(is_calibration_reused) {
     snprintf(calibration, sizeof calibration, "\ncal_from=1");
   }
+  char centre[CCD_CENTRE_TEXT_BYTES] = "";
+  if(r->ccd_centre_pixel_or_0 != 0) {
+    snprintf(centre, sizeof centre, "\n" FT_CCD_CENTRE_KEY "=%" PRId32,
+             r->ccd_centre_pixel_or_0);
+  }
   char ppi[PPI_TEXT_BYTES];
   write_ppi(r->resolution_ppi_x10000, ppi);
   const char* holder = r->previewed_holder_id_or_null;
   char text[RECORD_TEXT_CAPACITY_BYTES];
-  snprintf(text, sizeof text,
-           "crop=%" PRIu32 "\npreset=%s\nppi=%s\npx=%" PRIu32 "\nx=%" PRIu32
-           "\nlines=%" PRId64 "\ny=%" PRIu32
-           "\nbin=%u\nline_period=%u\nblklen=%u\ncal_lines=%d%s\nccd=%" PRIu32
-           "\noptic=%" PRIu32 "\nlamp=%u\nbits=%" PRIu32
-           "\nencoding=%s"
-           "\nimage_base=%" PRId64 "\n%s%s%s",
-           stream->focus_crop_or_zero_for_the_window, stream->preset, ppi,
-           r->pixels_per_line,
-           ft_read_big_endian32(descriptor, DESCRIPTOR_X_OFFSET),
-           r->wanted_lines_after_cap, r->first_line,
-           descriptor[SC_RUN_BIN_OFFSET], r->line_period_byte, r->line_bytes,
-           is_calibration_reused ? 0 : SC_RUN_CALIBRATION_LINES, calibration,
-           ft_read_big_endian32(descriptor, FT_SET_WINDOW_CCD_BE32_OFFSET),
-           ft_read_big_endian32(descriptor, FT_SET_WINDOW_LENS_BE32_OFFSET),
-           descriptor[DESCRIPTOR_LAMP_OFFSET], bits, encoding,
-           at + before_image, holder != NULL ? "holder=" : "",
-           holder != NULL ? holder : "", holder != NULL ? "\n" : "");
+  snprintf(
+    text, sizeof text,
+    "crop=%" PRIu32 "\npreset=%s\nppi=%s\npx=%" PRIu32 "\nx=%" PRIu32
+    "\nlines=%" PRId64 "\ny=%" PRIu32
+    "\nbin=%u\nline_period=%u\nblklen=%u\ncal_lines=%d%s%s\nccd=%" PRIu32
+    "\noptic=%" PRIu32 "\nlamp=%u\nbits=%" PRIu32
+    "\nencoding=%s"
+    "\nimage_base=%" PRId64 "\n%s%s%s",
+    stream->focus_crop_or_zero_for_the_window, stream->preset, ppi,
+    r->pixels_per_line, ft_read_big_endian32(descriptor, DESCRIPTOR_X_OFFSET),
+    r->wanted_lines_after_cap, r->first_line, descriptor[SC_RUN_BIN_OFFSET],
+    r->line_period_byte, r->line_bytes,
+    is_calibration_reused ? 0 : SC_RUN_CALIBRATION_LINES, calibration, centre,
+    ft_read_big_endian32(descriptor, FT_SET_WINDOW_CCD_BE32_OFFSET),
+    ft_read_big_endian32(descriptor, FT_SET_WINDOW_LENS_BE32_OFFSET),
+    descriptor[DESCRIPTOR_LAMP_OFFSET], bits, encoding, at + before_image,
+    holder != NULL ? "holder=" : "", holder != NULL ? holder : "",
+    holder != NULL ? "\n" : "");
   stream->first_image_record_index = at + before_image;
   return push_text(stream, SC_DATA_HEADER, text);
 }

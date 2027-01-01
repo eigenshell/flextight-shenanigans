@@ -439,16 +439,20 @@ int32_t ft_get_holder_end_um(const ft_holder* holder) {
 }
 
 double ft_get_ccd_pixel_from_holder_mm(const ft_holder* holder,
-                                       double across_mm, double scale_ppi) {
+                                       double across_mm, double scale_ppi,
+                                       int32_t ccd_centre_pixel) {
   return ft_get_ccd_pixel_from_mm(
-    across_mm + ft_get_holder_across_offset_mm(holder), scale_ppi);
+    across_mm + ft_get_holder_across_offset_mm(holder), scale_ppi,
+    ccd_centre_pixel);
 }
 
 void ft_get_holder_ccd_reach_mm(const ft_holder* holder, double ppi,
-                                int32_t bin, double* first_across_mm,
+                                int32_t bin, int32_t ccd_centre_pixel,
+                                double* first_across_mm,
                                 double* last_across_mm) {
   double offset_mm = ft_get_holder_across_offset_mm(holder);
-  ft_get_ccd_reach_mm(ppi, bin, first_across_mm, last_across_mm);
+  ft_get_ccd_reach_mm(ppi, bin, ccd_centre_pixel, first_across_mm,
+                      last_across_mm);
   *first_across_mm -= offset_mm;
   *last_across_mm -= offset_mm;
 }

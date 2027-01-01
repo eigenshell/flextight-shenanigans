@@ -55,10 +55,12 @@ int32_t ft_get_holder_width_um(const ft_holder* holder);
 int32_t ft_get_holder_end_um(const ft_holder* holder);
 
 double ft_get_ccd_pixel_from_holder_mm(const ft_holder* holder,
-                                       double across_mm, double scale_ppi);
+                                       double across_mm, double scale_ppi,
+                                       int32_t ccd_centre_pixel);
 
 void ft_get_holder_ccd_reach_mm(const ft_holder* holder, double ppi,
-                                int32_t bin, double* first_across_mm,
+                                int32_t bin, int32_t ccd_centre_pixel,
+                                double* first_across_mm,
                                 double* last_across_mm);
 
 bool ft_can_holder_scan_ppi(const ft_holder* holder, double ppi);

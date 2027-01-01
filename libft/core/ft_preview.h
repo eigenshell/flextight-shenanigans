@@ -29,7 +29,8 @@ int32_t ft_get_preview_rgb_row_offset_lines(const ft_preview* preview);
 
 void ft_get_preview_axes(const ft_preview* preview,
                          const ft_holder* holder_or_null_for_offset_0,
-                         int64_t first_output_pixel, ft_axes* detection_axes);
+                         int64_t first_output_pixel, int32_t ccd_centre_pixel,
+                         ft_axes* detection_axes);
 
 #define FT_SET_WINDOW_DESCRIPTOR_BYTES 84
 #define FT_SET_WINDOW_RESOLUTION_BE32_OFFSET 10
