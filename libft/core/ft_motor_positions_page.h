@@ -9,6 +9,7 @@
 #include "ft_scanner_mark.h"
 
 #define FT_MOTOR_POSITIONS_SLOT_COUNT 20
+#define FT_MOTOR_POSITIONS_CCD_CENTRE_SLOT 15
 
 typedef enum ft_motor_positions_column {
   FT_MOTOR_POSITIONS_CCD,

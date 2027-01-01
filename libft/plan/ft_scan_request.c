@@ -14,7 +14,7 @@
 static const uint32_t SCAN_CROP_HOLD_BEFORE_CALIBRATION_MS = 3000;
 
 int ft_make_scan_request(const ft_job* j, const ft_holder* h, int scan,
-                         ft_crop_request* q) {
+                         int32_t ccd_centre_pixel, ft_crop_request* q) {
   const ft_job_frame* fr = NULL;
   ft_scan_options o;
   double y0, len, lo, hi;
@@ -25,7 +25,8 @@ int ft_make_scan_request(const ft_job* j, const ft_holder* h, int scan,
   ft_init_scan_options(&o, h);
   if(!fr || ft_get_scan_window(j, scan, &o, &y0, &len)) return -1;
   int32_t bin = ft_get_frame_bin(fr, ft_get_holder_scale_ceiling_ppi(h));
-  ft_get_holder_ccd_reach_mm(h, fr->output_ppi, bin, &lo, &hi);
+  ft_get_holder_ccd_reach_mm(h, fr->output_ppi, bin, ccd_centre_pixel, &lo,
+                             &hi);
   if(!(lo > 0)) lo = 0;
   if(!(hi < h->width_mm)) hi = h->width_mm;
   memset(q, 0, sizeof *q);
@@ -43,12 +44,13 @@ int ft_make_scan_request(const ft_job* j, const ft_holder* h, int scan,
 
 bool ft_say_frame_cut_by_the_ccd(const ft_job_frame* frame,
                                  const ft_holder* holder,
+                                 int32_t ccd_centre_pixel,
                                  ft_text_buffer* said) {
   double first_mm, last_mm;
   int32_t bin =
     ft_get_frame_bin(frame, ft_get_holder_scale_ceiling_ppi(holder));
-  ft_get_holder_ccd_reach_mm(holder, frame->output_ppi, bin, &first_mm,
-                             &last_mm);
+  ft_get_holder_ccd_reach_mm(holder, frame->output_ppi, bin, ccd_centre_pixel,
+                             &first_mm, &last_mm);
   double start_mm = frame->across_start_mm;
   double end_mm = start_mm + frame->across_width_mm;
   double near_lost_mm = first_mm - start_mm;

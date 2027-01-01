@@ -20,6 +20,7 @@ typedef struct ft_lens {
   double correction_scale_ppi[FT_LENS_CORRECTION_MAX];
   double correction_tandem_steps[FT_LENS_CORRECTION_MAX];
   double ccd_focal_length_steps_or_0_same_as_lens;
+  int32_t ccd_centre_pixel;
   char scanner_id_or_empty[FT_SCANNER_ID_BYTES + 1];
 } ft_lens;
 

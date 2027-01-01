@@ -45,9 +45,9 @@ static void make_preview(int32_t bin) {
 
 static int32_t begin_on(qx_stream* stream, const char* holder_id,
                         ft_err* error) {
-  return qx_stream_begin(stream, calibration, sizeof calibration, NULL, 0, meta,
-                         strlen(meta), FT_FILM_NEGATIVE,
-                         ft_find_holder(holder_id), error);
+  return qx_stream_begin(stream, FT_DEFAULT_CCD_CENTRE_PIXEL, calibration,
+                         sizeof calibration, NULL, 0, meta, strlen(meta),
+                         FT_FILM_NEGATIVE, ft_find_holder(holder_id), error);
 }
 
 static int32_t begin(qx_stream* stream, ft_err* error) {

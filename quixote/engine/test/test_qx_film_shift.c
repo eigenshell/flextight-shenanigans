@@ -54,7 +54,8 @@ static void develop_a_preview(bool is_blank) {
 
 static double get_scan_across_mm(int32_t pixel) {
   return ft_get_across_mm_from_ccd_pixel(
-           ft_get_ccd_pixel_from_output(SCAN_FIRST_PIXEL, pixel, 1), SCAN_PPI) -
+           ft_get_ccd_pixel_from_output(SCAN_FIRST_PIXEL, pixel, 1), SCAN_PPI,
+           FT_DEFAULT_CCD_CENTRE_PIXEL) -
          ft_get_holder_across_offset_mm(ft_find_holder("24x217"));
 }
 
@@ -104,9 +105,9 @@ static qx_film_shift measure(double last_shift_mm) {
   frame.across_start_mm = get_scan_across_mm(0);
   frame.across_width_mm =
     get_scan_across_mm(SCAN_PIXELS - 1) - get_scan_across_mm(0);
-  qx_film_shift_question question = {&strip,      ft_find_holder("24x217"),
-                                     &frame,      &scan,
-                                     LINES_APART, last_shift_mm};
+  qx_film_shift_question question = {
+    &strip,        ft_find_holder("24x217"),   &frame, &scan, LINES_APART,
+    last_shift_mm, FT_DEFAULT_CCD_CENTRE_PIXEL};
   qx_film_shift found;
   ft_err error = {""};
   CHECK(qx_film_shift_measure(&question, &found, &error) == 0);

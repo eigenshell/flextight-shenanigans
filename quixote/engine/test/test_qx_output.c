@@ -34,8 +34,9 @@ static void make_window(void) {
 }
 
 static qx_output_window whole_window(void) {
-  qx_output_window window = {calibration, sizeof calibration, NULL, 0,
-                             meta,        strlen(meta)};
+  qx_output_window window = {
+    calibration,  sizeof calibration,         NULL, 0, meta,
+    strlen(meta), FT_DEFAULT_CCD_CENTRE_PIXEL};
   return window;
 }
 

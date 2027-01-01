@@ -1453,7 +1453,7 @@ def scanned_fields_on_3x6x6(s, window):
 def test_3x6x6_whole_width_at_3000_ppi_bin_1(ctl):
     window = {"x": 0, "w": 57600, "y": 5000, "h": 1000, "ppi": 3000, "bin": 1}
     assert scanned_fields_on_3x6x6(ctl, window) == [
-        {"resolution": 3000 * 10000, "bin": 1, "first_pixel": 478,
+        {"resolution": 3000 * 10000, "bin": 1, "first_pixel": 490,
          "pixels": 6803}]
 
 
@@ -1476,6 +1476,7 @@ def test_a_slowed_scan_names_its_real_ppi_and_first_line(binary, tmp_path):
     stock, slowed = headers
     assert slowed["line_period"] != stock["line_period"]
     assert (slowed["ppi"], slowed["y"]) == (stock["ppi"], stock["y"])
+    assert stock["ccd_centre"] == slowed["ccd_centre"] == "4000"
 
 
 def window_column_of_holder_mm(window, across_mm):
@@ -1486,7 +1487,7 @@ def test_3x6x6_at_3460_covers_a_frame_from_0_8_mm(ctl):
     window = {"x": 460, "w": 57130, "y": 5000, "h": 1000, "ppi": 3460,
               "bin": 1}
     [fields] = scanned_fields_on_3x6x6(ctl, window)
-    assert (fields["first_pixel"], fields["pixels"]) == (1, 7782)
+    assert (fields["first_pixel"], fields["pixels"]) == (12, 7782)
     for across_mm in (0.8, 56.8):
         assert 0 <= window_column_of_holder_mm(window, across_mm) < \
             fields["pixels"]
@@ -1560,7 +1561,7 @@ def test_3x6x6_sweep_crops_take_the_offset(ctl):
     ctl.wait(tid, ("waiting",))
     crops = [set_window_fields(w) for w in scanned_set_windows(ctl)]
     assert len(crops) == 3
-    assert {(f["bin"], f["first_pixel"]) for f in crops} == {(3, 2127)}
+    assert {(f["bin"], f["first_pixel"]) for f in crops} == {(3, 2131)}
     code, e = ctl.req("POST", "/api/tasks",
                       dict(sweep_on_3x6x6_with_crop_at(51000), name="w02"))
     assert code == 422 and "3x6x6's 57600 um" in e["error"], e
@@ -2129,6 +2130,33 @@ def test_motor_positions_in_the_scanner_become_the_focus_curve(
         s.close()
     assert ccd_and_lens_after_a_restart_with(
         binary, tmp_path / "again", focus_txt.decode()) == in_use
+
+
+def first_pixel_with_the_centre_stored_as(binary, cwd, centre):
+    s = scanner_with_motor_positions(binary, cwd)
+    page = bytearray((cwd / "page").read_bytes())
+    drum_of_slot_15 = 0x42 + 15 * 24 + 16
+    page[drum_of_slot_15:drum_of_slot_15 + 8] = b"%7d," % centre
+    (cwd / "page").write_bytes(page)
+    try:
+        s.wait(s.add(preview()))
+        scan = s.add(scan_task(window=dict(QUICK_WINDOW, ppi=1500, bin=1)))
+        assert s.wait(scan)["state"] == "done"
+        return int(set_window_field_hex(scanned_set_windows(s)[-1],
+                                        SET_WINDOW_FIRST_PIXEL_AT), 16)
+    finally:
+        s.close()
+
+
+def test_a_scan_is_placed_around_the_ccd_centre_stored_in_the_scanner(
+        binary, tmp_path):
+    placed = {centre: first_pixel_with_the_centre_stored_as(
+        binary, tmp_path / str(centre), centre)
+        for centre in (3905, 4000, 4095, 25800)}
+    for centre in (3905, 4000, 4095):
+        assert placed[centre] == pytest.approx(
+            centre + (5.0 / 25.4 * 6000 - centre) * 1491.5 / 6000, abs=0.51)
+    assert placed[25800] == placed[4000]
 
 
 def test_the_focus_curve_follows_the_motor_positions_in_the_scanner(

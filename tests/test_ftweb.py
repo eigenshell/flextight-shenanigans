@@ -3682,8 +3682,8 @@ def test_a_frame_half_a_mm_across_at_6300_is_cut_to_the_ccd(wasm):
     [task] = tasks
     window = task["task"]["window"]
     assert (window["ppi"], window["bin"]) == (6300, 1)
-    assert window["x"] == pytest.approx(810, abs=5)
-    assert task["cut"] == ["scan: frame 1 at 0.5..24.5 mm: 0.30 mm at the "
+    assert window["x"] == pytest.approx(816, abs=2)
+    assert task["cut"] == ["scan: frame 1 at 0.5..24.5 mm: 0.31 mm at the "
                            "near edge is past the CCD at 6300 ppi"]
     moved = text.replace("10.000 0.500", "10.000 4.000")
     [inside] = worker_ops(wasm, [
@@ -5809,13 +5809,13 @@ DEVELOP_THE_DNG_JS = """
 """
 
 DEVELOP_BAND_ROWS = 128
-WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS = {"columns": 1626, "rows": 2452}
+WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS = {"columns": 1627, "rows": 2452}
 JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED = (
-    "4c7f612b8eb08fc50b178d9a222f73daf16556d3db595d17e7de5183a7658a39",
-    "54e2b9cdf3793eb4d9c497db62d808c70273b713af5aa65fb168216a2291b448")
+    "5470d54a84d0d6043b96592cff81330af923568d169476cf3a01d6c1712055df",
+    "113c8258e7501338a0c0a7be3c1c56a8fcd9117580ed7e2c8dcb5f3f962c7332")
 JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED = (
-    "4a081f06c3cb19479e17e5597e2b37bf084f44095ad74d56598ca6fde95a97ca",
-    "6c1d0383424d14faf4c86f26ecd43d07f955f1e787ac336d7984e7a2d1fa105f")
+    "c77c2760888709885d334d7f5428695b5a7570f798c03e58e24685e6c264679e",
+    "8e17f009201edd413010cd12b7febf3cfb2d45b095f9c0589ba6d98ecc5eb5e4")
 KEPT_FILES_LOG_LINE_START = "KEPT_TAR_XZ_BASE64:"
 KEPT_FILES_LOG_LINE_BASE64_LENGTH = 500
 UNPACK_KEPT_FILES_FROM_A_LOG = (

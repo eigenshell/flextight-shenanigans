@@ -359,18 +359,19 @@ void synth_window(const synth_win* w, synth_win_scan* s) {
 
   memset(s, 0, sizeof *s);
   s->first_line = (long)floor(w->along_start_mm / 25.4 * w->ppi + 0.5);
-  s->first_output_pixel = (long)floor(
-    (ft_get_ccd_pixel_from_mm(w->across_start_mm + across_offset_mm, scale) -
-     FT_CCD_PIXEL_AT_WINDOW_X_0) /
-      w->bin +
-    0.5);
+  s->first_output_pixel =
+    (long)floor((ft_get_ccd_pixel_from_mm(w->across_start_mm + across_offset_mm,
+                                          scale, FT_DEFAULT_CCD_CENTRE_PIXEL) -
+                 FT_CCD_PIXEL_AT_WINDOW_X_0) /
+                  w->bin +
+                0.5);
   xm0 = ft_get_across_mm_from_ccd_pixel(
           ft_get_ccd_pixel_from_output(s->first_output_pixel, 0, w->bin) + half,
-          scale) -
+          scale, FT_DEFAULT_CCD_CENTRE_PIXEL) -
         across_offset_mm;
   xm1 = ft_get_across_mm_from_ccd_pixel(
           ft_get_ccd_pixel_from_output(s->first_output_pixel, 1, w->bin) + half,
-          scale) -
+          scale, FT_DEFAULT_CCD_CENTRE_PIXEL) -
         across_offset_mm;
   s->px = (int)(w->across_width_approximate_mm / (xm1 - xm0));
   s->lines = (int)floor(w->along_length_mm / 25.4 * w->ppi + 0.5);

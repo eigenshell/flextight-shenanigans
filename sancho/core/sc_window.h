@@ -61,6 +61,7 @@ typedef struct sc_window_fields {
   uint32_t first_pixel, first_line;
   uint32_t pixels, lines;
   int64_t ccd, lens;
+  int32_t ccd_centre_pixel;
   uint8_t line_period_byte_or_0_to_leave_it;
   bool is_drum_slowed_to_the_line_period;
 } sc_window_fields;

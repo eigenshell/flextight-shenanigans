@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ft_geom.h"
 #include "ft_text.h"
 
 #define LARGEST_CORRECTION_STEPS 50000
@@ -313,6 +314,9 @@ int32_t ft_parse_lens_and_kept_motor_positions(ft_lens* lens,
      !(parsed.ccd_focal_length_steps_or_0_same_as_lens > 0)) {
     return ft_fail(error, "focus file: flc must be positive");
   }
+  parsed.ccd_centre_pixel = ft_get_usable_ccd_centre_pixel(
+    parsed_kept.slot_ccd_optic_drum_steps[FT_MOTOR_POSITIONS_CCD_CENTRE_SLOT]
+                                         [FT_MOTOR_POSITIONS_DRUM]);
   *lens = parsed;
   *kept = parsed_kept;
   return 0;

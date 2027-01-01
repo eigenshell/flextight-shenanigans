@@ -247,7 +247,10 @@ static void expect_plan_refusal(sc_window window, const char* want) {
 }
 
 static uint32_t compare_first_pixels_with_libft(const ft_holder* holder,
-                                                int32_t x_um_most) {
+                                                int32_t x_um_most,
+                                                int32_t ccd_centre_pixel) {
+  ft_lens lens = ft_lens_default;
+  lens.ccd_centre_pixel = ccd_centre_pixel;
   static const int32_t BINS[] = {1, 2, 3, 4, 6, 12};
   uint32_t compared = 0;
   for(uint32_t b = 0; b < sizeof BINS / sizeof BINS[0]; b++) {
@@ -258,12 +261,11 @@ static uint32_t compare_first_pixels_with_libft(const ft_holder* holder,
       for(int32_t x_um = 0; x_um <= x_um_most; x_um += 613) {
         sc_window window = make_window(x_um, 0, 1000, 1000, ppi, BINS[b], 0);
         sc_window_fields fields;
-        if(sc_plan_window(&window, &ft_lens_default, holder, &fields, NULL) !=
-           0) {
+        if(sc_plan_window(&window, &lens, holder, &fields, NULL) != 0) {
           continue;
         }
-        double cx =
-          ft_get_ccd_pixel_from_holder_mm(holder, x_um / 1000.0, scale);
+        double cx = ft_get_ccd_pixel_from_holder_mm(holder, x_um / 1000.0,
+                                                    scale, ccd_centre_pixel);
         double exact = (cx - FT_CCD_PIXEL_AT_WINDOW_X_0) / BINS[b];
         if(fabs(exact - floor(exact) - 0.5) < EXACT_TIE_TOLERANCE) continue;
         CHECK((int64_t)fields.first_pixel == (int64_t)(exact + 0.5));
@@ -275,14 +277,19 @@ static uint32_t compare_first_pixels_with_libft(const ft_holder* holder,
 }
 
 static void check_first_pixel_matches_libft_but_ties_round_up(void) {
-  CHECK(compare_first_pixels_with_libft(standard_holder(), 30000) > 1000);
-  CHECK(compare_first_pixels_with_libft(ft_find_holder(MEDIUM_HOLDER), 56000) >
-        1000);
+  static const int32_t CENTRES[] = {3900, 3995, 4000, 4100};
+  for(uint32_t i = 0; i < sizeof CENTRES / sizeof CENTRES[0]; i++) {
+    CHECK(compare_first_pixels_with_libft(standard_holder(), 30000,
+                                          CENTRES[i]) > 1000);
+    CHECK(compare_first_pixels_with_libft(ft_find_holder(MEDIUM_HOLDER), 56000,
+                                          CENTRES[i]) > 1000);
+  }
 }
 
 static double get_window_column_from_libft(const ft_holder* holder,
                                            int32_t x_um, int32_t scale) {
-  return ft_get_ccd_pixel_from_holder_mm(holder, x_um / 1000.0, scale) -
+  return ft_get_ccd_pixel_from_holder_mm(holder, x_um / 1000.0, scale,
+                                         FT_DEFAULT_CCD_CENTRE_PIXEL) -
          FT_CCD_PIXEL_AT_WINDOW_X_0;
 }
 
@@ -299,7 +306,8 @@ static void check_edges_agree_with_libft(const ft_holder* holder, int32_t scale,
                                          int32_t x_um) {
   double first_mm = 0;
   double last_mm = 0;
-  ft_get_holder_ccd_reach_mm(holder, scale, 1, &first_mm, &last_mm);
+  ft_get_holder_ccd_reach_mm(holder, scale, 1, FT_DEFAULT_CCD_CENTRE_PIXEL,
+                             &first_mm, &last_mm);
   int32_t reach_first_um = (int32_t)ceil(first_mm * 1000);
   int32_t reach_last_um = (int32_t)floor(last_mm * 1000);
   int32_t from_um = x_um > reach_first_um ? x_um : reach_first_um;
@@ -369,11 +377,11 @@ static void check_crop_starts_on_the_first_ccd_pixel_to_the_um(void) {
   static const char* off_the_ccd =
     "crop: window runs off the CCD at this scale\n";
   const ft_holder* medium = ft_find_holder(MEDIUM_HOLDER);
-  CHECK(check_crop_of_1_mm(standard_holder(), 6300, 0.802) == 0);
-  CHECK(check_crop_of_1_mm(standard_holder(), 6300, 0.801) == -1);
+  CHECK(check_crop_of_1_mm(standard_holder(), 6300, 0.807) == 0);
+  CHECK(check_crop_of_1_mm(standard_holder(), 6300, 0.806) == -1);
   CHECK(strcmp(last_error, off_the_ccd) == 0);
-  CHECK(check_crop_of_1_mm(medium, 3500, 0.784) == 0);
-  CHECK(check_crop_of_1_mm(medium, 3500, 0.783) == -1);
+  CHECK(check_crop_of_1_mm(medium, 3500, 0.705) == 0);
+  CHECK(check_crop_of_1_mm(medium, 3500, 0.704) == -1);
   CHECK(strcmp(last_error, off_the_ccd) == 0);
 }
 
@@ -392,7 +400,7 @@ static void pin_ft_scan_window_of_scan_cdb_line_318(void) {
     plan(make_window(10, 2000, 31980, 192000, 1729, 1, 0));
   CHECK(fields.resolution == 17290000);
   CHECK(fields.bin == 1);
-  CHECK(fields.first_pixel == 2848);
+  CHECK(fields.first_pixel == 2854);
   CHECK(fields.first_line == 136);
   CHECK(fields.pixels == 2177);
   CHECK(fields.lines == 13070);
@@ -403,7 +411,7 @@ static void pin_ft_scan_window_of_scan_cdb_line_318(void) {
 static void pin_ft_scan_focus_crops_of_scan_cdb_lines_8_and_163(void) {
   sc_window_fields fields =
     plan(make_window(1600, 21500, 24400, 1000, 1729, 1, -4300));
-  CHECK(fields.first_pixel == 2956);
+  CHECK(fields.first_pixel == 2961);
   CHECK(fields.first_line == 1464);
   CHECK(fields.pixels == 1661);
   CHECK(fields.lines == 68);
@@ -419,7 +427,7 @@ static void pin_ft_detail_pass_of_detail_cdb_line_8(void) {
   sc_window_fields fields =
     plan(make_window(10, 1000, 31980, 80000, 3150, 1, 0));
   CHECK(fields.resolution == 31500000);
-  CHECK(fields.first_pixel == 1889);
+  CHECK(fields.first_pixel == 1901);
   CHECK(fields.first_line == 124);
   CHECK(fields.pixels == 3966);
   CHECK(fields.lines == 9921);
@@ -809,16 +817,16 @@ static void test_pins(void) {
   CHECK(fields.lens == 998540);
 
   fields = plan(make_window(1200, 38500, 24600, 37000, 3200, 1, -1180));
-  CHECK(fields.first_pixel == 2006);
+  CHECK(fields.first_pixel == 2018);
   CHECK(fields.first_line == 4850);
   CHECK(fields.pixels == 3099);
   CHECK(fields.lines == 4661);
 
   fields = plan(make_window(5000, 0, 1000, 1000, 2500, 1, 0));
-  CHECK(fields.first_pixel == 2820);
+  CHECK(fields.first_pixel == 2828);
 
   fields = plan(make_window(25781, 0, 1000, 1000, 3750, 1, 0));
-  CHECK(fields.first_pixel == 5297);
+  CHECK(fields.first_pixel == 5306);
   fields = plan(make_window(5000, 4095, 1000, 1000, 2540, 0, 0));
   CHECK(fields.bin == 2);
   CHECK(fields.first_line == 410);

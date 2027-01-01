@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ft_geom.h"
 #include "ft_plan.h"
 #include "ft_scan_plan.h"
 #include "test/ftest.h"
@@ -578,9 +579,9 @@ static void test_candidates_on_3x6x6_stop_at_its_ceiling(void) {
 
 static void test_3x6x6_at_3524_keeps_a_frame_partly_off_the_ccd(void) {
   double first_mm, last_mm;
-  ft_get_holder_ccd_reach_mm(ft_find_holder("3x6x6"), 3524, 1, &first_mm,
-                             &last_mm);
-  CHECK_NEAR(first_mm, 0.98, 0.01);
+  ft_get_holder_ccd_reach_mm(ft_find_holder("3x6x6"), 3524, 1,
+                             FT_DEFAULT_CCD_CENTRE_PIXEL, &first_mm, &last_mm);
+  CHECK_NEAR(first_mm, 0.90, 0.01);
   make_one_6_cm_frame(0.8);
   ft_scan_options six = options_on_3x6x6_for_ppi(3524);
   CHECK(ft_find_scan_candidates(fr, 1, &six, &ft_lens_default, c, &e) == 1);
@@ -608,7 +609,7 @@ static void test_3x6x6_frame_off_the_ccd_says_so_not_over_the_holder(void) {
   CHECK(strstr(e.message, "over what 3x6x6 can scan") == NULL);
   CHECK(strcmp(e.message,
                "scan: frame 1 at 0.0..0.3 mm is off the CCD at 3460 ppi "
-               "(reach 0.45..59.12 mm)") == 0);
+               "(reach 0.37..59.04 mm)") == 0);
 }
 
 static void test_3x6x6_whole_width_frame_at_3460_is_planned(void) {

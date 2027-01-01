@@ -242,16 +242,20 @@ static void test_across_offset_is_the_16_mm_centre_line(void) {
 
 static void test_holder_mapping_adds_the_offset(void) {
   double first, last;
-  CHECK(ft_get_ccd_pixel_from_holder_mm(narrow_holder(), 10, 6000) ==
-        ft_get_ccd_pixel_from_mm(10, 6000));
-  CHECK_NEAR(ft_get_ccd_pixel_from_holder_mm(wide_holder(), 0, 3000), 622.391,
-             1e-3);
-  ft_get_holder_ccd_reach_mm(wide_holder(), 3460, 1, &first, &last);
-  CHECK_NEAR(first, 0.450, 1e-3);
-  CHECK_NEAR(last, 59.120, 1e-3);
-  ft_get_holder_ccd_reach_mm(wide_holder(), 3524, 1, &first, &last);
-  CHECK_NEAR(first, 0.980, 1e-3);
-  CHECK_NEAR(last, 58.584, 1e-3);
+  CHECK(ft_get_ccd_pixel_from_holder_mm(narrow_holder(), 10, 6000,
+                                        FT_DEFAULT_CCD_CENTRE_PIXEL) ==
+        ft_get_ccd_pixel_from_mm(10, 6000, FT_DEFAULT_CCD_CENTRE_PIXEL));
+  CHECK_NEAR(ft_get_ccd_pixel_from_holder_mm(wide_holder(), 0, 3000,
+                                             FT_DEFAULT_CCD_CENTRE_PIXEL),
+             633.930, 1e-3);
+  ft_get_holder_ccd_reach_mm(wide_holder(), 3460, 1,
+                             FT_DEFAULT_CCD_CENTRE_PIXEL, &first, &last);
+  CHECK_NEAR(first, 0.369, 1e-3);
+  CHECK_NEAR(last, 59.039, 1e-3);
+  ft_get_holder_ccd_reach_mm(wide_holder(), 3524, 1,
+                             FT_DEFAULT_CCD_CENTRE_PIXEL, &first, &last);
+  CHECK_NEAR(first, 0.902, 1e-3);
+  CHECK_NEAR(last, 58.507, 1e-3);
 }
 
 static void test_which_ppis_a_holder_can_scan(void) {

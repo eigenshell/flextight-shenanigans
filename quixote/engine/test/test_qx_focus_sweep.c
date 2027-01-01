@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ft_focus_text.h"
+#include "ft_geom.h"
 #include "ft_preview.h"
 #include "qx_focus_sweep.h"
 #include "test/ftest.h"
@@ -34,9 +35,9 @@ static int32_t begin_preview(qx_focus_sweep* focus, const char* holder_id,
       i / LINE_VALUES < CALIBRATION_DARK_LINES ? DARK_LEVEL : WHITE_LEVEL;
   snprintf(meta, sizeof meta, "px=%d\nppi=266.6667\nx=%d\nbin=12\nholder=%s\n",
            PIXELS, FT_PREVIEW_FIRST_PIXEL, holder_id);
-  return qx_focus_sweep_begin_preview(focus, calibration, sizeof calibration,
-                                      NULL, 0, meta, strlen(meta),
-                                      FT_FILM_NEGATIVE, error);
+  return qx_focus_sweep_begin_preview(
+    focus, FT_DEFAULT_CCD_CENTRE_PIXEL, calibration, sizeof calibration, NULL,
+    0, meta, strlen(meta), FT_FILM_NEGATIVE, error);
 }
 
 static void feed(qx_focus_sweep* focus, int32_t line_count, bool is_image) {
@@ -52,10 +53,22 @@ static void feed(qx_focus_sweep* focus, int32_t line_count, bool is_image) {
   }
 }
 
+static double get_first_preview_column_across_mm(void) {
+  ft_preview preview = *ft_find_preview("standard");
+  ft_axes axes;
+  preview.ppi_along_and_across = 266.6667;
+  ft_get_preview_axes(&preview, ft_find_holder("24x217"),
+                      FT_PREVIEW_FIRST_PIXEL, FT_DEFAULT_CCD_CENTRE_PIXEL,
+                      &axes);
+  return axes.pixel_0_centre_across_mm;
+}
+
 static qx_focus_sweep* begin_on_a_picture(void) {
   qx_focus_sweep* focus = calloc(1, sizeof *focus);
   ft_err error = {""};
   CHECK(begin_preview(focus, "24x217", &error) == 0);
+  CHECK_NEAR(focus->preview.axes.pixel_0_centre_across_mm,
+             get_first_preview_column_across_mm(), 1e-9);
   feed(focus, LINES_OF_BARE_BASE, false);
   feed(focus, LINES_IN_36_MM, true);
   feed(focus, LINES_OF_BARE_BASE, false);

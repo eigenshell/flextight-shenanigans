@@ -28,10 +28,10 @@ void qx_stream_free(qx_stream* stream) {
   stream->raw_lines_in = 0;
 }
 
-int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
-                        size_t calibration_bytes, const char* faulty_text,
-                        size_t faulty_text_length, const char* meta,
-                        size_t meta_length, ft_film film,
+int32_t qx_stream_begin(qx_stream* stream, int32_t ccd_centre_pixel,
+                        const uint16_t* calibration, size_t calibration_bytes,
+                        const char* faulty_text, size_t faulty_text_length,
+                        const char* meta, size_t meta_length, ft_film film,
                         const ft_holder* holder, ft_err* error_or_null) {
   const ft_preview* standard = ft_find_preview("standard");
   qx_flat* flat = &stream->flat;
@@ -65,7 +65,8 @@ int32_t qx_stream_begin(qx_stream* stream, const uint16_t* calibration,
   }
   stream->has_noise_profile = qx_flat_has_noise_profile(
     calibration, calibration_lines, pixels, stream->noise_profile);
-  qx_frames_preview_axes_else_on(meta, meta_length, holder, &stream->axes);
+  qx_frames_preview_axes_else_on(meta, meta_length, ccd_centre_pixel, holder,
+                                 &stream->axes);
   ft_frame_rules rules = {0};
   memset(&stream->detector, 0, sizeof stream->detector);
   stream->is_detecting_frames =

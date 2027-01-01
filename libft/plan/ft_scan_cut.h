@@ -14,6 +14,7 @@ typedef struct ft_scan_metadata {
   double ppi;
   int32_t bin;
   int32_t pixels_per_line;
+  int32_t ccd_centre_pixel_or_0_not_recorded;
   int64_t first_output_pixel_across;
   int64_t first_line_along;
   int64_t planned_lines_or_0;
@@ -39,6 +40,7 @@ typedef enum ft_frame_box_index {
 } ft_frame_box_index;
 
 int32_t ft_locate_scan_frame(const ft_scan_metadata* metadata, uint32_t index,
+                             int32_t ccd_centre_pixel_if_not_recorded,
                              int64_t box[FT_FRAME_BOX_COUNT], ft_err* error);
 
 int32_t ft_format_scan_metadata(char* text_or_null, size_t capacity,

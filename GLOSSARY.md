@@ -96,6 +96,10 @@ _Avoid_: tandem offset, focus shift
 The one-off run in Setup that measures the sharpest focus offset at three scales on a frame in a 35 mm holder and corrects the focus curve by it.
 _Avoid_: focus calibration, lens fit, autofocus
 
+**CCD centre**:
+The CCD pixel that stays in place while the optical scale changes, counted from window x = 0. FlexColor measures it at calibration and the scanner keeps it in motor position slot 15; without a usable one it is 4000.
+_Avoid_: optical axis, midline
+
 **Motor positions file**:
 FlexColor's export of the scanner's current motor positions: twenty numbered slots of CCD, lens and drum positions. Importing one sets the focus curve; exporting one carries the focus curve and focus map out.
 _Avoid_: positions file, FlexColor focus file, motor table

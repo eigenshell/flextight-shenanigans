@@ -32,9 +32,9 @@ int32_t qx_focus_sweep_begin(qx_focus_sweep* focus, const char* focus_txt,
                              ft_err* error_or_null);
 
 int32_t qx_focus_sweep_begin_preview(
-  qx_focus_sweep* focus, const uint16_t* calibration, size_t calibration_bytes,
-  const char* faulty_text, size_t faulty_text_length, const char* meta,
-  size_t meta_length, ft_film film, ft_err* error_or_null);
+  qx_focus_sweep* focus, int32_t ccd_centre_pixel, const uint16_t* calibration,
+  size_t calibration_bytes, const char* faulty_text, size_t faulty_text_length,
+  const char* meta, size_t meta_length, ft_film film, ft_err* error_or_null);
 
 int32_t qx_focus_sweep_feed_preview(qx_focus_sweep* focus, const uint16_t* raw,
                                     size_t raw_bytes, ft_err* error_or_null);

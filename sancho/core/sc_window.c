@@ -27,7 +27,6 @@
 #define RESOLUTION_PER_PPI FT_RESOLUTION_FIELD_PER_PPI
 #define READ_EXT_MAX_BYTES 60000
 #define BYTES_PER_PIXEL 6
-#define CCD_FIRST_PIXEL 144
 #define REFERENCE_SCALE_PPI 6000
 #define REFERENCE_PIXELS_PER_STEP 30
 #define UM_PER_REFERENCE_STEP 127
@@ -39,42 +38,20 @@
 #define PREVIEW_BIN 12
 #define PREVIEW_WHAT_MAX 48
 
-typedef struct optics_fraction {
-  int64_t scale_a, scale_b, scale_c;
-  int64_t axis_d, axis_e, axis_f;
-} optics_fraction;
+typedef struct scale_fraction {
+  int64_t a, b, c;
+} scale_fraction;
 
-static const optics_fraction OPTICS_1500_2000 = {
-  .scale_a = 1853875,
-  .scale_b = 7,
-  .scale_c = 1875000,
-  .axis_d = 5137625,
-  .axis_e = 19,
-  .axis_f = 1250,
-};
-static const optics_fraction OPTICS_2000_3150 = {
-  .scale_a = 5690150,
-  .scale_b = 19,
-  .scale_c = 5750000,
-  .axis_d = 1922630,
-  .axis_e = -9,
-  .axis_f = 460,
-};
-static const optics_fraction OPTICS_NOMINAL = {
-  .scale_a = 1,
-  .scale_b = 0,
-  .scale_c = 1,
-  .axis_d = 4118,
-  .axis_e = 0,
-  .axis_f = 1,
-};
-#define OPTICS_SECOND_POINT_PPI 2000
-#define OPTICS_NOMINAL_FROM_PPI 3150
+static const scale_fraction SCALE_1500_2000 = {1853875, 7, 1875000};
+static const scale_fraction SCALE_2000_3150 = {5690150, 19, 5750000};
+static const scale_fraction SCALE_NOMINAL = {1, 0, 1};
+#define SCALE_SECOND_POINT_PPI 2000
+#define SCALE_NOMINAL_FROM_PPI 3150
 
-static const optics_fraction* find_optics(int64_t scale_ppi) {
-  if(scale_ppi >= OPTICS_NOMINAL_FROM_PPI) return &OPTICS_NOMINAL;
-  if(scale_ppi <= OPTICS_SECOND_POINT_PPI) return &OPTICS_1500_2000;
-  return &OPTICS_2000_3150;
+static const scale_fraction* find_real_over_nominal_scale(int64_t scale_ppi) {
+  if(scale_ppi >= SCALE_NOMINAL_FROM_PPI) return &SCALE_NOMINAL;
+  if(scale_ppi <= SCALE_SECOND_POINT_PPI) return &SCALE_1500_2000;
+  return &SCALE_2000_3150;
 }
 
 static int64_t divide_rounding_down(int64_t numerator, int64_t denominator) {
@@ -91,30 +68,19 @@ typedef struct ccd_position {
   int64_t fraction_denominator;
 } ccd_position;
 
-static ccd_position get_ccd_position(int64_t drum_x_um, int64_t scale_ppi) {
-  const optics_fraction* optics = find_optics(scale_ppi);
-  int64_t ref_minus_axis =
-    optics->axis_f * (REFERENCE_PIXELS_PER_STEP * drum_x_um +
-                      CCD_FIRST_PIXEL * UM_PER_REFERENCE_STEP) -
-    UM_PER_REFERENCE_STEP * (optics->axis_d + optics->axis_e * scale_ppi);
-  int64_t per = UM_PER_REFERENCE_STEP *
-                optics->axis_f *
-                optics->scale_c *
-                REFERENCE_SCALE_PPI;
-  int64_t magnified =
-    ref_minus_axis *
-    (scale_ppi * (optics->scale_a + optics->scale_b * scale_ppi));
-  int64_t axis_past_first = optics->axis_d +
-                            optics->axis_e * scale_ppi -
-                            CCD_FIRST_PIXEL * optics->axis_f;
-  int64_t axis_whole = divide_rounding_down(axis_past_first, optics->axis_f);
-  int64_t axis_rest = axis_past_first - axis_whole * optics->axis_f;
-  int64_t numerator = axis_rest * (per / optics->axis_f) + magnified;
-  int64_t numerator_whole = divide_rounding_down(numerator, per);
+static ccd_position get_ccd_position(int64_t drum_x_um, int64_t scale_ppi,
+                                     int32_t ccd_centre_pixel) {
+  const scale_fraction* real = find_real_over_nominal_scale(scale_ppi);
+  int64_t um_steps_past_centre = REFERENCE_PIXELS_PER_STEP * drum_x_um -
+                                 UM_PER_REFERENCE_STEP * ccd_centre_pixel;
+  int64_t numerator =
+    um_steps_past_centre * (scale_ppi * (real->a + real->b * scale_ppi));
+  int64_t denominator = UM_PER_REFERENCE_STEP * real->c * REFERENCE_SCALE_PPI;
+  int64_t whole = divide_rounding_down(numerator, denominator);
   ccd_position position;
-  position.whole_pixels = axis_whole + numerator_whole;
-  position.fraction_numerator = numerator - numerator_whole * per;
-  position.fraction_denominator = per;
+  position.whole_pixels = ccd_centre_pixel + whole;
+  position.fraction_numerator = numerator - whole * denominator;
+  position.fraction_denominator = denominator;
   return position;
 }
 
@@ -130,8 +96,9 @@ static int64_t get_first_pixel(const ccd_position* position, int64_t bin) {
 }
 
 static bool is_window_on_ccd(int64_t drum_x_um, int64_t w_um,
-                             int64_t scale_ppi) {
-  ccd_position position = get_ccd_position(drum_x_um, scale_ppi);
+                             int32_t ccd_centre_pixel, int64_t scale_ppi) {
+  ccd_position position =
+    get_ccd_position(drum_x_um, scale_ppi, ccd_centre_pixel);
   if(position.whole_pixels < 0) return false;
   int64_t width = w_um * scale_ppi;
   int64_t width_whole = width / SC_UM_PER_INCH;
@@ -361,12 +328,14 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   lens_position += window->focus_offset;
   if(sc_are_positions_ok(ccd, lens_position, message) == false) return -1;
   int64_t drum_x_um = window->x_um + ft_get_holder_across_offset_um(holder);
-  if(is_window_on_ccd(drum_x_um, window->w_um, scale) == false) {
+  if(is_window_on_ccd(drum_x_um, window->w_um, lens->ccd_centre_pixel, scale) ==
+     false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "window: runs off the CCD at this scale\n");
     return -1;
   }
-  ccd_position position = get_ccd_position(drum_x_um, scale);
+  ccd_position position =
+    get_ccd_position(drum_x_um, scale, lens->ccd_centre_pixel);
   int64_t first_pixel = get_first_pixel(&position, bin);
   int64_t first_line = ft_get_window_pixels_from_um(window->y_um, ppi);
   uint32_t resolution = field_checked_within_uint32(ppi * RESOLUTION_PER_PPI);
@@ -410,6 +379,7 @@ int32_t sc_plan_window(const sc_window* window, const ft_lens* lens,
   fields->lines = field_checked_within_uint32(lines);
   fields->ccd = ccd;
   fields->lens = lens_position;
+  fields->ccd_centre_pixel = lens->ccd_centre_pixel;
   return plan_exposure(window, holder, fields, message);
 }
 
@@ -537,6 +507,7 @@ int32_t sc_scan_fields(io_scanner_handle scanner, const sc_fields_scan* scan,
   request.end_descriptor = end;
   request.ccd_steps_or_keep = fields->ccd;
   request.lens_steps = fields->lens;
+  request.ccd_centre_pixel_or_0 = fields->ccd_centre_pixel;
   request.start_line_or_keep = SC_RUN_KEEP_DESCRIPTOR_VALUE;
   request.wanted_lines_or_0_for_window = scan->keep_lines;
   request.line_period_byte_or_0_to_leave_it =

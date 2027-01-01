@@ -213,7 +213,7 @@ static void test_default_curve_reproduces_the_eight_measured_peaks(void) {
 
 static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
   void) {
-  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0, ""}, l = keep;
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0, 4000, ""}, l = keep;
   ft_err e;
   char big[400];
   static const char* bad[] = {
@@ -250,7 +250,7 @@ static void test_focus_file_is_strict_and_leaves_the_lens_alone_on_failure(
 }
 
 static void test_focus_file_from_a_buffer_reads_only_its_length(void) {
-  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0, ""}, l = keep, s;
+  ft_lens keep = {1, 2, 3, 4, 0, {0}, {0}, 0, 4000, ""}, l = keep, s;
   ft_err e;
   static const char good_without_last_newline[] =
     "# fit\n  # x\nfilm = 1\nw = 2\nfl = 3\n"
@@ -460,7 +460,24 @@ static void test_whole_stream_is_every_byte_without_a_nul_added(void) {
   fclose(f);
 }
 
+static int32_t read_centre_of(const char* slot_line) {
+  char text[200];
+  ft_lens lens;
+  ft_err e;
+  snprintf(text, sizeof text, "film = 1\nw = 2\nfl = 3\np = 4\n%s", slot_line);
+  CHECK(ft_parse_lens(&lens, text, strlen(text), &e) == 0);
+  return lens.ccd_centre_pixel;
+}
+
+static void test_the_ccd_centre_comes_from_slot_15(void) {
+  CHECK(read_centre_of("slot = 15 0 0 3960\n") == 3960);
+  CHECK(read_centre_of("slot = 14 0 0 3960\n") == 4000);
+  CHECK(read_centre_of("slot = 15 0 0 25800\n") == 4000);
+  CHECK(read_centre_of("") == 4000);
+}
+
 int main(void) {
+  test_the_ccd_centre_comes_from_slot_15();
   test_bin_is_the_largest_whose_scale_stays_at_most_6300();
   test_supported_ppi_is_525_to_6300();
   test_optics_positions_match_the_2026_10_12_fit();

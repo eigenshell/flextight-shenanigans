@@ -135,9 +135,9 @@ static int64_t get_preview_column(const qx_film_shift_question* question,
   double ccd_pixel =
     ft_get_ccd_pixel_from_output(grid->flat.first_pixel, pixel, bin) +
     (bin - 1) / 2.0;
-  double across_mm =
-    ft_get_across_mm_from_ccd_pixel(ccd_pixel, grid->ppi * bin) -
-    ft_get_holder_across_offset_mm(question->holder);
+  double across_mm = ft_get_across_mm_from_ccd_pixel(
+                       ccd_pixel, grid->ppi * bin, question->ccd_centre_pixel) -
+                     ft_get_holder_across_offset_mm(question->holder);
   if(across_mm < question->frame->across_start_mm ||
      across_mm >
        question->frame->across_start_mm + question->frame->across_width_mm)
@@ -448,7 +448,8 @@ double qx_film_shift_of_a_scan(const ft_job* planned, const ft_holder* holder,
   if(!(ppi > 0) ||
      !(first_line >= 0) ||
      !(lines > 0) ||
-     ft_make_scan_request(&scanned, holder, 1, &window) != 0)
+     ft_make_scan_request(&scanned, holder, 1, FT_DEFAULT_CCD_CENTRE_PIXEL,
+                          &window) != 0)
     return 0;
   bool is_start_held_at_the_holder_start =
     first_line == 0 || llround(window.y_mm * UM_PER_MM) == 0;

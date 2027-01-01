@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ft_geom.h"
+
 #define SCALE_TOLERANCE 1e-6
 #define LOWEST_CROP_PPI 525.0
 #define NONSENSE_POSITION_STEPS 2e9
@@ -20,6 +22,7 @@ const ft_lens ft_lens_default = {
   .correction_count = 5,
   .correction_scale_ppi = {1200, 1500, 2000, 3000, 6300},
   .correction_tandem_steps = {-11278, -4778, -1358, 0, 0},
+  .ccd_centre_pixel = FT_DEFAULT_CCD_CENTRE_PIXEL,
 };
 
 static bool is_scale_in_range(double scale_ppi) {

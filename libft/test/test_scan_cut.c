@@ -195,18 +195,18 @@ static void test_locate_clamps_along_to_aligned_lines_only_with_lines(void) {
     "scan_frame=7 half 10.000 20.000 4.100 20.000\n";
   int64_t ro = FT_CCD_ROW_SPACING_LINES_AT_BIN_1 / 2, box[FT_FRAME_BOX_COUNT];
   CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
-  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 7, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) == 0);
   int64_t aligned_lines = 500 - 2 * ro;
   CHECK(box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] == 0 &&
         box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] + box[FT_FRAME_BOX_ROWS] ==
           aligned_lines);
   m.planned_lines_or_0 = 0;
-  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 7, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) == 0);
   int64_t frame_end_row = 1181 - 394 - ro;
   CHECK(box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] + box[FT_FRAME_BOX_ROWS] ==
         frame_end_row);
   m.planned_lines_or_0 = 2000;
-  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 7, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) == 0);
   CHECK(box[FT_FRAME_BOX_FIRST_ALIGNED_ROW] + box[FT_FRAME_BOX_ROWS] ==
         frame_end_row);
 }
@@ -218,9 +218,28 @@ static void test_locate_refuses_an_unlisted_frame_and_a_box_under_8_px(void) {
     "scan_frame=8 half 12.000 0.100 4.100 20.000\n";
   int64_t box[FT_FRAME_BOX_COUNT];
   CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
-  CHECK(ft_locate_scan_frame(&m, 7, box, &e) == 0);
-  CHECK(ft_locate_scan_frame(&m, 9, box, &e) == -1);
-  CHECK(ft_locate_scan_frame(&m, 8, box, &e) == -1);
+  CHECK(ft_locate_scan_frame(&m, 7, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) == 0);
+  CHECK(ft_locate_scan_frame(&m, 9, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) ==
+        -1);
+  CHECK(ft_locate_scan_frame(&m, 8, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) ==
+        -1);
+}
+
+static void test_the_recorded_centre_places_the_columns(void) {
+  static const char txt[] =
+    "ppi=1500\npx=3000\nx=2900\ny=590\nlines=4000\nbin=1\nccd_centre=3905\n"
+    "target_px=2000\nscan_frame=1 full 12.000 24.000 2.000 20.000\n";
+  int64_t recorded[FT_FRAME_BOX_COUNT], not_recorded[FT_FRAME_BOX_COUNT];
+  CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
+  CHECK(m.ccd_centre_pixel_or_0_not_recorded == 3905);
+  CHECK(ft_locate_scan_frame(&m, 1, 4000, recorded, &e) == 0);
+  m.ccd_centre_pixel_or_0_not_recorded = 0;
+  CHECK(ft_locate_scan_frame(&m, 1, 3905, not_recorded, &e) == 0);
+  CHECK(memcmp(recorded, not_recorded, sizeof recorded) == 0);
+  CHECK(ft_locate_scan_frame(&m, 1, 4000, not_recorded, &e) == 0);
+  CHECK(not_recorded[FT_FRAME_BOX_FIRST_COLUMN] -
+          recorded[FT_FRAME_BOX_FIRST_COLUMN] ==
+        71);
 }
 
 static void test_3x6x6_frame_columns_use_the_offset(void) {
@@ -230,11 +249,11 @@ static void test_3x6x6_frame_columns_use_the_offset(void) {
     "scan_frame=1 full 12.000 56.000 2.000 53.000\n";
   int64_t box[FT_FRAME_BOX_COUNT];
   CHECK(ft_parse_scan_metadata(txt, sizeof txt - 1, &m, &e) == 0);
-  CHECK(ft_locate_scan_frame(&m, 1, box, &e) == 0);
-  CHECK(box[FT_FRAME_BOX_FIRST_COLUMN] == 236);
+  CHECK(ft_locate_scan_frame(&m, 1, FT_DEFAULT_CCD_CENTRE_PIXEL, box, &e) == 0);
+  CHECK(box[FT_FRAME_BOX_FIRST_COLUMN] == 248);
   int64_t end_column =
     box[FT_FRAME_BOX_FIRST_COLUMN] + box[FT_FRAME_BOX_COLUMNS];
-  CHECK(end_column >= 6492 && end_column <= 6494);
+  CHECK(end_column >= 6504 && end_column <= 6506);
 }
 
 int main(void) {
@@ -252,6 +271,7 @@ int main(void) {
   test_format_cut_short_returns_full_length_nul_terminated();
   test_locate_clamps_along_to_aligned_lines_only_with_lines();
   test_locate_refuses_an_unlisted_frame_and_a_box_under_8_px();
+  test_the_recorded_centre_places_the_columns();
   test_3x6x6_frame_columns_use_the_offset();
   return TEST_DONE();
 }

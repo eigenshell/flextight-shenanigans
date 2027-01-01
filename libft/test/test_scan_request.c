@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "ft_focus.h"
+#include "ft_geom.h"
 #include "ft_holder.h"
 #include "ft_job.h"
 #include "ft_scan_plan.h"
@@ -143,7 +144,7 @@ static void test_scan_request_of_scan_1_and_none_for_2_and_0(void) {
   CHECK(j.frame_count == 6);
   memset(&untouched, 0x5a, sizeof untouched);
   memset(&q, 0x5a, sizeof q);
-  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK(ft_make_scan_request(&j, h, 1, FT_DEFAULT_CCD_CENTRE_PIXEL, &q) == 0);
   CHECK(q.ppi == 1729);
   CHECK(q.x_mm == 0.01);
   CHECK(q.y_mm == 2);
@@ -157,10 +158,10 @@ static void test_scan_request_of_scan_1_and_none_for_2_and_0(void) {
   CHECK(q.hold == 3000);
   CHECK(q.out == NULL);
   memset(&q, 0x5a, sizeof q);
-  CHECK(ft_make_scan_request(&j, h, 2, &q) == -1);
+  CHECK(ft_make_scan_request(&j, h, 2, FT_DEFAULT_CCD_CENTRE_PIXEL, &q) == -1);
   CHECK(memcmp(&q, &untouched, sizeof q) == 0);
   memset(&q, 0x5a, sizeof q);
-  CHECK(ft_make_scan_request(&j, h, 0, &q) == -1);
+  CHECK(ft_make_scan_request(&j, h, 0, FT_DEFAULT_CCD_CENTRE_PIXEL, &q) == -1);
   CHECK(memcmp(&q, &untouched, sizeof q) == 0);
 }
 
@@ -196,14 +197,14 @@ static void test_3x6x6_request_cuts_across_to_the_holder_and_the_reach(void) {
   ft_crop_request q;
   const ft_holder* h = ft_find_holder("3x6x6");
   make_3x6x6_job_at(3460);
-  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK(ft_make_scan_request(&j, h, 1, FT_DEFAULT_CCD_CENTRE_PIXEL, &q) == 0);
   CHECK(q.ppi == 3460 && q.bin_or_0_fastest == 1);
-  CHECK_NEAR(q.x_mm, 0.460, 0.002);
-  CHECK_NEAR(q.w_mm, 57.130, 0.002);
+  CHECK_NEAR(q.x_mm, 0.379, 0.002);
+  CHECK_NEAR(q.w_mm, 57.211, 0.002);
   CHECK_NEAR(q.y_mm, 8, 1e-9);
   CHECK_NEAR(q.h_mm, 60, 1e-9);
   make_3x6x6_job_at(3000);
-  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK(ft_make_scan_request(&j, h, 1, FT_DEFAULT_CCD_CENTRE_PIXEL, &q) == 0);
   CHECK_NEAR(q.x_mm, 0.010, 0.002);
   CHECK_NEAR(q.w_mm, 57.580, 0.002);
 }
@@ -229,17 +230,19 @@ static void test_24x217_frame_at_half_a_mm_plans_at_6300_cut_to_the_reach(
   CHECK(ft_plan_scans(&j, target_px, false, &ft_lens_default, h, &e) == 1);
   CHECK(j.frames[0].is_included && j.frames[0].output_ppi == 6300);
   CHECK(j.frames[0].bin_or_0_fastest == 1);
-  CHECK(ft_make_scan_request(&j, h, 1, &q) == 0);
+  CHECK(ft_make_scan_request(&j, h, 1, FT_DEFAULT_CCD_CENTRE_PIXEL, &q) == 0);
   CHECK(q.ppi == 6300 && q.bin_or_0_fastest == 1);
-  CHECK_NEAR(q.x_mm, 0.81, 0.005);
-  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h, &say));
+  CHECK_NEAR(q.x_mm, 0.816, 0.002);
+  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h,
+                                    FT_DEFAULT_CCD_CENTRE_PIXEL, &say));
   CHECK(strcmp(said,
-               "scan: frame 1 at 0.5..24.5 mm: 0.30 mm at the near edge is "
+               "scan: frame 1 at 0.5..24.5 mm: 0.31 mm at the near edge is "
                "past the CCD at 6300 ppi") == 0);
   j.frames[0].across_start_mm = 4;
   say.length = 0;
   said[0] = '\0';
-  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h, &say) == false);
+  CHECK(ft_say_frame_cut_by_the_ccd(
+          &j.frames[0], h, FT_DEFAULT_CCD_CENTRE_PIXEL, &say) == false);
   CHECK(said[0] == '\0');
 }
 
@@ -250,9 +253,10 @@ static void test_3x6x6_whole_width_frame_says_the_near_edge_cut(void) {
   make_3x6x6_job_at(3461);
   j.frames[0].across_start_mm = 0;
   j.frames[0].across_width_mm = 57.6;
-  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h, &say));
+  CHECK(ft_say_frame_cut_by_the_ccd(&j.frames[0], h,
+                                    FT_DEFAULT_CCD_CENTRE_PIXEL, &say));
   CHECK(strcmp(said,
-               "scan: frame 1 at 0.0..57.6 mm: 0.46 mm at the near edge is "
+               "scan: frame 1 at 0.0..57.6 mm: 0.38 mm at the near edge is "
                "past the CCD at 3461 ppi") == 0);
 }
 

@@ -235,7 +235,8 @@ int32_t sc_check_crop(const sc_crop_window* window, const ft_lens* lens,
     if(r->is_offset_on_ccd_only == false) optic += r->focus_offset_steps;
   }
   if(sc_are_positions_ok(ccd, optic, message) == false) return -1;
-  double cx = ft_get_ccd_pixel_from_holder_mm(holder, r->x_across_mm, scale);
+  double cx = ft_get_ccd_pixel_from_holder_mm(holder, r->x_across_mm, scale,
+                                              lens->ccd_centre_pixel);
   if(is_on_ccd_and_not_nan(cx, r->w_mm / MM_PER_INCH * scale) == false) {
     sc_say(message, SC_MESSAGE_ERROR,
            "crop: window runs off the CCD at this scale\n");

@@ -133,6 +133,7 @@ static void test_a_written_lens_reads_back_the_same(void) {
   ft_err e;
   char text[2048], short_text[40];
   lens.ccd_focal_length_steps_or_0_same_as_lens = 318000.5;
+  lens.ccd_centre_pixel = 3951;
   CHECK(ft_correct_lens(&lens, peaks, &e) == 0);
   size_t length = ft_write_lens(&lens, text, sizeof text);
   CHECK(length < sizeof text);
@@ -142,6 +143,7 @@ static void test_a_written_lens_reads_back_the_same(void) {
   CHECK(read.focal_length_steps == lens.focal_length_steps);
   CHECK(read.pixel_pitch_inches == lens.pixel_pitch_inches);
   CHECK(read.ccd_focal_length_steps_or_0_same_as_lens == 318000.5);
+  CHECK(read.ccd_centre_pixel == 3951);
   CHECK(read.correction_count == lens.correction_count);
   for(uint32_t i = 0; i < lens.correction_count; i++) {
     CHECK(read.correction_scale_ppi[i] == lens.correction_scale_ppi[i]);

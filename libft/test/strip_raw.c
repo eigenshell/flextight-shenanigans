@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
   }
   ft_axes axes;
   ft_get_preview_axes(ft_find_preview("standard"), NULL, FT_PREVIEW_FIRST_PIXEL,
-                      &axes);
+                      FT_DEFAULT_CCD_CENTRE_PIXEL, &axes);
   synth_spec spec;
   synth_default(&spec, FT_FILM_NEGATIVE);
   spec.x_mm_at_pixel_0 = axes.pixel_0_centre_across_mm;

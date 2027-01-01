@@ -40,6 +40,7 @@ typedef struct sc_scan_request {
   const uint8_t* scan_descriptor;
   const uint8_t* end_descriptor;
   int64_t ccd_steps_or_keep, lens_steps;
+  int32_t ccd_centre_pixel_or_0;
   int32_t lamp_level_or_keep;
   int64_t start_line_or_keep;
   int64_t lines_the_drum_starts_before_line_0;
@@ -115,6 +116,7 @@ typedef struct sc_scan_result {
   bool is_calibration_reused;
   uint32_t calibrated_by_task_or_0_for_this_one;
   uint8_t line_period_byte;
+  int32_t ccd_centre_pixel_or_0;
   ft_holder_code_outcome holder_code_outcome;
   uint16_t holder_code_or_0;
   const char* previewed_holder_id_or_null;
