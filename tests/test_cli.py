@@ -585,8 +585,10 @@ def spool_as_files(spool, base, keys=b""):
 def assert_qx_wrote_each_frame_as_ftdev_does(
         ftdev, tmp_path, at, events, spools, ledger, wanted_frames):
     sj = scan_record(at)
-    numbers = [f["n"] for f in sj["frames"] if f["raw"]]
-    assert numbers == wanted_frames and sj["job"].startswith("[strip]")
+    places = [f["n"] for f in sj["frames"] if f["raw"]]
+    numbers = [f["number"] for f in sj["frames"] if f["raw"]]
+    assert numbers == list(range(1, len(numbers) + 1))
+    assert places == wanted_frames and sj["job"].startswith("[strip]")
     assert sj["proxy"] == "raw/preview1.dng"
     [task] = [e for e in events if e["event"] == "task" and
               e["kind"] == "scan"]
@@ -601,7 +603,7 @@ def assert_qx_wrote_each_frame_as_ftdev_does(
     (work / "job.txt").write_text(sj["job"])
     px = re.search(r"(?m)^target_px = (\d+)", sj["job"])[1]
     keys = subprocess.run([str(ftdev), "--keys", str(work / "job.txt"), px,
-                           *map(str, numbers)], capture_output=True,
+                           *map(str, places)], capture_output=True,
                           timeout=60)
     assert keys.returncode == 0, keys.stderr
     spool_as_files(strip, work / "pv")
@@ -617,7 +619,7 @@ def assert_qx_wrote_each_frame_as_ftdev_does(
     assert re.search(r"(?m)^preview 666 \d+ 525 \d+$", r.stdout), r.stdout
     assert preview == (work / "preview.dng").read_bytes()
     for f in [f for f in sj["frames"] if f["raw"]]:
-        n, raw, out = f["n"], f["raw"], f["out"]
+        n, number, raw, out = f["n"], f["number"], f["raw"], f["out"]
         dng = (at / raw["file"]).read_bytes()
         assert (raw["task"], raw["bytes"]) == (task["id"], len(dng))
         assert raw["sha256"] == hashlib.sha256(dng).hexdigest()
@@ -630,18 +632,18 @@ def assert_qx_wrote_each_frame_as_ftdev_does(
         assert r.returncode == 0, r.stderr
         assert dng == (work / ("dng_frame%02d.dng" % n)).read_bytes(), n
         assert (raw["file"], out["file"], out["thumb"]) == (
-            "raw/1_%02d.dng" % n, "out/1_%02d.jpg" % n,
-            "out/thumbs/1_%02d.jpg" % n)
+            "raw/1_%02d.dng" % number, "out/1_%02d.jpg" % number,
+            "out/thumbs/1_%02d.jpg" % number)
     (work / "strip.print").write_text("emulsion = generic-neg\n")
     r = subprocess.run([str(ftdev), "--quick", str(work / "pv"), "--codes",
                         "--print", str(work / "strip.print"), "--thumb",
                         "512", "-o", str(work), str(work / "win.raw")],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
-    for n in numbers:
-        assert (at / ("out/1_%02d.jpg" % n)).read_bytes() == \
+    for n, number in zip(places, numbers):
+        assert (at / ("out/1_%02d.jpg" % number)).read_bytes() == \
             (work / ("quick_frame%02d.jpg" % n)).read_bytes(), n
-        assert (at / ("out/thumbs/1_%02d.jpg" % n)).read_bytes() == \
+        assert (at / ("out/thumbs/1_%02d.jpg" % number)).read_bytes() == \
             (work / ("quick_frame%02d.thumb.jpg" % n)).read_bytes(), n
 
 
@@ -766,8 +768,9 @@ def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
     record = again / FIRST_RECORD
     scan = json.loads(record.read_text())
     scan["schema"] = 10
+    del scan["first_frame"]
     for f in scan["frames"]:
-        del f["paper"]
+        del f["paper"], f["number"]
         f["cmyd"] = [2, 0, -1, 4]
     record.write_text(json.dumps(scan))
     [window] = spools.glob("w*@*.rec")
@@ -775,7 +778,7 @@ def test_develop_brings_a_v10_record_up_and_keeps_its_print(tools, scanned,
                    config=tmp_path)
     assert r.returncode == 0, r.stderr
     after = scan_record(again)
-    assert after["schema"] == 13
+    assert after["schema"] == 14
     assert {tuple(f["cmyd"]) for f in after["frames"]} == {(6, 0, -3, 12)}
     made = [f["out"]["cmyd"] for f in after["frames"] if f["out"]]
     assert made and all(cmyd == [6, 0, -3, 12] for cmyd in made), made
@@ -965,7 +968,8 @@ def add_preview_2_whose_only_frame_is_7(at, first_record="scan.json",
     strip, *sections = record["job"].split("[frame ")
     [section] = [s for s in sections if s.startswith("2]")]
     os.link(at / first_preview, at / "raw" / "preview2.dng")
-    record.update(frames=[frame], proxy="raw/preview2.dng", detected="",
+    record.update(frames=[frame], first_frame=FRAME_OF_PREVIEW_2,
+                  proxy="raw/preview2.dng", detected="",
                   job="%s[frame %d%s" % (strip, FRAME_OF_PREVIEW_2,
                                          section[1:]))
     (at / "preview2.json").write_text(json.dumps(record))
@@ -998,6 +1002,135 @@ def scan_record(at, name=FIRST_RECORD):
     return json.loads((at / name).read_text())
 
 
+@pytest.fixture(scope="module")
+def scanned_apart(tools, tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("apart")
+    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
+               env={"FTIO_FAKE_FILM": "strip"})
+    try:
+        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+        folder = library(tools, tmp_path)
+        r = qx(tools, s, "--json", "scan", "--frames", "B,F", "--emulsion",
+               "generic-neg", "--ppi", SCANNED_PPI, "--library", str(folder),
+               "--keep-spool", config=tmp_path,
+               env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
+        assert r.returncode == 0, r.stderr
+        [at] = (folder / "scans").iterdir()
+        yield at, spools_of(tmp_path, at.name), json_lines(r.stdout), r.stderr
+    finally:
+        s.close()
+
+
+def numbers_by_place(at):
+    return {f["n"]: f["number"] for f in scan_record(at)["frames"]
+            if f["number"] is not None}
+
+
+def raw_files(at):
+    return sorted(p.name for p in at.glob("raw/1_*"))
+
+
+def copy_with_nothing_scanned(at, tmp_path):
+    folder, again = library_copy_without_its_frames(at, tmp_path)
+    record = scan_record(again)
+    for frame in record["frames"]:
+        frame["number"] = None
+    (again / FIRST_RECORD).write_text(json.dumps(record))
+    return folder, again
+
+
+def spool_of_frame(spools, n):
+    [spool] = spools.glob("w%02d_*@*.rec" % n)
+    return spool
+
+
+def develop_the_frame(tools, folder, spool, config):
+    [record_file] = folder.glob("scans/*/" + FIRST_RECORD)
+    record = json.loads(record_file.read_text())
+    only_its_frame = [int(re.match(r"w(\d+)_", spool.name)[1])]
+    record["job"] = job_of_the_scanned_frames(
+        record["job"].replace("include = no", "include = yes"), only_its_frame)
+    record_file.write_text(json.dumps(record))
+    return qx_offline(tools, folder, "--keep-spool", "develop", str(spool),
+                      config=config)
+
+
+def test_scanned_frames_are_numbered_without_a_gap(scanned_apart):
+    at, _, events, stderr = scanned_apart
+    assert numbers_by_place(at) == {2: 1, 6: 2}
+    assert raw_files(at) == ["1_01.dng", "1_02.dng"]
+    assert [e["letter"] for e in events if e["event"] == "frame"] == \
+        list("ABCDEF")
+    assert "frame B gets number 1" in stderr, stderr
+    assert "frame F gets number 2" in stderr, stderr
+
+
+def test_numbers_follow_the_order_of_writing_and_stay(tools, scanned_apart,
+                                                      tmp_path):
+    at, spools, _, _ = scanned_apart
+    folder, again = copy_with_nothing_scanned(at, tmp_path)
+    for n in (6, 2):
+        r = develop_the_frame(tools, folder, spool_of_frame(spools, n), tmp_path)
+        assert r.returncode == 0, r.stderr
+    assert numbers_by_place(again) == {6: 1, 2: 2}
+    record = scan_record(again)
+    for frame in record["frames"]:
+        frame["raw"] = frame["out"] = None
+    (again / FIRST_RECORD).write_text(json.dumps(record))
+    first_scan_of_6 = (again / "raw" / "1_01.dng").read_bytes()
+    for n in (2, 6):
+        r = develop_the_frame(tools, folder, spool_of_frame(spools, n), tmp_path)
+        assert r.returncode == 0, r.stderr
+    assert numbers_by_place(again) == {6: 1, 2: 2}
+    assert raw_files(again) == ["1_01.dng", "1_01_2.dng", "1_02.dng",
+                                "1_02_2.dng"]
+    assert (again / "raw" / "1_01.dng").read_bytes() == first_scan_of_6
+
+
+def test_a_number_with_nothing_kept_goes_to_the_next_frame(
+        tools, scanned_apart, tmp_path):
+    at, spools, _, _ = scanned_apart
+    folder, again = copy_with_nothing_scanned(at, tmp_path)
+    whole = spool_of_frame(spools, 2)
+    beside = tmp_path / "spool" / spools.name
+    shutil.copytree(spools, beside)
+    cut = beside / whole.name
+    cut.write_bytes(whole.read_bytes()[:whole.stat().st_size // 2])
+    r = develop_the_frame(tools, folder, cut, tmp_path)
+    assert r.returncode == EXIT_FAILED
+    assert "frame B gives back number 1" in r.stderr, r.stderr
+    assert numbers_by_place(again) == {} and raw_files(again) == []
+    r = develop_the_frame(tools, folder, spool_of_frame(spools, 6), tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert numbers_by_place(again) == {6: 1}
+
+
+def test_a_number_is_never_one_of_a_file_no_record_names(
+        tools, scanned_apart, tmp_path):
+    at, spools, _, _ = scanned_apart
+    folder, again = copy_with_nothing_scanned(at, tmp_path)
+    (again / "raw" / "1_04.dng").write_bytes(b"another frame's pixels")
+    (again / "out" / "3_06_2.jpg").write_bytes(b"")
+    r = develop_the_frame(tools, folder, spool_of_frame(spools, 2), tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert numbers_by_place(again) == {2: 7}
+    assert raw_files(again) == ["1_04.dng", "1_07.dng"]
+    assert (again / "raw" / "1_04.dng").read_bytes() == \
+        b"another frame's pixels"
+    assert (again / "out" / "3_06_2.jpg").exists()
+
+
+def test_no_file_is_made_when_the_number_is_not_saved(tools, scanned_apart,
+                                                      tmp_path):
+    at, spools, _, _ = scanned_apart
+    folder, again = copy_with_nothing_scanned(at, tmp_path)
+    (again / (FIRST_RECORD + ".tmp")).mkdir()
+    r = develop_the_frame(tools, folder, spool_of_frame(spools, 2), tmp_path)
+    assert r.returncode == EXIT_FAILED
+    assert "frame B: not written" in r.stderr, r.stderr
+    assert numbers_by_place(again) == {} and raw_files(again) == []
+
+
 def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
         tools, scanned, tmp_path):
     folder, at = library_copy(scanned, tmp_path)
@@ -1012,7 +1145,7 @@ def test_ls_lists_each_scan_as_the_pages_library_tiles_it(
     assert scan["unknown"] == ""
     assert [(t["label"], t["state"], t["thumb"]) for t in scan["tiles"]] == \
         [("%02d" % n, "developed", "out/thumbs/1_%02d.jpg" % n)
-         if n in SCANNED_FRAMES else ("%02d" % n, "not scanned", None)
+         if n in SCANNED_FRAMES else ("ABCDEF"[n - 1], "not scanned", None)
          for n in range(1, 7)]
     r = qx_offline(tools, folder, "ls", config=tmp_path)
     assert r.returncode == 0, r.stderr
@@ -1365,6 +1498,9 @@ def test_a_long_folder_name_is_read_whole_or_refused(
     assert r.returncode == EXIT_FAILED and long.exists()
 
 
+NUMBERS_AFTER_THE_FIRST_PREVIEWS = (3, 4)
+
+
 def renumbered_job(job, first_frame):
     return re.sub(r"\[frame (\d+)\]", lambda m: "[frame %d]" % (
         int(m[1]) + first_frame - 1), job)
@@ -1376,9 +1512,9 @@ def test_develop_writes_a_second_previews_own_frames(tools, scanned,
     folder, again = library_copy(scanned, tmp_path)
     record = scan_record(again)
     first_frame = len(record["frames"]) + 1
-    record["frames"] = [dict(f, n=f["n"] + first_frame - 1,
-                              number=f["n"] + first_frame - 1, raw=None,
-                             out=None) for f in record["frames"]]
+    record["first_frame"] = first_frame
+    record["frames"] = [dict(f, n=f["n"] + first_frame - 1, number=None,
+                             raw=None, out=None) for f in record["frames"]]
     record["job"] = job_of_the_scanned_frames(record["job"])
     for key in ("job", "detected"):
         record[key] = renumbered_job(record[key], first_frame)
@@ -1394,12 +1530,12 @@ def test_develop_writes_a_second_previews_own_frames(tools, scanned,
     assert r.returncode == 0, r.stderr
     after = files_and_their_bytes(again)
     assert set(after) - set(before) == {
-        pattern % n for n in (first_frame, first_frame + 1)
+        pattern % number for number in NUMBERS_AFTER_THE_FIRST_PREVIEWS
         for pattern in ("raw/2_%02d.dng", "out/2_%02d.jpg",
                         "out/thumbs/2_%02d.jpg")}
     assert {p for p in before if before[p] != after[p]} == {"preview2.json"}
-    for n in SCANNED_FRAMES:
-        assert dng_pixels(after["raw/2_%02d.dng" % (n + first_frame - 1)]) \
+    for n, number in zip(SCANNED_FRAMES, NUMBERS_AFTER_THE_FIRST_PREVIEWS):
+        assert dng_pixels(after["raw/2_%02d.dng" % number]) \
             == dng_pixels(after["raw/1_%02d.dng" % n])
 
 
@@ -1626,7 +1762,7 @@ def test_a_slowed_scan_says_nothing_of_dmax_or_its_unclipped_white(
     only_the_previews = [line for line in (
         s.cwd / "dmax.txt").read_text().splitlines() if line[:1].isdigit()]
     assert len(only_the_previews) == 1, only_the_previews
-    assert list(folder.glob("scans/*/raw/1_%02d.dng" % SHORTEST_FRAME))
+    assert list(folder.glob("scans/*/raw/1_01.dng"))
 
 
 def test_a_scan_puts_dmax_and_a_scan_again_redoes_it(

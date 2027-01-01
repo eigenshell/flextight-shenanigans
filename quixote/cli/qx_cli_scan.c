@@ -27,6 +27,7 @@
 #include "qx_cli_spool.h"
 #include "qx_cli_tasks.h"
 #include "qx_cli_writer.h"
+#include "qx_frame_label.h"
 #include "qx_text.h"
 
 #define HTTP_OK 200
@@ -40,6 +41,7 @@
 #define PATH_BYTES 64
 #define DATE_BYTES 48
 #define FIRST_YEAR_OF_STRUCT_TM 1900
+#define FRAME_LETTER_BYTES 16
 
 typedef struct reading_thread {
   qx_cli_client client;
@@ -81,6 +83,7 @@ typedef struct new_scan_arguments {
   const int32_t* created;
   const char* version;
   const qx_cli_scan_options* options;
+  int32_t first_frame;
 } new_scan_arguments;
 
 typedef struct name_arguments {
@@ -316,7 +319,7 @@ static int32_t write_new_scan_arguments(const void* context,
     buffer, arguments->options->is_jpeg ? ",\"jpeg\":true" : ",\"jpeg\":false");
   ft_append_text(buffer, ",\"emulsion\":");
   qx_json_write_string(arguments->options->emulsion, buffer);
-  ft_append_text(buffer, "}");
+  ft_append_format(buffer, ",\"first_frame\":%d}", (int)arguments->first_frame);
   return 0;
 }
 
@@ -365,7 +368,12 @@ static int32_t make_the_scan(scan_run* run, ft_err* error) {
   qx_cli_place place;
   read_local_date(created, date);
   if(name_the_scan(run, date, &place, error) != 0) return -1;
-  new_scan_arguments arguments = {created, run->version, run->options};
+  if(qx_cli_library_first_frame(run->engine, run->options->library_folder,
+                                &place, NULL, &run->first_frame, error) != 0) {
+    return -1;
+  }
+  new_scan_arguments arguments = {created, run->version, run->options,
+                                  run->first_frame};
   char* text =
     qx_write_into_new_text(write_new_scan_arguments, &arguments, error);
   if(text == NULL) return -1;
@@ -388,11 +396,6 @@ static int32_t make_the_scan(scan_run* run, ft_err* error) {
     run->has_scan = result == 0;
   }
   free(scan_json);
-  if(result == 0) {
-    result =
-      qx_cli_library_first_frame(run->engine, run->options->library_folder,
-                                 &place, &run->first_frame, error);
-  }
   return result == 0
            ? qx_cli_develop_read_film(&run->scan, &run->is_slide, error)
            : -1;
@@ -532,11 +535,17 @@ static void print_frames_found(void* context, const char* sealed_json,
   const qx_json* frames = qx_json_get(sealed, "frames");
   for(const qx_json* frame = frames != NULL ? frames->first : NULL;
       frame != NULL; frame = frame->next) {
+    char letter[FRAME_LETTER_BYTES] = "";
+    ft_text_buffer text = {letter, sizeof letter, 0};
+    qx_frame_label_write_letter_of_n(
+      run->scan.scan, (int32_t)qx_cli_number_member_or_zero(frame, "n"), &text);
     if(run->options->is_json) {
-      qx_cli_json_field data = {"data", QX_CLI_FIELD_JSON, NULL, 0, frame};
-      qx_cli_print_json_line("frame", &data, 1);
+      qx_cli_json_field fields[] = {
+        {"letter", QX_CLI_FIELD_TEXT, letter, 0, NULL},
+        {"data", QX_CLI_FIELD_JSON, NULL, 0, frame}};
+      qx_cli_print_json_line("frame", fields, sizeof fields / sizeof fields[0]);
     } else {
-      printf("frame %.0f: %s\n", qx_cli_number_member_or_zero(frame, "n"),
+      printf("frame %s: %s\n", letter,
              qx_cli_text_member_or_empty(frame, "type"));
       fflush(stdout);
     }

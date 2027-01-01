@@ -54,6 +54,7 @@ typedef struct qx_cli_writer_sink {
 typedef struct qx_cli_writer_frame {
   int32_t n;
   int32_t number;
+  bool is_numbered_by_this_writer;
   char base[QX_CLI_WRITER_BASE_BYTES];
   qx_cli_writer_sink dng;
   qx_cli_writer_sink jpeg;

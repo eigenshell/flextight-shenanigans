@@ -360,6 +360,73 @@ int32_t qx_scan_place_write_first_frame(const qx_json* in, ft_text_buffer* out,
   return 0;
 }
 
+typedef struct used_numbers {
+  int32_t highest;
+  bool is_used[QX_SCAN_PLACE_MOST_FRAMES + 1];
+} used_numbers;
+
+static void use_number(used_numbers* used, int32_t number) {
+  if(number > used->highest) used->highest = number;
+  if(number <= QX_SCAN_PLACE_MOST_FRAMES) used->is_used[number] = true;
+}
+
+static void use_numbers_of_files(used_numbers* used, const qx_json* names) {
+  FOR_EACH_MEMBER(name, names) {
+    if(is_string(name) == false) continue;
+    read_name read = read_path(name->string, name->string_length);
+    if(read.kind == NAME_FRAME_FILE) use_number(used, read.file.frame);
+  }
+}
+
+int32_t qx_scan_place_write_next_number(const qx_json* in, ft_text_buffer* out,
+                                        ft_err* error) {
+  used_numbers used = {0, {false}};
+  const qx_json* held = qx_json_get(in, "held");
+  const qx_json* names = qx_json_get(in, "names");
+  if(held == NULL ||
+     held->type != QX_JSON_ARRAY ||
+     names == NULL ||
+     names->type != QX_JSON_ARRAY)
+    return ft_fail(error, "next_number: held or names is missing");
+  FOR_EACH_MEMBER(number, held) {
+    use_number(&used, whole_number_or_zero(number, QX_SCAN_PLACE_NUMBER_LIMIT));
+  }
+  use_numbers_of_files(&used, names);
+  int32_t number = used.highest + 1;
+  if(number > QX_SCAN_PLACE_MOST_FRAMES) {
+    number = 1;
+    while(number <= QX_SCAN_PLACE_MOST_FRAMES && used.is_used[number]) number++;
+  }
+  if(number > QX_SCAN_PLACE_MOST_FRAMES)
+    return ft_fail(error, "the folder has no frame number left");
+  ft_append_format(out, "{\"number\":%d}", (int)number);
+  return 0;
+}
+
+int32_t qx_scan_place_write_is_number_free(const qx_json* in,
+                                           ft_text_buffer* out, ft_err* error) {
+  used_numbers others = {0, {false}};
+  const qx_json* held_by_others = qx_json_get(in, "held_by_others");
+  const qx_json* names = qx_json_get(in, "names");
+  int32_t number =
+    whole_number_or_zero(qx_json_get(in, "number"), QX_SCAN_PLACE_NUMBER_LIMIT);
+  if(number == 0 ||
+     held_by_others == NULL ||
+     held_by_others->type != QX_JSON_ARRAY ||
+     names == NULL ||
+     names->type != QX_JSON_ARRAY)
+    return ft_fail(error,
+                   "number_free: number, held_by_others or names is missing");
+  FOR_EACH_MEMBER(other, held_by_others) {
+    use_number(&others,
+               whole_number_or_zero(other, QX_SCAN_PLACE_NUMBER_LIMIT));
+  }
+  use_numbers_of_files(&others, names);
+  ft_append_format(out, "{\"free\":%s}",
+                   others.highest < number ? "true" : "false");
+  return 0;
+}
+
 typedef struct preview_look {
   const qx_json* id;
   place_of_preview place;

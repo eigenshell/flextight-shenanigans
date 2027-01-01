@@ -15,7 +15,7 @@ const REVIEW_CSS = `#rv .work{display:grid;grid-template-columns:minmax(0,1fr) 3
 .work>.bar{grid-area:1/1}.work>.pr{grid-area:2/1}.work>.sts{grid-area:3/1;min-width:0}.work>#bw{grid-area:4/1}
 .work>aside{grid-area:1/2/5/3;align-self:start;display:flex;flex-direction:column;padding:30px 10px 10px 14px}.pan{min-height:0;min-width:0}
 #rv .bar{background:var(--bed);border:var(--b);border-bottom-width:10px;border-bottom-color:var(--bed2);box-shadow:var(--s);padding:0 0 6px}
-#flab{position:relative;height:22px;background:var(--bed2);margin-bottom:6px}.fl{position:absolute;top:2px;translate:-50% 0;font:700 12px/16px var(--m);padding:0 6px;background:var(--c);color:var(--ink);border:1px solid #000;cursor:pointer;white-space:nowrap}.fl.on{outline:2px solid #fff;outline-offset:1px}
+#flab{position:relative;height:22px;background:var(--bed2);margin-bottom:6px}.fl{position:absolute;top:2px;translate:-50% 0;font:700 12px/16px var(--m);padding:0 6px;background:var(--c);color:var(--ink);border:1px solid #000;cursor:pointer;white-space:nowrap}.fl.letter{color:#0009}#rv .letter{color:var(--dim)}.fl.on{outline:2px solid #fff;outline-offset:1px}
 .sw{position:relative}#live{display:block;width:100%;height:auto;max-height:28vh;object-fit:contain;cursor:pointer;image-rendering:auto;touch-action:none}#live[width="1"]{aspect-ratio:7}
 #marks{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .pr{display:flex;gap:12px;align-items:center}.pr .prog{flex:1;margin:0;height:14px}

@@ -341,7 +341,7 @@ async function libLatest(folder) {
 async function libNewFolder(date) {
   const scansEntry = (await libList(lib.dir)).get("scans"),
     names = scansEntry && scansEntry.kind === "directory" ? [...(await libList(scansEntry)).keys()] : [];
-  return libRule("next", { folder: await ft("libraryName", { date, names }), names: [] });
+  return { ...(await libRule("next", { folder: await ft("libraryName", { date, names }), names: [] })), firstFrame: 1 };
 }
 async function libReadBelow(preview, folder) {
   const handle = await libFolder(folder),
@@ -354,7 +354,7 @@ async function libReadBelow(preview, folder) {
   return { names, records };
 }
 const libFirstFrameAfter = async ({ names, records }, preview) =>
-  (await libRule("first_frame", { preview, names, frames: records.flatMap((r) => r.scan.frames.map((f) => f.n)) })).first_frame;
+  (await libRule("first_frame", { preview, names, frames: records.flatMap((r) => r.scan.frames.flatMap((f) => [f.n, f.number])) })).first_frame;
 async function libNextPreview(folder, emptiedOrNull = null) {
   const all = await libReadBelow(Infinity, folder),
     found = emptiedOrNull
@@ -365,8 +365,11 @@ async function libNextPreview(folder, emptiedOrNull = null) {
   return { ...next, latest: found.records.at(-1), firstFrame: await libFirstFrameAfter(found, next.preview) };
 }
 async function libFirstFrame(id) {
-  const { folder, preview } = await libPlace(id);
-  return preview === 1 ? 1 : libFirstFrameAfter(await libReadBelow(preview, folder), preview);
+  const place = await libPlace(id),
+    { folder, preview } = place;
+  if (preview === 1) return 1;
+  const { scan } = await libReadRecord(await libFolder(folder), place);
+  return scan?.first_frame || libFirstFrameAfter(await libReadBelow(preview, folder), preview);
 }
 async function libRemoveNewRecord(dir, place, isNewFolder) {
   const scans = await dir.getDirectoryHandle("scans");

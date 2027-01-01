@@ -17,7 +17,7 @@ function jobs() {
     jobRows = new Map();
     for (const f of frames) {
       const r = t.insertRow();
-      r.insertCell().textContent = frameLabel(f.n);
+      frameLabelShow(r.insertCell(), f.n);
       r.insertCell();
       r.insertCell();
       jobRows.set(f.n, r);

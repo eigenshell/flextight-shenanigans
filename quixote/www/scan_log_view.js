@@ -16,7 +16,7 @@ const LG_CSS = `#lg-dlg{background:var(--paper);color:var(--ink);border:var(--b)
 .lg-pair ol:empty{display:none}#lg-pick{max-height:25vh;overflow:auto;margin:0 0 10px;padding:6px;border:var(--b);background:var(--plate);font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap}.lg-pair li{padding:3px 6px;border-bottom:3px dashed #0003;overflow-wrap:anywhere;white-space:pre-wrap;cursor:pointer}
 @media(max-width:700px){.lg-pair{grid-template-columns:minmax(0,1fr)}#lg-wrap thead{display:none}#lg-wrap :is(table,tbody){display:block}#lg-wrap tr{display:grid;grid-template-columns:auto minmax(0,1fr)}
 #lg-wrap td:last-child{grid-column:1/-1}#lg-wrap td:not(:last-child){border:0;padding-bottom:0;overflow:hidden;text-overflow:ellipsis}#lg-wrap .lg-day td:last-child{padding-top:4px}}`;
-const lgView = { request: 0, error: null, end: "", entries: [], at: new Map(), causes: [], followers: [], visible: [], hiddenScannerLines: 0, shown: 0, picked: -1, led: [], next: [], ledShown: 0, nextShown: 0 };
+const lgView = { request: 0, error: null, end: "", entries: [], labels: null, at: new Map(), causes: [], followers: [], visible: [], hiddenScannerLines: 0, shown: 0, picked: -1, led: [], next: [], ledShown: 0, nextShown: 0 };
 
 function logViewTime(t) {
   const d = new Date(t),
@@ -29,8 +29,34 @@ function logViewFramesOf(e) {
   const f = Array.isArray(e.frames) ? e.frames : [e.frame];
   return f.filter((n) => Number.isFinite(n)).map(String);
 }
-const logViewDetails = (e) =>
-  Object.keys(e).filter((name) => !["id", "t", "topic", "cause"].includes(name)).map((name) => logDetail(name, e[name])).join("\n");
+function logViewLabelsOf(entries) {
+  const firstFrames = [...new Set(entries.map((e) => e.first_frame).filter(Number.isFinite))].sort((a, b) => b - a),
+    changesByFrame = new Map(),
+    change = (n, at, number) => changesByFrame.set(n, [...(changesByFrame.get(n) || []), { at, number }]);
+  entries.forEach((e, at) => {
+    if (e.topic === "start.scan") for (const [n, number] of Object.entries(e.numbers || {})) change(Number(n), at, number);
+    if (e.topic === "frame.numbered") change(e.frame, at, e.number);
+    if (e.topic === "frame.number_given_back") change(e.frame, at + 1, null);
+  });
+  const letterOrNull = (n) => {
+    const first = firstFrames.find((firstFrame) => firstFrame <= n);
+    return first === undefined ? null : letterOfPlace(n - first);
+  };
+  return {
+    labelAt: (at) => (n) => (changesByFrame.get(n) || []).findLast((c) => c.at <= at)?.number ?? letterOrNull(n) ?? n,
+    everyLabelOf(n) {
+      const letter = letterOrNull(n),
+        number = (changesByFrame.get(n) || []).at(-1)?.number ?? null;
+      return number !== null && letter !== null ? number + " (" + letter + ")" : String(number ?? letter ?? n);
+    },
+  };
+}
+const logViewSentence = (at) => logSentence(lgView.entries[at], lgView.labels.labelAt(at));
+const logViewFrameNames = (e, labelOf) =>
+  Object.fromEntries([["frame", e.frame], ["frames", e.frames]].filter(([, value]) => value !== undefined)
+    .map(([name, value]) => [name, Array.isArray(value) ? value.map((n) => labelOf(n)) : labelOf(value)]));
+const logViewDetails = (e, labelOf) =>
+  Object.keys(e).filter((name) => !["id", "t", "topic", "cause"].includes(name)).map((name) => logDetail(name, { ...e, ...logViewFrameNames(e, labelOf) }[name])).join("\n");
 function logViewDateAndTime(e, earlierOrNull) {
   const [date, time] = logViewTime(e.t).split(" "),
     isNewDate = !!time && !(earlierOrNull && logViewTime(earlierOrNull.t).startsWith(date));
@@ -135,7 +161,7 @@ function logViewRowOf(i, earlierOrUndefined) {
   tr.dataset.id = e.id;
   tr.tabIndex = 0;
   tr.classList.toggle("on", i === lgView.picked);
-  for (const text of [time, logTopicWords(e.topic, e), logViewCap(logSentence(e))]) {
+  for (const text of [time, logTopicWords(e.topic, e), logViewCap(logViewSentence(i))]) {
     const td = document.createElement("td");
     td.textContent = text;
     tr.append(td);
@@ -192,7 +218,7 @@ function logViewList(which, upTo) {
     li.dataset.id = e.id;
     li.tabIndex = 0;
     const { date, time } = logViewDateAndTime(e, lgView.entries[k ? all[k - 1] : lgView.picked]);
-    li.textContent = logViewCap([date + time, logTopicWords(e.topic, e), logSentence(e)].filter(Boolean).join("  "));
+    li.textContent = logViewCap([date + time, logTopicWords(e.topic, e), logViewSentence(all[k])].filter(Boolean).join("  "));
     items.push(li);
   }
   ol.append(...items);
@@ -209,7 +235,7 @@ function logViewPick(id) {
   lgView.next = logViewReach(i, lgView.followers);
   const e = lgView.entries[i],
     pick = $("lg-pick");
-  pick.textContent = [[e.id, logViewTime(e.t), e.topic].filter(Boolean).join("  "), logViewDetails(e)].filter(Boolean).join("\n");
+  pick.textContent = [[e.id, logViewTime(e.t), e.topic].filter(Boolean).join("  "), logViewDetails(e, lgView.labels.labelAt(i))].filter(Boolean).join("\n");
   pick.hidden = false;
   logViewList("led", LG_PAGE);
   logViewList("next", LG_PAGE);
@@ -221,13 +247,14 @@ function logViewShow(title, text) {
     isTheEndSaid = !!last && !("id" in last);
   lgView.end = isTheEndSaid ? LG_END[last.end] : "";
   lgView.entries = isTheEndSaid ? read.slice(0, -1) : read;
+  lgView.labels = logViewLabelsOf(lgView.entries);
   Object.assign(lgView, logViewIndexOf(lgView.entries), { picked: -1, led: [], next: [] });
   $("lg-pick").hidden = true;
   $("lg-title").textContent = title;
   const topics = [...new Set(lgView.entries.map((e) => String(e.topic)))].sort(),
     frames = [...new Set(lgView.entries.flatMap(logViewFramesOf))].sort((a, b) => a - b);
   logViewOptions($("lg-topic"), "All topics", topics.map((t) => [t, t + " \u00b7 " + logTopicWords(t)]));
-  logViewOptions($("lg-frame"), "All frames", frames.map((f) => [f, f]));
+  logViewOptions($("lg-frame"), "All frames", frames.map((f) => [f, lgView.labels.everyLabelOf(Number(f))]));
   toggleSet($("lg-scanner"), false);
   $("lg-scanner").hidden = !topics.includes(LOG_RAW_SCANNER_OUTPUT);
   logViewFilter();

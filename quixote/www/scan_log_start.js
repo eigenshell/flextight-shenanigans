@@ -49,6 +49,8 @@ function scanLogScanValues(scanId, scanOrNull, dir) {
     paper: ofTheScan((scan) => scan.paper || ""),
     ppi: ofTheScan((scan) => scan.ppi),
     jpeg: ofTheScan((scan) => scan.jpeg),
+    first_frame: ofTheScan((scan) => scan.first_frame),
+    numbers: ofTheScan((scan) => Object.fromEntries(scan.frames.filter((f) => f.number !== null).map((f) => [f.n, f.number]))),
     probe_focus: probeOn(),
     skip_development: skipDevelopment(),
     microcode: mcLastStatusOrNull,

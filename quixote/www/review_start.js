@@ -80,7 +80,7 @@ async function postPlan(review, frameNumbers, isRescan) {
     throwIfLeft(review);
     const notAsked = t.task.frames.filter((n) => !frameNumbers.includes(n));
     if (notAsked.length)
-      return scanNotStartedAndWhy(scanId, "the scan was not started: it held frames not asked for: " + notAsked.join(", "));
+      return scanNotStartedAndWhy(scanId, "the scan was not started: it held frames not asked for: " + notAsked.map(frameLabel).join(", "));
     if (probing() || awaitsTheFilmShift()) return;
     const p = await ft("planTask", {
       task: t,

@@ -2653,9 +2653,9 @@ def test_wasm_scan_record_ops(wasm):
                       "out": None}]}
     renamed = {"stock": "emulsion", "look": "paper"}
     want = {renamed.get(k, k): v for k, v in v2.items()}
-    want.update(schema=13, focus=None,
+    want.update(schema=14, focus=None, first_frame=1,
                 frames=[dict(v2["frames"][0], tone=[0, 0, 0, 0], paper="", dust=False, earlier=[],
-                             fastest=False, hdr=False, focus_probe=None, number=1,
+                             fastest=False, hdr=False, focus_probe=None, number=None,
                              detail={"nr_sensor": 0.5, "nr_chroma": 0})])
     del want["focus_checked"]
     del want["frames"][0]["peek"]
@@ -2663,17 +2663,18 @@ def test_wasm_scan_record_ops(wasm):
     ok, unfit, newer, broken, fits, why = worker_ops(wasm, [
         ["scanState", [json.dumps(v2)]],
         ["scanState", [json.dumps(dict(v2, ppi="x"))]],
-        ["scanState", ['{"schema": 14}']],
+        ["scanState", ['{"schema": 15}']],
         ["scanState", ["{"]],
         ["scanCheck", [as_scan_write_writes_it(want)]],
-        ["scanCheck", ['{"schema": 13}']]])
+        ["scanCheck", ['{"schema": 14}']]])
     assert ok == {"state": "ok", "why": "", "scan": want}
-    assert list(ok["scan"])[-1] == "focus", "v2 to v13 appends what it adds"
+    assert list(ok["scan"])[-2:] == ["focus", "first_frame"], \
+        "v2 to v14 appends what it adds"
     assert unfit == {"state": "broken", "why": "scan.json ppi is not a "
                      "number", "scan": None}
     assert newer["state"] == "read-only" and newer["why"] == (
-        "made by a newer version of this page (scan schema 14, this page "
-        "knows 13)")
+        "made by a newer version of this page (scan schema 15, this page "
+        "knows 14)")
     assert broken["why"].startswith("scan.json is not JSON (")
     assert (fits, why) == ("", "created is missing")
 
@@ -3382,9 +3383,9 @@ def test_wasm_scan_change_ops(wasm):
         ["printFrom", [{"emulsion": "nope", "frames": []}]]])
     assert list(new) == ["schema", "created", "versions", "holder", "ppi",
                          "jpeg", "emulsion", "paper", "proxy", "detected",
-                         "job", "focus", "frames"]
+                         "job", "focus", "first_frame", "frames"]
     assert (new["schema"], new["created"], new["versions"]["sancho"]) == \
-        (13, "2026-12-01T09:05:00", "0.9")
+        (14, "2026-12-01T09:05:00", "0.9")
     assert raw == {"frames": [{"n": 2, "raw": {
         "file": "raw/02_2.dng", "bytes": 9, "sha256": "s", "task": 7,
         "boot": 1, "columns": 4, "rows": 3}, "failed": None}],

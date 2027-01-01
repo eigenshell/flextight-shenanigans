@@ -23,8 +23,6 @@
 #define LIBRARY_FILE_BYTES_MAX (64 * 1024)
 #define SCAN_FILE_BYTES_MAX (16 * 1024 * 1024)
 
-#define FOLDERS_WITH_FRAME_FILES 4
-
 typedef struct names_listing {
   DIR* folder;
 } names_listing;
@@ -38,13 +36,6 @@ typedef struct previews_question {
   const char* folder;
   const qx_json* listed_or_null;
 } previews_question;
-
-typedef struct first_frame_question {
-  int32_t preview;
-  qx_json** states;
-  uint32_t state_count;
-  qx_json* listed[FOLDERS_WITH_FRAME_FILES];
-} first_frame_question;
 
 typedef struct engine_words {
   const char* text;
@@ -476,8 +467,8 @@ int32_t qx_cli_library_place_of_frame(ftw* engine, const char* library,
   return result;
 }
 
-static const char* const FRAME_FILE_FOLDERS[FOLDERS_WITH_FRAME_FILES] = {
-  "", "raw/", "out/", "out/thumbs/"};
+static const char* const FRAME_FILE_FOLDERS[QX_CLI_LIBRARY_FRAME_FILE_FOLDERS] =
+  {"", "raw/", "out/", "out/thumbs/"};
 
 static void write_comma_unless_first(bool* is_first, ft_text_buffer* buffer) {
   if(*is_first == false) ft_append_text(buffer, ",");
@@ -498,68 +489,124 @@ static void write_paths_in(const qx_json* listed, const char* inside_folder,
   }
 }
 
+void qx_cli_library_write_file_names(const qx_cli_library_contents* contents,
+                                     ft_text_buffer* out) {
+  ft_append_text(out, "[");
+  bool is_first = true;
+  for(uint32_t index = 0; index < QX_CLI_LIBRARY_FRAME_FILE_FOLDERS; index++) {
+    write_paths_in(contents->listed[index], FRAME_FILE_FOLDERS[index],
+                   &is_first, out);
+  }
+  ft_append_text(out, "]");
+}
+
 static int32_t write_first_frame_question(const void* context,
                                           ft_text_buffer* buffer,
                                           ft_err* error) {
   (void)error;
-  const first_frame_question* question = context;
+  const qx_cli_library_contents* contents = context;
   ft_append_format(buffer, "{\"preview\":%d,\"frames\":[",
-                   (int)question->preview);
+                   (int)contents->preview);
   bool is_first = true;
-  for(uint32_t index = 0; index < question->state_count; index++) {
-    const qx_json* scan = qx_json_get(question->states[index], "scan");
+  for(uint32_t index = 0; index < contents->state_count; index++) {
+    const qx_json* scan = qx_json_get(contents->states[index], "scan");
     for(const qx_json* frame = first_of(qx_json_get(scan, "frames"));
         frame != NULL; frame = frame->next) {
-      const qx_json* n = qx_json_get(frame, "n");
-      if(n == NULL) continue;
-      write_comma_unless_first(&is_first, buffer);
-      qx_json_write(n, buffer);
+      static const char* const KEYS[] = {"n", "number"};
+      for(size_t key = 0; key < sizeof KEYS / sizeof KEYS[0]; key++) {
+        const qx_json* value = qx_json_get(frame, KEYS[key]);
+        if(value == NULL || value->type != QX_JSON_NUMBER) continue;
+        write_comma_unless_first(&is_first, buffer);
+        qx_json_write(value, buffer);
+      }
     }
   }
-  ft_append_text(buffer, "],\"names\":[");
-  is_first = true;
-  for(uint32_t index = 0; index < FOLDERS_WITH_FRAME_FILES; index++) {
-    write_paths_in(question->listed[index], FRAME_FILE_FOLDERS[index],
-                   &is_first, buffer);
-  }
-  ft_append_text(buffer, "]}");
+  ft_append_text(buffer, "],\"names\":");
+  qx_cli_library_write_file_names(contents, buffer);
+  ft_append_text(buffer, "}");
   return 0;
 }
 
-static int32_t read_earlier_previews(ftw* engine, const char* library,
-                                     const qx_cli_place* places, uint32_t count,
-                                     first_frame_question* question,
-                                     ft_err* error) {
-  for(uint32_t index = 0; index < count; index++) {
-    if(places[index].preview >= question->preview) continue;
+static int32_t read_other_previews(ftw* engine, const char* library,
+                                   const qx_cli_place* place,
+                                   bool is_only_the_earlier,
+                                   qx_cli_library_contents* contents,
+                                   ft_err* error) {
+  qx_cli_place* places = NULL;
+  uint32_t count = 0;
+  if(qx_cli_library_previews(engine, library, place->folder, &places, &count,
+                             error) != 0) {
+    return -1;
+  }
+  contents->states = calloc(count, sizeof *contents->states);
+  int32_t result =
+    contents->states != NULL ? 0 : ft_fail(error, "out of memory");
+  for(uint32_t index = 0; result == 0 && index < count; index++) {
+    bool is_later = places[index].preview > place->preview;
+    if(places[index].preview == place->preview ||
+       (is_only_the_earlier && is_later)) {
+      continue;
+    }
     qx_json* state =
       qx_cli_library_read_state(engine, library, &places[index], error);
-    if(state == NULL) return -1;
-    question->states[question->state_count++] = state;
+    if(state == NULL) {
+      result = -1;
+    } else {
+      contents->states[contents->state_count++] = state;
+    }
   }
-  return 0;
+  free(places);
+  return result;
 }
 
 static int32_t list_frame_files(ftw* engine, const char* library,
                                 const qx_cli_place* place,
-                                first_frame_question* question, ft_err* error) {
-  for(uint32_t index = 0; index < FOLDERS_WITH_FRAME_FILES; index++) {
+                                qx_cli_library_contents* contents,
+                                ft_err* error) {
+  for(uint32_t index = 0; index < QX_CLI_LIBRARY_FRAME_FILE_FOLDERS; index++) {
     char path[PATH_BYTES];
     if(qx_cli_library_scan_file_path(library, place, FRAME_FILE_FOLDERS[index],
                                      path, error) != 0) {
       return -1;
     }
-    question->listed[index] = qx_cli_library_listed_names(engine, path, error);
-    if(question->listed[index] == NULL) return -1;
+    contents->listed[index] = qx_cli_library_listed_names(engine, path, error);
+    if(contents->listed[index] == NULL) return -1;
   }
   return 0;
 }
 
+int32_t qx_cli_library_read_contents(ftw* engine, const char* library,
+                                     const qx_cli_place* place,
+                                     bool is_only_the_earlier,
+                                     qx_cli_library_contents* contents,
+                                     ft_err* error) {
+  memset(contents, 0, sizeof *contents);
+  contents->preview = place->preview;
+  if(read_other_previews(engine, library, place, is_only_the_earlier, contents,
+                         error) == 0 &&
+     list_frame_files(engine, library, place, contents, error) == 0) {
+    return 0;
+  }
+  qx_cli_library_free_contents(contents);
+  return -1;
+}
+
+void qx_cli_library_free_contents(qx_cli_library_contents* contents) {
+  for(uint32_t index = 0; index < contents->state_count; index++) {
+    qx_json_free(contents->states[index]);
+  }
+  for(uint32_t index = 0; index < QX_CLI_LIBRARY_FRAME_FILE_FOLDERS; index++) {
+    qx_json_free(contents->listed[index]);
+  }
+  free(contents->states);
+  memset(contents, 0, sizeof *contents);
+}
+
 static int32_t ask_first_frame(ftw* engine,
-                               const first_frame_question* question,
+                               const qx_cli_library_contents* contents,
                                int32_t* first_frame, ft_err* error) {
   qx_json* answer = qx_cli_engine_library(
-    engine, "first_frame", write_first_frame_question, question, error);
+    engine, "first_frame", write_first_frame_question, contents, error);
   if(answer == NULL) return -1;
   const qx_json* number = qx_json_get(answer, "first_frame");
   int32_t result = 0;
@@ -574,39 +621,22 @@ static int32_t ask_first_frame(ftw* engine,
 
 int32_t qx_cli_library_first_frame(ftw* engine, const char* library,
                                    const qx_cli_place* place,
+                                   const qx_json* scan_or_null,
                                    int32_t* first_frame, ft_err* error) {
+  const qx_json* recorded = qx_json_get(scan_or_null, "first_frame");
   *first_frame = 1;
   if(place->preview == 1) return 0;
-  qx_cli_place* places = NULL;
-  uint32_t count = 0;
-  if(qx_cli_library_previews(engine, library, place->folder, &places, &count,
-                             error) != 0) {
+  if(recorded != NULL && recorded->type == QX_JSON_NUMBER) {
+    *first_frame = (int32_t)recorded->number;
+    return 0;
+  }
+  qx_cli_library_contents contents;
+  if(qx_cli_library_read_contents(engine, library, place, true, &contents,
+                                  error) != 0) {
     return -1;
   }
-  first_frame_question question;
-  memset(&question, 0, sizeof question);
-  question.preview = place->preview;
-  question.states = calloc(count, sizeof *question.states);
-  int32_t result =
-    question.states != NULL ? 0 : ft_fail(error, "out of memory");
-  if(result == 0) {
-    result =
-      read_earlier_previews(engine, library, places, count, &question, error);
-  }
-  if(result == 0) {
-    result = list_frame_files(engine, library, place, &question, error);
-  }
-  if(result == 0) {
-    result = ask_first_frame(engine, &question, first_frame, error);
-  }
-  for(uint32_t index = 0; index < question.state_count; index++) {
-    qx_json_free(question.states[index]);
-  }
-  for(uint32_t index = 0; index < FOLDERS_WITH_FRAME_FILES; index++) {
-    qx_json_free(question.listed[index]);
-  }
-  free(question.states);
-  free(places);
+  int32_t result = ask_first_frame(engine, &contents, first_frame, error);
+  qx_cli_library_free_contents(&contents);
   return result;
 }
 

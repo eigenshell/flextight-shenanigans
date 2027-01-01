@@ -397,8 +397,8 @@ static int32_t prepare(develop_run* run, ft_err* error) {
     return -1;
   }
   run->has_scan = true;
-  if(qx_cli_library_first_frame(run->engine, library, &place, &run->first_frame,
-                                error) != 0 ||
+  if(qx_cli_library_first_frame(run->engine, library, &place, run->scan.scan,
+                                &run->first_frame, error) != 0 ||
      qx_cli_develop_read_film(&run->scan, &run->is_slide, error) != 0 ||
      read_the_holder(run, error) != 0 ||
      load_the_holders_beside(run, error) != 0 ||

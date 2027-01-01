@@ -121,7 +121,7 @@ jobs:
         run: ft-checkout
         env:
           TOKEN: ${{ github.token }}
-      - name: The page and Sancho never scan a frame twice or lose one
+      - name: No frame is scanned twice or lost, and no two share a number
         run: make -C tests/tla check TLA_JAR="$TLA_JAR"
       - name: The model still catches the double scan without the page's guard
         run: make -C tests/tla check-guard-matters TLA_JAR="$TLA_JAR"

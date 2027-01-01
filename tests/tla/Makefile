@@ -5,8 +5,13 @@ TLC = java -XX:+UseParallelGC -Xmx1g -cp $(TLA_JAR) tlc2.TLC -workers 2 \
 STATES = states
 DOUBLE_SCAN_FOUND = Invariant NoFrameScannedTwiceInOneBoot is violated
 
-check: QueueRecovery.tla QueueRecovery.cfg
+check: check-queue-recovery check-frame-numbers
+
+check-queue-recovery: QueueRecovery.tla QueueRecovery.cfg
 	$(ONCE) $(TLC) -config QueueRecovery.cfg QueueRecovery.tla
+
+check-frame-numbers: FrameNumbers.tla FrameNumbers.cfg
+	$(ONCE) $(TLC) -config FrameNumbers.cfg FrameNumbers.tla
 
 check-unguarded: QueueRecovery.tla QueueRecoveryUnguarded.cfg
 	$(TLC) -config QueueRecoveryUnguarded.cfg QueueRecovery.tla
@@ -21,4 +26,5 @@ check-guard-matters: QueueRecovery.tla QueueRecoveryUnguarded.cfg
 	  exit 1; \
 	fi
 
-.PHONY: check check-unguarded check-guard-matters
+.PHONY: check check-queue-recovery check-frame-numbers check-unguarded \
+	check-guard-matters

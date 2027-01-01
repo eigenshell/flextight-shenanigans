@@ -21,6 +21,8 @@ async function review(s) {
   framesWrittenByTask.clear();
   framesRecordedAsFailed.clear();
   frames = [];
+  firstFrameOfThePreviewShown = 0;
+  recordWatchedOrNull = null;
   undo = { up: [], re: [] };
   dec = {};
   framePpiOverride = {};

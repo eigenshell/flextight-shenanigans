@@ -7,11 +7,12 @@
 #include "test/ftest.h"
 
 static const char SEVEN_FRAMES_1_AND_4_TO_6_WITH_A_JPEG_7_PENDING[] =
-  "{\"schema\":13,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
+  "{\"schema\":14,\"created\":\"2026-11-26T10:00:00\",\"versions\":{\"libft\""
   ":\"1.0.0-alpha1\",\"sancho\":\"1.0.0-alpha1\"},\"holder\":{\"choice\":\"au"
   "to\",\"type\":\"24x217\",\"code\":\"0A1F\",\"note\":\"\"},\"ppi\":1730,\"j"
   "peg\":true,\"emulsion\":\"portra400\",\"paper\":\"\",\"proxy\":\"raw/strip"
-  ".dng\",\"detected\":null,\"job\":null,\"focus\":null,\"frames\":[{\"n\":1,"
+  ".dng\",\"detected\":null,\"job\":null,\"focus\":null,\"first_frame\":1,"
+  "\"frames\":[{\"n\":1,"
   "\"number\":1,\"decision\":\"confirmed\",\"ppi\":null,\"focus_probe\":null,"
   "\"fastest\":false,\"hdr\":false,\"name\":\"\",\"cmyd\":[0,0,0,0],\"tone\":"
   "[0,0,0,0],\"rotate\":0,\"paper\":\"\",\"dust\":false,\"detail\":{\"nr_sens"
@@ -280,12 +281,12 @@ static void test_broken_or_read_only_state_says_why(void) {
                    "scan.json has no schema (a whole number from 1)"));
   CHECK(state_says("{\"schema\":0}", "broken",
                    "scan.json has no schema (a whole number from 1)"));
-  CHECK(state_says("{\"schema\":14}", "read-only",
-                   "made by a newer version of this page (scan schema 14, "
-                   "this page knows 13)"));
+  CHECK(state_says("{\"schema\":15}", "read-only",
+                   "made by a newer version of this page (scan schema 15, "
+                   "this page knows 14)"));
   CHECK(state_says("{\"schema\":1e21}", "read-only",
                    "made by a newer version of this page (scan schema "
-                   "1e+21, this page knows 13)"));
+                   "1e+21, this page knows 14)"));
   CHECK(state_says("{\"schema\":5,\"rating\":1}", "broken",
                    "scan.json rating is an unknown key"));
 }
@@ -317,8 +318,19 @@ static void remove_the_papers_of_the_frames(qx_json* r) {
 }
 static void as_v12_without_numbers(qx_json* r) {
   set_string(r, "schema", "12");
+  qx_json_remove(r, "first_frame");
   for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next)
     qx_json_remove(f, "number");
+}
+static void as_v13_with_a_number_for_every_frame(qx_json* r) {
+  set_string(r, "schema", "13");
+  set_string(r, "detected",
+             "\"holder = x\\n[frame 14]\\nx = 1\\n[frame 13]\\n\"");
+  qx_json_remove(r, "first_frame");
+  set_string(frame_of(r, 1), "raw", "null");
+  set_string(frame_of(r, 1), "failed", "\"full\"");
+  set_string(frame_of(r, 2), "raw", "null");
+  set_string(frame_of(r, 2), "earlier", "[\"out/03.jpg\"]");
 }
 static void as_v11_with_one_paper_for_the_strip(qx_json* r) {
   as_v12_without_numbers(r);
@@ -487,13 +499,16 @@ static void test_v2_is_brought_up_with_dust_off(void) {
   qx_json_free(value);
 }
 
-static void test_dust_page_v2_drops_focus_checked_adds_focus_last_as_js(void) {
+static void test_dust_page_v2_drops_focus_checked_adds_new_fields_last_as_js(
+  void) {
   qx_json* value = read_changed_expecting_ok(
     as_dust_page_v2_with_focus_checked_and_frame_1_dust);
   qx_json* scan = qx_json_get(value, "scan");
   CHECK(qx_json_get(scan, "focus_checked") == NULL);
   CHECK(qx_json_get(scan, "focus")->type == QX_JSON_NULL);
-  CHECK(qx_json_get(scan, "focus")->next == NULL);
+  const qx_json* first_frame = qx_json_get(scan, "focus")->next;
+  CHECK(strcmp(first_frame->key, "first_frame") == 0);
+  CHECK(first_frame->next == NULL);
   check_jpegs_dust_off_frames_too_but_frame_1(scan, true);
   qx_json_free(value);
 }
@@ -645,10 +660,14 @@ static void test_v8_stock_and_look_are_read_as_emulsion_and_paper(void) {
   qx_json_free(value);
 }
 
+static void with_no_number_for_frame_7(qx_json* r) {
+  set_string(frame_of(r, 6), "number", "null");
+}
+
 static void test_v9_frames_and_jpegs_get_tone_sliders_at_0(void) {
   qx_json* value = read_changed_expecting_ok(as_v9_without_tone);
   char* scan = qx_json_to_text(qx_json_get(value, "scan"));
-  char* same_scan_now = seven_frames_changed_text(NULL);
+  char* same_scan_now = seven_frames_changed_text(with_no_number_for_frame_7);
   qx_json* got = qx_json_parse(scan, strlen(scan), NULL);
   CHECK(qx_json_get(got, "schema")->number == QX_SCAN_SCHEMA);
   for(qx_json* f = qx_json_get(got, "frames")->first; f != NULL; f = f->next) {
@@ -710,12 +729,39 @@ static void test_v11_paper_of_the_strip_becomes_the_paper_of_every_frame(void) {
   qx_json_free(value);
 }
 
+static bool is_null(const qx_json* value) {
+  return value != NULL && value->type == QX_JSON_NULL;
+}
+
+static void test_v13_frames_never_scanned_lose_their_number(void) {
+  qx_json* value =
+    read_changed_expecting_ok(as_v13_with_a_number_for_every_frame);
+  qx_json* scan = qx_json_get(value, "scan");
+  CHECK(qx_json_get(scan, "schema")->number == QX_SCAN_SCHEMA);
+  CHECK(qx_json_get(scan, "first_frame")->number == 13);
+  for(int i = 0; i < 6; i++)
+    CHECK(qx_json_get(frame_of(scan, i), "number")->number == i + 1);
+  CHECK(is_null(qx_json_get(frame_of(scan, 6), "number")));
+  qx_json_free(value);
+}
+
+static void without_any_number(qx_json* r) {
+  for(qx_json* f = qx_json_get(r, "frames")->first; f != NULL; f = f->next)
+    set_string(f, "number", "null");
+}
+
+static void test_many_frames_may_have_no_number(void) {
+  CHECK(check_says(without_any_number, ""));
+}
+
 static void test_v12_frames_get_the_number_their_files_have(void) {
   qx_json* value = read_changed_expecting_ok(as_v12_without_numbers);
   qx_json* scan = qx_json_get(value, "scan");
   CHECK(qx_json_get(scan, "schema")->number == QX_SCAN_SCHEMA);
-  for(int i = 0; i < 7; i++)
+  for(int i = 0; i < 6; i++)
     CHECK(qx_json_get(frame_of(scan, i), "number")->number == i + 1);
+  CHECK(is_null(qx_json_get(frame_of(scan, 6), "number")));
+  CHECK(qx_json_get(scan, "first_frame")->number == 1);
   CHECK(qx_json_string_is(
     qx_json_get(qx_json_get(frame_of(scan, 3), "raw"), "file"), "raw/04.dng"));
   qx_json_free(value);
@@ -748,7 +794,7 @@ int main(void) {
   test_broken_or_read_only_state_says_why();
   test_ok_state_holds_the_record_as_read();
   test_v2_is_brought_up_with_dust_off();
-  test_dust_page_v2_drops_focus_checked_adds_focus_last_as_js();
+  test_dust_page_v2_drops_focus_checked_adds_new_fields_last_as_js();
   test_v1_is_brought_up_to_5_keeping_its_dust();
   test_v7_peek_and_sweep_are_read_as_focus_probe_and_crops();
   test_v7_crops_stop_at_an_offset_that_is_not_a_number();
@@ -761,6 +807,8 @@ int main(void) {
   test_v11_clicks_stay_as_they_are();
   test_v11_paper_of_the_strip_becomes_the_paper_of_every_frame();
   test_v12_frames_get_the_number_their_files_have();
+  test_v13_frames_never_scanned_lose_their_number();
+  test_many_frames_may_have_no_number();
   test_v12_frames_keep_two_papers();
   test_v3_frame_without_detail_is_brought_up_then_checked();
   test_v5_frames_get_planned_for_dmax();

@@ -8,11 +8,14 @@
 
 #include "qx_cli_engine.h"
 #include "qx_cli_library.h"
+#include "qx_frame_label.h"
 #include "qx_json.h"
 
 #define ALL_FRAMES "all"
 #define JOB_FILE_BYTES_MAX (1024 * 1024)
 #define DECIMAL_BASE 10
+#define LETTERS_IN_THE_ALPHABET 26
+#define FRAME_LETTER_BYTES 16
 
 typedef struct sync_call {
   const qx_cli_frames* frames;
@@ -29,17 +32,45 @@ static bool is_digit(char character) {
   return character >= '0' && character <= '9';
 }
 
-static int32_t read_frame_number(const char** at, int32_t* number,
-                                 ft_err* error) {
-  if(is_digit(**at) == false) {
-    return ft_fail(error, "--frames: a frame number, a range a-b or all");
+static bool is_letter(char character) {
+  return (character >= 'A' && character <= 'Z') ||
+         (character >= 'a' && character <= 'z');
+}
+
+static void write_letter_of_place(int32_t place_from_1,
+                                  char letter[FRAME_LETTER_BYTES]) {
+  ft_text_buffer text = {letter, FRAME_LETTER_BYTES, 0};
+  qx_frame_label_write_letters((uint32_t)(place_from_1 - 1), &text);
+}
+
+static int32_t read_place_from_its_letters(const char** at) {
+  int32_t place = 0;
+  while(is_letter(**at) && place <= QX_CLI_FRAMES_MAX) {
+    char upper = (char)(**at >= 'a' ? **at - 'a' + 'A' : **at);
+    place = place * LETTERS_IN_THE_ALPHABET + (upper - 'A' + 1);
+    (*at)++;
   }
-  char* end = NULL;
-  long value = strtol(*at, &end, DECIMAL_BASE);
+  return place;
+}
+
+static int32_t read_place_on_the_strip(const char** at, int32_t* number,
+                                       ft_err* error) {
+  const char* given = *at;
+  long value = 0;
+  if(is_letter(**at)) {
+    value = read_place_from_its_letters(at);
+  } else if(is_digit(**at)) {
+    char* end = NULL;
+    value = strtol(*at, &end, DECIMAL_BASE);
+    *at = end;
+  } else {
+    return ft_fail(
+      error, "--frames: a letter, a place from 1, a range A-D or 1-4, or all");
+  }
   if(value < 1 || value > QX_CLI_FRAMES_MAX) {
-    return ft_fail(error, "--frames: %ld is no frame number", value);
+    return ft_fail(error, "--frames: %.*s is no frame", (int)(*at - given),
+                   given);
   }
-  *at = end;
   *number = (int32_t)value;
   return 0;
 }
@@ -64,11 +95,11 @@ int32_t qx_cli_frames_parse_choice(const char* text, bool* is_all,
   for(;;) {
     int32_t first = 0;
     int32_t last = 0;
-    if(read_frame_number(&at, &first, error) != 0) return -1;
+    if(read_place_on_the_strip(&at, &first, error) != 0) return -1;
     last = first;
     if(*at == '-') {
       at++;
-      if(read_frame_number(&at, &last, error) != 0) return -1;
+      if(read_place_on_the_strip(&at, &last, error) != 0) return -1;
       if(last < first) return ft_fail(error, "--frames: %d-%d", first, last);
     }
     for(int32_t number = first; number <= last; number++) {
@@ -313,7 +344,9 @@ static int32_t check_each_can_be_confirmed(ftw* engine,
     const qx_json* confirmed =
       qx_json_get(qx_json_get(decide, key), "confirmed");
     if(qx_json_string_is(confirmed, "set") == false) {
-      result = ft_fail(error, "frame %s: %s", key,
+      char letter[FRAME_LETTER_BYTES];
+      write_letter_of_place(frames->chosen[index], letter);
+      result = ft_fail(error, "frame %s: %s", letter,
                        confirmed != NULL && confirmed->type == QX_JSON_STRING
                          ? confirmed->string
                          : "cannot be confirmed");
@@ -338,8 +371,9 @@ static int32_t choose_frames(ftw* engine, const qx_cli_frames_choice* choice,
   }
   for(uint32_t index = 0; is_all == false && index < picked_count; index++) {
     if(is_found(frames, picked[index]) == false) {
-      return ft_fail(error, "--frames: the preview found no frame %d",
-                     (int)picked[index]);
+      char letter[FRAME_LETTER_BYTES];
+      write_letter_of_place(picked[index], letter);
+      return ft_fail(error, "--frames: the preview found no frame %s", letter);
     }
     frames->chosen[frames->chosen_count++] = picked[index];
   }

@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "ft.h"
+#include "ft_text.h"
 #include "ftweb.h"
 #include "qx_json.h"
 
@@ -23,6 +24,15 @@ typedef struct qx_cli_place {
   char preview_file[32];
   int32_t preview;
 } qx_cli_place;
+
+#define QX_CLI_LIBRARY_FRAME_FILE_FOLDERS 4
+
+typedef struct qx_cli_library_contents {
+  int32_t preview;
+  qx_json** states;
+  uint32_t state_count;
+  qx_json* listed[QX_CLI_LIBRARY_FRAME_FILE_FOLDERS];
+} qx_cli_library_contents;
 
 int32_t qx_cli_library_init(const char* folder, ftw* engine, ft_err* error);
 
@@ -54,8 +64,20 @@ int32_t qx_cli_library_place_of_frame(ftw* engine, const char* library,
                                       qx_cli_place* place, int32_t* n,
                                       ft_err* error);
 
+int32_t qx_cli_library_read_contents(ftw* engine, const char* library,
+                                     const qx_cli_place* place,
+                                     bool is_only_the_earlier,
+                                     qx_cli_library_contents* contents,
+                                     ft_err* error);
+
+void qx_cli_library_write_file_names(const qx_cli_library_contents* contents,
+                                     ft_text_buffer* out);
+
+void qx_cli_library_free_contents(qx_cli_library_contents* contents);
+
 int32_t qx_cli_library_first_frame(ftw* engine, const char* library,
                                    const qx_cli_place* place,
+                                   const qx_json* scan_or_null,
                                    int32_t* first_frame, ft_err* error);
 
 bool qx_cli_library_has_folder(const char* library, const char* folder);

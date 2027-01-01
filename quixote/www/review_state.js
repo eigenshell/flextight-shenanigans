@@ -60,13 +60,8 @@ let streamedPreview = { begun: 0, pend: [], at: 0, grid: 0, dead: 0 },
   pickNextSealedFrame = 0,
   scanHasPageJob = 0,
   jobWaitsForPreviewEnd = 0;
-const NN = (label) => String(label).padStart(2, "0"),
+const NN = (label) => (Number(label) ? String(label).padStart(2, "0") : String(label)),
   frame = (n) => frames.find((f) => f.n === n);
-const recordedFrames = (scanOrNull = openScan) => (scanOrNull ? scanOrNull.frames : []),
-  frameNumber = (n, scanOrNull = openScan) => (recordedFrames(scanOrNull).find((f) => f.n === n) || { number: n }).number,
-  frameLabel = (n) => frameNumber(n),
-  frameSaid = (n) => "frame " + frameLabel(n),
-  frameLabels = () => Object.fromEntries([...frames, ...recordedFrames()].map(({ n }) => [n, frameLabel(n)]));
 let autoNames = { key: "", names: new Map() },
   autoNamesRun = null;
 const autoNamesKey = () => JSON.stringify([cur, frames.map((f) => [f.n, frameLabel(f.n)])]);
@@ -76,7 +71,7 @@ function autoNamesLate() {
     try {
       for (let key = autoNamesKey(); key !== autoNames.key; key = autoNamesKey()) {
         const numbers = frames.map((f) => f.n),
-          r = await printRule("names", { strip: (await libPlace(cur)).folder, frames: numbers.map(frameLabel) });
+          r = await printRule("names", { strip: (await libPlace(cur)).folder, frames: numbers.map((n) => frameNumberOrNull(n) ?? frameLetter(n)) });
         if (autoNamesKey() === key) autoNames = { key, names: new Map(numbers.map((n, i) => [n, r.auto[i]])) };
       }
     } finally {

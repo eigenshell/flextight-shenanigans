@@ -195,7 +195,7 @@ static void print_usage(FILE* out) {
           "preview,\n"
           "         its frames, then each frame's raw/*.dng and out/*.jpg; "
           "--holder auto\n"
-          "         by default; --frames 1-4,6 or all (the default); "
+          "         by default; --frames A-D,F or all (the default); "
           "--preview-only stops\n"
           "         after the preview; --job FILE takes the job text "
           "--preview-only wrote;\n"

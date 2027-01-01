@@ -28,13 +28,14 @@ const logFilm = (id) => logNameOfId(ems, id),
   logPaper = (id) => logNameOfId(papers, id),
   logPaperOrNone = (id) => (id === "" ? "no paper" : logPaper(id));
 
-function logFrames({ frame, frames }) {
+const logNoLabels = (n) => n;
+function logFrames({ frame, frames }, labelOf = logNoLabels) {
   const numbers = (Array.isArray(frames) && frames.length ? frames : [frame]).filter(Number.isFinite),
     runs = [];
-  for (const n of numbers) {
+  for (const label of numbers.map((n) => labelOf(n))) {
     const run = runs.at(-1);
-    if (run && n === run[1] + 1) run[1] = n;
-    else runs.push([n, n]);
+    if (run && label === run[1] + 1) run[1] = label;
+    else runs.push([label, label]);
   }
   const text = runs.map(([first, last]) => (first === last ? first : first + (last === first + 1 ? ", " : "\u2013") + last)).join(", ");
   return text && (numbers.length === 1 ? "frame " : "frames ") + text;
@@ -82,6 +83,8 @@ const logStateWords = ({ kind, to }) =>
     ? logPlain(kind) + " " + ({ unknown: "outcome unknown", dropped: "taken off the queue" }[to] || logPlain(to))
     : "task state";
 
+const logNumberOfALetter = (e) => [logNamed("letter", e.letter), logNamed("number", e.number)];
+
 const LOG_TOPICS = new Map(Object.entries({
   "start.page": ["page started", (e) => [e.page, logNamed("scan server", e.scan_server), logBrowser(e.browser, e.system),
     e.in_control === false && "watching only",
@@ -103,6 +106,8 @@ const LOG_TOPICS = new Map(Object.entries({
   "frames.matched": ["frames matched", (e) => ["before", "after"].map((when) =>
     e[when] && typeof e[when] === "object" && Object.keys(e[when]).length + " " + when)],
   "frame.detected": ["frame found", (e) => [logBox(e.box), e.type]],
+  "frame.numbered": ["frame numbered", logNumberOfALetter],
+  "frame.number_given_back": ["frame number given back", logNumberOfALetter],
   "frame.changed": ["frame changed", logChange(logBox)],
   "frame.moved": ["frame moved", (e) => [e.edge === "whole" ? "" : e.edge, ...logChange(logBox)(e)]],
   "frame.split": ["frame split", logNothingMore],
@@ -112,7 +117,7 @@ const LOG_TOPICS = new Map(Object.entries({
   "edit.redone": ["edit redone", (e) => [e.edit]],
   "frame.decided": ["frame decided", (e) => [...logChange()(e), e.button]],
   "rescan.answered": ["asked to scan again", logAnswer],
-  "frame.picked": ["frame picked", (e) => [logNamed("frame", logChange()(e)[0])]],
+  "frame.picked": ["frame picked", (e, labelOf) => [logNamed("frame", logChange((n) => (Number.isFinite(n) ? labelOf(n) : n))(e)[0])]],
   "frame.colour": ["colour", logSlidersMoved("cmyd")],
   "frame.tone": ["tone", logSlidersMoved("tone")],
   "frame.turned": ["frame turned", logChange(logDegrees)],
@@ -186,11 +191,11 @@ const logShortFields = (e) => Object.entries(e).flatMap(([name, value]) => {
   if (LOG_SPOKEN.includes(name)) return [text];
   return text.length <= LOG_SHORT_FIELD ? [logPlain(name) + " " + text] : [];
 });
-function logPartsOf(e) {
+function logPartsOf(e, labelOf) {
   const [, partsOf] = LOG_TOPICS.get(e.topic) || [];
   if (!partsOf) return logShortFields(e);
   try {
-    return partsOf(e).filter((part) => part && logIsSaid(part)).map(logValue);
+    return partsOf(e, labelOf).filter((part) => part && logIsSaid(part)).map(logValue);
   } catch {
     return logShortFields(e);
   }
@@ -201,7 +206,7 @@ function logHowItEnded(e) {
     notDone = e.changed !== false ? "" : isSameAsBefore && !reasons.length ? "nothing changed" : "not done";
   return [[notDone, ...reasons].filter(Boolean).join(": "), e.by === "page" && "by the page", Number.isFinite(e.times) && logCounted(e.times, e.topic === "log.write_failed" ? "time" : "more time")];
 }
-const logSentence = (e) => [logFrames(e), ...logPartsOf(e), ...logHowItEnded(e)].filter(Boolean).join(", ");
+const logSentence = (e, labelOf = logNoLabels) => [logFrames(e, labelOf), ...logPartsOf(e, labelOf), ...logHowItEnded(e)].filter(Boolean).join(", ");
 function logTopicWords(topic, eOrNull = null) {
   const [words, , wordsOf] = LOG_TOPICS.get(topic) || [logPlain(topic)],
     text = eOrNull && wordsOf ? wordsOf(eOrNull) : words;

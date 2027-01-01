@@ -27,8 +27,9 @@ async function load() {
   if (s !== cur) return;
   const rawLineBytes = +(meta.match(/^px=(\d+)/m) || [0, 666])[1] * 6;
   try {
-    const firstFrame = await libFirstFrame(cur);
+    const firstFrame = openScan.first_frame || (await libFirstFrame(cur));
     if (s !== cur) return;
+    firstFrameOfThePreviewShown = firstFrame;
     await ft("streamBegin", cal, meta, faul, slideOf(), holderOf(), firstFrame);
     const a = await ft(
         "streamFeed",
