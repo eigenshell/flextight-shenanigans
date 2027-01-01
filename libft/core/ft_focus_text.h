@@ -8,17 +8,10 @@
 
 #include "ft.h"
 #include "ft_focus.h"
+#include "ft_motor_positions_page.h"
 
-#define FT_MOTOR_POSITIONS_SLOT_COUNT 20
 #define FT_MOTOR_POSITIONS_INFO_COUNT 6
 #define FT_MOTOR_POSITIONS_INFO_MAX_CHARACTERS 10
-
-typedef enum ft_motor_positions_column {
-  FT_MOTOR_POSITIONS_CCD,
-  FT_MOTOR_POSITIONS_OPTIC,
-  FT_MOTOR_POSITIONS_DRUM,
-  FT_MOTOR_POSITIONS_COLUMN_COUNT
-} ft_motor_positions_column;
 
 typedef struct ft_kept_motor_positions {
   bool has_slot[FT_MOTOR_POSITIONS_SLOT_COUNT];

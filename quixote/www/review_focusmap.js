@@ -20,12 +20,23 @@ async function mapBoot() {
   fm.ok = 1;
 }
 let settingsReadForScanner = "";
-async function scannerSettingsRead() {
-  const scannerId = await mpConnectedScannerId();
+let focusCurveInUseOrNull = null;
+async function hasReadAnotherFocusCurve() {
   const lens = await fetch("/api/focus.txt", { headers: H() });
   const lensErr = (e) => st(plainAfterLog("focus.txt", e, "the scanner's lens settings could not be read"), 1);
-  if (lens.ok || lens.status === 404) await ft("lens", lens.ok ? await lens.text() : "").catch(lensErr);
-  else lensErr(lens.status);
+  if (!lens.ok && lens.status !== 404) {
+    lensErr(lens.status);
+    return false;
+  }
+  const focusCurve = lens.ok ? await lens.text() : "";
+  if (focusCurve === focusCurveInUseOrNull) return false;
+  await ft("lens", focusCurve).then(() => (focusCurveInUseOrNull = focusCurve), lensErr);
+  return true;
+}
+async function scannerSettingsRead() {
+  const scannerId = await mpConnectedScannerId();
+  focusCurveInUseOrNull = null;
+  await hasReadAnotherFocusCurve();
   const dmax = await fetch("/api/dmax.txt", { headers: H() });
   if (dmax.ok || dmax.status === 404)
     await ft("dmaxLoad", dmax.ok ? await dmax.text() : "").catch((e) =>
@@ -33,10 +44,11 @@ async function scannerSettingsRead() {
     );
   settingsReadForScanner = scannerId || "";
 }
-async function scannerSettingsReadAgainForAnotherScanner() {
+async function scannerSettingsReadAgainForNewSettings() {
   const scannerId = await mpConnectedScannerId();
-  if (!scannerId || scannerId === settingsReadForScanner) return;
-  await scannerSettingsRead();
+  if (!scannerId) return;
+  if (scannerId !== settingsReadForScanner) await scannerSettingsRead();
+  else if (!(await hasReadAnotherFocusCurve())) return;
   fm.ok = 0;
   await mapBoot();
 }

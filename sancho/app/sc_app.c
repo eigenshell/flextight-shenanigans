@@ -18,6 +18,7 @@
 #include "ft_focus_text.h"
 #include "ft_focusmap.h"
 #include "ft_holder.h"
+#include "ft_motor_positions.h"
 #include "ft_scanner_mark.h"
 #include "sancho.h"
 #include "sc_api.h"
@@ -27,6 +28,7 @@
 #include "sc_holders.h"
 #include "sc_ledger.h"
 #include "sc_microcode.h"
+#include "sc_motor_positions.h"
 #include "sc_outputs.h"
 #include "sc_portal.h"
 #include "sc_queue.h"
@@ -40,6 +42,7 @@
 #define LOG_LINE_BYTES 256
 #define STATUS_LINE_START "status: "
 #define LENS_RECORD "focus.txt"
+#define LENS_TEXT_OF_MOTOR_POSITIONS_BYTES 2048
 #define FAULTY_PIXELS_RECORD "faulty.txt"
 #define LIGHT_RECORD "dmax.txt"
 #define FOCUSMAP_RECORD "focusmap"
@@ -283,6 +286,81 @@ static void keep_the_focus_map_of_the_connected_scanner(void) {
   sc_focusmap_claim_for(&g_focusmap, connected);
 }
 
+typedef enum scanners_lens_use {
+  KEEP_THE_LENS_IN_USE,
+  STORE_THE_FIRST_LENS,
+  REPLACE_THE_LENS_READ_BEFORE
+} scanners_lens_use;
+
+static scanners_lens_use choose_the_use_of_the_scanners_lens(
+  const char* scanners_text, size_t scanners_length) {
+  static const char READ_FROM_A_SCANNER[] =
+    FT_FOCUS_TXT_OF_SCANNERS_POSITIONS_START;
+  const size_t start_length = sizeof READ_FROM_A_SCANNER - 1;
+  size_t length = 0;
+  const char* text = borrow_record_or_null(LENS_RECORD, &length);
+  if(text == NULL) return STORE_THE_FIRST_LENS;
+  bool is_read_from_a_scanner =
+    length >= start_length &&
+    memcmp(text, READ_FROM_A_SCANNER, start_length) == 0;
+  bool is_unchanged = length >= scanners_length &&
+                      memcmp(text, scanners_text, scanners_length) == 0;
+  give_back_record(text);
+  return is_read_from_a_scanner && is_unchanged == false
+           ? REPLACE_THE_LENS_READ_BEFORE
+           : KEEP_THE_LENS_IN_USE;
+}
+
+static void store_and_use_the_scanners_lens(const char* text, size_t length,
+                                            const char* scanner_id) {
+  scanners_lens_use use = choose_the_use_of_the_scanners_lens(text, length);
+  if(use == KEEP_THE_LENS_IN_USE) return;
+  if(use == STORE_THE_FIRST_LENS &&
+     sc_focusmap_get_status(&g_focusmap).holder_bucket_records > 0) {
+    log_line(
+      "focus.txt: none; the focus map was learned on the built-in "
+      "curve, which stays");
+    return;
+  }
+  bool is_the_map_learned_on_the_replaced_lens =
+    use == REPLACE_THE_LENS_READ_BEFORE;
+  if((is_the_map_learned_on_the_replaced_lens &&
+      sc_focusmap_empty_and_store(&g_focusmap) != 0) ||
+     store_naming_the_scanner(LENS_RECORD, text, length, scanner_id) != 0) {
+    log_line("the scanner's motor positions are not used: the store failed");
+    return;
+  }
+  log_line("focus.txt: made from the motor positions in scanner %s",
+           scanner_id);
+  use_the_stored_lens_from_the_next_task_on();
+}
+
+static void follow_the_scanners_motor_positions_without_a_lens_of_our_own(
+  void) {
+  ft_motor_positions_page positions;
+  if(sc_take_offered_motor_positions(&positions) == false) return;
+  char connected[SC_SCANNER_ID_LENGTH + 1];
+  if(sc_copy_scanner_id_read_twice(connected) == false ||
+     strcmp(positions.scanner_id, connected) != 0) {
+    return;
+  }
+  char* text = malloc(LENS_TEXT_OF_MOTOR_POSITIONS_BYTES);
+  if(text == NULL) {
+    log_line("the scanner's motor positions are not used: out of memory");
+    return;
+  }
+  ft_err error;
+  size_t length = 0;
+  if(ft_make_focus_txt_of_motor_positions_page(
+       &positions, text, LENS_TEXT_OF_MOTOR_POSITIONS_BYTES, &length, &error) ==
+     0) {
+    store_and_use_the_scanners_lens(text, length, connected);
+  } else {
+    log_line("the scanner's motor positions are not used: %s", error.message);
+  }
+  free(text);
+}
+
 static int32_t check_scanner_file(void* context, const char* name,
                                   const char* text, size_t length,
                                   char reason[SC_API_REASON_MAX]) {
@@ -496,6 +574,7 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
     head->token,        head->if_none_match, head->last_event_id,
     head->is_websocket, request->body,       request->body_length};
   keep_the_focus_map_of_the_connected_scanner();
+  follow_the_scanners_motor_positions_without_a_lens_of_our_own();
   return sc_api_route(&g_api, &api_request, reply);
 }
 
@@ -585,6 +664,7 @@ static void publish_the_queue_and_flush_the_focus_map_at_job_end(void) {
   bool is_job_end = g_poll.had_job && has_job == false;
   if(is_job_end) {
     keep_the_focus_map_of_the_connected_scanner();
+    follow_the_scanners_motor_positions_without_a_lens_of_our_own();
     store_the_focus_map_now();
     claim_the_stored_files();
   }

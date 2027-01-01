@@ -9,9 +9,11 @@ function mpSay(text, isError) {
 }
 
 const MP_IMPORTED_LINE = /^# motor positions file ?([^\n]*)/;
+const MP_FROM_SCANNER_LINE = /^# motor positions in scanner /;
 
 function mpFocusCurveSource(focusTxtOrNull) {
   if (focusTxtOrNull === null) return "built-in";
+  if (MP_FROM_SCANNER_LINE.test(focusTxtOrNull)) return "the motor positions read from the scanner";
   const imported = MP_IMPORTED_LINE.exec(focusTxtOrNull);
   if (!imported) return "this scanner's fit";
   return "imported from motor positions file" + (imported[1] ? " " + imported[1] : "");

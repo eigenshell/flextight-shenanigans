@@ -317,6 +317,8 @@ static bool is_data_segment_read(const uint8_t* cdb) {
 }
 
 #define FACTORY_PAGE_SEGMENT_HIGH_BYTE 0xd8
+#define MOTOR_POSITIONS_SEGMENT_HIGH_BYTE 0xe0
+#define MISREAD_DIGIT_AT 0x100
 #define FACTORY_PAGE_SCANNER_ID_OFFSET 0x37
 
 static uint32_t g_scanner_id_reads;
@@ -349,6 +351,36 @@ static void put_the_scanner_id_into_a_factory_page_read(const uint8_t* cdb,
   }
 }
 
+static uint32_t read_environment_number_or(const char* name,
+                                           uint32_t otherwise) {
+  const char* text = getenv(name);
+  return text != NULL ? (uint32_t)strtoul(text, NULL, 10) : otherwise;
+}
+
+static bool is_motor_positions_read(const uint8_t* cdb) {
+  return cdb[0] == READ_BUFFER_OPCODE &&
+         cdb[2] == MOTOR_POSITIONS_SEGMENT_HIGH_BYTE &&
+         cdb[3] == 0 &&
+         read_big_endian16_at(cdb + 4) == 0;
+}
+
+static void put_the_motor_positions_into(uint8_t* data, uint32_t data_len) {
+  const char* path = getenv("FTIO_FAKE_MOTOR_POSITIONS_PAGE");
+  if(path == NULL) return;
+  FILE* page = fopen(path, "rb");
+  if(page == NULL) return;
+  size_t copied = fread(data, 1, data_len, page);
+  fclose(page);
+  if(copied < data_len) memset(data + copied, 0xff, data_len - copied);
+  static uint32_t reads;
+  reads++;
+  if(read_environment_number_or("FTIO_FAKE_MOTOR_POSITIONS_READ_MISREAD", 0) ==
+       reads &&
+     data_len > MISREAD_DIGIT_AT) {
+    data[MISREAD_DIGIT_AT] ^= 1;
+  }
+}
+
 #define FAULTY_TABLE_SEGMENT_HIGH_BYTE 0xe0
 #define FAULTY_TABLE_OFFSET 0x400
 #define ERASED_FLASH_BYTE 0xff
@@ -366,12 +398,6 @@ static bool is_faulty_table_read(const uint8_t* cdb) {
          cdb[2] == FAULTY_TABLE_SEGMENT_HIGH_BYTE &&
          cdb[3] == 0 &&
          read_big_endian16_at(cdb + 4) == FAULTY_TABLE_OFFSET;
-}
-
-static uint32_t read_environment_number_or(const char* name,
-                                           uint32_t otherwise) {
-  const char* text = getenv(name);
-  return text != NULL ? (uint32_t)strtoul(text, NULL, 10) : otherwise;
 }
 
 static int32_t read_the_faulty_table(uint8_t* data, uint32_t data_len) {
@@ -607,6 +633,9 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
     if(is_faulty_table_read(cdb)) return read_the_faulty_table(data, data_len);
     for(i = 0; i < data_len; i++) data[i] = (uint8_t)i;
     put_the_scanner_id_into_a_factory_page_read(cdb, data, data_len);
+    if(is_motor_positions_read(cdb)) {
+      put_the_motor_positions_into(data, data_len);
+    }
     return (int)data_len;
   }
   if(cdb[0] == SET_WINDOW_OPCODE && strcmp(p, "micro-scan") == 0) {

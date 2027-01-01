@@ -2081,6 +2081,148 @@ def test_focus_and_light_belong_to_the_scanner_they_were_used_with(
         s.close()
 
 
+def write_motor_positions_page(path, scanner_id):
+    positions = dict(
+        line.split("=") for line in
+        (ROOT / "tests" / "fixtures" / "motor_positions" / "FP00804010.txt")
+        .read_text().splitlines() if "=" in line)
+    page = bytearray(b"\0" * 0x42)
+    page[0x2c:0x37] = b"IMACON    \0"
+    page[0x37:0x41] = scanner_id.encode()
+    for slot in range(20):
+        page += b"".join(b"%7d," % int(positions.get(name + str(slot), "0"))
+                         for name in ("CCD", "OPTIC", "DRUM"))
+    path.write_bytes(page)
+
+
+def scanner_with_motor_positions(binary, cwd, page_of=THIS_SCANNER, files=None,
+                                 scanner=THIS_SCANNER, **env):
+    cwd.mkdir(exist_ok=True)
+    write_motor_positions_page(cwd / "page", page_of)
+    store_beside_the_server(cwd, files or {})
+    s = fake(binary, cwd, env={
+        "FTIO_FAKE_SCANNER_ID": scanner,
+        "FTIO_FAKE_MOTOR_POSITIONS_PAGE": str(cwd / "page"), **env})
+    s.claim()
+    return s
+
+
+def test_motor_positions_in_the_scanner_become_the_focus_curve(
+        binary, tmp_path):
+    s = scanner_with_motor_positions(binary, tmp_path / "new")
+    try:
+        assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
+        s.wait(s.add(preview()))
+        code, focus_txt = s.req("GET", "/api/focus.txt", raw=True)
+        assert code == 200
+        assert focus_txt.startswith(
+            b"# motor positions in scanner %s\n" % THIS_SCANNER.encode())
+        assert focus_txt.endswith(b"# scanner %s\n" % THIS_SCANNER.encode())
+        assert (s.cwd / "focus.txt").read_bytes() == focus_txt
+        in_use = ccd_and_lens_of_a_window_scanned(s, "w01")
+        assert s.req("PUT", "/api/focus.txt", GOOD_FOCUS_TXT)[0] == 200
+        assert ccd_and_lens_of_a_window_scanned(s, "w02") != in_use
+        determined = (s.cwd / "focus.txt").read_bytes()
+        s.wait(s.add(preview(name="pv2")))
+        assert s.req("GET", "/api/focus.txt", raw=True) == (200, determined)
+    finally:
+        s.close()
+    assert ccd_and_lens_after_a_restart_with(
+        binary, tmp_path / "again", focus_txt.decode()) == in_use
+
+
+def test_the_focus_curve_follows_the_motor_positions_in_the_scanner(
+        binary, tmp_path):
+    s = scanner_with_motor_positions(binary, tmp_path / "s")
+    page = s.cwd / "page"
+    focus_txt = s.cwd / "focus.txt"
+    try:
+        s.wait(s.add(preview()))
+        first = s.req("GET", "/api/focus.txt", raw=True)[1]
+        in_use = ccd_and_lens_of_a_window_scanned(s, "w01")
+        stored = focus_txt.stat()
+        s.wait(s.add(preview(name="pv2")))
+        assert s.req("GET", "/api/focus.txt", raw=True)[1] == first
+        assert focus_txt.stat().st_ino == stored.st_ino
+        assert focus_txt.stat().st_mtime_ns == stored.st_mtime_ns
+        content = bytearray(page.read_bytes())
+        for slot in range(20):
+            at = 0x42 + slot * 24
+            ccd = int(content[at:at + 7])
+            if ccd:
+                content[at:at + 7] = b"%7d" % (ccd + 400)
+        page.write_bytes(content)
+        s.wait(s.add(preview(name="pv3")))
+        assert s.req("GET", "/api/focus.txt", raw=True)[1] != first
+        assert ccd_and_lens_of_a_window_scanned(s, "w02") != in_use
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("page_of, is_focus_learned, said", [
+    (ANOTHER_SCANNER, False, ""),
+    (THIS_SCANNER, True,
+     "the focus map was learned on the built-in curve, which stays"),
+], ids=["page of another scanner", "focus learned before"])
+def test_motor_positions_in_the_scanner_are_left_alone(
+        binary, tmp_path, page_of, is_focus_learned, said):
+    files = {"focusmap.txt": MAP_ONE} if is_focus_learned else {}
+    s = scanner_with_motor_positions(binary, tmp_path / "s", page_of, files)
+    try:
+        s.wait(s.add(preview()))
+        assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
+        assert not (s.cwd / "focus.txt").exists()
+        assert said in s.output()
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("read_misread", ["1", "2"])
+def test_motor_positions_misread_once_wait_for_the_next_preview(
+        binary, tmp_path, read_misread):
+    s = scanner_with_motor_positions(
+        binary, tmp_path, FTIO_FAKE_MOTOR_POSITIONS_READ_MISREAD=read_misread)
+    try:
+        s.wait(s.add(preview()))
+        assert s.req("GET", "/api/focus.txt", raw=True)[0] == 404
+        s.wait(s.add(preview(name="pv2")))
+        code, focus_txt = s.req("GET", "/api/focus.txt", raw=True)
+        assert code == 200 and b"316600 530000 143510" in focus_txt
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("is_read_from_the_scanner", [True, False])
+def test_only_positions_read_from_another_scanner_are_replaced(
+        binary, tmp_path, is_read_from_the_scanner):
+    s = scanner_with_motor_positions(binary, tmp_path)
+    try:
+        s.wait(s.add(preview()))
+        if not is_read_from_the_scanner:
+            assert s.req("PUT", "/api/focus.txt", GOOD_FOCUS_TXT)[0] == 200
+        assert s.req("PUT", "/api/focusmap?store=1", LINE)[0] == 200
+        of_the_first = stored_focus(s)
+    finally:
+        s.close()
+    s = scanner_with_motor_positions(binary, tmp_path, ANOTHER_SCANNER,
+                                     scanner=ANOTHER_SCANNER)
+    try:
+        s.wait(s.add(preview()))
+        code, focus_txt = s.req("GET", "/api/focus.txt", raw=True)
+        if is_read_from_the_scanner:
+            assert code == 200 and ANOTHER_SCANNER.encode() in focus_txt
+            assert LINE not in (s.cwd / "focusmap.txt").read_text()
+        else:
+            assert code == 404
+            assert stored_focus(s) == of_the_first
+    finally:
+        s.close()
+
+
+def stored_focus(s):
+    return [(s.cwd / name).read_text() for name in ("focus.txt", "focusmap.txt")]
+
+
 def files_from_before():
     return {"focus.txt": FOCUS_TXT_WITH_THE_FILM_MOVED,
             "dmax.txt": GOOD_DMAX_TXT, "focusmap.txt": MAP_ONE}

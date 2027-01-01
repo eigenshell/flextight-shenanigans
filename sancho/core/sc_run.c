@@ -13,6 +13,7 @@
 #include "sc_drum.h"
 #include "sc_internal.h"
 #include "sc_motion.h"
+#include "sc_motor_positions.h"
 #include "sc_safety.h"
 #include "sc_scan.h"
 #include "sc_stream.h"
@@ -160,6 +161,10 @@ void sc_copy_scan_template(sc_scan_template which,
   }
 }
 
+static uint32_t get_bytes_read(int32_t response) {
+  return response > 0 ? (uint32_t)response : 0;
+}
+
 static SC_NOT_INLINED_SO_ITS_BUFFERS_LEAVE_THE_STACK_WITH_IT int32_t
 read_page_copying_a_scanner_id(io_scanner_handle scanner,
                                const sc_read_buffer_page* page,
@@ -174,10 +179,30 @@ read_page_copying_a_scanner_id(io_scanner_handle scanner,
       (*scanner_id_reads)++;
     }
   }
+  bool holds_the_motor_positions =
+    page->segment_high_byte == SC_MOTOR_POSITIONS_SEGMENT_HIGH_BYTE &&
+    page->offset == 0;
+  if(holds_the_motor_positions) {
+    sc_note_first_read_of_motor_positions(buffer, get_bytes_read(response));
+  }
   return response;
 }
 
+static SC_NOT_INLINED_SO_ITS_BUFFERS_LEAVE_THE_STACK_WITH_IT void
+read_the_motor_positions_again(io_scanner_handle scanner) {
+  static const sc_read_buffer_page MOTOR_POSITIONS = {
+    SC_MOTOR_POSITIONS_SEGMENT_HIGH_BYTE, 0, FT_MOTOR_POSITIONS_PAGE_BYTES,
+    "motor positions"};
+  char scanner_id[SC_SCANNER_ID_LENGTH + 1];
+  uint8_t bytes[FT_MOTOR_POSITIONS_PAGE_BYTES];
+  if(sc_copy_scanner_id_read_twice(scanner_id) == false) return;
+  int32_t response = sc_read_page(scanner, &MOTOR_POSITIONS, bytes);
+  sc_offer_motor_positions_if_both_reads_agree(bytes, get_bytes_read(response),
+                                               scanner_id);
+}
+
 static void read_page_burst(io_scanner_handle scanner,
+                            bool are_motor_positions_wanted,
                             const sc_message_target* message) {
   uint8_t scanner_ids[2][SC_SCANNER_ID_LENGTH];
   uint32_t scanner_id_reads = 0;
@@ -185,14 +210,16 @@ static void read_page_burst(io_scanner_handle scanner,
     const sc_read_buffer_page* page = &sc_flexcolor_page_burst[i];
     int32_t response = read_page_copying_a_scanner_id(
       scanner, page, scanner_ids[scanner_id_reads % 2], &scanner_id_reads);
+    if(scanner_id_reads == 2) {
+      sc_keep_scanner_id_if_both_reads_agree(scanner_ids[0], scanner_ids[1]);
+      scanner_id_reads = 0;
+    }
     if(response < 0) {
       sc_say(message, SC_MESSAGE_OUT, "%s: %s\n", page->name,
              io_describe_last_failure(response));
     }
   }
-  if(scanner_id_reads == 2) {
-    sc_keep_scanner_id_if_both_reads_agree(scanner_ids[0], scanner_ids[1]);
-  }
+  if(are_motor_positions_wanted) read_the_motor_positions_again(scanner);
 }
 
 static uint8_t g_faulty_pixels_table_too_long_for_the_scan_threads_stack
@@ -651,7 +678,7 @@ static int32_t send_window_and_run(io_scanner_handle scanner,
                                    sc_scan_result* result,
                                    const sc_message_target* message) {
   sc_say(message, SC_MESSAGE_OUT, "page burst\n");
-  read_page_burst(scanner, message);
+  read_page_burst(scanner, request->are_motor_positions_wanted, message);
   read_faulty_pixels(scanner, sinks, message);
   sc_say(message, SC_MESSAGE_OUT, "scan descriptor\n");
   int32_t response = sc_send_window(scanner, descriptor);

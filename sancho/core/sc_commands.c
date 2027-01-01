@@ -66,7 +66,7 @@ const sc_read_buffer_page
      SC_SCANNER_ID_LENGTH, "descriptor tail"},
     {0xe0, 0x000400, 0x0016, "FaulPixs header"},
     {0xe0, 0x000400, 0x013e, "FaulPixs table"},
-    {0xe0, 0x000000, 0x0400, "buffer e0/400"},
+    {SC_MOTOR_POSITIONS_SEGMENT_HIGH_BYTE, 0x000000, 0x0400, "buffer e0/400"},
 };
 
 int32_t sc_send_inquiry(io_scanner_handle scanner,

@@ -7,7 +7,8 @@ CORE = core/ft.c core/ft_endian.c core/ft_geom.c core/ft_holder.c \
   core/ft_holder_code.c core/ft_sha256.c core/ft_microcode.c \
   core/ft_bus_watchdog.c \
   core/ft_label.c core/ft_format.c core/ft_decimal.c core/ft_stream_io.c \
-  core/ft_line_period.c core/ft_motor_positions.c core/ft_scanner_mark.c
+  core/ft_line_period.c core/ft_motor_positions.c \
+  core/ft_motor_positions_page.c core/ft_scanner_mark.c
 CODEC = codec/ft_dng.c codec/ft_dng_stream.c codec/ft_jpeg.c codec/ft_jpeg_blocks_cpu.c codec/ft_icc.c \
   codec/ft_output.c codec/ft_output_heap.c
 SCIENCE = science/ft_faulty_pixels.c science/ft_faulty_list.c science/ft_dark_history.c science/ft_calib.c science/ft_stream.c \
@@ -43,7 +44,8 @@ SCANNER = core/ft.o core/ft_endian.o core/ft_focus.o core/ft_geom.o \
           core/ft_holder.o core/ft_sha256.o core/ft_microcode.o \
           core/ft_bus_watchdog.o \
           core/ft_label.o core/ft_format.o core/ft_decimal.o \
-          core/ft_line_period.o core/ft_scanner_mark.o
+          core/ft_line_period.o core/ft_scanner_mark.o \
+          core/ft_motor_positions_page.o
 
 WEB = $(PURE) core/ft_image.o core/ft_job.o \
       core/ft_focus_text.o core/ft_progress.o \

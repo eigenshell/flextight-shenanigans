@@ -85,7 +85,7 @@ One image area on a strip.
 _Avoid_: exposure, picture
 
 **Focus curve**:
-The in-focus CCD and lens positions for every scale on one scanner: the built-in lens model, or the scanner's own fit.
+The in-focus CCD and lens positions for every scale on one scanner: the scanner's own fit, else the motor positions stored in the scanner, else the built-in lens model.
 _Avoid_: lens curve, focus baseline, optics positions
 
 **Focus offset**:
@@ -100,8 +100,12 @@ _Avoid_: focus calibration, lens fit, autofocus
 FlexColor's export of the scanner's current motor positions: twenty numbered slots of CCD, lens and drum positions. Importing one sets the focus curve; exporting one carries the focus curve and focus map out.
 _Avoid_: positions file, FlexColor focus file, motor table
 
+**Motor positions in the scanner**:
+The same twenty slots in the scanner's flash. The scan server reads them with every preview and never writes them.
+_Avoid_: flash table, parameter page
+
 **Focus point**:
-One slot of a motor positions file that holds a CCD and lens position in focus at one scale; FlexColor's focus curve is the lens fit through four of them.
+One slot of the motor positions that holds a CCD and lens position in focus at one scale; FlexColor's focus curve is the lens fit through four of them.
 _Avoid_: calibration point, control point
 
 **Focus map**:
