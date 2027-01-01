@@ -28,7 +28,7 @@ function fileOfTheScannersPage() {
 
 export const checks = {
   async scannerspositionsafterapreview(t) {
-    const server = await t.server({ env: { FTIO_FAKE_SCANNER_ID: SCANNER_ID, FTIO_FAKE_MOTOR_POSITIONS_PAGE: fileOfTheScannersPage() } }),
+    const server = await t.serverWithTheFilm({ env: { FTIO_FAKE_SCANNER_ID: SCANNER_ID, FTIO_FAKE_MOTOR_POSITIONS_PAGE: fileOfTheScannersPage() } }),
       curvesInTheEngine = [],
       page = await t.page({ server, disk: emptyLibrary(), onOp: (op, args) => void (op === "lens" && curvesInTheEngine.push(args[0])) });
     await page.until('$("holder").options.length > 1 && !$("scan").disabled', "the scan button");
