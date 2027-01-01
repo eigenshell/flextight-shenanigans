@@ -12,6 +12,7 @@
 #include "ft_focus.h"
 #include "ft_geom.h"
 #include "ft_preview.h"
+#include "ft_upload.h"
 #include "io_host.h"
 #include "io_scsi.h"
 
@@ -44,6 +45,13 @@ static int g_state = FAKE_STATE_IDLE;
 #define WRITE_PACKET_FLAGS_OFFSET 9
 #define WRITE_PACKET_FLAGS_MEMORY 0x00
 #define POLL_PENDING_7639_HIGH_BYTE 0x08
+#define RESTART_VARIABLE "FTIO_FAKE_RESTART"
+#define RESTART_NO_ANSWER "no-answer"
+#define RESTART_IGNORED "ignored"
+#define RESTART_ANOTHER_LOADER "another-loader"
+#define LAST_OPCODE_OF_AN_UPLOAD 0x3b
+static bool g_is_restarted_into_the_loader;
+static uint8_t g_loader_last_opcode = LAST_OPCODE_OF_AN_UPLOAD;
 static uint8_t g_data_segment[DATA_SEGMENT_BYTES];
 static uint8_t g_pending_write_packet[WRITE_PACKET_MAX_BYTES];
 static uint32_t g_pending_write_bytes;
@@ -122,8 +130,12 @@ static const char* persona(int i) {
   return buf;
 }
 
-static const char* persona_acting_now(const char* p) {
-  if(!p) return NULL;
+static bool is_restart_said_to_be(const char* wanted) {
+  const char* said = getenv(RESTART_VARIABLE);
+  return said != NULL && strcmp(said, wanted) == 0;
+}
+
+static const char* persona_acting_until_a_restart(const char* p) {
   if(strcmp(p, "loader-up") == 0)
     return g_upload_trailer_arrived ? "micro" : "loader";
   if(strcmp(p, "loader-gone") == 0)
@@ -133,6 +145,15 @@ static const char* persona_acting_now(const char* p) {
   if(strcmp(p, "loader-up-scan") == 0)
     return g_upload_trailer_arrived ? "micro-scan" : "loader";
   return p;
+}
+
+static const char* persona_acting_now(const char* p) {
+  if(!p) return NULL;
+  const char* acting = persona_acting_until_a_restart(p);
+  if(g_is_restarted_into_the_loader == false ||
+     strncmp(acting, "micro", 5) != 0)
+    return acting;
+  return is_restart_said_to_be(RESTART_NO_ANSWER) ? "gone" : "loader";
 }
 
 int32_t io_scsi_init(io_failure_lines_function* say, void* context) {
@@ -281,6 +302,9 @@ static void write_into_the_data_segment(const uint8_t* packet,
   uint32_t segment = read_big_endian16_at(packet + WRITE_PACKET_SEGMENT_OFFSET);
   uint32_t address = read_big_endian16_at(packet + WRITE_PACKET_ADDRESS_OFFSET);
   uint32_t data_bytes = packet_bytes - PACKET_HEADER_BYTES;
+  if(segment == FT_LOADER_VARIABLES_SEGMENT &&
+     address == FT_LOADER_LAST_OPCODE_OFFSET)
+    g_loader_last_opcode = packet[PACKET_HEADER_BYTES];
   if(packet[WRITE_PACKET_FLAGS_OFFSET] != WRITE_PACKET_FLAGS_MEMORY ||
      segment != DATA_SEGMENT ||
      address + data_bytes > DATA_SEGMENT_BYTES)
@@ -309,6 +333,42 @@ static void run_the_pending_write_unless_this_command_came_too_soon(void) {
     return;
   }
   write_into_the_data_segment(g_pending_write_packet, g_pending_write_bytes);
+}
+
+static bool is_restart_into_the_loader(const uint8_t* packet,
+                                       uint32_t packet_bytes) {
+  static const uint8_t CALL_THE_RESET_VECTOR[PACKET_HEADER_BYTES] = {
+    0x00, 0xf0, 0x00, 0xff, 0xf0};
+  return packet_bytes == PACKET_HEADER_BYTES &&
+         memcmp(packet, CALL_THE_RESET_VECTOR, PACKET_HEADER_BYTES) == 0;
+}
+
+static void restart_into_the_loader(void) {
+  g_is_restarted_into_the_loader =
+    is_restart_said_to_be(RESTART_IGNORED) == false;
+}
+
+static bool is_loader_inquiry_template_read(const uint8_t* cdb) {
+  return cdb[0] == READ_BUFFER_OPCODE &&
+         read_big_endian16_at(cdb + 2) == FT_LOADER_INQUIRY_TEMPLATE_SEGMENT &&
+         read_big_endian16_at(cdb + 4) == FT_LOADER_INQUIRY_TEMPLATE_OFFSET;
+}
+
+static bool is_loader_last_opcode_read(const uint8_t* cdb) {
+  return cdb[0] == READ_BUFFER_OPCODE &&
+         read_big_endian16_at(cdb + 2) == FT_LOADER_VARIABLES_SEGMENT &&
+         read_big_endian16_at(cdb + 4) == FT_LOADER_LAST_OPCODE_OFFSET;
+}
+
+static void read_the_loader_inquiry_template(uint8_t* data, uint32_t data_len) {
+  static const char LOADER_ID[] = "Imacon  SCSI Loader     L302";
+  static const char ANOTHER_LOADER_ID[] = "Imacon  SCSI Loader     L200";
+  const char* id = is_restart_said_to_be(RESTART_ANOTHER_LOADER)
+                     ? ANOTHER_LOADER_ID
+                     : LOADER_ID;
+  memset(data, 0, data_len);
+  if(data_len >= FT_LOADER_INQUIRY_TEMPLATE_BYTES)
+    memcpy(data + 8, id, sizeof LOADER_ID - 1);
 }
 
 static bool is_data_segment_read(const uint8_t* cdb) {
@@ -588,11 +648,15 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
   log_cmd(scanner, cdb, cdb_len, dir, data, data_len);
   if(!p) return -1;
   if(strcmp(p, "gone") == 0) return -3;
-  if(is_upload_run_trailer(cdb, dir, data_len) && strcmp(p, "loader") == 0)
+  if(is_upload_run_trailer(cdb, dir, data_len) && strcmp(p, "loader") == 0) {
     g_upload_trailer_arrived = 1;
+    g_is_restarted_into_the_loader = false;
+    g_loader_last_opcode = LAST_OPCODE_OF_AN_UPLOAD;
+  }
   if(strncmp(p, "micro", 5) == 0) {
     run_the_pending_write_unless_this_command_came_too_soon();
     if(cdb[0] == WRITE_BUFFER_OPCODE && dir == IO_TO_DEVICE) {
+      if(is_restart_into_the_loader(data, data_len)) restart_into_the_loader();
       hold_write_until_the_main_loop_runs_it(data, data_len);
       return (int)data_len;
     }
@@ -630,8 +694,13 @@ int32_t io_send_command(io_scanner_handle scanner, const uint8_t* cdb,
       memcpy(data, g_data_segment + address, data_len);
       return (int)data_len;
     }
+    if(is_loader_inquiry_template_read(cdb)) {
+      read_the_loader_inquiry_template(data, data_len);
+      return (int)data_len;
+    }
     if(is_faulty_table_read(cdb)) return read_the_faulty_table(data, data_len);
     for(i = 0; i < data_len; i++) data[i] = (uint8_t)i;
+    if(is_loader_last_opcode_read(cdb)) data[0] = g_loader_last_opcode;
     put_the_scanner_id_into_a_factory_page_read(cdb, data, data_len);
     if(is_motor_positions_read(cdb)) {
       put_the_motor_positions_into(data, data_len);

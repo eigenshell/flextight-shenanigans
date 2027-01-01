@@ -19,6 +19,16 @@ typedef enum {
   SC_UPLOAD_NO_MICROCODE_ANSWER = -3
 } sc_upload_result;
 
+typedef enum {
+  SC_RESTART_LOADER_ANSWERS,
+  SC_RESTART_REFUSED_AND_NOTHING_CHANGED,
+  SC_RESTART_MICROCODE_KEPT_RUNNING,
+  SC_RESTART_NO_ANSWER
+} sc_restart_result;
+
+sc_restart_result sc_restart_into_the_loader(
+  io_scanner_handle scanner, const sc_message_target* message_or_null);
+
 sc_upload_result sc_upload_microcode(io_scanner_handle* scanner_reopened,
                                      const uint8_t* image_or_null,
                                      size_t length,

@@ -504,6 +504,30 @@ static void route_microcode(const sc_conn_request* request,
   sc_microcode_get(reply);
 }
 
+static bool is_the_microcode_send_path(const sc_http_request* head) {
+  return strcmp(head->decoded_path, SC_APP_MICROCODE_SEND_PATH) == 0;
+}
+
+static void route_microcode_send(const sc_http_request* head,
+                                 sc_api_reply* reply) {
+  sc_api_check caller = sc_api_touch(&g_api, head->token);
+  if(strcmp(head->method, "POST") != 0) {
+    sc_api_reply_error(reply, 405, "POST only");
+    return;
+  }
+  switch(caller) {
+    case SC_API_CONTROLLER:
+      sc_microcode_send(reply, sc_queue_has_job(&g_queue));
+      return;
+    case SC_API_NO_TOKEN:
+      sc_api_reply_error(reply, 401, "no token: claim the session first");
+      return;
+    case SC_API_WRONG_TOKEN:
+      sc_api_reply_error(reply, 403, "not the controller");
+      return;
+  }
+}
+
 static sc_conn_body_destination choose_where_the_microcode_upload_goes(
   const sc_http_request* head, sc_api_reply* refusal) {
   switch(sc_api_touch(&g_api, head->token)) {
@@ -566,6 +590,10 @@ static sc_api_route_result route(void* context, const sc_conn_request* request,
   }
   if(is_the_microcode_path(request)) {
     route_microcode(request, reply);
+    return SC_API_REPLIED;
+  }
+  if(is_the_microcode_send_path(head)) {
+    route_microcode_send(head, reply);
     return SC_API_REPLIED;
   }
   if(sc_portal_route(request, reply)) return SC_API_REPLIED;

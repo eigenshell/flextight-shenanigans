@@ -4,6 +4,11 @@
 const MC_FLEXCOLOR_NAMED_WITHOUT_A_LINK_AS_NO_DOWNLOAD_URL_IS_VERIFIED =
   "No FlexColor? Hasselblad gives it away free; every FlexColor from " +
   "3.6.6 to 4.8.13 carries the same MICROCOD.3XX.";
+const MC_SEND_IS_NOT_TRIED_ON_A_REAL_SCANNER =
+  "Restart the scanner and send it the stored microcode?\n\n" +
+  "This has not been tried on a real scanner yet, only on a simulated one. " +
+  "Take the film holder out first and stay beside the scanner: its motors move as after a power-up. " +
+  "If it does not come back, switch it off, wait 10 seconds and switch it on.";
 const MC_LOCKED_BY_A_JOB = "A scan or another scanner job is queued or running: a microcode can be uploaded once none is left.";
 const MC_LOCKED_BY_AN_UPLOAD = "A microcode is being uploaded: another one can be uploaded once that ends.";
 
@@ -42,7 +47,17 @@ function mcLockShow() {
     button.title = why;
   }
   for (const note of document.querySelectorAll(".mc-why")) note.textContent = why;
+  mcSendLockShow(why);
   mcRiskPhraseCheck();
+}
+
+function mcSendLockShow(whyLocked) {
+  const button = $("mc-send");
+  if (!button) return;
+  const whyNotSend = !whyLocked && mcLastStatusOrNull ? mcLastStatusOrNull.why_not_send : "";
+  button.disabled = !!whyLocked || !!whyNotSend || !mcLastStatusOrNull;
+  button.title = whyLocked || whyNotSend;
+  $("mc-send-why").textContent = whyNotSend;
 }
 
 function mcSendingIs(isSending) {
@@ -136,6 +151,36 @@ async function mcSendAndFollow(bytes, say, phrase) {
   }
   say(m.failed_retry, true);
   return false;
+}
+
+async function mcSendStored(say) {
+  if (!confirm(MC_SEND_IS_NOT_TRIED_ON_A_REAL_SCANNER)) return;
+  mcSendingIs(true);
+  try {
+    await mcSendStoredAndFollow(say);
+  } finally {
+    mcSendingIs(false);
+  }
+}
+
+async function mcSendStoredAndFollow(say) {
+  say("restarting the scanner, then sending it the stored microcode (up to two minutes)…");
+  let r, j;
+  try {
+    r = await fetch("/setup/microcode/send", { method: "POST", headers: H() });
+    j = await r.json().catch(() => ({}));
+  } catch (e) {
+    say("Scanner: " + e.message, true);
+    return;
+  }
+  const sent = await ft("microcodeSent", r.status, JSON.stringify(j));
+  if (!sent.accepted) {
+    say(sent.refusal, true);
+    return;
+  }
+  const m = await mcSettled(say);
+  if (m.last_failure || m.outcome !== "runs") say("not sent: " + (m.last_failure || "the scanner does not run its microcode"), true);
+  else say("the scanner runs the stored microcode: " + m.version);
 }
 
 function mcAskTheRisk(where, check) {
@@ -275,11 +320,13 @@ function mcSettingsBuild() {
   d.id = "mc-set";
   d.innerHTML =
     '<div class="row"><b>Scanner microcode:</b><span id="mc-ver" class="note">…</span>' +
-    '<button id="mc-replace">Replace</button><input type="file" id="mc-refile" hidden></div><p class="note mc-why"></p>' +
+    '<button id="mc-replace">Replace</button><button id="mc-send">Send to scanner</button>' +
+    '<input type="file" id="mc-refile" hidden></div><p class="note mc-why"></p><p class="note" id="mc-send-why"></p>' +
     '<p id="mc-rsay" class="note"></p>';
   host.append(d);
   const say = mcSayer($("mc-rsay"));
   $("mc-replace").onclick = () => $("mc-refile").click();
+  $("mc-send").onclick = () => mcSendStored(say);
   $("mc-refile").onchange = async () => {
     const f = $("mc-refile").files[0];
     $("mc-refile").value = "";

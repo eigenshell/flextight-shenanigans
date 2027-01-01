@@ -692,6 +692,23 @@ static void test_microcode_route_is_exact(void) {
   finish();
 }
 
+static void test_microcode_send_takes_a_post_of_the_controller_only(void) {
+  prepare();
+  start();
+  answer got = route("GET", "/setup/microcode/send", "");
+  CHECK(got.code == 405);
+  CHECK(strstr(body_of(&got), "POST only") != NULL);
+  got = route("POST", "/setup/microcode/send", "");
+  CHECK(got.code == 401);
+  CHECK(strstr(body_of(&got), "no token: claim the session first") != NULL);
+  claim_the_session();
+  got = route("POST", "/setup/microcode/send", "");
+  CHECK(got.code == 409);
+  CHECK(strstr(body_of(&got), "no microcode is stored") != NULL);
+  CHECK(route("POST", "/setup/microcode/send/x", "").code == 404);
+  finish();
+}
+
 static void test_a_busy_upload_is_409_and_touches_no_flash(void) {
   prepare();
   start();
@@ -975,6 +992,7 @@ int main(void) {
   test_plain_http_redirects_on_host();
   test_an_empty_host_without_a_fallback_gets_400();
   test_microcode_route_is_exact();
+  test_microcode_send_takes_a_post_of_the_controller_only();
   test_a_busy_upload_is_409_and_touches_no_flash();
   test_an_upload_is_written_to_flash_as_it_arrives();
   test_status_line_once_a_minute();

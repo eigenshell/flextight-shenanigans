@@ -286,10 +286,8 @@ void sc_microcode_get(sc_api_reply* reply) {
                     SCANNERS[scanner], stored, STATES[upload], error);
 }
 
-static void bring_up_then_tell_the_page(void* context) {
-  (void)context;
-  char reason[SC_SCANNER_REASON_BYTES] = "";
-  int32_t answer = sc_scanner_bring_up(reason);
+static void end_the_upload_then_tell_the_page(int32_t answer,
+                                              const char* reason) {
   shared_under_lock_state* shared = &g_microcode.shared;
   sc_lock_take(&shared->lock);
   if(answer == 0) {
@@ -301,6 +299,20 @@ static void bring_up_then_tell_the_page(void* context) {
   }
   sc_lock_give(&shared->lock);
   tell_the_page_the_microcode_changed();
+}
+
+static void bring_up_then_tell_the_page(void* context) {
+  (void)context;
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  int32_t answer = sc_scanner_bring_up(reason);
+  end_the_upload_then_tell_the_page(answer, reason);
+}
+
+static void send_the_stored_one_then_tell_the_page(void* context) {
+  (void)context;
+  char reason[SC_SCANNER_REASON_BYTES] = "";
+  int32_t answer = sc_scanner_send_the_stored_microcode(reason);
+  end_the_upload_then_tell_the_page(answer, reason);
 }
 
 static bool save_the_checked_image(const uint8_t* checked_image,
@@ -403,23 +415,54 @@ static void finish_the_upload(void* upload, const sc_conn_request* request,
   }
 }
 
+static const char* say_why_busy_with_the_lock_held_or_null(bool has_job) {
+  const shared_under_lock_state* shared = &g_microcode.shared;
+  if(has_job) return "busy: a task is queued or running";
+  if(shared->last_upload == SC_SCANNER_UPLOAD_RUNNING)
+    return "busy: the microcode is being sent to the scanner";
+  if(shared->is_storing)
+    return "busy: another microcode upload is being stored";
+  return NULL;
+}
+
 static const char* start_storing_or_say_why_busy(bool has_job) {
   shared_under_lock_state* shared = &g_microcode.shared;
   sc_lock_take(&shared->lock);
-  bool is_sending_to_the_scanner =
-    shared->last_upload == SC_SCANNER_UPLOAD_RUNNING;
-  bool is_storing_another = shared->is_storing;
-  bool is_free = has_job == false &&
-                 is_sending_to_the_scanner == false &&
-                 is_storing_another == false;
-  if(is_free) shared->is_storing = true;
+  const char* busy = say_why_busy_with_the_lock_held_or_null(has_job);
+  if(busy == NULL) shared->is_storing = true;
   sc_lock_give(&shared->lock);
-  if(has_job) return "busy: a task is queued or running";
-  if(is_sending_to_the_scanner)
-    return "busy: the microcode is being sent to the scanner";
-  if(is_storing_another)
-    return "busy: another microcode upload is being stored";
-  return NULL;
+  return busy;
+}
+
+static const char* start_sending_or_say_why_not(bool has_job) {
+  shared_under_lock_state* shared = &g_microcode.shared;
+  sc_lock_take(&shared->lock);
+  const char* why_not = say_why_busy_with_the_lock_held_or_null(has_job);
+  if(why_not == NULL && shared->is_stored == false)
+    why_not = "no microcode is stored";
+  if(why_not == NULL &&
+     shared->scanner_seen_at_last_open != SC_SCANNER_SEEN_RUNNING)
+    why_not = "the scanner does not run its microcode";
+  if(why_not == NULL)
+    set_upload_with_the_lock_held(SC_SCANNER_UPLOAD_RUNNING, NULL);
+  sc_lock_give(&shared->lock);
+  return why_not;
+}
+
+void sc_microcode_send(sc_api_reply* reply, bool has_job_read_before_the_call) {
+  const char* why_not =
+    start_sending_or_say_why_not(has_job_read_before_the_call);
+  if(why_not != NULL) {
+    sc_api_reply_error(reply, 409, why_not);
+    return;
+  }
+  tell_the_page_the_microcode_changed();
+  if(sc_queue_post_call(g_microcode.config->queue,
+                        send_the_stored_one_then_tell_the_page,
+                        NULL) == false) {
+    note_upload(NULL, SC_SCANNER_UPLOAD_FAILED, CANNOT_START_THE_UPLOAD_REASON);
+  }
+  sc_api_reply_json(reply, 202, "{\"uploading\":true}");
 }
 
 sc_conn_body_destination sc_microcode_upload_destination(
