@@ -1884,7 +1884,7 @@ def test_engine_tasks_are_the_queue_bodies(tools, tmp_path):
 
 
 @needs_cc
-def test_engine_single_pass_tasks_say_so_and_read_the_focus_three_times(
+def test_engine_single_pass_tasks_say_so_and_read_the_focus_five_times(
         tools, tmp_path):
     as_ever = cli_tasks(tools, tmp_path, probing_frames=(1, 2),
                         sizes_by_frame=ONE_SIZE_BY_FRAME)
@@ -1895,7 +1895,7 @@ def test_engine_single_pass_tasks_say_so_and_read_the_focus_three_times(
     assert not any("single_pass" in t["task"] for t in as_ever)
     step = half_dof95_down_to_50(1729)
     assert [t["task"]["focus"].get("sweep") for t in got] == \
-        [[step, 0, -step]] * 2 + [None] * (len(got) - 2)
+        [[2 * step, step, 0, -step, -2 * step]] * 2 + [None] * (len(got) - 2)
     assert [t["task"]["window"] for t in got] == \
         [t["task"]["window"] for t in as_ever]
 
