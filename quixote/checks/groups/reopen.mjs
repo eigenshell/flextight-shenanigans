@@ -72,7 +72,20 @@ async function theSecondScanStaysAsItWas(t, { isHeld, press }) {
   assert.deepEqual((await tasksOf(server)).filter(({ strip }) => strip === SECOND_ID), []);
   page.close();
 }
+async function theSecondScanStaysAsItWasAfterEach(t, presses) {
+  for (const [name, pressed] of Object.entries(presses))
+    await theSecondScanStaysAsItWas(t, pressed).catch((error) => {
+      throw new Error(name + ": " + error.message, { cause: error });
+    });
+}
 const asksForTheTable = (op, [call]) => op === "queue" && call === "table";
+const CROPPED = "{ x: 60, y: 60, w: 300, h: 200 }";
+const EDITS = {
+  cropBefore: { isHeld: (op) => op === "frameLabels", press: (page) => page.run("void crop(frame(1), " + CROPPED + ")") },
+  cropAfter: { isHeld: (op) => op === "frameBox", press: (page) => page.run("void crop(frame(1), " + CROPPED + ")") },
+  merge: { isHeld: (op) => op === "frameLabels", press: (page) => page.$("mg").click() },
+  plan: { isHeld: (op) => op === "planFrames", press: (page) => page.run("void crop(frame(1), " + CROPPED + ")") },
+};
 const PRESSES = {
   confirm: {
     isHeld: asksForTheTable,
@@ -101,10 +114,29 @@ const PRESSES = {
 
 export const checks = {
   async pressedthenleft(t) {
-    for (const [name, pressed] of Object.entries(PRESSES))
-      await theSecondScanStaysAsItWas(t, pressed).catch((error) => {
-        throw new Error(name + ": " + error.message, { cause: error });
-      });
+    await theSecondScanStaysAsItWasAfterEach(t, PRESSES);
+  },
+
+  async editedthenleft(t) {
+    await theSecondScanStaysAsItWasAfterEach(t, EDITS);
+  },
+
+  async leftwithaquestion(t) {
+    const film = await t.landed(),
+      { disk } = film;
+    addSecondScan(disk, SECOND);
+    const page = await openReview(t, { film }),
+      before = disk.text(SECOND_RECORD);
+    await confirmFrame(page, 1);
+    await frameIsSaved(page, 1);
+    page.run("void crop(frame(1), " + CROPPED + ")");
+    await page.until('$("dlg").open', "the question");
+    page.go("s=" + SECOND);
+    await theReviewIsAtRest(page, SECOND_ID);
+    assert.ok(!page.$("dlg").open, "the first scan's question is asked in the second");
+    await page.noMoreWork();
+    await everythingIsWritten(page);
+    assert.ok(disk.text(SECOND_RECORD) === before, "the second scan's record changed");
   },
 
   async tasksunread(t) {

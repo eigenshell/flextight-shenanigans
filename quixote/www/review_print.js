@@ -226,9 +226,10 @@ async function paperPick(paper) {
   if (await isMade) paperPicked(paper);
 }
 async function newFrameTakesPaper(n, paper) {
+  const papers = framePapers;
   try {
     await ft("framePaper", n, paper);
-    framePapers[n] = paper;
+    papers[n] = paper;
   } catch (e) {
     st(textForUser(e, frameSaid(n) + ": its paper could not be set"), 1);
   }

@@ -27,6 +27,16 @@ async function afterEdit(r) {
 const FRAME_EDITS_THE_ENGINE_EXPLAINS = /^frame(Box|Add|Split|Merge)$/;
 const frameEditWhy = (e) =>
   e && FRAME_EDITS_THE_ENGINE_EXPLAINS.test(e.op) ? e.message : textForUser(e, "this edit could not be made: nothing changed");
+function throwIfNotOpen(action) {
+  if (!action.isOfTheOpenScan()) throw new Error("another scan was opened first");
+}
+async function editOf(action, op, ...args) {
+  await ft("frameLabels", frameLabels());
+  throwIfNotOpen(action);
+  const edited = await ft(op, ...args);
+  throwIfNotOpen(action);
+  return edited;
+}
 const touchedAlreadyCut = (touched) => touched.filter((n) => framesWithDngInLibrary.includes(n));
 async function boxesChangedSince(before, numbersOfTheEdit, action, readFrames, log) {
   try {
@@ -41,19 +51,18 @@ const framesIn = (...boxesByFrame) => [...new Set(boxesByFrame.flatMap((boxes) =
 function doEdit(op, touched, run, action, fieldsOf) {
   return inTurn(async () => {
     const snap = await undoSnap(op, touched),
-      isOfTheOpenScan = action.isOfTheOpenScan(),
       before = frameBoxes(),
       causes = (touched || []).map((n) => latestBoxLine(n, action.scanId));
     let r;
     try {
-      await ft("frameLabels", frameLabels());
       r = await run();
+      throwIfNotOpen(action);
     } catch (e) {
+      if (!action.isOfTheOpenScan()) return void action.notDone({}, causes);
       const refused = frameEditWhy(e);
       action.notDone({ refused }, causes);
       return st(refused, 1);
     }
-    if (!isOfTheOpenScan) action.notDone({}, causes);
     if (snap && !touched) snap.nums = r.n.slice();
     for (const n of touchedAlreadyCut(touched || [])) {
       rescan.add(n);
@@ -63,8 +72,9 @@ function doEdit(op, touched, run, action, fieldsOf) {
       const edit = action.done(fieldsOf(r, boxes), causes);
       if (edit) boxesAreSetBy(edit, action.scanId, [...r.n, ...framesIn(boxes.before, boxes.after)]);
     });
+    if (!action.isOfTheOpenScan()) return;
     await afterEdit(r);
-    await undoPush(snap);
+    if (action.isOfTheOpenScan()) await undoPush(snap);
     return r;
   });
 }
@@ -115,25 +125,23 @@ async function cropNow(f, b, move, answers) {
       drawBig();
     };
   try {
-    await ft("frameLabels", frameLabels());
-    await ft("frameBox", f.n, [b.x, b.y, b.w, b.h], meta);
+    await editOf(move, "frameBox", f.n, [b.x, b.y, b.w, b.h], meta);
   } catch (e) {
+    if (!move.isOfTheOpenScan()) return move.notDone({ from }, causes);
     move.notDone({ from, refused: frameEditWhy(e) }, causes);
     return refuse(e);
   }
   try {
-    const boxRead = await boxTheEngineKept(f.n).catch(() => NOT_READ),
-      kept = move.isOfTheOpenScan() ? boxRead : NOT_READ;
-    if (now) {
-      logTheMove(move, { n: f.n, from, asked: frameBox(b), kept }, causes);
-      boxesKeptByTheEngine.set(now, kept);
-      const isRescanAnswered = answers.length > 0;
-      if (isRescanAnswered) {
-        rescan.add(f.n);
-        decisionTaken(f.n, "confirmed");
-      }
-    } else move.notDone({ from }, causes);
-    Object.assign(f, { x: b.x, y: b.y, w: b.w, h: b.h });
+    const kept = await boxTheEngineKept(f.n).catch(() => NOT_READ);
+    if (!now || !move.isOfTheOpenScan()) return move.notDone({ from }, causes);
+    logTheMove(move, { n: f.n, from, asked: frameBox(b), kept }, causes);
+    boxesKeptByTheEngine.set(now, kept);
+    const isRescanAnswered = answers.length > 0;
+    if (isRescanAnswered) {
+      rescan.add(f.n);
+      decisionTaken(f.n, "confirmed");
+    }
+    Object.assign(now, { x: b.x, y: b.y, w: b.w, h: b.h });
     sortFrames();
     if (!pvOpen()) await putJob();
     bigPrint = null;
@@ -141,7 +149,7 @@ async function cropNow(f, b, move, answers) {
     drawStrip();
     jobs();
     maybeStart();
-    await undoPush(snap);
+    if (move.isOfTheOpenScan()) await undoPush(snap);
   } catch (e) {
     refuse(e);
   }
@@ -163,7 +171,7 @@ async function splitFrame() {
     ft("splitCut", f.x, f.w, splitCutPreviewPx, lastFrameTap ? lastFrameTap.n : NaN, lastFrameTap ? lastFrameTap.x : NaN, f.n));
   const cutInTwo = async () => {
     const paper = paperOf(f.n),
-      cut = await ft("frameSplit", f.n, at, meta);
+      cut = await editOf(split, "frameSplit", f.n, at, meta);
     for (const n of cut.n) if (n !== f.n) await newFrameTakesPaper(n, paper);
     return cut;
   };
@@ -197,7 +205,7 @@ async function mergeNext() {
     }
   }
   const r = await doEdit("merge", both, () =>
-    ft("frameMerge", f.n, meta),
+    editOf(merge, "frameMerge", f.n, meta),
     merge,
     (r, boxes) => ({ frames: framesOfEdit(both, r), ...boxes }),
   );
@@ -208,7 +216,10 @@ const ask = (q) =>
     const d = $("dlg");
     $("dq").textContent = q;
     d.showModal();
+    const leftWithoutAnAnswer = () => asActor("page", () => done("cancel"));
+    addEventListener("hashchange", leftWithoutAnAnswer);
     const done = (v) => {
+      removeEventListener("hashchange", leftWithoutAnAnswer);
       d.close();
       d.onkeydown = null;
       y({ answer: v, answeredBy: actedBy() });
