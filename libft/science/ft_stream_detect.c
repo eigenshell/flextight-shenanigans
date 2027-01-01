@@ -26,6 +26,9 @@
 #define DENSEST_TRANSMITTANCE 1e-4
 #define JOB_MAX_FILM_BASE_DENSITY 4.5
 #define NO_LINE -1
+#define LINES_FILM_MUST_GO_ON_AFTER_A_NEW_BASE 3
+#define UNCLEAR_GAP_MIN_BASE_SHARE 0.85
+#define UNCLEAR_GAP_MIN_LINES 3
 #define UNEXPOSED_FILM_MAX_BLOCK_SPREAD_DENSITY 0.04
 #define FAINT_COLUMN_MIN_DENSITY_OVER_BARE_FILM 0.02
 #define BARE_FILM_MAX_TIMES_THE_EVENEST_SPREAD 2
@@ -108,6 +111,11 @@ bool ft_find_frame_rules(const char* holder_id, ft_frame_rules* rules) {
     }
   }
   return false;
+}
+
+static int64_t get_recent_line_slot(const ft_stream_detector* d,
+                                    int64_t line_number) {
+  return line_number % (d->grid_cut_after_lines + 1);
 }
 
 static int32_t get_band_block_count(const ft_stream_detector* d) {
@@ -199,12 +207,15 @@ int32_t ft_init_stream_detector(ft_stream_detector* detector,
            3 *
            (size_t)d->run_ending_gap_lines *
            sizeof *d->recent_band_block_densities);
+  d->is_recent_line_mostly_base = calloc((size_t)d->grid_cut_after_lines + 1,
+                                         sizeof *d->is_recent_line_mostly_base);
   if(d->open_run_density_histograms == NULL ||
      d->open_run_film_lines_per_column == NULL ||
      d->faint_density_sum_per_column == NULL ||
      d->faint_film_lines_per_column == NULL ||
      d->band_block_densities == NULL ||
-     d->recent_band_block_densities == NULL) {
+     d->recent_band_block_densities == NULL ||
+     d->is_recent_line_mostly_base == NULL) {
     ft_free_stream_detector(d);
     return ft_fail(error, "stream detect: out of memory");
   }
@@ -218,20 +229,22 @@ void ft_free_stream_detector(ft_stream_detector* detector) {
   free(detector->faint_film_lines_per_column);
   free(detector->band_block_densities);
   free(detector->recent_band_block_densities);
+  free(detector->is_recent_line_mostly_base);
   detector->open_run_density_histograms = NULL;
   detector->open_run_film_lines_per_column = NULL;
   detector->faint_density_sum_per_column = NULL;
   detector->faint_film_lines_per_column = NULL;
   detector->band_block_densities = NULL;
   detector->recent_band_block_densities = NULL;
+  detector->is_recent_line_mostly_base = NULL;
 }
 
 bool ft_get_stream_base(const ft_stream_detector* detector,
                         float base_transmittance_out[3]) {
-  if(detector->has_base == false) return false;
+  if(detector->base.is_known == false) return false;
   for(uint32_t channel = 0; channel < 3; channel++) {
     base_transmittance_out[channel] =
-      (float)pow(10, -detector->base_density[channel]);
+      (float)pow(10, -detector->base.density[channel]);
   }
   return true;
 }
@@ -239,26 +252,47 @@ bool ft_get_stream_base(const ft_stream_detector* detector,
 static void set_base_to_median_of_samples(ft_stream_detector* d) {
   float values[FT_STREAM_DETECT_BASE_SAMPLES_MAX];
   for(uint32_t channel = 0; channel < 3; channel++) {
-    for(int32_t index = 0; index < d->base_sample_count; index++) {
-      values[index] = d->base_sample_ring[index][channel];
+    for(int32_t index = 0; index < d->base.sample_count; index++) {
+      values[index] = d->base.sample_ring[index][channel];
     }
-    d->base_density[channel] = ft_select_kth_float(values, d->base_sample_count,
-                                                   d->base_sample_count / 2);
+    d->base.density[channel] = ft_select_kth_float(values, d->base.sample_count,
+                                                   d->base.sample_count / 2);
   }
-  d->has_base = true;
+  d->base.is_known = true;
 }
 
 static void push_base_sample(ft_stream_detector* d, const float* densities,
                              bool should_empty_samples_first) {
   if(should_empty_samples_first) {
-    d->base_sample_count = 0;
-    d->base_sample_next = 0;
+    d->base.sample_count = 0;
+    d->base.sample_next = 0;
   }
-  memcpy(d->base_sample_ring[d->base_sample_next], densities,
-         sizeof d->base_sample_ring[0]);
-  d->base_sample_next = (d->base_sample_next + 1) % d->base_samples_kept_max;
-  if(d->base_sample_count < d->base_samples_kept_max) d->base_sample_count++;
+  memcpy(d->base.sample_ring[d->base.sample_next], densities,
+         sizeof d->base.sample_ring[0]);
+  d->base.sample_next = (d->base.sample_next + 1) % d->base_samples_kept_max;
+  if(d->base.sample_count < d->base_samples_kept_max) d->base.sample_count++;
   set_base_to_median_of_samples(d);
+}
+
+static void start_new_base_on_trial(ft_stream_detector* d,
+                                    const float* densities) {
+  if(d->is_newest_base_on_trial == false) d->base_before_the_newest = d->base;
+  d->is_newest_base_on_trial = true;
+  d->newest_base_line = d->lines_fed;
+  push_base_sample(d, densities, true);
+}
+
+static void trust_newest_base_once_film_goes_on(ft_stream_detector* d,
+                                                int64_t line_number) {
+  if(line_number - d->newest_base_line >
+     LINES_FILM_MUST_GO_ON_AFTER_A_NEW_BASE) {
+    d->is_newest_base_on_trial = false;
+  }
+}
+
+static void drop_newest_base_if_on_trial(ft_stream_detector* d) {
+  if(d->is_newest_base_on_trial) d->base = d->base_before_the_newest;
+  d->is_newest_base_on_trial = false;
 }
 
 static void clear_faint_columns(ft_stream_detector* d) {
@@ -292,8 +326,8 @@ static int64_t count_lines_denser_than_the_base(const ft_stream_detector* d,
                                                 uint32_t channel) {
   int64_t count = 0;
   double base = 0;
-  if(d->has_base) {
-    base = d->base_density[channel];
+  if(d->base.is_known) {
+    base = d->base.density[channel];
   } else if(d->has_thinnest_film_density) {
     base = d->thinnest_film_density[channel];
   }
@@ -489,6 +523,26 @@ static void track_thinnest_film_density(ft_stream_detector* d,
   d->has_thinnest_film_density = true;
 }
 
+static bool is_latest_line_mostly_base(const ft_stream_detector* d) {
+  if(d->base.is_known == false) return false;
+  int32_t count = get_band_block_count(d);
+  const float* densities = d->recent_band_block_densities +
+                           (d->lines_fed % d->run_ending_gap_lines) * 3 * count;
+  int32_t base_blocks = 0;
+  for(int32_t block = 0; block < count; block++) {
+    bool is_near = true;
+    for(int32_t channel = 0; channel < 3; channel++) {
+      double difference =
+        densities[channel * count + block] - d->base.density[channel];
+      if(fabs(difference) > FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY) {
+        is_near = false;
+      }
+    }
+    base_blocks += is_near;
+  }
+  return base_blocks >= UNCLEAR_GAP_MIN_BASE_SHARE * count;
+}
+
 static line_kind classify_line_and_update_base(ft_stream_detector* d,
                                                const float* line) {
   int32_t band_pixels = d->band_end_column_exclusive - d->band_start_column;
@@ -553,25 +607,27 @@ static line_kind classify_line_and_update_base(ft_stream_detector* d,
   if(is_flat) {
     double mean_difference = 0;
     bool is_near = true;
-    for(uint32_t channel = 0; channel < 3 && d->has_base; channel++) {
-      double difference = percentile50[channel] - d->base_density[channel];
+    for(uint32_t channel = 0; channel < 3 && d->base.is_known; channel++) {
+      double difference = percentile50[channel] - d->base.density[channel];
       mean_difference += difference / 3;
       if(!(fabs(difference) <= FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY)) {
         is_near = false;
       }
     }
     bool is_new_base =
-      d->has_base == false ||
+      d->base.is_known == false ||
       mean_difference < -FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY;
     if(is_new_base) {
-      push_base_sample(d, percentile50, true);
+      start_new_base_on_trial(d, percentile50);
     } else if(is_near) {
       push_base_sample(d, percentile50, false);
     }
   }
-  bool is_gap = d->has_base;
+  d->is_recent_line_mostly_base[get_recent_line_slot(d, d->lines_fed)] =
+    is_latest_line_mostly_base(d);
+  bool is_gap = d->base.is_known;
   for(uint32_t channel = 0; channel < 3 && is_gap; channel++) {
-    double base = d->base_density[channel];
+    double base = d->base.density[channel];
     is_gap =
       percentile3[channel] >= base - FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY &&
       percentile97[channel] <= base + FT_STREAM_DETECT_GAP_NEAR_BASE_DENSITY;
@@ -700,6 +756,50 @@ static void end_open_run_at_film_end(ft_stream_detector* d,
   d->bare_film_end_line = NO_LINE;
 }
 
+typedef struct unclear_gap {
+  int64_t start_line;
+  int64_t end_line_exclusive;
+} unclear_gap;
+
+static unclear_gap find_longest_unclear_gap_where_a_frame_can_end(
+  const ft_stream_detector* d, int64_t line_number) {
+  unclear_gap longest = {NO_LINE, NO_LINE};
+  int64_t first_line =
+    d->open_run_start_line +
+    (int64_t)(d->rules.lengths[0].min_between_gaps_mm / d->axes.mm_per_line);
+  int64_t gap_start_line = first_line;
+  for(int64_t line = first_line; line <= line_number; line++) {
+    if(d->is_recent_line_mostly_base[get_recent_line_slot(d, line)]) continue;
+    int64_t gap_lines = line - gap_start_line;
+    double frame_mm =
+      (gap_start_line - d->open_run_start_line) * d->axes.mm_per_line;
+    if(gap_lines >= UNCLEAR_GAP_MIN_LINES &&
+       gap_lines > longest.end_line_exclusive - longest.start_line &&
+       classify_run(&d->rules, frame_mm, true) != FT_FRAME_PARTIAL) {
+      longest.start_line = gap_start_line;
+      longest.end_line_exclusive = line;
+    }
+    gap_start_line = line + 1;
+  }
+  return longest;
+}
+
+static void cut_run_past_the_grid(ft_stream_detector* d, int64_t line_number) {
+  unclear_gap gap =
+    find_longest_unclear_gap_where_a_frame_can_end(d, line_number);
+  bool is_cut_by_grid = gap.start_line == NO_LINE;
+  if(is_cut_by_grid) {
+    int64_t cut = d->open_run_start_line + d->grid_cut_at_lines_from_run_start;
+    gap.start_line = cut;
+    gap.end_line_exclusive = cut;
+  }
+  seal_run(d, d->open_run_start_line, gap.start_line, true, true,
+           is_cut_by_grid);
+  d->open_run_start_line = gap.end_line_exclusive;
+  d->is_open_run_started_at_gap_or_cut = true;
+  clear_open_run_histograms(d);
+}
+
 uint32_t ft_detect_stream_line(ft_stream_detector* detector,
                                const float* line_transmittance_rgb) {
   ft_stream_detector* d = detector;
@@ -707,10 +807,12 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
   line_kind kind = classify_line_and_update_base(d, line);
   int64_t line_number = d->lines_fed;
   d->lines_fed++;
+  trust_newest_base_once_film_goes_on(d, line_number);
   uint32_t sealed_before = d->frame_count;
 
   switch(kind) {
     case LINE_NO_FILM:
+      drop_newest_base_if_on_trial(d);
       end_open_run_at_film_end(d, line_number);
       d->is_last_run_ended_by_gap = false;
       return d->frame_count - sealed_before;
@@ -778,13 +880,7 @@ uint32_t ft_detect_stream_line(ft_stream_detector* detector,
   }
   bool is_run_past_the_grid =
     line_number + 1 - d->open_run_start_line > d->grid_cut_after_lines;
-  if(is_run_past_the_grid) {
-    int64_t cut = d->open_run_start_line + d->grid_cut_at_lines_from_run_start;
-    seal_run(d, d->open_run_start_line, cut, true, true, true);
-    d->open_run_start_line = cut;
-    d->is_open_run_started_at_gap_or_cut = true;
-    clear_open_run_histograms(d);
-  }
+  if(is_run_past_the_grid) cut_run_past_the_grid(d, line_number);
   return d->frame_count - sealed_before;
 }
 
