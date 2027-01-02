@@ -7,44 +7,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  format:
+  quick:
     if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out with CI_PUSH_TOKEN, so a pushed format fix starts its own checked run
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ secrets.CI_PUSH_TOKEN || github.token }}
-      - name: Format
-        run: >-
-          git ls-files -z '*.c' '*.h' |
-          xargs -0 uvx --offline "clang-format==$CLANG_FORMAT_VERSION" -i
-      - name: Commit the fix
-        if: >-
-          github.event_name == 'push' &&
-          startsWith(github.ref, 'refs/heads/') &&
-          github.ref != 'refs/heads/main'
-        env:
-          HAVE_PUSH_TOKEN: ${{ secrets.CI_PUSH_TOKEN != '' }}
-        run: |
-          git config --global --add safe.directory "$PWD"
-          if git diff --quiet; then exit 0; fi
-          git diff --stat
-          git config user.name "forgejo-actions"
-          git config user.email "forgejo-actions@noreply.localhost"
-          git commit -qam "style: clang-format"
-          git push origin "HEAD:${GITHUB_REF#refs/heads/}"
-          if [ "$HAVE_PUSH_TOKEN" != "true" ]; then
-            echo "::warning::no CI_PUSH_TOKEN secret: push again for checks on the fixed commit"
-          fi
-      - name: Check formatting
-        run: git diff --exit-code --stat
-
-  hygiene:
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
+    timeout-minutes: 5
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
@@ -52,17 +18,6 @@ jobs:
         run: ft-checkout --all-history && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
-      - name: No vendor data, notes, traces or scans
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          git config --global --add safe.directory "$PWD"
-          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            range="$BEFORE..HEAD"
-          else
-            range="origin/main..HEAD"
-          fi
-          .forgejo/hygiene.sh "$range"
       - name: The Pico's RAM budget never rises, checked by main's copy of the check
         run: |
           git config --global --add safe.directory "$PWD"
@@ -72,22 +27,15 @@ jobs:
           else
             .forgejo/ram-ceiling.sh check "$base"
           fi
-      - name: Every workflow runs in the CI image its Dockerfile names
-        run: tools/ci-image.sh check
-      - name: No new comments, and each file's count only falls
-        run: python3 .forgejo/comments.py check
-      - name: No bare timer in the page
-        run: quixote/lint-timers.sh
-      - name: The page reaches Sancho only through its HTTP API
-        run: quixote/sancho-only-over-http.sh
-      - name: No internal codename or old app name shown to the user
-        run: python3 .forgejo/codenames.py
-      - name: The Git server is called Forgejo
-        run: .forgejo/server-name.sh tree
+      - name: Formatting, what may be public, names and comments, ESLint, and the queue's model
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: tools/suite.sh format hygiene lint model
 
-  lint:
+  builds:
     if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
+    timeout-minutes: 15
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
@@ -95,207 +43,18 @@ jobs:
         run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
-      - name: ESLint on quixote/www
-        run: make -C quixote/lint
-      - name: The page's shell renders from the first packet
-        run: make -C quixote/lint first-packet
-
-  page:
-    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: Every feature in the page's feature map works in a real browser
-        run: make -C tools/page check WASI_SDK="$WASI_SDK"
-      - name: A broken feature map still fails, so the check is not blind
-        run: make -C tools/page check-fails-on-a-broken-map WASI_SDK="$WASI_SDK"
-      - name: The page's own checks pass without a browser
-        run: make -C quixote/checks node WASI_SDK="$WASI_SDK"
-
-  model:
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: No frame is scanned twice or lost, and no two share a number
-        run: make -C tests/tla check TLA_JAR="$TLA_JAR"
-      - name: The model still catches the double scan without the page's guard
-        run: make -C tests/tla check-guard-matters TLA_JAR="$TLA_JAR"
-
-  build:
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: Build everything, failing on any warning
-        run: |
-          set -o pipefail
-          make 2>&1 | tee -a build.log
-          make -C quixote/engine wasm WASI_SDK="$WASI_SDK" 2>&1 | tee -a build.log
-          make -C libft tests layering 2>&1 | tee -a build.log
-          if grep -n "warning:" build.log; then
-            echo "::error::the build printed warnings"
-            exit 1
-          fi
-
-  browser:
-    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: Sancho's browser platform builds to wasm without warnings; its fibers, its WASI runtime and the page bridge on the wasm scan server pass
-        run: |
-          set -o pipefail
-          eval "$(VDS_SITE_DEPS="$(dirname "$WASI_SDK")" tools/site/deps.sh)"
-          make -C sancho/browser -j 2 2>&1 | tee browser.log
-          if grep -n "warning:" browser.log; then
-            echo "::error::the browser build printed warnings"
-            exit 1
-          fi
-          make -C sancho/browser test
-          node sancho/browser/test/test_page_bridge.mjs wasm
-
-  windows:
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: Sancho's Windows platform cross-builds, 32-bit as FlexColor's SCSI calls need, without warnings
-        run: |
-          set -o pipefail
-          apt-get update -q
-          apt-get install -yq --no-install-recommends gcc-mingw-w64-i686
-          make -C sancho/windows -j 2 MBEDTLS_36_DIR="$PICO_SDK_PATH/lib/mbedtls" 2>&1 | tee windows.log
-          if grep -n "warning:" windows.log; then
-            echo "::error::the Windows build printed warnings"
-            exit 1
-          fi
-          test -s sancho/windows/ftwebd.exe
-          test -s sancho/windows/ftwebd_simulated.exe
-
-  pico:
-    if: ${{ !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: The Pico's static RAM stays within its budget
-        run: make -C sancho/posix ram-budget
-      - name: The page's ftweb.wasm the server image embeds, failing on any warning
-        run: |
-          set -o pipefail
-          make -C quixote/engine www 2>&1 | tee page.log
-          if grep -n "warning:" page.log; then
-            echo "::error::the page's build printed warnings"
-            exit 1
-          fi
-      - name: Build the image, failing on our warnings but not the SDK's
-        env:
-          CMAKE_BUILD_PARALLEL_LEVEL: "1"
-        run: |
-          set -o pipefail
-          git config --global --add safe.directory "$PWD"
-          build=/tmp/sancho-pico-build
-          cmake -S sancho/pico -B "$build" -G Ninja \
-            -DPICO_SDK_PATH="$PICO_SDK_PATH" \
-            -Dpicotool_DIR="$PICOTOOL/picotool" 2>&1 | tee pico.log
-          cmake --build "$build" 2>&1 | tee -a pico.log
-          warning_in_our_tree='^(sancho|libft|quixote)/[^ :]+:[0-9]+(:[0-9]+)?: warning:'
-          if sed "s|^$PWD/||" pico.log | grep -En "$warning_in_our_tree"; then
-            echo "::error::the firmware build printed warnings"
-            exit 1
-          fi
-          for image in sancho_pico; do
-            if [ ! -s "$build/$image.uf2" ]; then
-              echo "::error::no $image.uf2"
-              exit 1
-            fi
-          done
-          ls -l "$build"/*.uf2
-      - name: The flash budget, as the issue CI would open over the page's soft limit
-        run: python3 .forgejo/flash_budget_issue.py /tmp/sancho-pico-build/flash_budget.json --dry-run
+      - name: Linux, the page, Windows and the Pico build without warnings, the Pico within its RAM and flash
+        run: tools/suite.sh build windows pico
       - name: Open, note or close the flash budget issue from main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           FORGEJO_TOKEN: ${{ secrets.ISSUETOKEN }}
-        run: python3 .forgejo/flash_budget_issue.py /tmp/sancho-pico-build/flash_budget.json
+        run: python3 .forgejo/flash_budget_issue.py sancho/pico/build/flash_budget.json
 
-  sanitize:
+  tests:
     if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
     runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    env:
-      CFLAGS: >-
-        -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
-        -fsanitize=address,undefined -fno-sanitize-recover=all
-        -Wall -Wextra -Wpedantic
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: Sancho tests
-        run: make -C sancho test
-      - name: Sancho's Linux platform tests
-        run: make -C sancho/posix test
-      - name: Every Pico host test, the SDK's lwIP ones included
-        run: make -C sancho/pico/test sanitize
-      - name: qx's HTTP, event stream, trust, record and WebSocket readers
-        run: make -C quixote/cli test
-
-  sanitize-engine:
-    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    env:
-      CFLAGS: >-
-        -std=c99 -O1 -g -D_FORTIFY_SOURCE=3 -fno-omit-frame-pointer
-        -fsanitize=address,undefined -fno-sanitize-recover=all
-        -Wall -Wextra -Wpedantic
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - name: libft tests
-        run: make -C libft test
-      - name: the engine's modules (the page's logic in C)
-        run: make -C quixote/engine test
-
-  pytest:
-    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
+    timeout-minutes: 20
     container:
       image: ft-ci:f8cb81ed2d9a
     steps:
@@ -303,55 +62,5 @@ jobs:
         run: ft-checkout && .forgejo/merge-main.sh
         env:
           TOKEN: ${{ github.token }}
-      - run: uv sync --extra test
-      - name: Sancho's server and the tools
-        env:
-          FILES: >-
-            tests/test_ftwebd.py tests/test_ftwebd_microcode.py tests/test_emulated.py
-            tests/test_sancho.py tests/test_ci.py tests/test_comments.py
-            tests/test_check_image_budget.py tests/test_flash_budget_issue.py
-            tests/test_fwpatch.py tests/test_spti_logger.py tests/test_xc4k_extract.py
-        run: &pytest_on_these_files |
-          limit=$(cat /sys/fs/cgroup/memory.max)
-          workers=2
-          seconds_for_these_files=180
-          if [ "$limit" != max ] && [ "$limit" -lt $((4 << 30)) ]; then
-            workers=0
-            seconds_for_these_files=360
-          fi
-          timeout "$seconds_for_these_files" uv run --extra test pytest -n "$workers" $FILES
-
-  pytest-qx:
-    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - run: uv sync --extra test
-      - name: qx, the command line
-        env:
-          FILES: >-
-            tests/test_cli.py
-        run: *pytest_on_these_files
-
-  pytest-engine:
-    if: ${{ github.event_name != 'push' && !startsWith(github.event.pull_request.title, 'WIP:') }}
-    runs-on: docker
-    container:
-      image: ft-ci:f8cb81ed2d9a
-    steps:
-      - name: Check out from Forgejo
-        run: ft-checkout && .forgejo/merge-main.sh
-        env:
-          TOKEN: ${{ github.token }}
-      - run: uv sync --extra test
-      - name: The engine the page and qx run
-        env:
-          FILES: >-
-            tests/test_ftweb.py tests/test_orient.py tests/test_exposure_advice.py
-            tests/test_embed_page.py
-        run: *pytest_on_these_files
+      - name: Every test, the GPU's on the iGPU and never on SwiftShader
+        run: tools/suite.sh sanitize pytest gpu page browser

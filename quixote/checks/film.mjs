@@ -7,15 +7,17 @@ import { openPage, until } from "./page.mjs";
 import { startServer } from "./server.mjs";
 
 const HOLDER = "24x217";
-const SHORT_HOLDER = { label: "24x217 cut short", ppi: 266.6667, end_mm: 124, width_mm: 57.6 };
-const STRIP = { columns: 666, lines: 1301, channels: 3 };
-const FRAME = { firstLine: 41, linesToTheNext: 399, lines: 378, left: 35, right: 291 };
+const SHORT_HOLDER = { label: "24x217 cut short", ppi: 125, end_mm: 124, width_mm: 57.6 };
+const STRIP = { columns: 666, lines: 610, channels: 3 };
+const FRAME = { firstLine: 19, linesToTheNext: 187, lines: 178, left: 193, right: 313 };
 const DARK_LEVEL = 300;
 const CLEAR_LEVEL = 5000;
 const ORANGE_MASK_DENSITIES = [0.21, 0.4, 0.6];
 const DENSE = 1.2;
 const THIN = 0.3;
 const SMALL_WINDOWS_PPI = 525;
+const LENGTH_AND_WIDTH_OF_A_FRAME = /(?<=^window = \S+ \S+ )\S+ \S+/gm;
+const SMALL_FRAME_MM = "12 8";
 const RECORD_END = 5;
 const RECORD_INDEX_AT = 1;
 const PREVIEW_WITHIN_MS = 15000;
@@ -134,12 +136,14 @@ async function previewOnTheServer(server) {
   return { file: "strip@" + boot + "." + id + ".rec", data };
 }
 
-export async function landed({ frames = {}, scan = {}, ...serverOptions } = {}) {
+export async function landed({ frames = {}, scan = {}, areFramesWhole = false, ...serverOptions } = {}) {
   const disk = (await previewedOnce()).copy(),
     server = await startServerWithTheFilm(serverOptions);
   try {
     const { file, data } = await previewOnTheServer(server),
-      record = { ...disk.json(RECORD), ppi: SMALL_WINDOWS_PPI, ...scan };
+      previewed = disk.json(RECORD),
+      job = areFramesWhole ? previewed.job : previewed.job.replace(LENGTH_AND_WIDTH_OF_A_FRAME, SMALL_FRAME_MM),
+      record = { ...previewed, ppi: SMALL_WINDOWS_PPI, job, ...scan };
     record.frames = record.frames.map((frame) => ({ ...frame, ppi: SMALL_WINDOWS_PPI, ...frames[frame.n] }));
     disk.put(RECORD, record);
     disk.put(SPOOLS + file, data);

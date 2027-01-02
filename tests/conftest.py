@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.node_scripts import end_node
+
 ROOT = Path(__file__).resolve().parent.parent
 WASI_SDK = Path(os.environ.get(
     "WASI_SDK", Path.home() / ".local/opt/wasi-sdk-34.0-x86_64-linux"))
@@ -18,8 +20,7 @@ needs_cc = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None,
     reason="needs make and a C compiler")
 
-WINDOW_DUMP_FULL_PPI = 1500
-SHARE_WINDOW_PPI = WINDOW_DUMP_FULL_PPI // 2
+SHARE_WINDOW_PPI = 525
 JPEG_SOF0_MARKER = b"\xff\xc0"
 
 
@@ -49,19 +50,29 @@ def jpeg_size(jpeg_bytes):
     return width, height
 
 
-@pytest.fixture(scope="module")
-def synthetic_share_window_scan(tmp_path_factory):
+def write_synthetic_window_scan(base, ppi):
     lib = ROOT / "libft"
     r = run_make("-C", lib, "test/window_dump")
     assert r.returncode == 0, r.stdout + r.stderr
-    base = tmp_path_factory.mktemp("window") / "job_win01"
-    subprocess.run([str(lib / "test" / "window_dump"), str(base),
-                    str(SHARE_WINDOW_PPI)], check=True)
+    subprocess.run([str(lib / "test" / "window_dump"), str(base), str(ppi)],
+                   check=True)
     return base
+
+
+@pytest.fixture(scope="module")
+def synthetic_share_window_scan(tmp_path_factory):
+    return write_synthetic_window_scan(
+        tmp_path_factory.mktemp("window") / "job_win01", SHARE_WINDOW_PPI)
 
 BUILD_ONLY_FIXTURES_EVERY_WORKER_MAY_RUN = {
     "binary", "built", "fake", "ftdev", "tools", "wasm"}
 SORT_KEY_SLOWEST_MODULES_FIRST = {"test_ftwebd.py": -2, "test_ftweb.py": -1}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def node_ends_with_its_module():
+    yield
+    end_node()
 
 
 def join_the_xdist_group_of_its_shared_module_fixture(item):

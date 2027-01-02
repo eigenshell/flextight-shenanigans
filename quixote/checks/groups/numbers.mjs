@@ -24,7 +24,7 @@ const numbersInTheRecord = (disk, record = RECORD) => disk.json(record).frames.m
     const text = await page.run("ft")("logRead", page.disk.bytes(SCAN + "scan.log").slice());
     return text.split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter(({ topic }) => topic === topicAsked);
   };
-const confirmedBeforeThePageOpened = (...numbers) => ({ frames: Object.fromEntries(numbers.map((n) => [n, { decision: "confirmed" }])) });
+const confirmedBeforeThePageOpened = (...numbers) => ({ areFramesWhole: true, frames: Object.fromEntries(numbers.map((n) => [n, { decision: "confirmed" }])) });
 async function scanFrame(page, n) {
   await confirmFrame(page, n);
   await frameIsSaved(page, n);
@@ -251,7 +251,7 @@ export const checks = {
 
   async numbernotsaved(t) {
     t.expectError(/./);
-    const film = await t.landed(),
+    const film = await t.landed({ areFramesWhole: true }),
       { disk } = film,
       page = await openReview(t, { film });
     disk.isFull = (path) => path === RECORD;

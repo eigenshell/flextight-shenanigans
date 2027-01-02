@@ -9,6 +9,7 @@
 #include "test/ftest.h"
 
 #define WIDEST_LINE_BYTES 47622
+#define LONGEST_WAIT_WITHOUT_A_LOOK_AT_THE_ABORT_MS 250
 
 static sc_data g_data;
 static uint8_t g_record[SC_DATA_RECORD_MAX];
@@ -185,6 +186,9 @@ static void test_widest_lines_wrap_the_ring_whole_two_at_a_time(void) {
 static sc_atomic_flag g_abort;
 static uint32_t g_pushed;
 static sc_atomic_flag g_push_failed;
+static bool g_is_a_pusher_running;
+static uint32_t g_waits_begun;
+static uint32_t g_longest_wait_ms;
 
 static uint32_t read_shared(const uint32_t* value) {
   return __atomic_load_n(value, __ATOMIC_SEQ_CST);
@@ -194,6 +198,18 @@ static void write_shared(uint32_t* value, uint32_t new_value) {
   __atomic_store_n(value, new_value, __ATOMIC_SEQ_CST);
 }
 
+void __real_sc_lock_wait(sc_lock* held_lock, uint32_t timeout_ms_or_earlier);
+void __wrap_sc_lock_wait(sc_lock* held_lock, uint32_t timeout_ms_or_earlier);
+
+void __wrap_sc_lock_wait(sc_lock* held_lock, uint32_t timeout_ms_or_earlier) {
+  if(g_is_a_pusher_running == false) return;
+  g_waits_begun++;
+  if(timeout_ms_or_earlier > g_longest_wait_ms)
+    g_longest_wait_ms = timeout_ms_or_earlier;
+  sc_lock_wake(held_lock);
+  __real_sc_lock_wait(held_lock, UINT32_MAX);
+}
+
 static void push_widest_lines_until_aborted(void* argument) {
   static uint8_t line[WIDEST_LINE_BYTES];
   (void)argument;
@@ -201,39 +217,55 @@ static void push_widest_lines_until_aborted(void* argument) {
     if(sc_data_push(&g_data, 1, SC_DATA_IMAGE, line, sizeof line, &g_abort) <
        0) {
       sc_atomic_flag_set(&g_push_failed);
-      return;
+      break;
     }
     write_shared(&g_pushed, k + 1);
   }
+  sc_lock_take(&g_data.lock);
+  g_is_a_pusher_running = false;
+  sc_lock_wake(&g_data.lock);
+  sc_lock_give(&g_data.lock);
 }
 
-static void wait_ms(uint32_t ms) {
-  sc_lock lock;
-  sc_lock_init(&lock, "test sleep", SC_LOCK_HELD_ALONE);
-  sc_lock_take(&lock);
-  sc_lock_wait(&lock, ms);
-  sc_lock_give(&lock);
-  sc_lock_destroy(&lock);
+static void start_pusher(sc_thread* thread) {
+  sc_atomic_flag_clear(&g_abort);
+  write_shared(&g_pushed, 0);
+  sc_atomic_flag_clear(&g_push_failed);
+  g_is_a_pusher_running = true;
+  CHECK(sc_thread_start(thread, push_widest_lines_until_aborted, NULL) == 0);
+}
+
+static void let_the_pusher_look_until_it_waits_or_ends(void) {
+  sc_lock_take(&g_data.lock);
+  uint32_t waits_before = g_waits_begun;
+  sc_lock_wake(&g_data.lock);
+  while(g_is_a_pusher_running && g_waits_begun == waits_before)
+    __real_sc_lock_wait(&g_data.lock, UINT32_MAX);
+  sc_lock_give(&g_data.lock);
+}
+
+static void join_the_pusher(sc_thread* thread) {
+  let_the_pusher_look_until_it_waits_or_ends();
+  CHECK(g_is_a_pusher_running == false);
+  CHECK(g_longest_wait_ms <= LONGEST_WAIT_WITHOUT_A_LOOK_AT_THE_ABORT_MS);
+  sc_thread_join(thread);
 }
 
 static void test_full_ring_holds_the_pusher_until_an_ack_or_abort(void) {
   sc_data_init(&g_data);
   CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
-  sc_atomic_flag_clear(&g_abort);
-  write_shared(&g_pushed, 0);
-  sc_atomic_flag_clear(&g_push_failed);
   sc_thread thread;
-  CHECK(sc_thread_start(&thread, push_widest_lines_until_aborted, NULL) == 0);
-  wait_ms(300);
+  start_pusher(&thread);
+  let_the_pusher_look_until_it_waits_or_ends();
   uint32_t held = read_shared(&g_pushed);
   CHECK(held == SC_DATA_RING_BYTES / (SC_DATA_HEAD_BYTES + WIDEST_LINE_BYTES));
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held);
   CHECK(sc_data_ack(&g_data, 1, 2));
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held + 2);
   sc_atomic_flag_set(&g_abort);
-  sc_thread_join(&thread);
+  join_the_pusher(&thread);
   CHECK(sc_atomic_flag_is_set(&g_push_failed));
   sc_data_close(&g_data, 1);
   sc_data_destroy(&g_data);
@@ -395,11 +427,8 @@ static void watch_fake_clock_near_its_wrap(void) {
 
 static void start_pusher_on_a_full_ring(sc_thread* thread) {
   CHECK(sc_data_begin(&g_data, 1, NULL) == 0);
-  sc_atomic_flag_clear(&g_abort);
-  write_shared(&g_pushed, 0);
-  sc_atomic_flag_clear(&g_push_failed);
-  CHECK(sc_thread_start(thread, push_widest_lines_until_aborted, NULL) == 0);
-  wait_ms(300);
+  start_pusher(thread);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) ==
         SC_DATA_RING_BYTES / (SC_DATA_HEAD_BYTES + WIDEST_LINE_BYTES));
 }
@@ -411,12 +440,12 @@ static void test_unread_task_fails_no_reader_and_keeps_that_reason(void) {
   start_pusher_on_a_full_ring(&thread);
   uint32_t held = read_shared(&g_pushed);
   advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1);
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held &&
         sc_atomic_flag_is_set(&g_push_failed) == false &&
         read_shared(&g_unread_task) == 0);
   advance_fake_clock_ms(1);
-  sc_thread_join(&thread);
+  join_the_pusher(&thread);
   CHECK(sc_atomic_flag_is_set(&g_push_failed) &&
         read_shared(&g_pushed) == held);
   CHECK(read_shared(&g_unread_task) == 1);
@@ -443,10 +472,10 @@ static void test_ack_or_read_restarts_the_reader_timeout(void) {
   uint32_t held = read_shared(&g_pushed);
   advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1000);
   CHECK(sc_data_ack(&g_data, 1, 1));
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held + 1);
   advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1000);
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held + 1 &&
         sc_atomic_flag_is_set(&g_push_failed) == false);
   CHECK(read_shared(&g_unread_task) == 0);
@@ -455,11 +484,11 @@ static void test_ack_or_read_restarts_the_reader_timeout(void) {
   uint8_t type;
   CHECK(read_one_without_waiting(1, reader, &cursor, &type, &index, &length));
   advance_fake_clock_ms(SC_DATA_READER_TIMEOUT_MS - 1000);
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(sc_atomic_flag_is_set(&g_push_failed) == false &&
         read_shared(&g_unread_task) == 0);
   advance_fake_clock_ms(1000);
-  sc_thread_join(&thread);
+  join_the_pusher(&thread);
   CHECK(sc_atomic_flag_is_set(&g_push_failed) &&
         read_shared(&g_unread_task) == 1);
   sc_data_close(&g_data, 1);
@@ -496,14 +525,14 @@ static void test_stalls_count_every_wait_across_the_clock_wrap(void) {
   uint32_t held = read_shared(&g_pushed);
   advance_fake_clock_ms(SC_DATA_STALL_KEEP_MS - 50);
   CHECK(sc_data_ack(&g_data, 1, 1));
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held + 1);
   advance_fake_clock_ms(1100);
   CHECK(sc_data_ack(&g_data, 1, 2));
-  wait_ms(300);
+  let_the_pusher_look_until_it_waits_or_ends();
   CHECK(read_shared(&g_pushed) == held + 2);
   sc_atomic_flag_set(&g_abort);
-  sc_thread_join(&thread);
+  join_the_pusher(&thread);
   sc_data_stalls stalls = sc_data_get_stalls(&g_data);
   CHECK(stalls.count == 2);
   CHECK(stalls.total_ms == SC_DATA_STALL_KEEP_MS - 50 + 1100);

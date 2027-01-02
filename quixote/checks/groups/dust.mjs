@@ -67,6 +67,7 @@ export const checks = {
     const film = await t.landed({ scan: { jpeg: true } }),
       { disk } = film,
       page = await reviewThatDevelops(t, film);
+    page.onOp = (op) => (op === "renderAbort" ? everythingIsWritten(page) : null);
     await confirmFrame(page, 1);
     await frameIsSaved(page, 1);
     await developed(page);

@@ -508,8 +508,10 @@ static int32_t start_reading(scan_run* run, reading_thread* reading,
   reading->client.on_notice = NULL;
   qx_cli_data_tasks_begin(&reading->tasks, &reading->client, run->session.token,
                           reading->list, QX_CLI_TASKS_MAX);
+  bool is_the_last_stream =
+    run->options->is_preview_only || run->posted.count > 0;
   reading->tasks.test_stall_before_the_first_image_ack_ms =
-    run->options->test_reader_stall_ms;
+    is_the_last_stream ? run->options->test_reader_stall_ms : 0;
   if(pthread_create(&reading->thread, NULL, read_the_data_socket, reading) !=
      0) {
     qx_cli_data_tasks_end(&reading->tasks);

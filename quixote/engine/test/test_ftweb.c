@@ -47,13 +47,14 @@ static double get_light(int row, int channel) {
 
 static void fill_lines(uint16_t* lines) {
   for(int line = 0; line < LINES; line++) {
-    for(int sample = 0; sample < SAMPLES_PER_LINE; sample++) {
-      int channel = sample % 3;
+    uint16_t value[3];
+    for(int channel = 0; channel < 3; channel++) {
       int row = line - (COLOUR_ROWS_APART - channel);
       double light = get_light(row < 0 ? 0 : row, channel);
-      lines[line * SAMPLES_PER_LINE + sample] =
-        (uint16_t)lround(DARK + light * (WHITE - DARK));
+      value[channel] = (uint16_t)lround(DARK + light * (WHITE - DARK));
     }
+    for(int sample = 0; sample < SAMPLES_PER_LINE; sample++)
+      lines[line * SAMPLES_PER_LINE + sample] = value[sample % 3];
   }
 }
 

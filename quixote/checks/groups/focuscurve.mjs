@@ -69,7 +69,7 @@ export const checks = {
 
   async framesabreast(t) {
     const page = await openReview(t);
-    for (const [n, box] of Object.entries({ 1: { x: 36, y: 32, w: 386, h: 120 }, 2: { x: 100, y: 165, w: 386, h: 120 } }))
+    for (const [n, box] of Object.entries({ 1: { x: 17, y: 192, w: 181, h: 56 }, 2: { x: 47, y: 254, w: 181, h: 56 } }))
       await page.run("crop(frame(" + n + "), " + JSON.stringify(box) + ")");
     for (const n of [1, 2]) await confirmFrame(page, n);
     await page.until(() => page.posted.length === 2, "both frames posted");

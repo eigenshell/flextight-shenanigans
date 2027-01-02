@@ -3,14 +3,24 @@ CC ?= cc
 .DEFAULT_GOAL := all
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
-
-all: ftdev purity-web prefix
+PLAIN_CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic $(LIBFT_STACK_FRAME_LIMIT)
+CFLAGS ?= $(PLAIN_CFLAGS)
 
 include qx_units.mk
+include ../../mk/archive.mk
+include ../../mk/objects.mk
 include ../../mk/once.mk
 QX_SRC = $(addsuffix .c,$(QX_UNITS))
 QX_OBJ = $(addsuffix .o,$(QX_UNITS))
+ENGINE_OBJ = ftweb.o $(QX_OBJ)
+LIBQX_A = $(OUT)libqx.a
+LIBFT_A = $(LIBFT)/$(OUT)libft.a
+UNIT_CFLAGS = $(LIBFT_INC)
+
+all: $(OUT)ftdev purity-web prefix
+
+$(LIBQX_A): $(addprefix $(OUT),$(ENGINE_OBJ))
+	$(archive_from_prerequisites)
 
 HOLDER_FILES = $(sort $(wildcard ../../holders/*.json))
 FTDEV_HOLDERS = build/ftdev_holders.c
@@ -18,46 +28,31 @@ $(FTDEV_HOLDERS): $(HOLDER_FILES)
 	@mkdir -p build
 	python3 -c 'import json, os, sys; print("const char FTDEV_HOLDERS[] = %s;" % json.dumps("{" + ",".join(json.dumps(os.path.basename(p)[:-5]) + ":" + open(p).read() for p in sys.argv[1:]) + "}"))' $(HOLDER_FILES) > $@
 
-ftdev: ftdev.c ftweb.c ftweb.h $(QX_SRC) $(FTDEV_HOLDERS) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -o $@ ftdev.c ftweb.c $(QX_SRC) \
-	    $(FTDEV_HOLDERS) $(LIBFT)/libft.a -lm
+$(OUT)ftdev: $(OUT)ftdev.o $(FTDEV_HOLDERS:.c=.o) $(LIBQX_A) $(LIBFT_A)
+	$(link_prerequisites) -lm
 
-WRITE_HEADER_DEPENDENCY_FILES = -MMD -MP
-ftweb.o: ftweb.c
-	$(CC) $(CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(LIBFT_INC) -c -o $@ ftweb.c
+prefix: $(ENGINE_OBJ)
+	@sh $(LIBFT)/test/prefix.sh 'qx_|ftw_|QX_' $(ENGINE_OBJ)
 
-qx_%.o: qx_%.c
-	$(CC) $(CFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) $(LIBFT_INC) -c -o $@ $<
-
-prefix: ftweb.o $(QX_OBJ)
-	@sh $(LIBFT)/test/prefix.sh 'qx_|ftw_|QX_' ftweb.o $(QX_OBJ)
-
-purity-web: ftweb.o $(QX_OBJ)
-	@sh $(LIBFT)/test/purity_web.sh ftweb.o $(QX_OBJ)
+purity-web: $(ENGINE_OBJ)
+	@sh $(LIBFT)/test/purity_web.sh $(ENGINE_OBJ)
 
 QX_TESTS = $(addprefix test/test_,$(QX_UNITS))
-HOLDERS_FROM_REPO = $(LIBFT)/test/holders_from_repo.c
-test/test_%: test/test_%.c %.o $(QX_OBJ) $(HOLDERS_FROM_REPO) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< $(QX_OBJ) \
-	    $(HOLDERS_FROM_REPO) $(LIBFT)/libft.a -lm
-
-NO_GPU_FOR_NETWORKS = qx_net_gpu_none.o
-ON_A_FAKE_GPU = test/test_qx_dust test/test_qx_orient
-$(ON_A_FAKE_GPU): test/%: test/%.c $(QX_OBJ) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< \
-	    $(filter-out $(NO_GPU_FOR_NETWORKS),$(QX_OBJ)) $(LIBFT)/libft.a -lm
-
 FTW_TEST = test/test_ftweb
-$(FTW_TEST): %: %.c ftweb.o $(QX_OBJ) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I. -o $@ $< ftweb.o $(QX_OBJ) \
-	    $(LIBFT)/libft.a -lm
-
 QX_FUZZ = test/fuzz_qx_json test/fuzz_qx_scan_record test/fuzz_qx_queue \
 	test/fuzz_qx_library_view test/fuzz_qx_plan test/fuzz_qx_log
-FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
-$(QX_FUZZ): test/%: test/%.c $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a
-	$(CC) $(CFLAGS) $(LIBFT_INC) -I$(LIBFT) -I$(LIBFT)/test -I. -o $@ $< \
-	    $(FUZZ_REPLAY) $(QX_OBJ) $(LIBFT)/libft.a -lm
+FUZZ_REPLAY = $(OUT)test/fuzz_replay.o
+HOLDERS_FROM_REPO = $(OUT)test/holders_from_repo.o
+$(OUT)test/%.o: UNIT_CFLAGS = $(LIBFT_INC) -I$(LIBFT) -I$(LIBFT)/test -I.
+$(FUZZ_REPLAY) $(HOLDERS_FROM_REPO): $(OUT)test/%.o: $(LIBFT)/test/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(UNIT_CFLAGS) -c -o $@ $<
+
+$(addprefix $(OUT),$(QX_TESTS)): $(HOLDERS_FROM_REPO)
+$(addprefix $(OUT),$(QX_FUZZ)): $(FUZZ_REPLAY)
+$(addprefix $(OUT),$(QX_TESTS) $(FTW_TEST) $(QX_FUZZ)): %: %.o $(LIBQX_A) \
+		$(LIBFT_A)
+	$(link_prerequisites) -lm
 
 FUZZ_CC = clang
 FUZZ_CFLAGS = -std=c99 -O1 -g -fno-omit-frame-pointer \
@@ -84,15 +79,17 @@ fuzz: $(FUZZ_ONLY:%=$(FUZZ_BUILD)/%)
 	    -artifact_prefix=$(FUZZ_BUILD)/$$name- $$corpus || exit 1; \
 	done
 
-fuzz-replay: $(QX_FUZZ)
-	@for f in $(QX_FUZZ); do $(ONCE) ./$$f test/seeds/$$(basename $$f) || exit 1; done
+fuzz-replay: $(addprefix $(OUT),$(QX_FUZZ))
+	@for f in $(QX_FUZZ); do \
+	  $(ONCE) ./$(OUT)$$f test/seeds/$$(basename $$f) || exit 1; \
+	done
 
-test: $(QX_TESTS) $(FTW_TEST) fuzz-replay
-	@for t in $(QX_TESTS) $(FTW_TEST); do $(ONCE) ./$$t || exit 1; done
+test: $(addprefix $(OUT),$(QX_TESTS) $(FTW_TEST)) fuzz-replay
+	@for t in $(QX_TESTS) $(FTW_TEST); do $(ONCE) ./$(OUT)$$t || exit 1; done
 
 ifndef LIBFT_BUILT
-$(LIBFT)/libft.a: FORCE
-	$(MAKE) -C $(LIBFT) libft.a
+$(LIBFT_A): FORCE
+	$(MAKE) -C $(LIBFT) $(OUT)libft.a
 endif
 
 WASI_SDK ?= $(HOME)/.local/opt/wasi-sdk-34.0-x86_64-linux
@@ -168,22 +165,23 @@ ORIENT_WGSL = $(sort $(wildcard orient/*.wgsl))
 vpath %.c $(addprefix $(LIBFT)/,$(LIBFT_DIRS))
 wasm/%.o: %.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 wasm/ftweb.o: ftweb.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ ftweb.c
+	$(WCC) $(WCFLAGS) $(DEPFLAGS) -c -o $@ ftweb.c
 
 WASM_QX_OBJ = $(addprefix wasm/,$(QX_OBJ))
 $(WASM_QX_OBJ): wasm/%.o: %.c
 	@mkdir -p wasm
-	$(WCC) $(WCFLAGS) -Oz $(WRITE_HEADER_DEPENDENCY_FILES) -c -o $@ $<
+	$(WCC) $(WCFLAGS) -Oz $(DEPFLAGS) -c -o $@ $<
 
 BACKENDS_ON_CPU = wasm/ft_nr_cpu.o wasm/ft_jpeg_blocks_cpu.o
 BACKENDS_ON_THE_PAGES_GPU = wasm/qx_gpu.o
 PAGE_OBJ = $(filter-out $(BACKENDS_ON_CPU),$(WEB_OBJ)) \
 	$(BACKENDS_ON_THE_PAGES_GPU)
 DEVELOP_ON_CPU = qx_develop_cpu.o
+NO_GPU_FOR_NETWORKS = qx_net_gpu_none.o
 PAGE_QX_OBJ = $(filter-out wasm/$(NO_GPU_FOR_NETWORKS) wasm/$(DEVELOP_ON_CPU),\
 	$(WASM_QX_OBJ))
 
@@ -200,14 +198,18 @@ ftweb_on_cpu_for_node_without_webgpu.wasm: wasm/ftweb.o $(WASM_QX_OBJ) $(WEB_OBJ
 
 comma = ,
 
+OWN_PROGRAMS = $(QX_TESTS) $(FTW_TEST) $(QX_FUZZ)
+OWN_OBJ = $(ENGINE_OBJ) ftdev.o $(OWN_PROGRAMS:=.o) test/fuzz_replay.o \
+	test/holders_from_repo.o
 clean:
-	rm -rf build/ftdev_holders.c ftdev ftweb.o ftweb.d $(QX_OBJ) $(QX_OBJ:.o=.d) $(QX_TESTS) $(FTW_TEST) wasm \
+	rm -rf build ftdev libqx.a $(OWN_OBJ) $(OWN_OBJ:.o=.d) $(OWN_PROGRAMS) wasm \
 	    ftweb.wasm ftdev.wasm ftweb_on_cpu_for_node_without_webgpu.wasm \
 	    ../www/ftweb.wasm $(NETWORK_WGSL_JS)
 
 FORCE:
 .PHONY: prefix all clean purity-web test wasm www FORCE
 
-HEADER_DEPENDENCY_FILES = ftweb.d wasm/ftweb.d $(WEB_OBJ:.o=.d) \
-	$(BACKENDS_ON_THE_PAGES_GPU:.o=.d) $(QX_OBJ:.o=.d) $(WASM_QX_OBJ:.o=.d)
+HEADER_DEPENDENCY_FILES = $(OWN_OBJ:.o=.d) $(addprefix $(OUT),$(OWN_OBJ:.o=.d)) \
+	wasm/ftweb.d $(WEB_OBJ:.o=.d) $(BACKENDS_ON_THE_PAGES_GPU:.o=.d) \
+	$(WASM_QX_OBJ:.o=.d)
 -include $(HEADER_DEPENDENCY_FILES)

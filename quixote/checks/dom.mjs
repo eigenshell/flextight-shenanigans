@@ -27,6 +27,7 @@ export function createDocument(standIns, { location }) {
   const events = createEvents(standIns);
   const window = new events.PageEventTarget();
   const selectorOf = createSelectors(refuse);
+  const elementsByTheirId = new Map();
   const unescaped = (text) =>
     text.replace(/&(#x?[\da-f]+|\w+);/gi, (whole, name) => {
       if (name[0] === "#") return String.fromCodePoint(name[1] === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1)));
@@ -140,10 +141,8 @@ export function createDocument(standIns, { location }) {
     });
   };
   const canvasContextOf = (canvas) => {
-    const calls = [],
-      record = (name) => (...args) => void calls.push([name, ...args]);
-    return standIn("canvas context", { canvas, calls, ...CANVAS_SETTINGS,
-      ...Object.fromEntries(CANVAS_CALLS.map((name) => [name, record(name)])) });
+    const drawsNothing = () => {};
+    return standIn("canvas context", { canvas, ...CANVAS_SETTINGS, ...Object.fromEntries(CANVAS_CALLS.map((name) => [name, drawsNothing])) });
   };
 
   class PageElement extends PageNode {
@@ -179,6 +178,7 @@ export function createDocument(standIns, { location }) {
     }
     setAttribute(name, value) {
       this.#attributes.set(name, String(value));
+      if (name === "id") elementsByTheirId.set(this.id, (elementsByTheirId.get(this.id) ?? new Set()).add(this));
     }
     hasAttribute(name) {
       return this.#attributes.has(name);
@@ -254,7 +254,8 @@ export function createDocument(standIns, { location }) {
       return HAS_NO_END_TAG.has(this.localName) ? start : start + this.innerHTML + "</" + this.localName + ">";
     }
     *everythingBelow() {
-      for (const child of this.children) {
+      for (const child of this.childNodes) {
+        if (!(child instanceof PageElement)) continue;
         yield child;
         yield* child.everythingBelow();
       }
@@ -445,8 +446,8 @@ export function createDocument(standIns, { location }) {
     createElement: (tag) => new PageElement(tag),
     createTextNode: (text) => new PageText(text),
     getElementById(id) {
-      for (const element of document.everythingBelow()) if (element.id === id) return element;
-      return null;
+      const found = [...(elementsByTheirId.get(String(id)) ?? [])].filter((element) => element.id === String(id) && element.isConnected);
+      return found.length > 1 ? document.querySelector("#" + id) : (found[0] ?? null);
     },
     load(html) {
       parseInto(document, html);

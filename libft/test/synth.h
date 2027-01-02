@@ -57,6 +57,7 @@ void synth_default(synth_spec* s, ft_film film);
 void synth_add(synth_spec* s, double y0, double len, int blank);
 typedef struct synth_scene synth_scene;
 synth_scene* synth_new_scene(const synth_spec* grid);
+int synth_is_scene_of(const synth_scene* scene, const synth_spec* s);
 void synth_free_scene(synth_scene* scene);
 float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null);
 

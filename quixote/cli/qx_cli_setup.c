@@ -20,7 +20,9 @@
 #define SCAN_PATH "/setup/scan"
 #define JOIN_PATH "/setup/join"
 #define DONE_PATH "/setup/done"
+#ifndef POLL_MS
 #define POLL_MS 700
+#endif
 #define PAUSE_AFTER_A_REQUEST_LOST_IN_THE_JOINS_CHANNEL_SWITCH_MS (2 * POLL_MS)
 #define JOIN_WAIT_AT_MOST_MS 90000
 #define PASSWORD_BYTES 256

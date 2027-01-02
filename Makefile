@@ -10,7 +10,7 @@ $(DIRECTORIES_ON_LIBFT): libft
 	$(MAKE) -C $@ LIBFT_BUILT=1
 
 sancho/posix: sancho
-quixote/cli: sancho/posix
+quixote/cli: sancho/posix quixote/engine
 
 test: all
 	quixote/lint-timers.sh

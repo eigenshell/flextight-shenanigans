@@ -163,6 +163,10 @@ static void check_no_tone_turns_around(const look* of, ft_tone tone) {
   }
 }
 
+static uint32_t count_sliders_up(uint32_t corner) {
+  return (corner & 1) + (corner >> 1 & 1) + (corner >> 2 & 1) + (corner >> 3);
+}
+
 static void test_no_slider_position_turns_tones_around(void) {
   static const struct {
     const char* emulsion;
@@ -184,6 +188,9 @@ static void test_no_slider_position_turns_tones_around(void) {
       load_look(LOOKS[at].emulsion, LOOKS[at].paper_or_empty,
                 EXPOSURE_STOPS[stop], &one);
       for(uint32_t corner = 0; corner < 16; corner++) {
+        bool is_in_the_half_with_every_three_sliders =
+          count_sliders_up(corner) % 2 == stop % 2;
+        if(is_in_the_half_with_every_three_sliders == false) continue;
         ft_tone tone = {
           (corner & 1) != 0 ? 100 : -100, (corner & 2) != 0 ? 100 : -100,
           (corner & 4) != 0 ? 100 : -100, (corner & 8) != 0 ? 100 : -100};

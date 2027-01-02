@@ -15,7 +15,9 @@ MAIN_STACK_BYTES = 1048576
 WCFLAGS = --target=wasm32-wasip1 --sysroot=$(WASI_SDK)/share/wasi-sysroot \
 	-std=c99 -O2 -Wall -Wextra -Wpedantic -DSC_THREAD_BROWSER -DSC_LOCK_CHECKS
 WLDFLAGS = -mexec-model=reactor -Wl,-z,stack-size=$(MAIN_STACK_BYTES)
-ASYNCIFY_FLAGS = --asyncify --pass-arg=asyncify-imports@sc_fiber.suspend -O2
+ASYNCIFIED_OPTIMISATION ?= -O2
+ASYNCIFY_FLAGS = --asyncify --pass-arg=asyncify-imports@sc_fiber.suspend \
+	$(ASYNCIFIED_OPTIMISATION)
 TOOLS_HINT = run: eval "$$(tools/site/deps.sh)"
 define check_tools
 @test -x "$(WCC)" || { echo 'no clang in WASI_SDK; $(TOOLS_HINT)'; exit 2; }

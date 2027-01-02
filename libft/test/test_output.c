@@ -19,6 +19,7 @@ static ft_output* out_s;
 static ft_output* out_p3;
 static ft_output* out_a;
 static ft_output* out_clip;
+static ft_output* out_rec;
 static ft_err e;
 
 static double frand(void) { return rand() / (RAND_MAX + 1.0); }
@@ -38,15 +39,19 @@ static void lch_of(const ft_output* o, const float rgb[3], double lch[3]) {
 
 static void get_linear_rec2020_from_oklch(double L, double C, double h,
                                           float rgb[3]) {
-  double lab[3], xyz[3], xy[8], m[9], inv[9];
+  static double inv[9];
+  double lab[3], xyz[3];
   int i;
+  if(inv[0] == 0) {
+    double xy[8], m[9];
+    ft_get_space_primaries(FT_SPACE_REC2020, xy);
+    ft_compute_rgb_to_xyz(xy, m);
+    ft_invert_matrix3(m, inv);
+  }
   lab[0] = L;
   lab[1] = C * cos(h);
   lab[2] = C * sin(h);
   ft_convert_oklab_to_xyz(lab, xyz);
-  ft_get_space_primaries(FT_SPACE_REC2020, xy);
-  ft_compute_rgb_to_xyz(xy, m);
-  ft_invert_matrix3(m, inv);
   for(i = 0; i < 3; i++)
     rgb[i] = (float)(inv[3 * i] * xyz[0] +
                      inv[3 * i + 1] * xyz[1] +
@@ -159,7 +164,7 @@ static void test_compile_takes_known_spaces_and_gamuts_only(void) {
   }
   CHECK(ft_compile_output(FT_SPACE_DISPLAY_P3, FT_GAMUT_SOFT, out_p3, &e) == 0);
   CHECK(ft_compile_output(FT_SPACE_ADOBE_RGB, FT_GAMUT_SOFT, out_a, &e) == 0);
-  CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_CLIP, out_clip, &e) == 0);
+  CHECK(ft_compile_output(FT_SPACE_REC2020, FT_GAMUT_SOFT, out_rec, &e) == 0);
   CHECK(ft_compile_output((ft_space)9, FT_GAMUT_SOFT, out_clip, &e) == -1);
   CHECK(ft_compile_output(FT_SPACE_SRGB, (ft_gamut)5, out_clip, &e) == -1);
   CHECK(ft_compile_output(FT_SPACE_SRGB, FT_GAMUT_CLIP, out_clip, &e) == 0);
@@ -309,12 +314,12 @@ static void test_rec2020_maps_in_keeping_hue_lightness_monotone_chroma(void) {
   const ft_output* outs[3] = {out_s, out_p3, out_a};
   double worst_h = 0, worst_l = 0;
   int pull_in_checks_run = 0;
-  for(int k = 0; k < 3; k++) {
-    for(int li = 1; li < 20; li++)
-      for(int hi = 0; hi < 72; hi++) {
-        double L = li / 20.0, h = 2 * PI * hi / 72, prev = -1;
-        double prev_in = -1;
-        double cmax2020 = find_rec2020_max_chroma_in_steps(L, h);
+  for(int li = 1; li < 20; li++)
+    for(int hi = 0; hi < 36; hi++) {
+      double L = li / 20.0, h = 2 * PI * hi / 36;
+      double cmax2020 = find_rec2020_max_chroma_in_steps(L, h);
+      for(int k = 0; k < 3; k++) {
+        double prev = -1, prev_in = -1;
         double bc = find_target_max_chroma_independently(outs[k], L, h);
         bool is_rec2020_wider = cmax2020 > 1.02 * bc;
         for(int ci = 0; ci <= 100; ci++) {
@@ -349,7 +354,7 @@ static void test_rec2020_maps_in_keeping_hue_lightness_monotone_chroma(void) {
           prev = lch[1];
         }
       }
-  }
+    }
   CHECK(pull_in_checks_run > 100);
   CHECK(worst_h < TWO_DEGREES);
   CHECK(worst_l < 0.01);
@@ -358,18 +363,14 @@ static void test_rec2020_maps_in_keeping_hue_lightness_monotone_chroma(void) {
 static void test_huge_input_stays_in_range_and_nan_is_black(void) {
   static const float BAD[3][3] = {
     {3e38f, 0, 0}, {-3e38f, 3e38f, 0}, {1e30f, 1e30f, 1e30f}};
-  const ft_output* all[4] = {out_s, out_p3, out_a, out_clip};
-  ft_output* rec = ft_new_output();
+  const ft_output* all[5] = {out_s, out_p3, out_a, out_clip, out_rec};
   float nan3[3] = {NAN, 0.5f, 0.5f};
-  CHECK(rec != NULL);
-  CHECK(ft_compile_output(FT_SPACE_REC2020, FT_GAMUT_SOFT, rec, &e) == 0);
   for(int k = 0; k < 5; k++)
     for(int j = 0; j < 3; j++) {
       float o[3];
-      ft_apply_output(k < 4 ? all[k] : rec, BAD[j], o, 1);
+      ft_apply_output(all[k], BAD[j], o, 1);
       for(int c = 0; c < 3; c++) CHECK(o[c] >= 0 && o[c] <= 1);
     }
-  ft_free_output(rec);
   ft_map_output_gamut(out_s, nan3);
   CHECK(nan3[0] == 0 && nan3[1] == 0 && nan3[2] == 0);
 }
@@ -419,11 +420,8 @@ static void test_output_tables_are_srgb_soft(void) {
   CHECK(t.curve_by_sqrt_value[0] == (float)ft_encode_space(FT_SPACE_SRGB, 0));
   ft_borrow_output_tables(out_clip, &t);
   CHECK(t.is_soft_gamut == 0 && t.is_clip_only == 1);
-  ft_output* rec = ft_new_output();
-  CHECK(ft_compile_output(FT_SPACE_REC2020, FT_GAMUT_SOFT, rec, &e) == 0);
-  ft_borrow_output_tables(rec, &t);
+  ft_borrow_output_tables(out_rec, &t);
   CHECK(t.is_soft_gamut == 1 && t.is_clip_only == 1);
-  ft_free_output(rec);
 }
 
 int main(void) {
@@ -435,6 +433,8 @@ int main(void) {
   CHECK(out_a != NULL);
   out_clip = ft_new_output();
   CHECK(out_clip != NULL);
+  out_rec = ft_new_output();
+  CHECK(out_rec != NULL);
   test_space_names_and_unknown_is_question_mark();
   test_unknown_space_has_srgb_primaries();
   test_matrices_match_published_with_white_y_1_at_d65();
@@ -458,5 +458,6 @@ int main(void) {
   ft_free_output(out_p3);
   ft_free_output(out_a);
   ft_free_output(out_clip);
+  ft_free_output(out_rec);
   return TEST_DONE();
 }

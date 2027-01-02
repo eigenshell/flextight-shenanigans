@@ -107,22 +107,23 @@ static int faint_area(const synth_spec* s, double x, double y_tilted) {
   return 0;
 }
 
+#define NOT_DRAWN_YET 0
+
 struct synth_scene {
   synth_spec grid;
-  double* value;
+  float* value;
 };
 
 synth_scene* synth_new_scene(const synth_spec* grid) {
-  size_t n = (size_t)grid->lines * grid->px * 3, i;
+  size_t n = (size_t)grid->lines * grid->px * 3;
   synth_scene* scene = malloc(sizeof *scene);
   if(!scene) return NULL;
   scene->grid = *grid;
-  scene->value = malloc(n * sizeof *scene->value);
+  scene->value = calloc(n, sizeof *scene->value);
   if(!scene->value) {
     free(scene);
     return NULL;
   }
-  for(i = 0; i < n; i++) scene->value[i] = NAN;
   return scene;
 }
 
@@ -132,13 +133,14 @@ void synth_free_scene(synth_scene* scene) {
   free(scene);
 }
 
-static int is_same_grid(const synth_spec* g, const synth_spec* s) {
+int synth_is_scene_of(const synth_scene* scene, const synth_spec* s) {
+  const synth_spec* g = &scene->grid;
   int is_same_tilt_centre =
     s->tilt_deg == 0 || (g->image_across_start_mm == s->image_across_start_mm &&
                          g->image_across_end_mm == s->image_across_end_mm);
   return g->film == s->film &&
          g->px == s->px &&
-         g->lines == s->lines &&
+         g->lines >= s->lines &&
          g->y_mm_per_line == s->y_mm_per_line &&
          g->x_mm_per_px == s->x_mm_per_px &&
          g->x_mm_at_pixel_0 == s->x_mm_at_pixel_0 &&
@@ -147,13 +149,23 @@ static int is_same_grid(const synth_spec* g, const synth_spec* s) {
          is_same_tilt_centre;
 }
 
+#define GAUSSIANS 65536
+
 static double gaussian_from_own_lcg(unsigned* st) {
-  double u, v;
+  static float drawn[GAUSSIANS];
+  if(drawn[0] == 0) {
+    unsigned table_state = 1;
+    for(int i = 0; i < GAUSSIANS; i++) {
+      double u, v;
+      table_state = table_state * 1103515245u + 12345u;
+      u = (((table_state >> 8) & 0xffffff) + 0.5) / 16777216.0;
+      table_state = table_state * 1103515245u + 12345u;
+      v = ((table_state >> 8) & 0xffffff) / 16777216.0;
+      drawn[i] = (float)(sqrt(-2 * log(u)) * cos(2 * PI * v));
+    }
+  }
   *st = *st * 1103515245u + 12345u;
-  u = (((*st >> 8) & 0xffffff) + 0.5) / 16777216.0;
-  *st = *st * 1103515245u + 12345u;
-  v = ((*st >> 8) & 0xffffff) / 16777216.0;
-  return sqrt(-2 * log(u)) * cos(2 * PI * v);
+  return drawn[*st >> 16];
 }
 
 static void running_box_filter_in_place(float* p, int n, long stride,
@@ -202,9 +214,9 @@ float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null) {
     nsp = s->open_beam_speck_count < 64 ? s->open_beam_speck_count : 64;
   double* across;
   double along[3];
-  double* scene = scene_or_null ? scene_or_null->value : NULL;
+  float* scene = scene_or_null ? scene_or_null->value : NULL;
 
-  if(scene_or_null && !is_same_grid(&scene_or_null->grid, s)) return NULL;
+  if(scene_or_null && !synth_is_scene_of(scene_or_null, s)) return NULL;
   t = malloc((size_t)s->lines * s->px * 3 * sizeof *t);
   across = malloc((size_t)s->px * 3 * sizeof *across);
   if(!t || !across) {
@@ -297,29 +309,24 @@ float* synth_malloc_preview(const synth_spec* s, synth_scene* scene_or_null) {
                 x >= s->image_across_start_mm &&
                 x < s->image_across_end_mm &&
                 !base_like_area(s, x, y_tilted)) {
-          double* known =
-            scene ? scene + ((size_t)l * s->px + c) * 3 + k : NULL;
+          float* known = scene ? scene + ((size_t)l * s->px + c) * 3 + k : NULL;
+          int is_faint = faint_area(s, x, y_tilted);
           double f;
-          if(known && !isnan(*known)) {
+          if(known && !is_faint && *known != NOT_DRAWN_YET) {
             f = *known;
           } else {
             double n =
               content(across[c * 3 + k],
                       tn == 0 ? along[k] : along_term(y_tilted, k, s->seed), x,
                       y_tilted, k, s->seed);
-            f = s->film == FT_FILM_NEGATIVE
-                  ? pow(10, -(0.3 + 0.9 * n) * (1 - 0.1 * k))
-                  : 0.03 + 0.6 * n;
-            if(known) *known = f;
-          }
-          if(faint_area(s, x, y_tilted)) {
-            double n =
-              content(across[c * 3 + k], along_term(y_tilted, k, s->seed), x,
-                      y_tilted, k, s->seed);
             double range = s->faint_density_range_or_0_for_default > 0
                              ? s->faint_density_range_or_0_for_default
                              : FAINT_DEFAULT_DENSITY_RANGE;
-            f = pow(10, -(FAINT_MIN_DENSITY + range * n));
+            f = is_faint ? pow(10, -(FAINT_MIN_DENSITY + range * n))
+                : s->film == FT_FILM_NEGATIVE
+                  ? pow(10, -(0.3 + 0.9 * n) * (1 - 0.1 * k))
+                  : 0.03 + 0.6 * n;
+            if(known && !is_faint) *known = (float)f;
           }
           v = s->film == FT_FILM_NEGATIVE ? base[k] * f : f;
         }

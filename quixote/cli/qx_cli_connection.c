@@ -21,7 +21,9 @@
 #include "ft_sha256.h"
 
 #define NO_SOCKET (-1)
+#ifndef STOP_LOOK_EVERY_MS
 #define STOP_LOOK_EVERY_MS 100
+#endif
 #define MS_PER_SECOND 1000
 #define NS_PER_MS 1000000
 #define RANDOM_PERSONALISATION "qx"

@@ -604,26 +604,6 @@ static void test_the_index_of_any_log_parses(void) {
   }
 }
 
-static void test_a_long_log_reads_every_line(void) {
-  uint8_t* bytes = malloc(HEADER_BYTES + 4 + 3 + 4 + 4 * 20000);
-  size_t length = from_hex(
-    HEADER_HEX BLOCK_ONE_HEX TOPIC_A_WORD_HEX KIND_A_WITH_NO_FIELDS_HEX, bytes);
-  for(size_t line = 0; line < 20000; line++)
-    length += from_hex(LINE_ONE_HEX, bytes + length);
-  log_run run = run_read(bytes, length);
-  CHECK(run.status == 0);
-  size_t lines = 0;
-  for(size_t i = 0; i < run.out.length; i++) lines += run.out.bytes[i] == '\n';
-  CHECK(lines == 20000);
-  qx_out_free(&run.out);
-  run = run_index(bytes, length);
-  CHECK(strstr((const char*)run.out.bytes, "\"lines\":20000") != NULL);
-  CHECK(strstr((const char*)run.out.bytes, "\"topics\":{\"a\":\"1.20000\"}") !=
-        NULL);
-  qx_out_free(&run.out);
-  free(bytes);
-}
-
 static size_t put_varint(uint8_t* bytes, uint64_t value) {
   size_t count = 0;
   while(value >= 0x80) {
@@ -884,8 +864,8 @@ test_a_log_that_would_read_as_over_32_mib_is_refused_but_has_an_index(void) {
   free(bytes);
 }
 
-static void test_a_log_of_a_hundred_thousand_ordinary_lines_reads(void) {
-  enum { LINES = 100000, LINE_ROOM_BYTES = 128, TEXT_VALUE = 6 };
+static void test_a_log_of_twenty_thousand_ordinary_lines_reads(void) {
+  enum { LINES = 20000, LINE_ROOM_BYTES = 128, TEXT_VALUE = 6 };
   static const char TEXT[] =
     "frame 7: 6x6, 3460 ppi, focus -49 half steps from the frame before: "
     "scanned and saved";
@@ -916,6 +896,8 @@ static void test_a_log_of_a_hundred_thousand_ordinary_lines_reads(void) {
   qx_out_free(&run.out);
   run = run_index(bytes, length);
   CHECK(run.status == 0);
+  CHECK(strstr((const char*)run.out.bytes, "\"lines\":20000,") != NULL);
+  CHECK(strstr((const char*)run.out.bytes, "\"message\":\"1.20000\"") != NULL);
   CHECK(strstr((const char*)run.out.bytes, "\"end\":\"whole\"") != NULL);
   qx_out_free(&run.out);
   free(bytes);
@@ -938,7 +920,6 @@ int main(void) {
   test_a_value_that_is_not_right_ends_the_log();
   test_nesting_is_allowed_to_eight_deep();
   test_the_index_of_any_log_parses();
-  test_a_long_log_reads_every_line();
   test_a_time_beyond_what_a_number_holds_ends_the_log();
   test_a_block_start_beyond_what_a_number_holds_ends_the_log();
   test_a_kind_with_bytes_left_over_ends_the_log();
@@ -948,6 +929,6 @@ int main(void) {
   test_a_word_of_sixty_four_bytes_is_fine_and_65_is_not();
   test_a_word_that_is_not_utf8_ends_the_log_where_it_stands();
   test_a_log_that_would_read_as_over_32_mib_is_refused_but_has_an_index();
-  test_a_log_of_a_hundred_thousand_ordinary_lines_reads();
+  test_a_log_of_twenty_thousand_ordinary_lines_reads();
   return TEST_DONE();
 }

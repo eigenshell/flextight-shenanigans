@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import functools
 import json
 import math
 import random
@@ -8,8 +9,9 @@ import subprocess
 import pytest
 
 from tests.conftest import ROOT, needs_cc
-from tests.test_ftweb import (FTWEB, LOAD_THE_SCAN_SERVERS_HOLDERS_JS, NODE,
-                              make, needs_wasm, write_synthetic_preview)
+from tests.node_scripts import NODE, run_in_node
+from tests.test_ftweb import (FTWEB, LOAD_THE_SCAN_SERVERS_HOLDERS_JS, make,
+                              needs_wasm, write_half_frames)
 
 WWW = ROOT / "quixote" / "www"
 INPUT_SIDE = 256
@@ -277,18 +279,29 @@ def page_wasm():
         FTWEB / "ftweb_on_cpu_for_node_without_webgpu.wasm"
 
 
-def worker(page_wasm, tmp_path, calls, answers=None, cutoff=0.6):
-    pv = write_synthetic_preview(tmp_path / "pv")
-    stand_in = write_stand_in(tmp_path / "stand_in.bin", cutoff)
+@pytest.fixture(scope="module")
+def six_half_frames(tmp_path_factory):
+    return write_half_frames(tmp_path_factory.mktemp("half-frames"), 6)
+
+
+@pytest.fixture(scope="module")
+def stand_in(tmp_path_factory):
+    return write_stand_in(tmp_path_factory.mktemp("net") / "stand_in.bin", 0.6)
+
+
+@pytest.fixture
+def worker(page_wasm, six_half_frames, stand_in):
+    return functools.partial(worker_says, page_wasm, six_half_frames, stand_in)
+
+
+def worker_says(page_wasm, pv, stand_in, calls, answers=None):
     on_gpu, without_webgpu = page_wasm
-    r = subprocess.run([NODE, "-e", WORKER_WITH_OR_WITHOUT_A_FAKE_GPU_IN_NODE_JS,
-                        str(WWW), str(on_gpu if answers is not None
-                                      else without_webgpu),
-                        json.dumps([read for frame in answers for read in
-                                    logits_read_per_turn_that_vote(frame)])
-                        if answers is not None else "",
-                        str(pv), str(stand_in), json.dumps(calls)],
-                       capture_output=True, text=True, timeout=120)
+    r = run_in_node(WORKER_WITH_OR_WITHOUT_A_FAKE_GPU_IN_NODE_JS, WWW,
+                    on_gpu if answers is not None else without_webgpu,
+                    json.dumps([read for frame in answers for read in
+                                logits_read_per_turn_that_vote(frame)])
+                    if answers is not None else "",
+                    pv, stand_in, json.dumps(calls))
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
@@ -304,8 +317,8 @@ UNSURE_180, SURE_270 = [0.3, 0.1, 0.5, 0.1], [0.05, 0.05, 0.1, 0.8]
 @needs_cc
 @needs_wasm
 def test_without_webgpu_a_preview_keeps_every_rotation_and_says_nothing(
-        page_wasm, tmp_path):
-    out = worker(page_wasm, tmp_path, [
+        worker):
+    out = worker([
         ["printLoad", [PRINT_WITH_A_FILM]], ["STREAM", []],
         ["orientGpu", []], ["orientPreview", [[1, 2, 3]]],
         *rotations([1, 2, 3])])
@@ -319,8 +332,8 @@ def test_without_webgpu_a_preview_keeps_every_rotation_and_says_nothing(
 @needs_cc
 @needs_wasm
 def test_a_network_file_not_pinned_is_refused_and_turns_nothing(
-        page_wasm, tmp_path):
-    out = worker(page_wasm, tmp_path, [
+        worker):
+    out = worker([
         ["printLoad", [PRINT_WITH_A_FILM]], ["STREAM", []],
         ["orientGpu", []], ["orientOpen", ["STAND_IN"]],
         ["orientPreview", [[1, 2]]], *rotations([1, 2])],
@@ -338,10 +351,10 @@ def test_a_network_file_not_pinned_is_refused_and_turns_nothing(
 @needs_wasm
 @pytest.mark.skipif(not (WWW / "orient.bin").exists(),
                     reason="no trained orient.bin shipped yet")
-def test_the_shipped_network_is_the_pinned_one(page_wasm, tmp_path):
+def test_the_shipped_network_is_the_pinned_one(worker):
     assert (WWW / "orient.bin").stat().st_size <= \
         ORIENT_BIN_MOST_BYTES_SO_THE_PAGE_FITS_THE_PICO
-    out = worker(page_wasm, tmp_path, [
+    out = worker([
         ["printLoad", [PRINT_WITH_A_FILM]], ["STREAM", []],
         ["orientGpu", []], ["orientOpen", ["SHIPPED"]]],
         answers=[])
@@ -351,8 +364,8 @@ def test_the_shipped_network_is_the_pinned_one(page_wasm, tmp_path):
 @needs_cc
 @needs_wasm
 def test_new_frames_at_0_take_the_top_class_at_or_above_the_cutoff(
-        page_wasm, tmp_path):
-    out = worker(page_wasm, tmp_path, [
+        worker):
+    out = worker([
         ["printLoad", [PRINT_WITH_A_FILM]], ["STREAM", []],
         ["orientGpu", []], ["orientOpenStandIn", ["STAND_IN"]],
         ["rotate", [3, 180]],
@@ -372,8 +385,8 @@ def test_new_frames_at_0_take_the_top_class_at_or_above_the_cutoff(
 @needs_cc
 @needs_wasm
 def test_a_turned_frame_keeps_its_rotation_across_a_new_preview(
-        page_wasm, tmp_path):
-    out = worker(page_wasm, tmp_path, [
+        worker):
+    out = worker([
         ["printLoad", [PRINT_WITH_A_FILM]], ["STREAM", []],
         ["orientGpu", []], ["orientOpenStandIn", ["STAND_IN"]],
         ["rotate", [2, 270]], ["orientPreview", [[1, 2]]],

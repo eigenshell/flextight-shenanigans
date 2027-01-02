@@ -13,7 +13,7 @@ const leftOf = ({ style }) => percentOf(style.left) + percentOf(style.width) / 2
 
 export const checks = {
   async contactsheet(t) {
-    const film = await t.landed({ frames: { 1: scannedFrame(1, 90, 0), 3: scannedFrame(3, 180, 180) } }),
+    const film = await t.landed({ areFramesWhole: true, frames: { 1: scannedFrame(1, 90, 0), 3: scannedFrame(3, 180, 180) } }),
       page = await t.page({ ...film, hash: "#lib" }),
       stripsShown = () => page.$("lib").querySelectorAll(".vw-strip");
     await page.until(() => page.$("lib") && stripsShown().length, "the cover of " + FOLDER);

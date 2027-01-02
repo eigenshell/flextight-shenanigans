@@ -149,6 +149,16 @@ static bool is_clock_read(uint32_t reads) {
   return false;
 }
 
+static uint32_t set_clock_and_wake_the_waiting_push(uint32_t now_ms) {
+  sc_lock* ring_lock = &sc_outputs_data_ring()->lock;
+  sc_lock_take(ring_lock);
+  uint32_t reads_before = count_clock_reads();
+  set_fake_clock(now_ms);
+  sc_lock_wake(ring_lock);
+  sc_lock_give(ring_lock);
+  return reads_before;
+}
+
 static bool is_logged_starting(const char* text) {
   int kept = g_fake_log_count < FAKE_LOG_LINES_MAX ? g_fake_log_count
                                                    : FAKE_LOG_LINES_MAX;
@@ -192,10 +202,11 @@ static void fail_after_the_page_lets_the_scanner_wait(
   sc_thread scanner;
   CHECK(sc_thread_start(&scanner, push_one_line_then_say_so, &pusher) == 0);
   CHECK(is_clock_read(reads_before + CLOCK_READS_WHILE_A_PUSH_BEGINS_TO_WAIT));
-  set_fake_clock(wait_the_scanner_still_takes_ms);
-  CHECK(is_clock_read(count_clock_reads() + CLOCK_READS_OF_ONE_MORE_WAIT));
+  reads_before =
+    set_clock_and_wake_the_waiting_push(wait_the_scanner_still_takes_ms);
+  CHECK(is_clock_read(reads_before + CLOCK_READS_OF_ONE_MORE_WAIT));
   CHECK(sc_atomic_flag_is_set(&pusher.has_returned) == false);
-  set_fake_clock(wait_that_fails_the_scan_ms);
+  set_clock_and_wake_the_waiting_push(wait_that_fails_the_scan_ms);
   bool has_failed_the_scan = has_returned_within_the_wait(&pusher.has_returned);
   CHECK(has_failed_the_scan);
   if(has_failed_the_scan == false) sc_atomic_flag_set(&g_abort);
@@ -286,10 +297,11 @@ static void test_a_page_that_falls_behind_on_the_end_record_drops_the_output(
   CHECK(sc_thread_start(&scanner, close_the_scanned_crop_then_say_so,
                         &closer) == 0);
   CHECK(is_clock_read(reads_before + CLOCK_READS_WHILE_A_PUSH_BEGINS_TO_WAIT));
-  set_fake_clock(END_RECORD_WAIT_THE_SCANNER_STILL_TAKES_MS);
-  CHECK(is_clock_read(count_clock_reads() + CLOCK_READS_OF_ONE_MORE_WAIT));
+  reads_before = set_clock_and_wake_the_waiting_push(
+    END_RECORD_WAIT_THE_SCANNER_STILL_TAKES_MS);
+  CHECK(is_clock_read(reads_before + CLOCK_READS_OF_ONE_MORE_WAIT));
   CHECK(sc_atomic_flag_is_set(&closer.has_returned) == false);
-  set_fake_clock(END_RECORD_WAIT_THAT_FAILS_THE_SCAN_MS);
+  set_clock_and_wake_the_waiting_push(END_RECORD_WAIT_THAT_FAILS_THE_SCAN_MS);
   bool has_failed_the_scan = has_returned_within_the_wait(&closer.has_returned);
   CHECK(has_failed_the_scan);
   if(has_failed_the_scan == false) sc_atomic_flag_set(&g_abort);

@@ -5,25 +5,25 @@ components="core posix api setup app pico browser windows simulated emulated hol
 libft_dirs="core codec science plan"
 header_made_by_each_build=sc_version.h
 headers_of_scan_behaviour="sc_queue.h sc_scan.h sc_window.h"
-component_holding_header() {
-  for holding_component in $components; do
-    [ -f "$holding_component/$1" ] && { echo $holding_component; return; }
+set_component_holding_header() {
+  for hc in $components; do
+    [ -f "$hc/$1" ] && return
   done
-  echo none
+  hc=none
 }
-libft_component_holding_header() {
-  for holding_libft_dir in $libft_dirs; do
-    [ -f "../libft/$holding_libft_dir/$1" ] && { echo $holding_libft_dir; return; }
+set_libft_component_holding_header() {
+  for hl in $libft_dirs; do
+    [ -f "../libft/$hl/$1" ] && return
   done
-  echo none
+  hl=none
 }
-components_includable_by() {
+set_components_includable_by() {
   case $1 in
-    core) echo core ;;
-    api | setup) echo "$1 core" ;;
-    app) echo "app core api setup holders" ;;
-    posix | pico | browser | windows) echo "$1 core api setup app" ;;
-    simulated | emulated | holders) echo "$1 core" ;;
+    core) includable=core ;;
+    api | setup) includable="$1 core" ;;
+    app) includable="app core api setup holders" ;;
+    posix | pico | browser | windows) includable="$1 core api setup app" ;;
+    simulated | emulated | holders) includable="$1 core" ;;
   esac
 }
 is_platform() { case $1 in posix | pico | browser | windows) return 0 ;; *) return 1 ;; esac; }
@@ -42,26 +42,28 @@ names_sancho_or_libft_file() {
   done
   return 1
 }
-included_header_names() {
-  sed -n -E 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]([^">]*)[">].*/\1/p' "$1"
-}
-is_one_code_for_every_platform() { [ "$1" = app ]; }
-conditional_lines_beyond_the_include_guard() {
-  awk -v is_header="$2" '
+one_code_for_every_platform=app
+conditional_lines_beyond_the_include_guards() {
+  awk '
+    function print_lines_of_the_last_file() {
+      first = 1; last = count
+      guard = text[1]; sub(/^#ifndef /, "", guard)
+      if (name ~ /\.h$/ && count >= 2 && text[1] ~ /^#ifndef [A-Z0-9_]+_H$/ &&
+          define_after_it == "#define " guard && text[count] ~ /^#endif/) {
+        first = 2; last = count - 1
+      }
+      for (i = first; i <= last; i++) print name, line[i]
+    }
+    FNR == 1 {
+      print_lines_of_the_last_file()
+      name = FILENAME; count = 0; line_after_the_first_conditional = 0
+    }
     FNR == line_after_the_first_conditional { define_after_it = $0 }
     /^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif|else|endif)([^[:alnum:]_]|$)/ {
       count++; line[count] = FNR; text[count] = $0
       if (count == 1) line_after_the_first_conditional = FNR + 1
     }
-    END {
-      first = 1; last = count
-      guard = text[1]; sub(/^#ifndef /, "", guard)
-      if (is_header == "yes" && count >= 2 && text[1] ~ /^#ifndef [A-Z0-9_]+_H$/ &&
-          define_after_it == "#define " guard && text[count] ~ /^#endif/) {
-        first = 2; last = count - 1
-      }
-      for (i = first; i <= last; i++) print line[i]
-    }' "$1"
+    END { print_lines_of_the_last_file() }' "$@"
 }
 bad=0
 platform_includes=
@@ -76,7 +78,7 @@ for t in "$root"/*; do
   else
     case $top in
       Makefile | sources.mk | README.md) ;;
-      libsancho.a | scanner.syms | *.o | *.d) ;;
+      libsancho.a | libsancho_app.a | scanner.syms | *.o | *.d) ;;
       *) echo "layering: $top sits at the top (Makefile, sources.mk, README.md)"
          bad=1 ;;
     esac
@@ -100,79 +102,79 @@ for un in $(echo "$names" | uniq); do
   case $un in
     test/*) [ -f "../libft/$un" ] && theirs="libft's $un" ;;
     *)
-      ul=$(libft_component_holding_header "$un")
-      [ "$ul" != none ] && theirs="libft's $ul/$un"
+      set_libft_component_holding_header "$un"
+      [ "$hl" != none ] && theirs="libft's $hl/$un"
       ;;
   esac
   if [ -n "$theirs" ]; then
     echo "layering:" $(paths_of_header_named "$un") "has the name of $theirs"; bad=1
   fi
 done
-for c in $components; do
-  for f in "$root/$c"/*.[ch] "$root/$c"/test/*.[ch]; do
-    [ -f "$f" ] || continue
-    name=${f#"$root"/}
-    if is_one_code_for_every_platform $c; then
-      case $f in *.h) is_header=yes ;; *) is_header=no ;; esac
-      for at in $(conditional_lines_beyond_the_include_guard "$f" $is_header); do
-        echo "layering: $name:$at has a preprocessor conditional: $c/ is one code for every platform (a platform difference goes through sc_platform or the config; only a header's include guard may be an #ifndef)"
-        bad=1
-      done
-    fi
-    for h in $(included_header_names "$f"); do
+while read -r f at; do
+  [ -n "$f" ] || continue
+  echo "layering: ${f#"$root"/}:$at has a preprocessor conditional: $one_code_for_every_platform/ is one code for every platform (a platform difference goes through sc_platform or the config; only a header's include guard may be an #ifndef)"
+  bad=1
+done <<EOF
+$(conditional_lines_beyond_the_include_guards $(ls "$root/$one_code_for_every_platform"/*.[ch] "$root/$one_code_for_every_platform"/test/*.[ch] 2>/dev/null))
+EOF
+while read -r f h; do
+  [ -n "$f" ] || continue
+  name=${f#"$root"/}
+  c=${name%%/*}
+  case $h in
+    test/*) continue ;;
+    */*)
       case $h in
-        test/*) continue ;;
-        */*)
-          case $h in
-            *..*) ;;
-            *) names_sancho_or_libft_file "$h" || continue ;;
-          esac
-          echo "layering: $name includes $h (by path)"; bad=1; continue ;;
+        *..*) ;;
+        *) names_sancho_or_libft_file "$h" || continue ;;
       esac
-      [ "$h" = "$header_made_by_each_build" ] && continue
-      if [ "$h" = io_host.h ] && ! may_include_the_host_side $c; then
-        echo "layering: $name includes io_host.h ($c: io_host.h is the host side's: posix, browser, simulated and emulated only)"
-        bad=1; continue
-      fi
-      if is_platform $c; then
-        case " $headers_of_scan_behaviour " in
-          *" $h "*)
-            echo "layering: $name includes $h: scan behaviour lives in app/"
-            bad=1; continue ;;
-        esac
-      fi
-      hc=$(component_holding_header "$h")
-      if [ "$hc" != none ]; then
-        case " $(components_includable_by $c) " in
-          *" $hc "*) ;;
-          *)
-            echo "layering: $name includes $hc/$h ($c: $(components_includable_by $c) only)"; bad=1; continue ;;
-        esac
-      fi
-      if is_platform $c && [ "$hc" != "$c" ] && names_sancho_or_libft_file "$h" && ! platform_allowlisted "$h"; then
-        platform_includes="$platform_includes
+      echo "layering: $name includes $h (by path)"; bad=1; continue ;;
+  esac
+  [ "$h" = "$header_made_by_each_build" ] && continue
+  if [ "$h" = io_host.h ] && ! may_include_the_host_side $c; then
+    echo "layering: $name includes io_host.h ($c: io_host.h is the host side's: posix, browser, simulated and emulated only)"
+    bad=1; continue
+  fi
+  if is_platform $c; then
+    case " $headers_of_scan_behaviour " in
+      *" $h "*)
+        echo "layering: $name includes $h: scan behaviour lives in app/"
+        bad=1; continue ;;
+    esac
+  fi
+  set_component_holding_header "$h"
+  if [ "$hc" != none ]; then
+    set_components_includable_by $c
+    case " $includable " in
+      *" $hc "*) ;;
+      *)
+        echo "layering: $name includes $hc/$h ($c: $includable only)"; bad=1; continue ;;
+    esac
+  fi
+  if is_platform $c && [ "$hc" != "$c" ] && names_sancho_or_libft_file "$h" && ! platform_allowlisted "$h"; then
+    platform_includes="$platform_includes
 include $name $h"
-        continue
-      fi
-      if [ "$hc" != none ]; then
-        continue
-      fi
-      hl=$(libft_component_holding_header "$h")
-      if [ "$hl" != none ]; then
-        case $hl in
-          core) ;;
-          science)
-            if ! may_include_libft_science $c; then
-              echo "layering: $name includes $hl/$h ($c: libft's core only)"
-              bad=1
-            fi ;;
-          *) echo "layering: $name includes $hl/$h (libft's core and science only)"; bad=1 ;;
-        esac
-        continue
-      fi
-    done
-  done
-done
+    continue
+  fi
+  if [ "$hc" != none ]; then
+    continue
+  fi
+  set_libft_component_holding_header "$h"
+  if [ "$hl" != none ]; then
+    case $hl in
+      core) ;;
+      science)
+        if ! may_include_libft_science $c; then
+          echo "layering: $name includes $hl/$h ($c: libft's core only)"
+          bad=1
+        fi ;;
+      *) echo "layering: $name includes $hl/$h (libft's core and science only)"; bad=1 ;;
+    esac
+    continue
+  fi
+done <<EOF
+$(for c in $components; do echo "$root/$c"/*.[ch] "$root/$c"/test/*.[ch]; done | xargs sh ../libft/test/list_includes.sh)
+EOF
 baseline="$root/test/platform_baseline.txt"
 [ -f "$baseline" ] || baseline=/dev/null
 while read -r entry; do
