@@ -18,7 +18,7 @@ typedef struct dust_case {
   int32_t band_rows;
 } dust_case;
 
-static const dust_case PAGE_TEST_CASES[] = {{1100, 1300, 3000, 100},
+static const dust_case PAGE_TEST_CASES[] = {{600, 1100, 3000, 100},
                                             {65, 65, 525, 65}};
 #define CASE_COUNT (sizeof PAGE_TEST_CASES / sizeof PAGE_TEST_CASES[0])
 

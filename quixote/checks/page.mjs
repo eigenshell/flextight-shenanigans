@@ -20,6 +20,7 @@ const ASKED_AGAIN_AFTER_MS = 2;
 const ERRORS_SHOWN_CHARACTERS = 600;
 const PAUSES_FOR_LONGER_ARE_NO_WORK_MS = 300;
 const TURNS_WITHOUT_A_STEP = 20;
+const PRINT_LONG_SIDE_PX = 64;
 const mistake = process.env.MISTAKE ? JSON.parse(readFileSync(process.env.MISTAKE, "utf8")) : null;
 const sources = new Map();
 const scripts = new Map();
@@ -77,6 +78,7 @@ function createClocks(page) {
     }
   }
   const start = (set, isOnce) => (callback, ms = 0, ...args) => {
+    if (page.isClosed) return null;
     const fire = () => {
         if (isOnce) stop(timer);
         callback(...args);
@@ -145,7 +147,9 @@ function createReach(page) {
     if (path === "ftweb.wasm") return new Response(null);
     if (!path.startsWith("/")) return new Response(readFileSync(join(WWW, path)));
     if (!page.server) return new Response('{"error": "no scan server"}', { status: 503 });
-    return fetch(page.server.base + path, { ...options, keepalive: undefined }).then(async (answer) => new Response(await answer.blob(), answer));
+    const answered = fetch(page.server.base + path, { ...options, keepalive: undefined }).then(async (answer) => new Response(await answer.blob(), answer));
+    if (options.keepalive) page.lastWordHeard = answered.catch(() => {});
+    return answered;
   };
   return async (address, options = {}) => {
     if (page.isClosed) return neverAnswered();
@@ -213,6 +217,11 @@ function createConnections(page) {
   };
 }
 
+const printedSmall = (longSidePx) => Math.min(longSidePx, PRINT_LONG_SIDE_PX);
+const SMALLER_ARGUMENTS = {
+  stripPrint: ([longSidePx, ...rest]) => [printedSmall(longSidePx), ...rest],
+  previewPrint: ([frame, longSidePx]) => [frame, printedSmall(longSidePx)],
+};
 function createWorkerClass(page, namesOf) {
   return class PageWorker {
     onmessage = null;
@@ -231,9 +240,10 @@ function createWorkerClass(page, namesOf) {
       page.whenClosed.then(() => (this.#world = null));
     }
     postMessage(message, transfer = []) {
-      const { op, id, a: args } = message,
+      const { op, id } = message,
+        args = SMALLER_ARGUMENTS[op]?.(message.a) ?? message.a,
         isEngineCall = !!(op && id),
-        sent = structuredClone(message, { transfer }),
+        sent = structuredClone({ ...message, a: args }, { transfer }),
         goOn = () => page.isClosed || this.#world.onmessage({ data: sent }),
         answer = (given) => setImmediate(() => page.isClosed || this.onmessage({ data: { id, ...given } }));
       if (isEngineCall) page.ops.push(op);
@@ -313,7 +323,7 @@ export async function openPage(options = {}) {
   giveBackClosedPages();
   let sayItIsClosed = null;
   const page = { disk, server, onFetch, onSocket, onEvents, onOp, gpu, workerGpu, isSmall: small, isClosed: false,
-    posted: [], fetched: [], ops: [], saids: [], asked: [], errors: [], unknownCalls: [], unansweredFetches: 0,
+    posted: [], fetched: [], ops: [], saids: [], asked: [], errors: [], unknownCalls: [], unansweredFetches: 0, lastWordHeard: null,
     whenClosed: new Promise((closed) => (sayItIsClosed = closed)) };
   page.standIns = createStandIns((unknown) => {
     page.unknownCalls.push(unknown);
@@ -374,6 +384,7 @@ export async function openPage(options = {}) {
     if (!page.isClosed) page.window.dispatchEvent(new page.events.Event("pagehide"));
     page.close();
     await new Promise(setImmediate);
+    await page.lastWordHeard;
     return openPage({ ...options, disk, onFetch: page.onFetch, onSocket: page.onSocket, onEvents: page.onEvents, onOp: page.onOp,
       hash: page.location.hash, ...changed });
   };

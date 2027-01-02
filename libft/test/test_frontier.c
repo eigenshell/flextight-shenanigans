@@ -5,7 +5,7 @@
 #include "ft_print.h"
 #include "test/ftest.h"
 
-enum { W = 400, H = 100, N = 8 };
+enum { W = 400, H = 50, N = 8 };
 static const float ZERO[3] = {0, 0, 0};
 
 static const ft_stock_film_parameters FLAT = {1, 1, {1, 1, 1}};

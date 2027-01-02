@@ -1,32 +1,23 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-layer_rank() { case $1 in core) echo 0;; codec|science) echo 1;; plan) echo 2;; *) echo 9;; esac; }
-component_of_header() { for d in core codec science plan; do [ -f "$d/$1" ] && { echo $d; return; }; done; echo not_libft; }
-included_header_names() {
-  sed -n -E 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"]([^">]*)[">].*/\1/p' "$1"
+set_layer_rank() { case $1 in core) layer_rank=0;; codec|science) layer_rank=1;; plan) layer_rank=2;; esac; }
+set_component_of_header() {
+  for component in core codec science plan; do [ -f "$component/$1" ] && return; done
+  component=not_libft
 }
 bad=0
-for f in core/*.[ch] codec/*.[ch] science/*.[ch] plan/*.[ch] \
-    test/*.[ch] test/*/*.[ch]; do
-  [ -f "$f" ] || continue
-  for h in $(included_header_names "$f"); do
-    case $h in */*) ;; *) continue;; esac
-    [ "$(component_of_header "${h##*/}")" = not_libft ] && continue
-    echo "layering: $f includes $h (a libft header by path)"; bad=1
-  done
-done
-for d in core codec science plan; do
-  for f in $d/*.c $d/*.h; do
-    [ -f "$f" ] || continue
-    for h in $(included_header_names "$f"); do
-      case $h in */*) continue;; esac
-      header_component=$(component_of_header "$h")
-      [ "$header_component" = not_libft ] && continue
-      [ "$header_component" = "$d" ] && continue
-      file_rank=$(layer_rank $d); header_rank=$(layer_rank $header_component)
-      if [ "$header_rank" -ge "$file_rank" ]; then echo "layering: $f includes $header_component/$h"; bad=1; fi
-    done
-  done
-done
+while read -r f h; do
+  set_component_of_header "${h##*/}"
+  [ $component = not_libft ] && continue
+  case $h in */*) echo "layering: $f includes $h (a libft header by path)"; bad=1; continue;; esac
+  d=${f%%/*}
+  [ "$d" = test ] && continue
+  [ "$d" = $component ] && continue
+  set_layer_rank "$d"; file_rank=$layer_rank
+  set_layer_rank $component
+  if [ $layer_rank -ge $file_rank ]; then echo "layering: $f includes $component/$h"; bad=1; fi
+done <<EOF
+$(sh test/list_includes.sh core/*.[ch] codec/*.[ch] science/*.[ch] plan/*.[ch] test/*.[ch] test/*/*.[ch])
+EOF
 [ $bad = 0 ] && echo "layering: ok"
 exit $bad

@@ -68,6 +68,7 @@ sancho.crt
 sancho.tls
 connections.txt
 quixote/engine/ftdev
+quixote/engine/libqx.a
 quixote/engine/*.wasm
 quixote/engine/wasm/
 quixote/engine/test/test_*
@@ -77,16 +78,20 @@ quixote/www/dust_wgsl.js
 quixote/www/orient_wgsl.js
 quixote/cli/qx
 quixote/cli/build/
+tests/fixtures/gpu/build/
 quixote/cli/test/test_*
 quixote/cli/test/qx_cli_dust_trace
+quixote/cli/test/qx_looking_often
 quixote/cli/test/qx_on_the_synthetic_microcode_list
 !quixote/cli/test/test_*.c
 
 *.o
 *.d
-sancho/libsancho.a
+sancho/libsancho*.a
 sancho/build/
 sancho/pico/test/build/
+sancho/pico/build/
+sancho/posix/build/
 mk/build/
 sancho/windows/build/
 sancho/windows/dist/
@@ -116,4 +121,5 @@ sancho/posix/test/test_http
 
 .env
 tests/tla/states/
+tests/tla/build/
 tools/page/.session/

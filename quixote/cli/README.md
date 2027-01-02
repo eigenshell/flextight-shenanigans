@@ -253,7 +253,9 @@ certificate browsers trust) and the page's link with its pairing secret
 SHA status`. Run again while the scan server's own Wi-Fi is still up
 (10 s after setup), it prints the same handoff.
 
-The tests check the file with a `qx` built with a synthetic microcode's
+The tests run `make test/qx_looking_often`, which asks again after 10 ms
+where `qx` waits 100 to 700 ms. They check the file with a `qx` built
+with a synthetic microcode's
 SHA-256 as its only known one (`make test/qx_on_the_synthetic_microcode_list`,
 libft's list left out at link time), as `ftwebd_simulated` knows it; the
 `qx` you build knows only libft's list.

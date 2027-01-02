@@ -119,20 +119,20 @@ static void test_same_bytes_however_the_rows_are_pushed(unsigned char* rgb) {
   sink_buf out;
   for(size_t s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
     for(int kind = 0; kind < 2; kind++)
-      for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++)
-        for(int pushes = PUSH_ALL_AT_ONCE; pushes <= PUSH_RANDOM_CHUNKS_1_TO_20;
-            pushes++) {
-          int w = SZ[s][0], h = SZ[s][1];
-          sink_buf all_at_once;
-          fill(rgb, w, h, kind);
-          ft_init_jpeg_settings(&set);
-          set.quality = Q[q];
-          set.orientation = (uint32_t)(1 + (s + q) % 8);
-          set.ppi = 1411.2;
-          set.icc_profile = icc;
-          set.icc_profile_length = icc_n;
-          set.comment = "emulsion=portra400\n";
-          stream(rgb, w, h, &set, PUSH_ALL_AT_ONCE, &all_at_once);
+      for(size_t q = 0; q < sizeof Q / sizeof Q[0]; q++) {
+        int w = SZ[s][0], h = SZ[s][1];
+        sink_buf all_at_once;
+        fill(rgb, w, h, kind);
+        ft_init_jpeg_settings(&set);
+        set.quality = Q[q];
+        set.orientation = (uint32_t)(1 + (s + q) % 8);
+        set.ppi = 1411.2;
+        set.icc_profile = icc;
+        set.icc_profile_length = icc_n;
+        set.comment = "emulsion=portra400\n";
+        stream(rgb, w, h, &set, PUSH_ALL_AT_ONCE, &all_at_once);
+        for(int pushes = PUSH_ALL_AT_ONCE + 1;
+            pushes <= PUSH_RANDOM_CHUNKS_1_TO_20; pushes++) {
           stream(rgb, w, h, &set, (push_pattern)pushes, &out);
           if(out.n != all_at_once.n ||
              memcmp(out.bytes, all_at_once.bytes, all_at_once.n) != 0) {
@@ -142,9 +142,10 @@ static void test_same_bytes_however_the_rows_are_pushed(unsigned char* rgb) {
           }
           CHECK(read_exif_orientation_or_0(out.bytes, out.n) ==
                 set.orientation);
-          free(all_at_once.bytes);
           free(out.bytes);
         }
+        free(all_at_once.bytes);
+      }
 }
 
 static void test_every_orientation_reads_back_and_0_writes_no_exif(

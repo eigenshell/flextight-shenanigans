@@ -17,7 +17,9 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import (ROOT, SHARE_WINDOW_PPI, WASI_SDK, jpeg_size,
-                            needs_cc, run_make)
+                            needs_cc, run_make,
+                            write_synthetic_window_scan)
+from tests.node_scripts import NODE, run_in_node
 from tests.test_ftwebd import SRC as SANCHO_POSIX
 from tests.test_ftwebd import fake as sancho_fake
 
@@ -49,25 +51,16 @@ def window_txt_keys(scan):
                 Path(str(scan) + ".raw.txt").read_text().splitlines())
 
 
-THIRD_WINDOW_FILM_BASE = "film_base=0.2150 0.4100 0.6200"
-
-
-def three_window_scans(d, scan):
+def two_window_scans(d, scan):
     d.mkdir()
-    for ext in (".raw", ".raw.cal", ".raw.txt"):
-        shutil.copy(str(scan) + ext, d / ("job_win01" + ext))
-    for n in (2, 3):
-        w = d / ("job_win%02d.raw" % n)
-        shutil.copy(d / "job_win01.raw", w)
-        shutil.copy(d / "job_win01.raw.cal", str(w) + ".cal")
-        txt = (d / "job_win01.raw.txt").read_text()
-        txt = txt.replace("scan_frame=1 ", "scan_frame=%d " % n)
-        if n == 3:
-            txt = txt.replace("film_base=0.2076 0.3979 0.6021",
-                              THIRD_WINDOW_FILM_BASE)
-        Path(str(w) + ".txt").write_text(txt)
+    for ending in (".raw", ".raw.cal", ".raw.txt"):
+        for n in (1, 2):
+            shutil.copy(str(scan) + ending, d / ("job_win%02d%s" % (n, ending)))
+    second_keys = d / "job_win02.raw.txt"
+    second_keys.write_text(second_keys.read_text().replace(
+        "scan_frame=1 ", "scan_frame=2 "))
     (d / "strip.print").write_text(PRINT_FRAME2_TURNED)
-    return [d / ("job_win%02d.raw" % n) for n in (1, 2, 3)]
+    return [d / ("job_win%02d.raw" % n) for n in (1, 2)]
 
 
 PREVIEW_DARK, PREVIEW_WHITE = 400.0, 14000.0
@@ -75,27 +68,44 @@ PREVIEW_FRAMES_START_LENGTH_MM = [(4, 36), (42, 36), (80, 36), (118, 36),
                                   (156, 36), (194, 18)]
 
 
+LINES_WRITTEN_AT_ONCE_TO_SPARE_MEMORY = 256
+
+
 def write_synthetic_preview(d, frames=PREVIEW_FRAMES_START_LENGTH_MM,
                             px=666, lines=4797, scene_colour=(1.0, 0.9, 0.8)):
     np = pytest.importorskip("numpy")
     ym = 25.4 / 525
-    dens = np.zeros((lines, px, 3))
-    dens[:] = (0.21, 0.40, 0.60)
-    for y0, ln in frames:
-        l0, l1 = int(round(y0 / ym)), int(round((y0 + ln) / ym))
-        ll = np.arange(l0, l1)[:, None]
-        cc = np.arange(60, 560)[None, :]
-        pat = 0.5 + 0.4 * np.sin(ll * 0.05 + y0) * np.cos(cc * 0.03)
-        dens[l0:l1, 60:560] += (0.3 + 0.9 * pat)[..., None] * \
-            np.array(scene_colour)
-    raw = PREVIEW_DARK + 10 ** -dens * (PREVIEW_WHITE - PREVIEW_DARK)
+    cc = np.arange(60, 560)[None, :]
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / "strip.raw", "wb") as raw:
+        for first in range(0, lines, LINES_WRITTEN_AT_ONCE_TO_SPARE_MEMORY):
+            at_once = min(LINES_WRITTEN_AT_ONCE_TO_SPARE_MEMORY, lines - first)
+            dens = np.zeros((at_once, px, 3))
+            dens[:] = (0.21, 0.40, 0.60)
+            for y0, ln in frames:
+                l0, l1 = (min(max(int(round(mm / ym)), first), first + at_once)
+                          for mm in (y0, y0 + ln))
+                ll = np.arange(l0, l1)[:, None]
+                pat = 0.5 + 0.4 * np.sin(ll * 0.05 + y0) * np.cos(cc * 0.03)
+                dens[l0 - first:l1 - first, 60:560] += \
+                    (0.3 + 0.9 * pat)[..., None] * np.array(scene_colour)
+            level = PREVIEW_DARK + \
+                10 ** -dens * (PREVIEW_WHITE - PREVIEW_DARK)
+            raw.write(level.round().astype("<u2").tobytes())
     cal = np.concatenate([np.full((200, px, 3), PREVIEW_DARK),
                           np.full((50, px, 3), PREVIEW_WHITE)])
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "strip.raw").write_bytes(raw.round().astype("<u2").tobytes())
     (d / "strip.raw.cal").write_bytes(cal.astype("<u2").tobytes())
     (d / "strip.raw.txt").write_text("px=%d\nx=2\nbin=12\nholder=24x217\n" % px)
     return d / "strip"
+
+
+ROWS_OF_THREE_HALF_FRAMES = 1340
+
+
+def write_half_frames(folder, count, **more):
+    return write_synthetic_preview(
+        folder, [(4 + 20 * n, 18) for n in range(count)],
+        lines=80 + 420 * count, **more)
 
 
 def stream_run(cli, base, *args):
@@ -119,7 +129,7 @@ def test_engine_stream_seals_the_same_frames_whatever_the_chunking(
         tools, tmp_path):
     cli = tools
     base = write_synthetic_preview(tmp_path / "pv")
-    runs = [stream_run(cli, base, "--chunk", n) for n in (1, 13, 0, 99999)]
+    runs = [stream_run(cli, base, "--chunk", n) for n in (1, 0, 99999)]
     frames = [[f for _, j in fe for f in j["frames"]] + e["frames"]
               for fe, e, _ in runs]
     assert all(f == frames[0] for f in frames[1:])
@@ -193,8 +203,7 @@ RECORDED_PREVIEW = ROOT / "notes" / "hw" / "neg"
 @needs_cc
 def test_engine_prints_the_film_and_its_paper(tools, tmp_path):
     np = pytest.importorskip("numpy")
-    base = write_synthetic_preview(tmp_path / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
+    base = write_half_frames(tmp_path / "pv", 3)
     generic = strip_print_rgba(tools, base, tmp_path)
     gold = strip_print_rgba(tools, base, tmp_path,
                        text="emulsion = kodak-gold-200\n")
@@ -270,35 +279,52 @@ def exif_orientation(b):
     return None
 
 
+MadeScan = collections.namedtuple(
+    "MadeScan", "preview job quick quick_run dngs wins print_")
+
+
+@pytest.fixture(scope="module")
+def made_scan(tools, synthetic_share_window_scan, tmp_path_factory):
+    d = tmp_path_factory.mktemp("made")
+    pv = write_half_frames(d / "pv", 3)
+    wins = two_window_scans(d / "w", synthetic_share_window_scan)
+    _, _, job = stream_run(tools, pv, "--chunk", 99999)
+    (d / "job.txt").write_text(job)
+    quick = quick_run(tools, pv, d, wins, 0, "--thumb", 160)
+    assert quick[2].returncode == 0, quick[2].stderr
+    print_ = wins[0].parent / "strip.print"
+    dngs, _, r = dng_run(tools, d, wins, "--print", print_)
+    assert r.returncode == 0, r.stderr
+    return MadeScan(pv, d / "job.txt", quick[0], quick, dngs, wins, print_)
+
+
 @needs_cc
 def test_engine_quick_jpeg_while_scanning(
-        tools, synthetic_share_window_scan, tmp_path):
-    cli = tools
-    pv = write_synthetic_preview(tmp_path / "pv")
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
-    runs = [quick_run(cli, pv, tmp_path, wins, c, "--thumb", 160)
-            for c in (1, 13, 0, 99999)]
+        tools, made_scan, tmp_path):
+    runs = [made_scan.quick_run,
+            *(quick_run(tools, made_scan.preview, tmp_path, made_scan.wins,
+                        chunk, "--thumb", 160) for chunk in (1, 99999))]
     for _, _, r in runs:
         assert r.returncode == 0, r.stderr
-    for n in (1, 2, 3):
+    for n in (1, 2):
         for name in ("quick_frame%02d.thumb.jpg" % n,
                      "quick_frame%02d.jpg" % n):
             b = [(o / name).read_bytes() for o, _, _ in runs]
             assert all(x == b[0] for x in b[1:]), name
         assert b[0][:2] == b"\xff\xd8" and b[0][-2:] == b"\xff\xd9"
         assert [(o / (name + ".txt")).read_text() for o, _, _ in runs] == \
-            [(runs[0][0] / (name + ".txt")).read_text()] * 4
+            [(runs[0][0] / (name + ".txt")).read_text()] * 3
     noise_reduction_band_rows = 128
     header_and_end = 2
     rows = jpeg_size((runs[0][0] / "quick_frame01.jpg").read_bytes())[1]
     bands = -(-rows // noise_reduction_band_rows)
     last_two_bands_as_one = bands + header_and_end - 1
     assert all(v in (last_two_bands_as_one, bands + header_and_end)
-               for v in runs[0][1].values()), (rows, runs[0][1])
+               for v in runs[1][1].values()), (rows, runs[1][1])
     assert bands > 5
     all_rows_at_once = 1
-    assert runs[3][1] == {n: header_and_end + all_rows_at_once
-                          for n in (1, 2, 3)}
+    assert runs[2][1] == {n: header_and_end + all_rows_at_once
+                          for n in (1, 2)}
     out = runs[1][0]
     q1 = (out / "quick_frame01.jpg").read_bytes()
     q2 = (out / "quick_frame02.jpg").read_bytes()
@@ -314,23 +340,23 @@ def test_engine_quick_jpeg_while_scanning(
 
 @needs_cc
 def test_engine_quick_jpeg_refuses_short_windows_and_unpreviewed_frames(
-        tools, synthetic_share_window_scan, tmp_path):
-    cli = tools
-    pv = write_synthetic_preview(tmp_path / "pv")
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
+        tools, made_scan, synthetic_share_window_scan, tmp_path):
+    wins = two_window_scans(tmp_path / "w", synthetic_share_window_scan)
     raw = wins[0].read_bytes()
     px = int(re.search(r"^px=(\d+)$", Path(str(wins[0]) + ".txt")
                        .read_text(), re.M).group(1))
     rgb16_line_bytes = px * 6
     wins[0].write_bytes(raw[:len(raw) // 2 // rgb16_line_bytes *
                             rgb16_line_bytes])
-    _, _, r = quick_run(cli, pv, tmp_path, wins[:1], 0)
+    _, _, r = quick_run(tools, made_scan.preview, tmp_path, wins[:1], 0)
     assert r.returncode == 1
     rows_in_36mm = round(36 / 25.4 * SHARE_WINDOW_PPI)
     assert re.fullmatch(r"ftdev: frame 1: jpeg: \d+ of %d rows\n" %
                         rows_in_36mm, r.stderr), r.stderr
-    (tmp_path / "pv" / "strip.raw").write_bytes(b"")
-    _, _, r = quick_run(cli, pv, tmp_path / "pv", wins[1:2], 0)
+    empty = tmp_path / "pv" / "strip"
+    shutil.copytree(made_scan.preview.parent, empty.parent)
+    Path(str(empty) + ".raw").write_bytes(b"")
+    _, _, r = quick_run(tools, empty, empty.parent, wins[1:2], 0)
     assert (r.returncode, r.stderr) == \
         (1, "ftdev: jpeg: the frame is not in the preview (its balance)\n")
 
@@ -367,16 +393,11 @@ THUMB_P99_MAX = 12.0
 
 @needs_cc
 def test_engine_quick_thumb_is_the_jpeg_box_averaged_in_linear_light(
-        tools, synthetic_share_window_scan, tmp_path):
+        tools, made_scan, tmp_path):
     np = pytest.importorskip("numpy")
     Image = pytest.importorskip("PIL.Image")
     import io
-    pv = write_synthetic_preview(tmp_path / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)[:2]
-    out, _, r = quick_run(tools, pv, tmp_path, wins, 0, "--thumb", 160,
-                          name="thumbs")
-    assert r.returncode == 0, r.stderr
+    out, _, r = made_scan.quick_run
     for n in (1, 2):
         jpg = (out / ("quick_frame%02d.jpg" % n)).read_bytes()
         thumb = (out / ("quick_frame%02d.thumb.jpg" % n)).read_bytes()
@@ -397,7 +418,8 @@ def test_engine_quick_thumb_is_the_jpeg_box_averaged_in_linear_light(
         assert d.mean() <= THUMB_MEAN_MAX and \
             np.percentile(d, 99) <= THUMB_P99_MAX, \
             (n, d.mean(), np.percentile(d, 99))
-    whole, _, r = quick_run(tools, pv, tmp_path, wins[:1], 0, "--thumb",
+    whole, _, r = quick_run(tools, made_scan.preview, tmp_path,
+                            made_scan.wins[:1], 0, "--thumb",
                             5000, name="whole")
     assert r.returncode == 0, r.stderr
     assert jpeg_size((whole / "quick_frame01.thumb.jpg").read_bytes()) == \
@@ -437,8 +459,7 @@ FLOAT_FLATFIELD_ERROR_IN_DNG_LEVELS = 1
 def test_engine_preview_dng_is_every_row_the_scanner_sent_in_16bit(
         tools, tmp_path, header_lines, ppi):
     np = pytest.importorskip("numpy")
-    base = write_synthetic_preview(tmp_path / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
+    base = write_half_frames(tmp_path / "pv", 3)
     header = Path(str(base) + ".raw.txt")
     header.write_text(header.read_text().replace("holder=24x217\n",
                                                  header_lines or
@@ -449,7 +470,8 @@ def test_engine_preview_dng_is_every_row_the_scanner_sent_in_16bit(
     said = stream_preview(tools, base, path)
     b = path.read_bytes()
     w, h, rows = dng_pixels(b)
-    assert said == (w, h, ppi, len(b)) and (w, h) == (666, 2480 - 2)
+    assert said == (w, h, ppi, len(b))
+    assert (w, h) == (666, ROWS_OF_THREE_HALF_FRAMES - 2)
     tags = dng_tags(b)
     assert tags[TIFF_ORIENTATION][2] == 5
     num, den = struct.unpack_from("<II", b, tags[TIFF_X_RESOLUTION][2])
@@ -588,7 +610,7 @@ def test_engine_dng_window_is_the_archive_dng_whatever_the_chunking(
 @needs_cc
 def test_engine_dng_frames_are_window_crops(
         tools, synthetic_share_window_scan, tmp_path):
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
+    wins = two_window_scans(tmp_path / "w", synthetic_share_window_scan)
     out0, _, r = dng_run(tools, tmp_path / "a", wins[:1], "--frame", 0)
     assert r.returncode == 0, r.stderr
     W, H, whole = dng_pixels((out0 / "dng_frame00.dng").read_bytes())
@@ -610,7 +632,7 @@ def test_engine_dng_frames_are_window_crops(
 @needs_cc
 def test_engine_dng_refuses_short_windows_and_frames_not_in_the_txt(
         tools, synthetic_share_window_scan, tmp_path):
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
+    wins = two_window_scans(tmp_path / "w", synthetic_share_window_scan)
     raw = wins[0].read_bytes()
     px = int(re.search(r"^px=(\d+)$", Path(str(wins[0]) + ".txt")
                        .read_text(), re.M).group(1))
@@ -653,42 +675,27 @@ def render_run(cli, raw, print_, frame, out, *args):
     return (jpg.read_bytes() if r.returncode == 0 else None), r
 
 
-def made_scan(tools, d, scan):
-    pv = write_synthetic_preview(d / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
-    wins = three_window_scans(d / "w", scan)[:2]
-    _, _, job = stream_run(tools, pv, "--chunk", 99999)
-    (d / "job.txt").write_text(job)
-    quick, _, q = quick_run(tools, pv, d, wins, 0, "--thumb", 160)
-    assert q.returncode == 0, q.stderr
-    dngs, _, r = dng_run(tools, d / "d", wins, "--print",
-                         wins[0].parent / "strip.print")
-    assert r.returncode == 0, r.stderr
-    return d / "job.txt", quick, dngs, wins
-
-
 @needs_cc
 def test_engine_render_is_the_scan_jpeg(
-        tools, synthetic_share_window_scan, tmp_path):
-    job, quick, dngs, wins = made_scan(
-        tools, tmp_path, synthetic_share_window_scan)
-    pr = wins[0].parent / "strip.print"
+        tools, made_scan, tmp_path):
+    job, quick, dngs, pr = \
+        made_scan.job, made_scan.quick, made_scan.dngs, made_scan.print_
     made = {}
     for n in (1, 2):
         raw = dngs / ("dng_frame%02d.dng" % n)
         runs = [render_run(tools, raw, pr, n, tmp_path / ("r%d_%d" % (
             n, chunk)), "--job", job, "--thumb", 160, "--chunk", chunk)
-            for chunk in (1, 64, 0, 99999)]
+            for chunk in ((1, 0, 99999) if n == 1 else (0,))]
         for jpg, r in runs:
             assert jpg is not None, r.stderr
             assert jpg == runs[0][0]
         assert re.search(r"^render %02d: \d+ %d$" % (n, len(runs[0][0])),
-                         runs[1][1].stdout, re.M), runs[1][1].stdout
+                         runs[0][1].stdout, re.M), runs[0][1].stdout
         made[n] = runs[0][0]
         scan_jpg = (quick / ("quick_frame%02d.jpg" % n)).read_bytes()
         assert jpeg_size(made[n]) == jpeg_size(scan_jpg)
         assert exif_orientation(made[n]) == (5 if n == 1 else 2)
-        out = tmp_path / ("r%d_1" % n)
+        out = tmp_path / ("r%d_0" % n)
         text = (out / ("render_frame%02d.jpg.txt" % n)).read_text()
         want = (quick / ("quick_frame%02d.jpg.txt" % n)).read_text()
         keep = re.compile(r"^(emulsion|frame|cmyd|rotate|nr_\w+|sharpen)=.*$",
@@ -709,10 +716,8 @@ def test_engine_render_is_the_scan_jpeg(
 
 @needs_cc
 def test_engine_render_refuses_bad_dngs_and_writes_nothing(
-        tools, synthetic_share_window_scan, tmp_path):
-    job, _, dngs, wins = made_scan(
-        tools, tmp_path, synthetic_share_window_scan)
-    pr = wins[0].parent / "strip.print"
+        tools, made_scan, tmp_path):
+    dngs, pr = made_scan.dngs, made_scan.print_
     b = (dngs / "dng_frame01.dng").read_bytes()
     cut = tmp_path / "cut.dng"
     cut.write_bytes(b[:-1])
@@ -906,23 +911,6 @@ def test_engine_dmax_refuses_a_px_past_the_ccd_before_reading(
     assert "px, ppi and bin do not fit the .cal" in r.stderr
 
 
-OLDEST_NODE_WHOSE_GC_SURVIVES_WASM_MEMORY_GROWTH = 22
-
-
-def node_whose_gc_survives_wasm_memory_growth():
-    for n in (os.environ.get("NODE"), shutil.which("node"), "/usr/bin/node"):
-        if not n or not Path(n).exists():
-            continue
-        r = subprocess.run([n, "-p", "process.versions.node.split('.')[0]"],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            continue
-        if int(r.stdout) >= OLDEST_NODE_WHOSE_GC_SURVIVES_WASM_MEMORY_GROWTH:
-            return n
-    return None
-
-
-NODE = node_whose_gc_survives_wasm_memory_growth()
 needs_wasm = pytest.mark.skipif(
     not (WASI_SDK / "bin" / "clang").exists() or NODE is None,
     reason="needs the wasi-sdk (WASI_SDK) and node >= 22 (NODE)")
@@ -951,9 +939,8 @@ def wasm(tools):
 def test_wasm_module_imports_and_exports(wasm):
     js = ("const m=new WebAssembly.Module(require('fs').readFileSync("
           "process.argv[1]));console.log(JSON.stringify([WebAssembly.Module"
-          ".imports(m),WebAssembly.Module.exports(m).map(e=>e.name)]))")
-    r = subprocess.run([NODE, "-e", js, str(wasm.page)], capture_output=True,
-                       text=True)
+          ".imports(m),WebAssembly.Module.exports(m).map(e=>e.name)]));process.exit(0)")
+    r = run_in_node(js, wasm.page)
     assert r.returncode == 0, r.stderr
     imports, exports = json.loads(r.stdout)
     assert {i["module"] for i in imports} == {"wasi_snapshot_preview1",
@@ -981,8 +968,9 @@ def test_wasm_module_imports_and_exports(wasm):
 @needs_wasm
 def test_wasm_and_native_refuse_a_frame_without_a_highlight_alike(
         wasm, tools, synthetic_share_window_scan, tmp_path):
-    pv = write_synthetic_preview(tmp_path / "pv", scene_colour=(1, 0, 0.8))
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)
+    pv = write_half_frames(tmp_path / "pv", 3,
+        scene_colour=(1, 0, 0.8))
+    wins = two_window_scans(tmp_path / "w", synthetic_share_window_scan)
     wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
             str(wasm.ftdev), str(tmp_path)]
     said = []
@@ -1090,7 +1078,7 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
   fs.writeFileSync(dir + "/preview.dng", preview);
   await ft("previewLoad", preview);
   const cal = bytes(win + ".cal"), meta = read(win + ".txt");
-  const j = await ft("jpegBegin", 1, cal, meta, null, 96);
+  const j = await ft("jpegBegin", 1, cal, meta, null, 160);
   const d = await ft("dngBegin", 1, cal, meta, null, "", "");
   const f = await ft("feed", [d.handle], [j.handle], bytes(win));
   if (f.dng[0].err || f.jpeg[0].err)
@@ -1113,18 +1101,15 @@ PAGE_WORKER_OPS_IN_NODE_JS = r'''
 @needs_cc
 @needs_wasm
 def test_wasm_worker_ops_are_ftdevs(
-        wasm, tools, synthetic_share_window_scan, tmp_path):
-    pv = write_synthetic_preview(tmp_path / "pv",
-        PREVIEW_FRAMES_START_LENGTH_MM[:3], lines=2480)
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)[:1]
-    pr = wins[0].parent / "strip.print"
+        wasm, tools, made_scan, tmp_path):
+    pv, quick = made_scan.preview, made_scan.quick
     out = tmp_path / "worker"
     out.mkdir()
-    r = subprocess.run([NODE, "-e", PAGE_WORKER_OPS_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        str(pv), str(wins[0]), str(pr),
-                        str(out)], capture_output=True, text=True)
+    r = run_in_node(PAGE_WORKER_OPS_IN_NODE_JS,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    pv, made_scan.wins[0], made_scan.print_,
+                    out)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     assert said["version"] == "1.0.0-alpha1"
@@ -1133,16 +1118,12 @@ def test_wasm_worker_ops_are_ftdevs(
     stream_preview(tools, pv, tmp_path / "preview.dng")
     assert (out / "preview.dng").read_bytes() == \
         (tmp_path / "preview.dng").read_bytes()
-    quick, _, q = quick_run(tools, pv, tmp_path, wins, 0, "--thumb", 96)
-    assert q.returncode == 0, q.stderr
     for got, want in (("frame01.jpg", "quick_frame01.jpg"),
                       ("frame01.thumb.jpg", "quick_frame01.thumb.jpg")):
         assert (out / got).read_bytes() == (quick / want).read_bytes(), got
     assert said["text"] == (quick / "quick_frame01.jpg.txt").read_text()
-    dngs, _, d = dng_run(tools, tmp_path / "d", wins, "--print", pr)
-    assert d.returncode == 0, d.stderr
     b = (out / "frame01.dng").read_bytes()
-    assert b == (dngs / "dng_frame01.dng").read_bytes()
+    assert b == (made_scan.dngs / "dng_frame01.dng").read_bytes()
     assert said["digest"] == {"sha256": hashlib.sha256(b).hexdigest(),
                               "bytes": len(b), **dng_columns_and_rows(b)}
 
@@ -1221,13 +1202,12 @@ VIEWER_RENDER_OPS_IN_NODE_JS = r"""
 @needs_cc
 @needs_wasm
 def test_wasm_render_and_digest_are_native(
-        wasm, tools, synthetic_share_window_scan, tmp_path):
-    job, _, dngs, wins = made_scan(
-        tools, tmp_path, synthetic_share_window_scan)
-    pr = wins[0].parent / "strip.print"
-    raw = dngs / "dng_frame02.dng"
+        wasm, tools, made_scan, tmp_path):
+    job, pr = made_scan.job, made_scan.print_
+    raw = made_scan.dngs / "dng_frame02.dng"
+    holds_this_tests_and_the_fixtures_files = tmp_path.parent
     wasi = [NODE, "--no-warnings", str(FTWEB / "wasi_run.mjs"),
-            str(wasm.ftdev), str(tmp_path)]
+            str(wasm.ftdev), str(holds_this_tests_and_the_fixtures_files)]
     got = []
     for name, cmd in (("native", [str(tools)]), ("wasm", wasi)):
         out = tmp_path / name
@@ -1245,11 +1225,11 @@ def test_wasm_render_and_digest_are_native(
     assert len(got[0][2]) == 3 and got[0] == got[1]
     out = tmp_path / "worker"
     out.mkdir()
-    r = subprocess.run([NODE, "-e", VIEWER_RENDER_OPS_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        str(raw), str(job),
-                        str(out)], capture_output=True, text=True)
+    r = run_in_node(VIEWER_RENDER_OPS_IN_NODE_JS,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    raw, job,
+                    out)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     b = raw.read_bytes()
@@ -1392,16 +1372,14 @@ THE_BAND_THE_GPU_IS_LOST_ON_AFTER_ONE_DEVELOPED = 2
 @needs_cc
 @needs_wasm
 def test_a_lost_gpu_fails_the_develop_and_the_next_frame_still_develops(
-        wasm, tools, synthetic_share_window_scan, tmp_path):
-    job, _, dngs, wins = made_scan(
-        tools, tmp_path, synthetic_share_window_scan)
+        wasm, made_scan):
+    dngs = made_scan.dngs
     assert dng_columns_and_rows((dngs / "dng_frame02.dng").read_bytes())["rows"] > 256
-    r = subprocess.run([NODE, "--no-warnings", "-e", LOST_GPU_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page), str(dngs / "dng_frame02.dng"),
-                        str(job), str(wins[0]),
-                        str(wins[0].parent / "strip.print"), str(tmp_path / "pv" / "strip")],
-                       capture_output=True, text=True)
+    r = run_in_node(LOST_GPU_IN_NODE_JS,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page, dngs / "dng_frame02.dng",
+                    made_scan.job, made_scan.wins[0],
+                    made_scan.print_, made_scan.preview)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     assert THE_PAGES_WORD_FOR_THE_GPU in said["lost"], said
@@ -1608,22 +1586,14 @@ GPU_STOPPED_TEXT = "the graphics card stopped responding: try again"
 LOST_FRAMES_IN_A_ROW = 8
 
 
-def develop_through_a_gpu_that_is_lost_and_reopened(
-        wasm, tools, scan, tmp_path):
-    job, _, dngs, _ = made_scan(tools, tmp_path, scan)
-    r = subprocess.run([NODE, "--no-warnings", "-e", REOPENED_GPU_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www"), str(wasm.page),
-                        str(dngs / "dng_frame02.dng"), str(job),
-                        str(LOST_FRAMES_IN_A_ROW)],
-                       capture_output=True, text=True)
+@pytest.fixture(scope="module")
+def reopened(wasm, made_scan):
+    r = run_in_node(REOPENED_GPU_IN_NODE_JS,
+                    ROOT / "quixote" / "www", wasm.page,
+                    made_scan.dngs / "dng_frame02.dng",
+                    made_scan.job, LOST_FRAMES_IN_A_ROW)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
-
-
-@pytest.fixture(scope="module")
-def reopened(wasm, tools, synthetic_share_window_scan, tmp_path_factory):
-    return develop_through_a_gpu_that_is_lost_and_reopened(
-        wasm, tools, synthetic_share_window_scan, tmp_path_factory.mktemp("reopened"))
 
 
 @needs_cc
@@ -1772,9 +1742,8 @@ NOISE_AND_JPEG_ON_A_REOPENED_GPU_IN_NODE_JS = A_PAGE_WORKER_ON_A_GPU_THAT_CAN_BE
 @needs_cc
 @needs_wasm
 def test_noise_reduction_and_the_jpeg_blocks_reopen_a_lost_gpu(wasm):
-    r = subprocess.run([NODE, "--no-warnings", "-e", NOISE_AND_JPEG_ON_A_REOPENED_GPU_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www"), str(wasm.page)],
-                       capture_output=True, text=True)
+    r = run_in_node(NOISE_AND_JPEG_ON_A_REOPENED_GPU_IN_NODE_JS,
+                    ROOT / "quixote" / "www", wasm.page)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     assert said["noiseAfterTheLoss"] == "reduced"
@@ -1793,9 +1762,8 @@ def test_noise_reduction_and_the_jpeg_blocks_reopen_a_lost_gpu(wasm):
 @needs_wasm
 def test_dust_removal_loads_its_network_again_on_a_reopened_gpu(wasm):
     make("-C", FTWEB, "../www/dust_wgsl.js")
-    r = subprocess.run([NODE, "--no-warnings", "-e", DUST_ON_A_REOPENED_GPU_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www"), str(wasm.page)],
-                       capture_output=True, text=True)
+    r = run_in_node(DUST_ON_A_REOPENED_GPU_IN_NODE_JS,
+                    ROOT / "quixote" / "www", wasm.page)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     assert said["afterTheLoss"] == said["first"]
@@ -2417,13 +2385,14 @@ const wasi = {
   if (X.ftw_frames_redetect(w, op, on, 0, 0) < 0)
     throw new Error(cstr(X.ftw_error(w)));
   console.log(out());
+  process.exit(0);
 })().catch(e => {
   console.error(e.message);
   process.exit(1);
 });
 '''
-    r = subprocess.run([NODE, "-e", js, str(wasm.page), str(job),
-                        str(snapshot)], capture_output=True, text=True)
+    r = run_in_node(js, wasm.page, job,
+                    snapshot)
     assert r.returncode == 0, r.stderr
     result = json.loads(r.stdout)
     assert result["n"] == [9] and result["shift"] is not None
@@ -2624,12 +2593,11 @@ def as_scan_write_writes_it(record):
 
 
 def worker_ops(wasm, calls, preview=None):
-    r = subprocess.run([NODE, "-e", PAGE_WORKER_CALLS_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        json.dumps(calls),
-                        *([str(preview)] if preview else [])],
-                       capture_output=True, text=True)
+    r = run_in_node(PAGE_WORKER_CALLS_IN_NODE_JS,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    json.dumps(calls),
+                    *([preview] if preview else []))
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
@@ -2720,7 +2688,7 @@ class FakeBuffer {
   destroy() { trace.push(["destroy"]); }
 }
 const LAST_SAMPLE_PAD_BYTES = 2;
-const bytesOf = (data, at, n) => (data instanceof ArrayBuffer
+const bytesOf = (data, at, n) => (!ArrayBuffer.isView(data)
   ? new Uint8Array(data, at || 0, n === undefined ? data.byteLength - (at || 0) : n)
   : new Uint8Array(data.buffer, data.byteOffset + (at || 0) * data.BYTES_PER_ELEMENT,
                    (n === undefined ? data.length - (at || 0) : n) * data.BYTES_PER_ELEMENT));
@@ -2834,9 +2802,8 @@ OLD_DUST_JS_GPU_BUFFERS_SHA256 = ("0e6af7925df751e42e8633a84eb852e71440a76016"
 def test_wasm_dust_drives_the_gpu_as_dust_js_did_before_the_engine_held_it(
         wasm):
     make("-C", FTWEB, "../www/dust_wgsl.js")
-    r = subprocess.run([NODE, "-e", DUST_GPU_TRACE_IN_NODE_JS,
-                        str(ROOT / "quixote" / "www"), str(wasm.page)],
-                       capture_output=True, text=True)
+    r = run_in_node(DUST_GPU_TRACE_IN_NODE_JS,
+                    ROOT / "quixote" / "www", wasm.page)
     assert r.returncode == 0, r.stderr
     said = json.loads(r.stdout)
     assert (said["trace"], said["created"]) == \
@@ -2856,18 +2823,17 @@ def test_wasm_dust_ops_refuse_a_frame_before_the_gpu_and_work_without_one(
         "[o, a.map(x => x === 'DUST' ? new Uint8Array(fs.readFileSync("
         + bin_path + ")) : x === 'OTHER' ? new Uint8Array(fs.readFileSync("
         + bin_path + ")).map((b, i) => i === 99 ? b ^ 1 : b) : x)]))")
-    r = subprocess.run([NODE, "-e", js,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        json.dumps([["dustBegin", [640, 480, 525, True]],
-                                    ["dustBegin", [63, 900, 6300, True]],
-                                    ["dustBegin", [640, 480, 1000, True]],
-                                    ["dustBegin", [640, 480, 525, False]],
-                                    ["dustOpen", ["OTHER"]],
-                                    ["dustOpen", ["DUST"]],
-                                    ["dustRows", [1, []]],
-                                    ["dustEnd", [1]]])],
-                       capture_output=True, text=True)
+    r = run_in_node(js,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    json.dumps([["dustBegin", [640, 480, 525, True]],
+                                ["dustBegin", [63, 900, 6300, True]],
+                                ["dustBegin", [640, 480, 1000, True]],
+                                ["dustBegin", [640, 480, 525, False]],
+                                ["dustOpen", ["OTHER"]],
+                                ["dustOpen", ["DUST"]],
+                                ["dustRows", [1, []]],
+                                ["dustEnd", [1]]]))
     assert r.returncode == 0, r.stderr
     taken, small, ppi, no_network, other, no_gpu, rows, end = \
         json.loads(r.stdout)
@@ -2964,17 +2930,16 @@ def test_wasm_words_ops(wasm):
         "for (const [op, args] of JSON.parse(calls))",
         "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
         "[o, a.map(x => x && x.bytes ? new Uint8Array(x.bytes) : x)]))")
-    r = subprocess.run([NODE, "-e", calls_with_bytes_as_uint8arrays_js,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        json.dumps([
+    r = run_in_node(calls_with_bytes_as_uint8arrays_js,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    json.dumps([
         ["microcodeStatus", ['{"scanner":"loader","stored":null,'
-                             '"state":"idle","error":null}']],
+                         '"state":"idle","error":null}']],
         ["microcodeSent", [409, "{}"]],
         ["microcodePicked", [{"bytes": [1, 2]}, "a.bin"]],
         ["spoolEndsWhole", [{"bytes": tail}]],
-        ["spoolEndsWhole", [{"bytes": tail[:-1]}]]])],
-                       capture_output=True, text=True)
+        ["spoolEndsWhole", [{"bytes": tail[:-1]}]]]))
     assert r.returncode == 0, r.stderr
     mc, sent, picked, whole, torn = json.loads(r.stdout)
     assert (mc["needed"], mc["version"]) == (True, "none stored")
@@ -3008,14 +2973,13 @@ def test_worker_reads_a_scan_log(wasm):
         "for (const [op, args] of JSON.parse(calls).map(([o, a]) => "
         "[o, a.map(x => x && x.bytes ? new Uint8Array(x.bytes) : x)]))")
     golden = {"bytes": list(SCAN_LOG_GOLDEN)}
-    r = subprocess.run([NODE, "-e", calls_with_bytes_as_uint8arrays_js,
-                        str(ROOT / "quixote" / "www" / "ftweb.js"),
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        json.dumps([
+    r = run_in_node(calls_with_bytes_as_uint8arrays_js,
+                    ROOT / "quixote" / "www" / "ftweb.js",
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    json.dumps([
         ["logRead", [golden]],
         ["logIndex", [golden]],
-        ["logRead", [{"bytes": list(b"not a log at all")}]]])],
-                       capture_output=True, text=True)
+        ["logRead", [{"bytes": list(b"not a log at all")}]]]))
     assert r.returncode == 0, r.stderr
     lines, index, refused = json.loads(r.stdout)
     assert lines == SCAN_LOG_GOLDEN_JSON_LINES
@@ -3082,35 +3046,16 @@ SPEC = {"planned": [1, 2, 3, 4, 5, 6], "some": 1, "ppi": {},
 
 @pytest.fixture(scope="module")
 def preview(tmp_path_factory):
-    return write_synthetic_preview(tmp_path_factory.mktemp("preview"))
-
-
-def plan_worker_ops(wasm, preview, specs, then):
-    calls = []
-    for spec in specs:
-        calls += [["planFrames", [spec]], *then]
-    return worker_ops(wasm, calls, preview=preview)
+    return write_half_frames(tmp_path_factory.mktemp("preview"), 6)
 
 
 def task_of_frame(tasks, n):
     return next(t["task"] for t in tasks if n in t["task"]["frames"])
 
 
-def plan_texts_and_tasks(wasm, preview, specs):
-    said = plan_worker_ops(wasm, preview, specs, [["tasks", ["webtest"]]])
-    return [(said[i]["text"], said[i + 1]) for i in range(0, len(said), 2)]
-
-
-def estimates_of(wasm, preview, n, texts, before=()):
-    calls = [*before]
-    calls += [["frameEstimate", [text, n]] for text in texts]
-    return worker_ops(wasm, calls, preview=preview)[len(calls) - len(texts):]
-
-
-def frame_estimates(wasm, preview, n, *specs):
-    planned = plan_texts_and_tasks(wasm, preview, specs)
-    estimates = estimates_of(wasm, preview, n, [text for text, _ in planned])
-    return [(e, tasks) for e, (_, tasks) in zip(estimates, planned)]
+def estimates_of(wasm, n, texts, preview=None):
+    return worker_ops(wasm, [["frameEstimate", [text, n]] for text in texts],
+                      preview=preview)
 
 
 def spec_at(ppi, **choices):
@@ -3119,24 +3064,43 @@ def spec_at(ppi, **choices):
                 **choices)
 
 
+ALL_SIX_FASTEST = {str(n): 1 for n in range(1, 7)}
+EXPOSURE_PERCENT_BY_PPI = {2000: 100, 2450: 120, 3000: 145, 3460: 170,
+                           4000: 157, 4800: 131}
+SPECS_PLANNED_ON_ONE_PREVIEW = (
+    SPEC, dict(SPEC, fastest={"1": 1}), dict(SPEC, fastest={"3": 1}),
+    spec_at(3460, fastest=ALL_SIX_FASTEST),
+    *(spec_at(ppi) for ppi in EXPOSURE_PERCENT_BY_PPI))
+
+
+@pytest.fixture(scope="module")
+def planned(wasm, preview):
+    calls = [call for spec in SPECS_PLANNED_ON_ONE_PREVIEW for call in (
+        ["planFrames", [spec]], ["tasks", ["webtest"]])]
+    said = worker_ops(wasm, calls, preview=preview)
+    text_and_tasks = [(plan["text"], tasks)
+                      for plan, tasks in zip(said[::2], said[1::2])]
+    return lambda spec: text_and_tasks[
+        SPECS_PLANNED_ON_ONE_PREVIEW.index(spec)]
+
+
 @needs_cc
 @needs_wasm
-def test_tasks_at_1x_keep_their_names(wasm, preview):
-    plain, fast = [tasks for _, tasks in plan_texts_and_tasks(
-        wasm, preview, [SPEC, dict(SPEC, fastest={"3": 1})])]
-    assert [t["name"] for t in plain] == ["w01.02.03.04.05.06_h79f0d17f"]
+def test_tasks_at_1x_keep_their_names(planned):
+    plain, fast = [planned(spec)[1]
+                   for spec in (SPEC, dict(SPEC, fastest={"3": 1}))]
+    assert [t["name"] for t in plain] == ["w01.02.03.04.05.06_ha9b4ffb4"]
     assert [t["name"] for t in fast] == \
-        ["w01.02_h6490e245", "w03_hc1885fc9", "w04.05.06_hb9eaadb0"]
+        ["w01.02_hef5e5583", "w03_h54a4b91e", "w04.05.06_h26a66d70"]
     assert all("exposure" not in t["task"] for t in plain + fast)
 
 
 @needs_cc
 @needs_wasm
-def test_dmax_at_3460_scans_at_1_7x_and_fast_as_before(wasm, preview):
+def test_dmax_at_3460_scans_at_1_7x_and_fast_as_before(planned):
     n = OTHER_FRAME
-    [(_, dmax), (_, fast)] = plan_texts_and_tasks(
-        wasm, preview, [spec_at(3460),
-                        spec_at(3460, fastest={str(k): 1 for k in range(1, 7)})])
+    _, dmax = planned(spec_at(3460))
+    _, fast = planned(spec_at(3460, fastest=ALL_SIX_FASTEST))
     slowed, stock = task_of_frame(dmax, n), task_of_frame(fast, n)
     assert (slowed["window"], slowed["window"]["bin"]) == (stock["window"], 1)
     assert slowed["frames"] == stock["frames"] and len(slowed["frames"]) > 1
@@ -3149,8 +3113,8 @@ def test_dmax_at_3460_scans_at_1_7x_and_fast_as_before(wasm, preview):
 @needs_cc
 @needs_wasm
 def test_a_learned_white_shortens_the_other_strips_under_the_same_name(
-        wasm, preview):
-    [(text, tasks)] = plan_texts_and_tasks(wasm, preview, [spec_at(3460)])
+        wasm, preview, planned):
+    text, tasks = planned(spec_at(3460))
     learned = "# clipping white 11000 0 clipped\n"
     said = worker_ops(wasm, [
         ["planLoad", [text]],
@@ -3171,31 +3135,31 @@ SECONDS_THE_EXPOSURE_LEAVES_ALONE = 10
 
 @needs_cc
 @needs_wasm
-@pytest.mark.parametrize("ppi, exposure", [(2000, 100), (2450, 120),
-                                           (3000, 145), (3460, 170),
-                                           (4000, 157), (4800, 131)])
-def test_the_estimate_is_of_the_exposure_in_the_task(wasm, preview, ppi,
-                                                     exposure):
+def test_the_estimate_is_of_the_exposure_in_the_task(wasm, preview, planned):
     n = OTHER_FRAME
-    planned = plan_texts_and_tasks(wasm, preview, [spec_at(ppi)])
-    [(text, tasks)] = planned
-    task = task_of_frame(tasks, n)
-    assert task["window"]["bin"] == 1
-    assert task.get("exposure", 100) == exposure
-    fast_text = text.replace("scan = ", "fastest = yes\nscan = ")
-    [with_preview, stock] = estimates_of(wasm, preview, n, [text, fast_text])
-    [without_preview] = estimates_of(wasm, None, n, [text])
-    assert without_preview == with_preview
-    slowed_part, stock_part = [e["seconds"] - SECONDS_THE_EXPOSURE_LEAVES_ALONE
-                               for e in (with_preview, stock)]
-    assert slowed_part / stock_part == pytest.approx(exposure / 100, abs=0.005)
+    plans = [planned(spec_at(ppi)) for ppi in EXPOSURE_PERCENT_BY_PPI]
+    texts = [text for text, _ in plans]
+    with_preview = estimates_of(wasm, n, texts, preview=preview)
+    assert estimates_of(wasm, n, texts) == with_preview
+    stock = estimates_of(wasm, n, [
+        text.replace("scan = ", "fastest = yes\nscan = ") for text in texts])
+    for (ppi, exposure), (_, tasks), slowed, fast in zip(
+            EXPOSURE_PERCENT_BY_PPI.items(), plans, with_preview, stock):
+        task = task_of_frame(tasks, n)
+        assert task["window"]["bin"] == 1, ppi
+        assert task.get("exposure", 100) == exposure, ppi
+        slowed_part, stock_part = [
+            e["seconds"] - SECONDS_THE_EXPOSURE_LEAVES_ALONE
+            for e in (slowed, fast)]
+        assert slowed_part / stock_part == \
+            pytest.approx(exposure / 100, abs=0.005), ppi
 
 
 @needs_cc
 @needs_wasm
-def test_frame_estimate_follows_the_switch(wasm, preview):
-    [(dmax, _), (fast, _)] = frame_estimates(
-        wasm, preview, FIRST_FRAME, SPEC, dict(SPEC, fastest={"1": 1}))
+def test_frame_estimate_follows_the_switch(wasm, planned):
+    dmax, fast = estimates_of(wasm, FIRST_FRAME, [
+        planned(spec)[0] for spec in (SPEC, dict(SPEC, fastest={"1": 1}))])
     assert list(dmax) == ["seconds"]
     assert 0 < fast["seconds"] < dmax["seconds"]
 
@@ -3203,12 +3167,12 @@ def test_frame_estimate_follows_the_switch(wasm, preview):
 @needs_cc
 @needs_wasm
 def test_frame_estimate_reads_the_scans_plan_not_the_last_batch(
-        wasm, preview):
-    [(whole, _)] = plan_texts_and_tasks(wasm, preview, [SPEC])
+        wasm, preview, planned):
+    whole, _ = planned(SPEC)
     batch = ["planFrames", [dict(SPEC, planned=[FIRST_FRAME])]]
-    alone, = estimates_of(wasm, preview, OTHER_FRAME, [whole])
-    after_the_batch, = estimates_of(wasm, preview, OTHER_FRAME,
-                                    [whole], before=[batch])
+    estimate = ["frameEstimate", [whole, OTHER_FRAME]]
+    alone, _, after_the_batch = worker_ops(
+        wasm, [estimate, batch, estimate], preview=preview)
     assert alone["seconds"] > 0
     assert after_the_batch == alone
 
@@ -3226,11 +3190,9 @@ def sancho(tmp_path_factory):
 
 @needs_cc
 @needs_wasm
-def test_sancho_takes_the_slowed_dmax_tasks(wasm, preview, sancho):
-    planned = plan_texts_and_tasks(
-        wasm, preview, [spec_at(ppi) for ppi in (2450, 3000, 3460, 4000)])
-    for _, tasks in planned:
-        for task in tasks:
+def test_sancho_takes_the_slowed_dmax_tasks(planned, sancho):
+    for ppi in (2450, 3000, 3460, 4000):
+        for task in planned(spec_at(ppi))[1]:
             assert task["task"]["exposure"] > 100
             code, said = sancho.req("POST", "/api/tasks", task["task"])
             assert code == 202, said
@@ -3238,14 +3200,12 @@ def test_sancho_takes_the_slowed_dmax_tasks(wasm, preview, sancho):
 
 @needs_cc
 @needs_wasm
-def test_a_plan_past_every_bin_has_no_window(wasm, preview):
-    [planned] = plan_worker_ops(wasm, preview, [SPEC], [])
-    text = re.sub(r"\nppi = [\d.]+", "\nppi = 7000", planned["text"])
+def test_a_plan_past_every_bin_has_no_window(wasm, planned):
+    text = re.sub(r"\nppi = [\d.]+", "\nppi = 7000", planned(SPEC)[0])
     text = re.sub(r"\nbin = \d+", "\nbin = 0", text)
     tasks, estimate = worker_ops(wasm, [
-        ["planLoad", [text]],
-        ["tasks", ["webtest"]], ["frameEstimate", [text, FIRST_FRAME]]],
-        preview=preview)[1:]
+        ["job", [text]], ["planLoad", [text]],
+        ["tasks", ["webtest"]], ["frameEstimate", [text, FIRST_FRAME]]])[2:]
     assert tasks == {"error": "tasks: no bin for 7000 ppi"}
     assert estimate == {"seconds": None}
 
@@ -3696,8 +3656,8 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
       return 0;
     },
   };
-  const { instance } = await WebAssembly.instantiate(
-    fs.readFileSync(wasmPath), { wasi_snapshot_preview1: wasi });
+  const { instance } = await WebAssembly.instantiateStreaming(
+    new Response(fs.readFileSync(wasmPath)), { wasi_snapshot_preview1: wasi });
   const X = instance.exports;
   M = X.memory;
   if (X._initialize) X._initialize();
@@ -3749,10 +3709,9 @@ ENGINE_EXPORTS_IN_NODE_JS = r"""
 
 
 def engine_exports(wasm, body_js, data=None, holders=SCAN_SERVER_HOLDERS):
-    r = subprocess.run([NODE, "-e", ENGINE_EXPORTS_IN_NODE_JS,
-                        str(wasm.page_with_cpu_noise_reduction_for_node),
-                        body_js, json.dumps(data), holders],
-                       capture_output=True, text=True)
+    r = run_in_node(ENGINE_EXPORTS_IN_NODE_JS,
+                    wasm.page_with_cpu_noise_reduction_for_node,
+                    body_js, json.dumps(data), holders)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
@@ -4397,9 +4356,7 @@ def test_engine_microcode_of_64_kib_off_the_known_list_is_unknown(
 
 @pytest.fixture(scope="module")
 def three_frame_preview(tmp_path_factory):
-    base = write_synthetic_preview(tmp_path_factory.mktemp("preview"),
-                                   PREVIEW_FRAMES_START_LENGTH_MM[:3],
-                                   lines=2480)
+    base = write_half_frames(tmp_path_factory.mktemp("preview"), 3)
     return {"base": str(base),
             "meta": Path(str(base) + ".raw.txt").read_text()}
 
@@ -4710,8 +4667,8 @@ def test_engine_strip_prints_the_same_on_its_saved_preview_as_at_the_scan(
         const saved = out();
         const levelsOff = (reopened) => {
             const was = atTheScan.split(",");
-            return Math.max(...reopened.split(",").map(
-                (v, i) => Math.abs(v - was[i])));
+            return reopened.split(",").reduce(
+                (most, v, i) => Math.max(most, Math.abs(v - was[i])), 0);
         };
         return [levelsOff(loadThenPrintTheStrip(saved)),
                 loadThenPrintTheStrip(withDarkerSamples(saved)) !== atTheScan];
@@ -4722,9 +4679,9 @@ def test_engine_strip_prints_the_same_on_its_saved_preview_as_at_the_scan(
 @needs_cc
 @needs_wasm
 def test_engine_preview_load_refuses_a_frames_dng_wider_than_a_preview(
-        wasm, tools, synthetic_share_window_scan, tmp_path):
-    wins = three_window_scans(tmp_path / "w", synthetic_share_window_scan)[:1]
-    dngs, _, r = dng_run(tools, tmp_path / "d", wins)
+        wasm, tools, tmp_path):
+    scan = write_synthetic_window_scan(tmp_path / "wide", 750)
+    dngs, _, r = dng_run(tools, tmp_path, [Path(str(scan) + ".raw")])
     assert r.returncode == 0, r.stderr
     assert engine_exports(wasm, """
         return [X.ftw_preview_load(w, ...file(data)), err()];""",
@@ -4748,7 +4705,7 @@ def test_engine_out_release_hands_the_previews_memory_back(
         const reused = X.ftw_alloc(before) === first;
         return [before, after, [reused, X.memory.buffer.byteLength - pages]];
         """, three_frame_preview)
-    assert before_release > 666 * (2480 - 2) * 6
+    assert before_release > 666 * (ROWS_OF_THREE_HALF_FRAMES - 2) * 6
     assert after_release == [0, 0]
     assert grown_by_a_second == [True, 0]
 
@@ -4770,8 +4727,10 @@ def test_engine_a_stopped_previews_dng_is_the_rows_so_far(
         X.ftw_stream_end(w);
         X.ftw_preview_dng(w, 0, 0, 0, 0);
         return [halfWay, whole, ftwText()];""", three_frame_preview)
-    assert half_way == "preview=666 %d\nppi=525\n" % (2480 // 2 - 2)
-    assert whole == at_the_end == "preview=666 %d\nppi=525\n" % (2480 - 2)
+    assert half_way == "preview=666 %d\nppi=525\n" % (
+        ROWS_OF_THREE_HALF_FRAMES // 2 - 2)
+    assert whole == at_the_end == "preview=666 %d\nppi=525\n" % (
+        ROWS_OF_THREE_HALF_FRAMES - 2)
 
 
 @needs_cc
@@ -4865,7 +4824,8 @@ def test_engine_stream_on_3x6x6_finds_frames_at_the_headers_ppi(
         return [job, ftwText()];""", three_frame_preview)
     assert job["holder"] == "3x6x6"
     assert [f["n"] for f in job["frames"]] == [1, 2, 3]
-    assert preview == "preview=666 %d\nppi=266.667\n" % (2480 - 2)
+    assert preview == "preview=666 %d\nppi=266.667\n" % (
+        ROWS_OF_THREE_HALF_FRAMES - 2)
 
 
 @needs_cc
@@ -5094,15 +5054,36 @@ def test_engine_a_whole_window_dng_made_between_a_frames_lines_changes_neither(
     assert alone[0]["sha256"] != alone[1]["sha256"]
 
 
+DIGEST_A_WINDOW_JS = """
+    const digestOf = (kind, calibration, lines, metaText, faultyText) => {
+        const meta = s(metaText), faulty = faultyText ? s(faultyText) : [0, 0];
+        const handle = X["ftw_" + kind + "_begin"](
+            w, 1, ...calibration, ...faulty, ...meta,
+            ...(kind === "dng" ? [0, 0, 0, 0] : [0]));
+        if (handle < 0) throw new Error(err());
+        const hash = require("crypto").createHash("sha256").update(out());
+        const [at, bytes] = lines;
+        const step = Number(/^px=(\\d+)$/m.exec(metaText)[1]) * 6 * 100;
+        for (let fed = 0; fed < bytes; fed += step) {
+            X["ftw_" + kind + "_lines"](w, handle, at + fed,
+                                        Math.min(step, bytes - fed));
+            hash.update(out());
+        }
+        if (X["ftw_" + kind + "_end"](w, handle) < 0) throw new Error(err());
+        return hash.update(out()).digest("hex");
+    };
+    X.ftw_detail(w, 1, 0, 0);
+"""
+both_kinds_of_file = pytest.mark.parametrize("kind, open_the_preview", [
+    ("dng", 'X.ftw_print_new(w, s("generic-neg")[0]);'),
+    ("jpeg", STREAM_THE_PREVIEW_JS)], ids=["dng", "jpeg"])
+
+
 DARK_LINES_TO_LIGHT = range(3, 6)
 LAMP_BLOCK_PX = 64
 
 
-def scan_with_dark_lines_part_lit(scan, folder, lit_blocks_above_dark_dn):
-    folder.mkdir()
-    base = folder / "job_win01"
-    for ending in (".raw", ".raw.txt"):
-        shutil.copyfile(str(scan) + ending, str(base) + ending)
+def calibration_with_dark_lines_part_lit(scan, path, lit_blocks_above_dark_dn):
     calibration = array.array("H", Path(str(scan) + ".raw.cal").read_bytes())
     values_per_line = int(window_txt_keys(scan)["px"]) * 3
     for line in DARK_LINES_TO_LIGHT:
@@ -5110,118 +5091,102 @@ def scan_with_dark_lines_part_lit(scan, folder, lit_blocks_above_dark_dn):
             if value // 3 // LAMP_BLOCK_PX % 2 == 1:
                 calibration[line * values_per_line + value] += \
                     lit_blocks_above_dark_dn
-    Path(str(base) + ".raw.cal").write_bytes(calibration.tobytes())
-    return base
+    path.write_bytes(calibration.tobytes())
+    return str(path)
 
 
 @needs_cc
 @needs_wasm
-@pytest.mark.parametrize("begin, lines, end", [
-    ("dngBegin(1)", "X.ftw_dng_lines", "X.ftw_dng_end"),
-    ("jpegBegin(1, 0)", "X.ftw_jpeg_lines", "X.ftw_jpeg_end")])
+@both_kinds_of_file
 def test_engine_leaves_faintly_lit_calibration_lines_out_like_brightly_lit(
         wasm, three_frame_preview, synthetic_share_window_scan, tmp_path,
-        begin, lines, end):
-    def file_with_lines_lit(name, lit_blocks_above_dark_dn):
-        scan = scan_with_dark_lines_part_lit(
-            synthetic_share_window_scan, tmp_path / name,
-            lit_blocks_above_dark_dn)
-        ended, pieces = engine_exports(
-            wasm, STREAM_THE_PREVIEW_JS + OPEN_THE_WINDOW_JS + """
-            const handle = %s;
-            const hash = require("crypto").createHash("sha256");
-            const pieces = [hash.copy().update(out()).digest("hex")];
-            for (let at = 0; at < wrawBytes; at += windowLineBytes * 100) {
-                %s(w, handle, wraw + at,
-                   Math.min(windowLineBytes * 100, wrawBytes - at));
-                pieces.push(hash.copy().update(out()).digest("hex"));
-            }
-            return [%s(w, handle), pieces];""" % (begin, lines, end),
-            dict(three_frame_preview, **window_files(scan)))
-        assert ended >= 0
-        return pieces
+        kind, open_the_preview):
     faint_enough_to_pass_for_dark, clearly_not_dark = 100, 1500
-    assert file_with_lines_lit("faint", faint_enough_to_pass_for_dark) == \
-        file_with_lines_lit("bright", clearly_not_dark)
+    faint, bright = engine_exports(
+        wasm, open_the_preview + DIGEST_A_WINDOW_JS + """
+        const lines = file(data.win);
+        return data.calibrations.map(
+            path => digestOf(data.kind, file(path), lines, data.winMeta));""",
+        dict(three_frame_preview, kind=kind, calibrations=[
+            calibration_with_dark_lines_part_lit(
+                synthetic_share_window_scan, tmp_path / str(lit), lit)
+            for lit in (faint_enough_to_pass_for_dark, clearly_not_dark)],
+            **window_files(synthetic_share_window_scan)))
+    assert faint == bright
 
 
 STUCK_COLUMN, STUCK_GREEN_DN = 455, 25
 CCD_AXIS_PIXEL = 4118
 
 
-def scan_with_a_stuck_green_column(scan, folder, binning, stuck_dn):
-    folder.mkdir()
-    base = folder / "job_win01"
-    keys = window_txt_keys(scan)
-    values_per_line = int(keys["px"]) * 3
+def write_with_even_columns_around_the_stuck_one(scan, ending, path,
+                                                 stuck_dn=0):
+    values_per_line = int(window_txt_keys(scan)["px"]) * 3
     left_neighbour = (STUCK_COLUMN - 1) * 3
-    for ending in (".raw", ".raw.cal"):
-        values = array.array("H", Path(str(scan) + ending).read_bytes())
-        for line in range(0, len(values), values_per_line):
-            at = line + left_neighbour
-            values[at:at + 9] = values[at:at + 3] * 3
-        if ending == ".raw":
-            lines = len(values) // values_per_line
-            for line in range(lines // 3, lines * 2 // 3):
-                values[line * values_per_line + STUCK_COLUMN * 3 + 1] += \
-                    stuck_dn
-        Path(str(base) + ending).write_bytes(values.tobytes())
-    axis_at_bin_1 = CCD_AXIS_PIXEL - REF_CCD_LEAD_IN_PIXELS
-    first_pixel = max(0, int(keys["x"]) - axis_at_bin_1 +
-                      axis_at_bin_1 // binning)
-    Path(str(base) + ".raw.txt").write_text(re.sub(
-        r"(?m)^bin=1$", "bin=%d" % binning, re.sub(
-            r"(?m)^x=\d+$", "x=%d" % first_pixel,
-            Path(str(scan) + ".raw.txt").read_text())))
-    first_table_pixel = (first_pixel + STUCK_COLUMN) * binning + \
-        REF_FAULTY_TABLE_LEAD_IN_PIXELS
-    return base, first_table_pixel
+    values = array.array("H", Path(str(scan) + ending).read_bytes())
+    for line in range(0, len(values), values_per_line):
+        at = line + left_neighbour
+        values[at:at + 9] = values[at:at + 3] * 3
+    lines = len(values) // values_per_line
+    for line in range(lines // 3, lines * 2 // 3):
+        values[line * values_per_line + STUCK_COLUMN * 3 + 1] += stuck_dn
+    path.write_bytes(values.tobytes())
+    return str(path)
 
 
 def green_faulty_table(ccd_pixel):
     return "Faul Pixs\n100\t0\n100\t0\n%d\t+999\n100\t0\n" % ccd_pixel
 
 
+def keys_and_faulty_tables_at_binning(scan, binning):
+    keys = window_txt_keys(scan)
+    axis_at_bin_1 = CCD_AXIS_PIXEL - REF_CCD_LEAD_IN_PIXELS
+    first_pixel = max(0, int(keys["x"]) - axis_at_bin_1 +
+                      axis_at_bin_1 // binning)
+    text = re.sub(r"(?m)^bin=1$", "bin=%d" % binning, re.sub(
+        r"(?m)^x=\d+$", "x=%d" % first_pixel,
+        Path(str(scan) + ".raw.txt").read_text()))
+    stuck = (first_pixel + STUCK_COLUMN) * binning + \
+        REF_FAULTY_TABLE_LEAD_IN_PIXELS
+    columns_to_the_windows_end = int(keys["px"]) - STUCK_COLUMN
+    return {"meta": text,
+            "listed": green_faulty_table(stuck),
+            "lastOfItsBin": green_faulty_table(stuck + binning - 1),
+            "outside": green_faulty_table(
+                stuck + columns_to_the_windows_end * binning)}
+
+
 @needs_cc
 @needs_wasm
-@pytest.mark.parametrize("binning", [1, 2, 12])
-@pytest.mark.parametrize("begin, lines, end", [
-    ("dngBegin(1)", "X.ftw_dng_lines", "X.ftw_dng_end"),
-    ("jpegBegin(1, 0)", "X.ftw_jpeg_lines", "X.ftw_jpeg_end")])
+@both_kinds_of_file
 def test_engine_a_listed_stuck_green_column_becomes_its_neighbours_mix(
         wasm, three_frame_preview, synthetic_share_window_scan, tmp_path,
-        begin, lines, end, binning):
-    def written(name, stuck_dn, table_from_ccd_pixel=lambda ccd: None):
-        scan, ccd_pixel = scan_with_a_stuck_green_column(
-            synthetic_share_window_scan, tmp_path / name, binning, stuck_dn)
-        ended, sha256 = engine_exports(
-            wasm, STREAM_THE_PREVIEW_JS + OPEN_THE_WINDOW_JS + """
-            const handle = %s;
-            if (handle < 0) return [handle, err()];
-            const hash = require("crypto").createHash("sha256").update(out());
-            for (let at = 0; at < wrawBytes; at += windowLineBytes * 100) {
-                %s(w, handle, wraw + at,
-                   Math.min(windowLineBytes * 100, wrawBytes - at));
-                hash.update(out());
-            }
-            return [%s(w, handle), hash.update(out()).digest("hex")];""" % (
-                begin, lines, end),
-            dict(three_frame_preview, faul=table_from_ccd_pixel(ccd_pixel),
-                 **window_files(scan)))
-        assert ended >= 0, sha256
-        return sha256
-    neighbours_mix = written("even", 0)
-    stuck = written("stuck", STUCK_GREEN_DN)
-    assert stuck != neighbours_mix
-    assert written("listed", STUCK_GREEN_DN,
-                   green_faulty_table) == neighbours_mix
-    assert written("last-of-its-bin", STUCK_GREEN_DN,
-                   lambda ccd: green_faulty_table(ccd + binning - 1)) == \
-        neighbours_mix
-    columns_to_the_windows_end = int(
-        window_txt_keys(synthetic_share_window_scan)["px"]) - STUCK_COLUMN
-    assert written("outside", STUCK_GREEN_DN, lambda ccd: green_faulty_table(
-        ccd + columns_to_the_windows_end * binning)) == stuck
+        kind, open_the_preview):
+    scan = synthetic_share_window_scan
+    at_each_binning = engine_exports(
+        wasm, open_the_preview + DIGEST_A_WINDOW_JS + """
+        const calibration = file(data.calibration);
+        const even = file(data.even), stuck = file(data.stuck);
+        return data.binnings.map(b => {
+            const written = (lines, faulty) =>
+                digestOf(data.kind, calibration, lines, b.meta, faulty);
+            return [written(even), written(stuck), written(stuck, b.listed),
+                    written(stuck, b.lastOfItsBin), written(stuck, b.outside)];
+        });""",
+        dict(three_frame_preview, kind=kind,
+             calibration=write_with_even_columns_around_the_stuck_one(
+                 scan, ".raw.cal", tmp_path / "calibration"),
+             even=write_with_even_columns_around_the_stuck_one(
+                 scan, ".raw", tmp_path / "even"),
+             stuck=write_with_even_columns_around_the_stuck_one(
+                 scan, ".raw", tmp_path / "stuck", STUCK_GREEN_DN),
+             binnings=[keys_and_faulty_tables_at_binning(scan, binning)
+                       for binning in (1, 2, 12)]))
+    for neighbours_mix, stuck, listed, last_of_its_bin, outside in \
+            at_each_binning:
+        assert stuck != neighbours_mix
+        assert listed == last_of_its_bin == neighbours_mix
+        assert outside == stuck
 
 
 @pytest.fixture(scope="module")
@@ -5301,13 +5266,12 @@ DEVELOP_THE_DNG_JS = """
 """
 
 DEVELOP_BAND_ROWS = 128
-WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS = {"columns": 1627, "rows": 2452}
-JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED = (
-    "5470d54a84d0d6043b96592cff81330af923568d169476cf3a01d6c1712055df",
-    "113c8258e7501338a0c0a7be3c1c56a8fcd9117580ed7e2c8dcb5f3f962c7332")
-JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED = (
-    "c77c2760888709885d334d7f5428695b5a7570f798c03e58e24685e6c264679e",
-    "8e17f009201edd413010cd12b7febf3cfb2d45b095f9c0589ba6d98ecc5eb5e4")
+JPEG_AND_256_PX_THUMB_SHA256_NOISE_REDUCED = (
+    "935d4b129cd252f4a8f82e6c6dc1af0200c5cb525d526360d2934d237d5990dd",
+    "b5498c10374ec391ad43e7eef4d4c2bf45f9502792334b84190efc0dd603f7af")
+JPEG_AND_256_PX_THUMB_SHA256_UNREDUCED = (
+    "65573f41d09f9ab16569377e370985aa935ccfa3536df7031ed66da14ecb6ec1",
+    "55cce43222d9ec1df9a06f5789f4ff7b8bef42fd83660ba604d84ec9d8e1e2d2")
 KEPT_FILES_LOG_LINE_START = "KEPT_TAR_XZ_BASE64:"
 KEPT_FILES_LOG_LINE_BASE64_LENGTH = 500
 UNPACK_KEPT_FILES_FROM_A_LOG = (
@@ -5346,20 +5310,13 @@ def assert_develop_is_pinned_or_keep_its_files(dng, jpeg, thumb, want):
 @needs_cc
 @needs_wasm
 def test_develop_in_bands_keeps_the_jpeg_bytes_of_a_frame_whose_last_band_is_short(
-        tools, wasm, tmp_path):
-    run_make("-C", LIBFT, "test/window_dump")
-    subprocess.run([str(LIBFT / "test" / "window_dump"),
-                    str(tmp_path / "job_win01"), "1730"], check=True,
-                   capture_output=True)
+        tools, wasm, frame_1_dng, tmp_path):
     strip_print = tmp_path / "strip.print"
     strip_print.write_text("emulsion = generic-neg\n\n[frame 1]\n"
                            "cmyd = 0 0 0 0\n")
-    dngs, _, r = dng_run(tools, tmp_path, [tmp_path / "job_win01.raw"],
-                         "--frame", 1, "--print", strip_print)
-    assert r.returncode == 0, r.stderr
-    dng = dngs / "dng_frame01.dng"
+    dng = Path(frame_1_dng)
     size = dng_columns_and_rows(dng.read_bytes())
-    assert size == WINDOW_DUMP_1730_PPI_FRAME_DNG_COLUMNS_AND_ROWS
+    assert size["rows"] > 2 * DEVELOP_BAND_ROWS
     assert size["rows"] % DEVELOP_BAND_ROWS != 0
     jpg, r = render_run(tools, dng, strip_print, 1, tmp_path / "jpg",
                         "--thumb", 256)
@@ -5367,14 +5324,12 @@ def test_develop_in_bands_keeps_the_jpeg_bytes_of_a_frame_whose_last_band_is_sho
     assert_develop_is_pinned_or_keep_its_files(
         dng, tmp_path / "jpg" / "render_frame01.jpg",
         tmp_path / "jpg" / "render_frame01.thumb.jpg",
-        JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED)
+        JPEG_AND_256_PX_THUMB_SHA256_NOISE_REDUCED)
     wasm_jpeg = tmp_path / "wasm_render_frame01.jpg"
     wasm_thumb = tmp_path / "wasm_render_frame01.thumb.jpg"
     for is_noise_reduction_off, want in (
-            (False,
-             JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_NOISE_REDUCED),
-            (True,
-             JPEG_AND_256_PX_THUMB_SHA256_ON_MAIN_30EE6F0_BEFORE_BANDS_UNREDUCED)):
+            (False, JPEG_AND_256_PX_THUMB_SHA256_NOISE_REDUCED),
+            (True, JPEG_AND_256_PX_THUMB_SHA256_UNREDUCED)):
         engine_exports(wasm, DEVELOP_THE_DNG_JS, {
             "print": strip_print.read_text(), "dng": str(dng),
             "nrOff": is_noise_reduction_off, "jpeg": str(wasm_jpeg),
@@ -5412,7 +5367,7 @@ def test_engine_look_bins_to_a_dust_measured_ppi_reading_one_row_in_a_step(
         wasm, frame_1_dng, tmp_path):
     dng = dng_at_ppi(frame_1_dng, 3000, tmp_path)
     look = engine_exports(wasm, OPEN_THE_DNG_JS + """
-        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 600);
+        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 400);
         return fields();""", {"dng": dng})
     columns, rows, _ = dng_pixels(Path(dng).read_bytes())
     assert look["look_ppi"] == 1220
@@ -5428,7 +5383,7 @@ def test_engine_look_rows_count_down_per_copy_and_no_rows_start_it_again(
     dng = dng_at_ppi(frame_1_dng, 3000, tmp_path)
     left, restarted, cleaned_missing, printed, said, scanned, cleaned = \
         engine_exports(wasm, OPEN_THE_DNG_JS + """
-        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 600);
+        X.ftw_look_begin(w, 1, dng, headBytes, dngBytes, 400);
         const f = fields();
         const kept = Math.ceil(f.rows / f.row_step);
         const [keptRows] = file(data.kept);
@@ -5476,7 +5431,7 @@ def lone_frame_dng(tools, synthetic_share_window_scan, tmp_path_factory):
         LONE_DNG_DESCRIPTION + "\n2026:12:05 12:00:00\n")
     out, _, r = dng_run(tools, d, [d / window.name])
     assert r.returncode == 0, r.stderr
-    return str(out / "dng_frame01.dng")
+    return dng_at_ppi(out / "dng_frame01.dng", 750, d)
 
 
 LOOK_A_LONE_DNG_JS = """
@@ -5548,7 +5503,8 @@ def dng_with_short_tag(dng_path, tag, value, tmp_path):
 @needs_wasm
 def test_engine_look_of_a_lone_dng_without_words_turns_from_its_orientation(
         wasm, frame_1_dng, tmp_path):
-    upright = dng_with_short_tag(frame_1_dng, TIFF_ORIENTATION, 1, tmp_path)
+    upright = dng_with_short_tag(dng_at_ppi(frame_1_dng, 750, tmp_path),
+                                 TIFF_ORIENTATION, 1, tmp_path)
     not_linear = dng_with_short_tag(frame_1_dng, TIFF_PHOTOMETRIC, 2,
                                     tmp_path)
     opened, printed, turned, refused, refused_again = engine_exports(

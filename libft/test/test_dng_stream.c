@@ -379,10 +379,11 @@ static void test_reader_refuses_with_the_reason_and_no_image(void) {
   free(file);
 }
 
-static void test_random_header_corruption_never_crashes_or_half_fills(void) {
+static void test_random_header_corruption_never_crashes_or_half_fills(
+  uint32_t width, uint32_t height, uint32_t corrupt_files) {
   ft_dng_stream dng;
   uint64_t total;
-  uint8_t* file = build(300, 400, &dng, &total);
+  uint8_t* file = build(width, height, &dng, &total);
   size_t n = (size_t)total;
   uint8_t* bad = malloc(n);
   CHECK(bad != NULL);
@@ -391,7 +392,7 @@ static void test_random_header_corruption_never_crashes_or_half_fills(void) {
   srand(5);
   size_t header_and_ifd =
     find_entry_offset_or_0(file, TAG_COLOR_MATRIX1) + IFD_ENTRY_BYTES;
-  for(uint32_t i = 0; i < 3000; i++) {
+  for(uint32_t i = 0; i < corrupt_files; i++) {
     memcpy(bad, file, n);
     for(uint32_t j = 0; j < 1 + i % 4; j++) {
       bad[(size_t)rand() % header_and_ifd] = (uint8_t)rand();
@@ -582,7 +583,12 @@ int main(void) {
   test_too_large_empty_or_badly_oriented_info_is_refused();
   test_orientation_is_the_callers_from_1_to_8();
   test_reader_refuses_with_the_reason_and_no_image();
-  test_random_header_corruption_never_crashes_or_half_fills();
+  const uint32_t one_strip_w = 7, one_strip_h = 5;
+  const uint32_t three_strips_w = 300, three_strips_h = 400;
+  test_random_header_corruption_never_crashes_or_half_fills(one_strip_w,
+                                                            one_strip_h, 3000);
+  test_random_header_corruption_never_crashes_or_half_fills(
+    three_strips_w, three_strips_h, 200);
   test_overlapping_strips_whose_size_wraps_32_bits_are_refused();
   test_ifd_offset_near_2_to_the_32_is_refused();
   test_image_too_large_for_floats_is_not_allocated();

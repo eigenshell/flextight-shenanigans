@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { FOLDER, RECORD } from "../film.mjs";
 import { confirmFrame, everythingIsWritten, frameInTheRecord, frameIsSaved, openEditor, openReview } from "../review.mjs";
 
+const LOG_IS_WRITTEN_AFTER_MS = 8000;
 const AT_RESET = [0, 0, 0, 0];
 const COPIED = { cmyd: [2, 0, -1, 3], tone: [0, 10, 0, 0] };
 const OWN_COLOUR = { cmyd: [0, 0, 0, 4], tone: AT_RESET };
@@ -15,7 +16,10 @@ const sliders = ({ cmyd, tone }) => ({ cmyd, tone }),
   copyButton = (page, box) => page.$(box).querySelector(".sl-copy"),
   whenCopyIs = (page, box, isOffered) => page.until(() => copyButton(page, box)?.disabled === !isOffered, "copy offered: " + isOffered),
   linesOf = async (page, disk) => {
-    await page.until(() => disk.ls("scans/" + FOLDER + "/").some((path) => path.endsWith("scan.log") && disk.text(path).includes("copied_from")), "the copy in the scan log");
+    await page.until(() => {
+      page.advance(LOG_IS_WRITTEN_AFTER_MS);
+      return disk.ls("scans/" + FOLDER + "/").some((path) => path.endsWith("scan.log") && disk.text(path).includes("copied_from"));
+    }, "the copy in the scan log");
     return disk.text("scans/" + FOLDER + "/scan.log");
   };
 

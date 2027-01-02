@@ -8,6 +8,7 @@
 #include "test/ftest.h"
 
 #define SIMULATED_NS_PER_READ 1000u
+#define NS_PER_READ_WHILE_SECONDS_PASS 10000u
 #define PICO_NS_PER_READ 7u
 #define RINGING_NS_SHORTER_THAN_THE_FILTER 50u
 #define READ10_LINE_BYTES 3996u
@@ -808,6 +809,7 @@ static target_part* add_data_in_stalled_forever(target_script* script,
 
 static void test_stall_forever_gives_up_after_10_s_of_recovery(void) {
   start_bus();
+  g_bus.ns_per_read = NS_PER_READ_WHILE_SECONDS_PASS;
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_data_in_stalled_forever(script, 100, 50);
@@ -840,6 +842,7 @@ static void test_stall_forever_gives_up_after_10_s_of_recovery(void) {
 
 static void test_timeout_of_zero_means_30_s(void) {
   start_bus();
+  g_bus.ns_per_read = NS_PER_READ_WHILE_SECONDS_PASS;
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   add_data_in_stalled_forever(script, 100, 50);
@@ -860,6 +863,7 @@ static void test_timeout_of_zero_means_30_s(void) {
 
 static void test_request_held_forever_times_out_the_handshake(void) {
   start_bus();
+  g_bus.ns_per_read = NS_PER_READ_WHILE_SECONDS_PASS;
   target_script* script = new_script();
   add_out(script, FAKE_COMMAND, NULL, 6);
   target_part* data = add_part(script, FAKE_DATA_IN, 36);

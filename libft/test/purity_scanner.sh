@@ -10,16 +10,16 @@ allowed="$memory|$clang_memcmp_equality|$text_without_state|$libm|$native_stack_
 [ -n "$PURITY_SCANNER_ALLOW" ] && allowed="$allowed|$PURITY_SCANNER_ALLOW"
 defined_by_scanner_tier="${TMPDIR:-/tmp}/purity_scanner.$$"
 nm --defined-only "$@" | awk 'NF == 3 { print $3 }' | LC_ALL=C sort -u > "$defined_by_scanner_tier"
+forbidden=$(nm -uA "$@" | sed -n -E 's/^(.*): +[A-Za-z] ([^ ]+)$/\1 \2/p' |
+  grep -Ev " ($allowed)$" | LC_ALL=C sort -u |
+  awk 'NR == FNR { defined[$1]; next }
+    !($2 in defined) { names[$1] = names[$1] " " $2 }
+    END {
+      for(object in names)
+        print "purity-scanner: forbidden imports in " object ":" names[object]
+    }' "$defined_by_scanner_tier" -)
 bad=0
-for object in "$@"; do
-  forbidden=$(nm -u "$object" | awk 'NF == 2 { print $2 }' |
-              grep -Ev "^($allowed)$" | LC_ALL=C sort -u |
-              LC_ALL=C comm -23 - "$defined_by_scanner_tier")
-  if [ -n "$forbidden" ]; then
-    echo "purity-scanner: forbidden imports in $object:" $forbidden
-    bad=1
-  fi
-done
+[ -n "$forbidden" ] && { echo "$forbidden"; bad=1; }
 rm -f "$defined_by_scanner_tier"
 [ $bad = 0 ] && echo "purity-scanner: $* use no heap, files, stdio, clock or exit"
 exit $bad

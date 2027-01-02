@@ -12,6 +12,7 @@ SCANNER_BOX_TASKS_URL=https://localhost:8080/api/tasks
 SCANNER_BOX_ASKPASS=notes/ssh-askpass.sh
 TEST_BRANCH_PREFIX=test/
 TRUNK=main
+WORKFLOW=.forgejo/workflows/ci.yml
 
 usage() {
   echo "usage: tools/pr.sh draft|watch|ready|test|untest" >&2
@@ -97,11 +98,11 @@ refuse_a_text_forgejo_should_not_show() {
 }
 
 jobs_of_the_round() {
-  local workflow
-  for workflow in ci gpu; do
-    sed '1,/^jobs:/d' ".forgejo/workflows/$workflow.yml" |
-      sed -nE "s#^  ([a-z-]+):\$#$workflow / \1 (pull_request)#p"
-  done
+  sed '1,/^jobs:/d' "$WORKFLOW" | sed -nE "s#^  ([a-z-]+):\$#ci / \1 (pull_request)#p"
+}
+
+parts_of() {
+  sed -n "/^  $1:\$/,/^  [a-z-]*:\$/s#.*run: tools/suite.sh ##p" "$WORKFLOW"
 }
 
 state_of_each_job() {
@@ -110,7 +111,7 @@ state_of_each_job() {
     | $jobs | split("\n")[]
     | ($now[.].status // "pending") as $status
     | if $now[.].description == "Has been skipped" then "pending" else $status end
-      + " " + (sub("^gpu / .*"; "gpu") | sub("^ci / (?<job>[a-z-]+) .*"; .job))' || echo pending
+      + " " + sub("^ci / (?<job>[a-z-]+) .*"; .job)' || echo pending
 }
 
 remote_head() {
@@ -172,7 +173,7 @@ cmd_draft() {
 }
 
 cmd_watch() {
-  local number sha states red job waited=0
+  local number sha states red job part waited=0
   number=$(pr_number)
   sha=$(git rev-parse HEAD)
   [[ "$(curl -sf -m 20 "$API/pulls/$number" | jq -r .title)" != "$DRAFT_PREFIX"* ]] ||
@@ -183,7 +184,9 @@ cmd_watch() {
       red=$(sed -n '/^success /!s/^[a-z]* //p' <<<"$states" | xargs)
       [ -n "$red" ] || { echo "PR #$number: every job green on ${sha:0:9} merged with $TRUNK: the user merges"; return 0; }
       echo "PR #$number: red on ${sha:0:9}: $red; tools/ci-local.sh runs these again"
-      for job in $red; do green went-red "$job"; done
+      for job in $red; do
+        for part in $(parts_of "$job"); do green went-red "$part"; done
+      done
       return 1
     fi
     [ "$waited" -lt "$WATCH_LIMIT_SECONDS" ] || die "round still not over after ${WATCH_LIMIT_SECONDS}s"

@@ -35,6 +35,7 @@ FLEXCOLOR_SHUTDOWN_SET_WINDOW_AS_LOGGED = ("0 80 84 24000000000000540000 "
         "00000000000000000000000000000000000000000001000200010006b731"
         "000da8e400005fb40000000200001e0001010000000000b4")
 SCANNER_READY_POLL_AS_LOGGED = "0 40 2 df0000000200"
+LOOK_AGAIN_AFTER_S = 0.002
 SHORT_SESSION_ALIVE_MS = 600
 CLOCK_RECORD = struct.Struct("=QQ")
 QUICK_WINDOW = {"x": 5000, "y": 5000, "w": 2000, "h": 1000, "ppi": 1000, "bin": 0}
@@ -113,18 +114,21 @@ class Server:
             if self.p.poll() is not None:
                 self.out.close()
                 raise RuntimeError("ftwebd exited: " + self.output())
-            time.sleep(0.02)
+            time.sleep(LOOK_AGAIN_AFTER_S)
         raise RuntimeError("ftwebd did not start")
 
     def let_every_connection_be_served(self):
         for _ in range(2):
             self.tasks()
 
-    def go_on(self, ms):
+    def move_the_clock(self, ms):
         self.let_every_connection_be_served()
         self.clock_ms += ms
         with open(self.clock, "ab") as clock:
             clock.write(CLOCK_RECORD.pack(0, self.clock_ms))
+
+    def go_on(self, ms):
+        self.move_the_clock(ms)
         self.let_every_connection_be_served()
 
     def let_the_job_end(self):
@@ -186,7 +190,7 @@ class Server:
             t = self.task(tid)
             if t["state"] in states:
                 return t
-            time.sleep(0.02)
+            time.sleep(LOOK_AGAIN_AFTER_S)
         raise RuntimeError("task %d stayed %s" % (tid, self.task(tid)))
 
     def wait_for(self, ok, secs=10):
@@ -195,7 +199,7 @@ class Server:
             v = ok()
             if v:
                 return v
-            time.sleep(0.02)
+            time.sleep(LOOK_AGAIN_AFTER_S)
         raise RuntimeError("never happened")
 
     def cdb(self):
@@ -1124,8 +1128,8 @@ def test_a_new_address_remakes_the_certificate_at_the_next_look(binary,
         give_the_addresses(addresses_file, ["127.0.0.1", TEST_NET_ADDRESS])
         remade = "%s for %s" % (NEW_CERTIFICATE,
                                 ", ".join(names + [TEST_NET_ADDRESS]))
-        s.go_on(MS_BETWEEN_TWO_LOOKS_AT_THE_NAMES)
-        assert remade in s.output(), s.output()
+        s.move_the_clock(MS_BETWEEN_TWO_LOOKS_AT_THE_NAMES)
+        s.wait_for(lambda: remade in s.output())
         after = served_certificate(s)
         address = socket.inet_aton(TEST_NET_ADDRESS)
         assert address not in before
@@ -1942,7 +1946,7 @@ def test_faulty_txt_belongs_to_the_scanner_it_was_used_with(binary, tmp_path):
         t0 = time.time()
         while (s.cwd / "faulty.txt").read_text() != named:
             assert time.time() - t0 < 10
-            time.sleep(0.02)
+            time.sleep(LOOK_AGAIN_AFTER_S)
     finally:
         s.close()
     s = server_keeping_data_until_acked(

@@ -79,7 +79,7 @@ async function theSecondScanStaysAsItWasAfterEach(t, presses) {
     });
 }
 const asksForTheTable = (op, [call]) => op === "queue" && call === "table";
-const CROPPED = "{ x: 60, y: 60, w: 300, h: 200 }";
+const CROPPED = "{ x: 28, y: 205, w: 140, h: 94 }";
 const EDITS = {
   cropBefore: { isHeld: (op) => op === "frameLabels", press: (page) => page.run("void crop(frame(1), " + CROPPED + ")") },
   cropAfter: { isHeld: (op) => op === "frameBox", press: (page) => page.run("void crop(frame(1), " + CROPPED + ")") },

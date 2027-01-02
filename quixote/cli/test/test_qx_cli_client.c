@@ -25,6 +25,26 @@ typedef struct fake_server {
   uint16_t port;
 } fake_server;
 
+static uint32_t g_idle_timeout_shortened_by = 1;
+
+qx_cli_read_result __real_qx_cli_connection_read(
+  qx_cli_connection* connection, uint8_t* buffer, size_t capacity,
+  uint32_t idle_timeout_ms, qx_cli_stop_flag* stop_or_null, size_t* read_bytes,
+  ft_err* error);
+qx_cli_read_result __wrap_qx_cli_connection_read(
+  qx_cli_connection* connection, uint8_t* buffer, size_t capacity,
+  uint32_t idle_timeout_ms, qx_cli_stop_flag* stop_or_null, size_t* read_bytes,
+  ft_err* error);
+
+qx_cli_read_result __wrap_qx_cli_connection_read(
+  qx_cli_connection* connection, uint8_t* buffer, size_t capacity,
+  uint32_t idle_timeout_ms, qx_cli_stop_flag* stop_or_null, size_t* read_bytes,
+  ft_err* error) {
+  return __real_qx_cli_connection_read(
+    connection, buffer, capacity, idle_timeout_ms / g_idle_timeout_shortened_by,
+    stop_or_null, read_bytes, error);
+}
+
 static fake_server open_fake_server(void) {
   fake_server server = {socket(AF_INET, SOCK_STREAM, 0), 0};
   CHECK(server.listener >= 0);
@@ -100,8 +120,10 @@ static void test_a_slow_reply_is_not_sent_again(void) {
 
   ft_err error = {""};
   qx_cli_reply reply;
+  g_idle_timeout_shortened_by = 1000;
   CHECK(qx_cli_client_send(&client, "POST", "/api/tasks", "", "{}", &reply,
                            &error) == QX_CLI_UNREACHABLE);
+  g_idle_timeout_shortened_by = 1;
   CHECK(strstr(error.message, "nothing heard") != NULL);
   read_what_arrived(accepted, text, sizeof text);
   CHECK(count_text(text, "POST /api/tasks") == 1);

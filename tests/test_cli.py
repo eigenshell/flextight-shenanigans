@@ -22,12 +22,12 @@ from tests.conftest import run_make
 from tests.test_ftweb import (NODE, OLD_DUST_JS_GPU_BUFFERS_SHA256,
                               OLD_DUST_JS_GPU_TRACE_SHA256, dng_pixels, needs_wasm, wasm,
                               worker_ops)
-from tests.test_ftwebd import (PHOTO_FRAME_COLOURS,
-                               SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST, Server,
+from tests.test_ftwebd import (SYNTHETIC_MICROCODE_ON_THE_FAKES_LIST, Server,
                                controller_stream_keeping_the_session_alive,
                                fake, has_the_first_open_sent_its_inquiry,
-                               ledger_as_viewer, photo_frames_file, preview,
+                               ledger_as_viewer, preview,
                                sweep)
+from tests.test_orient import write_stand_in
 
 ROOT = Path(__file__).resolve().parent.parent
 SANCHO_POSIX = ROOT / "sancho" / "posix"
@@ -37,7 +37,6 @@ pytestmark = pytest.mark.skipif(
     shutil.which("make") is None or shutil.which("cc") is None or
     sys.platform == "win32", reason="needs make, a C compiler and POSIX")
 
-ALIVE_MS_LONGER_THAN_A_PREVIEW = 5000
 EXIT_FAILED, EXIT_BAD_COMMAND_LINE, EXIT_SESSION_REFUSED, EXIT_UNREACHABLE = \
     1, 2, 3, 4
 FIRST_RECORD = "preview1.json"
@@ -45,11 +44,11 @@ FIRST_RECORD = "preview1.json"
 
 @pytest.fixture(scope="module")
 def tools():
-    for directory, target in ((SANCHO_POSIX, "ftwebd_simulated"),
-                              (CLI, "qx")):
-        r = run_make("-C", directory, target)
+    for directory, *targets in ((SANCHO_POSIX, "ftwebd_simulated"),
+                                (CLI, "qx", "test/qx_looking_often")):
+        r = run_make("-C", directory, *targets)
         assert r.returncode == 0, r.stdout + r.stderr
-    return SANCHO_POSIX / "ftwebd_simulated", CLI / "qx"
+    return SANCHO_POSIX / "ftwebd_simulated", CLI / "test" / "qx_looking_often"
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +60,7 @@ def ftdev():
 
 @pytest.fixture
 def srv(tools, tmp_path):
-    s = fake(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW)
+    s = fake(tools[0], tmp_path, is_clock_still=True)
     s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
     yield s
     s.close()
@@ -107,7 +106,7 @@ def test_status_plain_json_and_from_the_environment(tools, srv, tmp_path):
     assert json_lines(r.stdout) == [{"event": "status", "version": version}]
     env = dict(environment(tmp_path),
                SANCHO_URL="http://127.0.0.1:%d" % srv.port)
-    r = subprocess.run([str(tools[1]), "--no-tls", "status"], env=env,
+    r = subprocess.run([str(CLI / "qx"), "--no-tls", "status"], env=env,
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0 and version in r.stdout, r.stderr
 
@@ -343,23 +342,28 @@ def test_tls_trusts_on_first_use_refuses_a_new_certificate_and_pins(
         s.close()
 
 
-ENGINE_STALL_PAST_ANY_TEST_MS = 600000
-READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS = 900
+STALL_PAST_ANY_TEST_MS = 600000
+STALL_THE_ENGINE_WAKES_FROM_MS = 50
 SCAN_OPTIONS = ("scan", "--preview-only", "--emulsion", "generic-neg",
                 "--ppi", "1730")
 HEADER, CAL, FAUL, IMAGE, END = 1, 2, 3, 4, 5
 
 
+FRAME_MM = "6"
+
+
+def film_server(tools, tmp_path, env=None, frame_mm=FRAME_MM):
+    s = Server(tools[0], tmp_path, is_clock_still=True,
+               env=dict(env or {}, FTIO_FAKE_FILM="strip",
+                        FTIO_FAKE_FILM_FRAME_LENGTH_MM=frame_mm))
+    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    return s
+
+
 @pytest.fixture
 def film(tools, tmp_path):
-    frames = tmp_path / "frames.vdf"
-    frames.write_bytes(photo_frames_file(PHOTO_FRAME_COLOURS))
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env={"FTIO_FAKE_FILM": "strip",
-                    "FTIO_FAKE_FILM_FRAMES": str(frames)})
-    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
-    yield s
-    s.close()
+    with film_server(tools, tmp_path) as s:
+        yield s
 
 
 def library(tools, tmp_path):
@@ -371,12 +375,21 @@ def library(tools, tmp_path):
     return folder
 
 
-def scan_previewed(tools, s, tmp_path, *args, env=None):
-    folder = library(tools, tmp_path)
-    env = dict(env or {}, XDG_CACHE_HOME=str(tmp_path / "cache"))
-    r = qx(tools, s, "--json", *SCAN_OPTIONS, "--library", str(folder),
-           *args, config=tmp_path, env=env)
-    return r, folder
+def scan_a_preview(tools, s, folder, *args, env=None):
+    tmp_path = folder.parent
+    return qx(tools, s, "--json", *SCAN_OPTIONS, "--library", str(folder),
+              *args, config=tmp_path,
+              env=dict(env or {}, XDG_CACHE_HOME=str(tmp_path / "cache")))
+
+
+@pytest.fixture(scope="module")
+def previewed(tools, tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("previewed")
+    with film_server(tools, tmp_path) as s:
+        folder = library(tools, tmp_path)
+        r = scan_a_preview(tools, s, folder, "--keep-spool")
+        assert r.returncode == 0, r.stderr
+        yield s, folder, r, ledger_as_viewer(s)
 
 
 def spools_of(tmp_path, folder):
@@ -404,10 +417,8 @@ def preview_job_from_the_engine(ftdev, spool, base):
     return r.stdout[r.stdout.index("\n", r.stdout.index("end: ")) + 1:]
 
 
-def test_scan_preview_writes_what_the_engine_finds(tools, ftdev, film,
-                                                   tmp_path):
-    r, folder = scan_previewed(tools, film, tmp_path, "--keep-spool")
-    assert r.returncode == 0, r.stderr
+def test_scan_preview_writes_what_the_engine_finds(ftdev, previewed, tmp_path):
+    s, folder, r, ledger = previewed
     events = json_lines(r.stdout)
     [made] = [e for e in events if e["event"] == "scan"]
     [task] = [e for e in events if e["event"] == "task"]
@@ -422,32 +433,41 @@ def test_scan_preview_writes_what_the_engine_finds(tools, ftdev, film,
         (1730, "generic-neg", True, [])
     assert scan["holder"]["choice"] == "auto" and scan["holder"]["type"]
     assert scan["versions"]["sancho"] == \
-        film.req("GET", "/api/status")[1]["version"]
+        s.req("GET", "/api/status")[1]["version"]
     assert events[-2] == {"event": "written", "file": "scans/%s/%s" % (
         made["id"], FIRST_RECORD)}
-    [spool] = spools_of(tmp_path, made["id"]).glob(
+    [spool] = spools_of(folder.parent, made["id"]).glob(
         "strip@*.%d.rec" % task["id"])
     assert scan["detected"] == preview_job_from_the_engine(
         ftdev, spool, tmp_path / "reference")
     assert scan["detected"].count("[frame ") == len(frames) > 0
-    assert [(t["id"], t["result"]) for t in ledger_as_viewer(film)] == \
+    assert [(t["id"], t["result"]) for t in ledger] == \
         [(task["id"], "done")]
 
 
-def test_a_preview_without_wgpu_native_turns_nothing_and_says_nothing(
-        tools, film, tmp_path):
-    from tests.test_orient import write_stand_in
+def test_a_second_scan_leaves_the_first_alone_and_is_redone_once_deleted(
+        tools, previewed, tmp_path):
+    s, folder, _, _ = previewed
+    [first] = (folder / "scans").iterdir()
+    before = files_and_their_bytes(first)
     stand_in = write_stand_in(tmp_path / "orient.bin", 0.0)
-    r, folder = scan_previewed(tools, film, tmp_path,
-                               env={"QX_ORIENT_BIN": str(stand_in)})
+    env = {"QX_ORIENT_BIN": str(stand_in),
+           "QX_TEST_ENGINE_STALL_MS": str(STALL_THE_ENGINE_WAKES_FROM_MS)}
+    r = scan_a_preview(tools, s, folder, env=env)
     assert r.returncode == 0, r.stderr
-    [made] = [e for e in json_lines(r.stdout) if e["event"] == "scan"]
-    scan = json.loads((folder / "scans" / made["id"] / FIRST_RECORD)
-                      .read_text())
+    made, task = [next(e["id"] for e in json_lines(r.stdout)
+                       if e["event"] == event) for event in ("scan", "task")]
+    scan = scan_record(folder / "scans" / made)
     assert scan["frames"] == [] and scan["detected"].count("[frame ") > 0
-    assert not list((tmp_path / "cache" / "qx" / "spool").glob("*/*.rec"))
+    assert not list(spools_of(folder.parent, made).glob("*.rec"))
     for said in ("orient.bin", "wgpu-native", "graphics card", "rotat"):
         assert said not in r.stderr
+    assert made != first.name and files_and_their_bytes(first) == before
+    r = qx(tools, s, "--library", str(folder), "rm", made, config=tmp_path)
+    assert r.returncode == 0, r.stderr
+    r = scan_a_preview(tools, s, folder)
+    assert r.returncode == 0, r.stderr
+    assert "ended task %d deleted to scan it again" % task in r.stderr
 
 
 def test_an_engine_that_sleeps_never_fails_the_scan(tools, film, tmp_path):
@@ -455,7 +475,7 @@ def test_an_engine_that_sleeps_never_fails_the_scan(tools, film, tmp_path):
         [str(tools[1]), *address_options(film), *SCAN_OPTIONS, "--library",
          str(library(tools, tmp_path))], stderr=subprocess.DEVNULL,
         env=dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
-                 QX_TEST_ENGINE_STALL_MS=str(ENGINE_STALL_PAST_ANY_TEST_MS)))
+                 QX_TEST_ENGINE_STALL_MS=str(STALL_PAST_ANY_TEST_MS)))
     try:
         [ended] = film.wait_for(lambda: ledger_as_viewer(film))
         assert ended["result"] == "done" and scan.poll() is None
@@ -464,17 +484,10 @@ def test_an_engine_that_sleeps_never_fails_the_scan(tools, film, tmp_path):
         scan.wait()
 
 
-def test_a_scan_ends_well_once_its_sleeping_engine_wakes(
-        tools, film, tmp_path):
-    r, _ = scan_previewed(tools, film, tmp_path,
-                          env={"QX_TEST_ENGINE_STALL_MS": "200"})
-    assert r.returncode == 0, r.stderr
-
-
 def test_a_scan_that_fails_says_why(tools, tmp_path):
-    with Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-                env={"FTIO_FAKE_READ_ERROR_AT_LEAD_LINE": "5"}) as s:
-        r, _ = scan_previewed(tools, s, tmp_path)
+    with film_server(tools, tmp_path,
+                     {"FTIO_FAKE_READ_ERROR_AT_LEAD_LINE": "5"}) as s:
+        r = scan_a_preview(tools, s, library(tools, tmp_path))
         assert r.returncode == EXIT_FAILED
         [ended] = ledger_as_viewer(s)
         assert ended["result"] == "failed" and ended["reason"] in r.stderr, \
@@ -484,8 +497,7 @@ def test_a_scan_that_fails_says_why(tools, tmp_path):
 def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
     folder = library(tools, tmp_path)
     env = dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
-               QX_TEST_READER_STALL_MS=str(
-                   READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS))
+               QX_TEST_READER_STALL_MS=str(STALL_PAST_ANY_TEST_MS))
     scan = subprocess.Popen(
         [str(tools[1]), *address_options(film), "--json", *SCAN_OPTIONS,
          "--library", str(folder)],
@@ -509,7 +521,7 @@ def test_ctrl_c_deletes_the_task_and_releases(tools, film, tmp_path):
     assert film.req("POST", "/api/session", token="")[0] == 200
 
 
-SHORTEST_FRAME = 6
+LAST_FRAME = 6
 SCANNED_FRAMES = [1, 2]
 WHOLE_SCAN_OPTIONS = ("scan", "--frames", "1-2", "--emulsion", "generic-neg")
 SCANNED_PPI = "700"
@@ -520,10 +532,7 @@ TIFF_IMAGE_DESCRIPTION = 270
 @pytest.fixture(scope="module")
 def scanned(tools, tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("scanned")
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env={"FTIO_FAKE_FILM": "strip"})
-    try:
-        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    with film_server(tools, tmp_path) as s:
         folder = library(tools, tmp_path)
         r = qx(tools, s, "--json", *WHOLE_SCAN_OPTIONS, "--ppi",
                SCANNED_PPI, "--library", str(folder), "--keep-spool",
@@ -534,33 +543,6 @@ def scanned(tools, tmp_path_factory):
         [made] = [e for e in events if e["event"] == "scan"]
         yield (tmp_path, folder / "scans" / made["id"], events,
                spools_of(tmp_path, made["id"]), ledger_as_viewer(s))
-    finally:
-        s.close()
-
-
-@pytest.fixture(scope="module")
-def scanned_at_1220(tools, tmp_path_factory):
-    tmp_path = tmp_path_factory.mktemp("scanned1220")
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env={"FTIO_FAKE_FILM": "strip"})
-    try:
-        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
-        folder = library(tools, tmp_path)
-        r = qx(tools, s, "--json", "scan", "--frames", "1-2",
-               "--emulsion", "generic-neg", "--ppi", "1220", "--library",
-               str(folder), config=tmp_path,
-               env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
-        assert r.returncode == 0, r.stderr
-        events = json_lines(r.stdout)
-        [made] = [e for e in events if e["event"] == "scan"]
-        yield folder / "scans" / made["id"]
-    finally:
-        s.close()
-
-
-def test_a_whole_scan_at_1220_records_every_frame_as_fastest(scanned_at_1220):
-    sj = scan_record(scanned_at_1220)
-    assert sj["frames"] and all(f["fastest"] for f in sj["frames"])
 
 
 def tiff_ascii(dng, wanted):
@@ -815,6 +797,7 @@ def spool_with_a_stuck_green_column(kept, spool, stuck_dn):
                 image_line += 1
             body = bytes(lines)
         written.append(struct.pack("<BII", kind, index, len(body)) + body)
+    spool.unlink()
     spool.write_bytes(b"".join(written))
     return (first_pixel + column) * binning + FAULTY_TABLE_PIXEL_AT_WINDOW_X_0
 
@@ -826,7 +809,7 @@ def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
         work = tmp_path / name
         folder, again = library_copy_without_its_frames(at, work)
         beside = work / "spool" / spools.name
-        shutil.copytree(spools, beside)
+        shutil.copytree(spools, beside, copy_function=os.link)
         [window] = beside.glob("w*@*.rec")
         [kept] = spools.glob("w*@*.rec")
         ccd_pixel = spool_with_a_stuck_green_column(kept, window, stuck_dn)
@@ -839,8 +822,8 @@ def test_develop_repairs_the_pixels_of_a_faulty_list(tools, scanned, tmp_path):
         assert r.returncode == 0, r.stderr
         files = sorted([*again.glob("raw/1_0*.dng"), *again.rglob("*.jpg")])
         assert len(files) == len(SCANNED_FRAMES) * 3
-        return {p.name + p.parent.name: without_the_date(p.read_bytes())
-                for p in files}
+        return {p.name + p.parent.name: hashlib.sha256(
+            without_the_date(p.read_bytes())).hexdigest() for p in files}
 
     def only_dngs(files):
         return {name: b for name, b in files.items() if name.endswith("raw")}
@@ -899,34 +882,33 @@ def is_running(s, task_id):
     return [t["state"] for t in tasks if t["id"] == task_id] == ["running"]
 
 
-def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env={"FTIO_FAKE_FILM": "strip"})
-    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+def test_ctrl_c_mid_scan_at_1220_planned_as_fastest_stops_and_releases(
+        tools, film, tmp_path):
     folder = library(tools, tmp_path)
     env = dict(environment(tmp_path), XDG_CACHE_HOME=str(tmp_path / "cache"),
-               QX_TEST_READER_STALL_MS=str(
-                   READER_STALL_KEEPING_THE_PREVIEW_RUNNING_MS))
+               QX_TEST_READER_STALL_MS=str(STALL_PAST_ANY_TEST_MS))
     scan = subprocess.Popen(
-        [str(tools[1]), *address_options(s), "--json", *WHOLE_SCAN_OPTIONS,
-         "--ppi", "1000", "--library", str(folder)],
+        [str(tools[1]), *address_options(film), "--json", *WHOLE_SCAN_OPTIONS,
+         "--ppi", "1220", "--library", str(folder)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         lines = lines_as_they_come(scan.stdout)
         [*_, task] = events_until(
             lines, lambda e: e["event"] == "task" and e["kind"] == "scan")
-        s.wait_for(lambda: is_running(s, task["id"]))
+        film.wait_for(lambda: is_running(film, task["id"]))
         scan.send_signal(signal.SIGINT)
         assert scan.wait(timeout=20) == EXIT_FAILED
         stderr = scan.stderr.read()
         assert "task %d deleted" % task["id"] in stderr, stderr
         assert "control released" in stderr
-        ended = s.wait_for(lambda: [t for t in ledger_as_viewer(s)
-                                    if t["id"] == task["id"]])
+        ended = film.wait_for(lambda: [t for t in ledger_as_viewer(film)
+                                       if t["id"] == task["id"]])
         assert ended[0]["result"] == "stopped", ended
-        assert s.req("POST", "/api/session", token="")[0] == 200
+        assert film.req("POST", "/api/session", token="")[0] == 200
         scans = folder / "scans"
         [made] = scans.iterdir()
+        planned = scan_record(made)["frames"]
+        assert planned and all(f["fastest"] for f in planned)
         assert not list(made.glob("raw/1_0*.dng"))
         assert not list(made.rglob("*.jpg"))
     finally:
@@ -935,7 +917,6 @@ def test_ctrl_c_mid_scan_stops_its_task_and_releases(tools, tmp_path):
         scan.wait()
         scan.stdout.close()
         scan.stderr.close()
-        s.close()
 
 
 FRAME_OF_PREVIEW_2 = 7
@@ -1005,10 +986,7 @@ def scan_record(at, name=FIRST_RECORD):
 @pytest.fixture(scope="module")
 def scanned_apart(tools, tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("apart")
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env={"FTIO_FAKE_FILM": "strip"})
-    try:
-        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+    with film_server(tools, tmp_path) as s:
         folder = library(tools, tmp_path)
         r = qx(tools, s, "--json", "scan", "--frames", "B,F", "--emulsion",
                "generic-neg", "--ppi", SCANNED_PPI, "--library", str(folder),
@@ -1017,8 +995,6 @@ def scanned_apart(tools, tmp_path_factory):
         assert r.returncode == 0, r.stderr
         [at] = (folder / "scans").iterdir()
         yield at, spools_of(tmp_path, at.name), json_lines(r.stdout), r.stderr
-    finally:
-        s.close()
 
 
 def numbers_by_place(at):
@@ -1093,8 +1069,9 @@ def test_a_number_with_nothing_kept_goes_to_the_next_frame(
     folder, again = copy_with_nothing_scanned(at, tmp_path)
     whole = spool_of_frame(spools, 2)
     beside = tmp_path / "spool" / spools.name
-    shutil.copytree(spools, beside)
+    shutil.copytree(spools, beside, copy_function=os.link)
     cut = beside / whole.name
+    cut.unlink()
     cut.write_bytes(whole.read_bytes()[:whole.stat().st_size // 2])
     r = develop_the_frame(tools, folder, cut, tmp_path)
     assert r.returncode == EXIT_FAILED
@@ -1521,7 +1498,7 @@ def test_develop_writes_a_second_previews_own_frames(tools, scanned,
     record["proxy"] = "raw/preview2.dng"
     (again / "preview2.json").write_text(json.dumps(record))
     beside = tmp_path / "spool" / (at.name + ".preview2")
-    shutil.copytree(spools, beside)
+    shutil.copytree(spools, beside, copy_function=os.link)
     [window] = beside.glob("w*@*.rec")
     window = window.rename(window.with_name(window.name.replace(
         "w01.02", "w%02d.%02d" % (first_frame, first_frame + 1))))
@@ -1537,18 +1514,6 @@ def test_develop_writes_a_second_previews_own_frames(tools, scanned,
     for n, number in zip(SCANNED_FRAMES, NUMBERS_AFTER_THE_FIRST_PREVIEWS):
         assert dng_pixels(after["raw/2_%02d.dng" % number]) \
             == dng_pixels(after["raw/1_%02d.dng" % n])
-
-
-def test_a_second_scan_leaves_the_first_folder_alone(tools, film, tmp_path):
-    r, folder = scan_previewed(tools, film, tmp_path)
-    assert r.returncode == 0, r.stderr
-    [first] = (folder / "scans").iterdir()
-    before = files_and_their_bytes(first)
-    r = qx(tools, film, *SCAN_OPTIONS, "--library", str(folder),
-           config=tmp_path, env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
-    assert r.returncode == 0, r.stderr
-    assert len(list((folder / "scans").iterdir())) == 2
-    assert files_and_their_bytes(first) == before
 
 
 def test_rm_refuses_a_preview_and_deletes_nothing(tools, scanned, tmp_path):
@@ -1704,15 +1669,18 @@ def test_rm_is_refused_while_a_task_scans_any_preview_of_the_folder(
 
 
 LOWEST_PPI_OF_A_SLOWED_SCAN = "2450"
+SCANNER_ID = "AB12345678"
+MEASURABLE_LIGHT = {"FTIO_FAKE_SCANNER_ID": SCANNER_ID,
+                    "FTIO_FAKE_DARK_NOISE": "1"}
+ANOTHER_SCANNERS_LIGHT = (
+    "6200 185 53 330 340 350 14000 14100 14200 5 5 5 -\n"
+    "# scanner ZZ00000001\n")
 
 
-def one_frame_scan(tools, tmp_path, server_env, *args, untested="",
-                   frame=SHORTEST_FRAME):
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env=dict({"FTIO_FAKE_FILM": "strip"}, **server_env))
-    s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
+def one_frame_scan(tools, tmp_path, server_env, *args, untested=""):
+    s = film_server(tools, tmp_path, server_env)
     folder = library(tools, tmp_path)
-    r = qx(tools, s, "--json", "scan", "--frames", str(frame),
+    r = qx(tools, s, "--json", "scan", "--frames", str(LAST_FRAME),
            "--emulsion", "generic-neg", "--ppi", "1000", "--library",
            str(folder), *args, config=tmp_path,
            env={"XDG_CACHE_HOME": str(tmp_path / "cache"),
@@ -1720,24 +1688,36 @@ def one_frame_scan(tools, tmp_path, server_env, *args, untested="",
     return s, r, folder
 
 
-def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, tmp_path):
-    np = pytest.importorskip("numpy")
-    faulty_ccd_pixels = range(4000, 4480, 12)
-
-    def scanned_dng_and_jpeg(name, faulty_txt):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "faulty.txt").write_text(faulty_txt)
-        s, r, folder = one_frame_scan(tools, tmp_path / name, {}, frame=1)
-        s.close()
+@pytest.fixture(scope="module")
+def measured(tools, tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("measured")
+    (tmp_path / "dmax.txt").write_text(ANOTHER_SCANNERS_LIGHT)
+    s, r, folder = one_frame_scan(tools, tmp_path, MEASURABLE_LIGHT,
+                                  "--keep-spool")
+    with s:
         assert r.returncode == 0, r.stderr
-        [dng] = folder.glob("scans/*/raw/1_01.dng")
-        [jpeg] = folder.glob("scans/*/out/1_01.jpg")
-        width, height, samples = dng_pixels(dng.read_bytes())
-        return (np.frombuffer(samples, "<u2").reshape(height, width, 3)
-                .astype(int), jpeg.read_bytes())
-    dng_without, jpeg_without = scanned_dng_and_jpeg("without", "")
-    dng, jpeg = scanned_dng_and_jpeg(
-        "stored", "".join("%d g\n" % p for p in faulty_ccd_pixels))
+        [made] = (folder / "scans").iterdir()
+        return tmp_path, made, r, ledger_as_viewer(s)
+
+
+def dng_pixels_and_jpeg(np, made):
+    width, height, samples = dng_pixels((made / "raw/1_01.dng").read_bytes())
+    return (np.frombuffer(samples, "<u2").reshape(height, width, 3)
+            .astype(int), (made / "out/1_01.jpg").read_bytes())
+
+
+def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, measured,
+                                                       tmp_path):
+    np = pytest.importorskip("numpy")
+    faulty_ccd_pixels = range(4285, 4765, 12)
+    (tmp_path / "faulty.txt").write_text(
+        "".join("%d g\n" % p for p in faulty_ccd_pixels))
+    s, r, folder = one_frame_scan(tools, tmp_path, MEASURABLE_LIGHT)
+    s.close()
+    assert r.returncode == 0, r.stderr
+    [made] = (folder / "scans").iterdir()
+    dng_without, jpeg_without = dng_pixels_and_jpeg(np, measured[1])
+    dng, jpeg = dng_pixels_and_jpeg(np, made)
     changed = (dng != dng_without).any(axis=0)
     changed_columns = np.flatnonzero(changed[:, 1])
     assert not changed[:, [0, 2]].any()
@@ -1750,89 +1730,57 @@ def test_a_scan_repairs_the_scan_servers_stored_pixels(tools, tmp_path):
     assert jpeg != jpeg_without
 
 
-def test_a_slowed_scan_says_nothing_of_dmax_or_its_unclipped_white(
-        tools, tmp_path):
-    s, scan, folder = one_frame_scan(tools, tmp_path,
-                                     {"FTIO_FAKE_DARK_NOISE": "1"},
-                                     "--ppi", LOWEST_PPI_OF_A_SLOWED_SCAN)
-    s.close()
-    assert scan.returncode == 0, scan.stderr
-    said = (scan.stderr + scan.stdout).lower()
-    assert "dmax" not in said and "white" not in said
-    only_the_previews = [line for line in (
-        s.cwd / "dmax.txt").read_text().splitlines() if line[:1].isdigit()]
-    assert len(only_the_previews) == 1, only_the_previews
-    assert list(folder.glob("scans/*/raw/1_01.dng"))
-
-
-def test_a_scan_puts_dmax_and_a_scan_again_redoes_it(
-        tools, ftdev, tmp_path):
-    s, scan, folder = one_frame_scan(tools, tmp_path,
-                                     {"FTIO_FAKE_DARK_NOISE": "1"},
-                                     "--keep-spool")
-    try:
-        assert scan.returncode == 0, scan.stderr
-        assert "Dmax not measured" not in scan.stderr
-        [made] = (folder / "scans").iterdir()
-        spools = spools_of(tmp_path, made.name)
-        [window] = spools.glob("w*@*.rec")
-        assert re.search(rb"(?m)^bin=1$", b"".join(
-            body for kind, body in spooled_records(window) if kind == HEADER))
-        assert_qx_wrote_each_frame_as_ftdev_does(
-            ftdev, tmp_path, made, json_lines(scan.stdout), spools,
-            ledger_as_viewer(s), [SHORTEST_FRAME])
-        _, again = library_copy_without_its_frames(made, tmp_path / "again")
-        assert_develop_writes_the_scans_files_again(
-            tools, made, again, window, 1, tmp_path)
-        known = []
-        for spool in (*spools.glob("strip@*.rec"), *spools.glob("w*@*.rec")):
-            spool_as_files(spool, tmp_path / spool.stem)
-            r = subprocess.run(
-                [str(ftdev), "--dmax-measure",
-                 str(tmp_path / spool.stem) + ".raw",
-                 time.strftime("%Y-%m-%d"), *known],
-                capture_output=True, text=True, timeout=60)
-            assert r.returncode == 0, r.stderr
-            table = r.stdout
-            known = [str(tmp_path / (spool.stem + ".dmax.txt"))]
-            Path(known[0]).write_text(table)
-        assert (s.cwd / "dmax.txt").read_text() == table
-        [first] = [e["id"] for e in json_lines(scan.stdout)
-                   if e["event"] == "task" and e["kind"] == "preview"]
-        r = qx(tools, s, "--library", str(folder), "rm", made.name,
-               config=tmp_path)
+def test_a_scan_puts_the_dmax_of_this_scanner_only(
+        tools, ftdev, measured, tmp_path):
+    cwd, made, scan, ledger = measured
+    assert "Dmax not measured" not in scan.stderr
+    spools = spools_of(cwd, made.name)
+    [window] = spools.glob("w*@*.rec")
+    assert re.search(rb"(?m)^bin=1$", b"".join(
+        body for kind, body in spooled_records(window) if kind == HEADER))
+    assert_qx_wrote_each_frame_as_ftdev_does(
+        ftdev, tmp_path, made, json_lines(scan.stdout), spools, ledger,
+        [LAST_FRAME])
+    _, again = library_copy_without_its_frames(made, tmp_path / "again")
+    assert_develop_writes_the_scans_files_again(
+        tools, made, again, window, 1, tmp_path)
+    known = []
+    for spool in (*spools.glob("strip@*.rec"), window):
+        spool_as_files(spool, tmp_path / spool.stem)
+        r = subprocess.run(
+            [str(ftdev), "--dmax-measure",
+             str(tmp_path / spool.stem) + ".raw",
+             time.strftime("%Y-%m-%d"), *known],
+            capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
-        r = qx(tools, s, *SCAN_OPTIONS, "--library", str(folder),
-               config=tmp_path,
-               env={"XDG_CACHE_HOME": str(tmp_path / "cache")})
-        assert r.returncode == 0, r.stderr
-        assert "ended task %d deleted to scan it again" % first in r.stderr
-    finally:
-        s.close()
+        known = [str(tmp_path / (spool.stem + ".dmax.txt"))]
+        Path(known[0]).write_text(r.stdout)
+    put = (cwd / "dmax.txt").read_text()
+    mark = "# scanner %s\n" % SCANNER_ID
+    assert mark in put and put.replace(mark, "") == r.stdout
 
 
 def test_a_probe_sweeps_then_focuses_and_records_the_focus(tools, tmp_path):
     s, r, folder = one_frame_scan(tools, tmp_path,
                                   {"FTIO_FAKE_FOCUS_STEPS": "4000"},
-                                  "--probe-focus", untested="probe-focus")
-    try:
-        assert r.returncode == 0, r.stderr
-        [task] = [e for e in json_lines(r.stdout) if e["event"] == "task"
-                  and e["kind"] == "scan"]
-        assert task["probe"] == 1
-        assert "focus found" in r.stderr
-        [made] = (folder / "scans").iterdir()
-        sj = scan_record(made)
-        focus = sj["frames"][SHORTEST_FRAME - 1]["focus"]
-        assert focus["source"] == "probe"
-        assert len(focus["crops"]) == 3
-        assert abs(focus["offset"] - 4000) < 1000, focus
-        assert isinstance(focus["check"], float)
-        [line] = [x for x in sj["focus"].splitlines()
-                  if x.startswith("frame %d = " % SHORTEST_FRAME)]
-        assert line.split()[5] == str(focus["offset"])
-    finally:
-        s.close()
+                                  "--probe-focus",
+                                  untested="probe-focus")
+    s.close()
+    assert r.returncode == 0, r.stderr
+    [task] = [e for e in json_lines(r.stdout) if e["event"] == "task"
+              and e["kind"] == "scan"]
+    assert task["probe"] == 1
+    assert "focus found" in r.stderr
+    [made] = (folder / "scans").iterdir()
+    sj = scan_record(made)
+    focus = sj["frames"][LAST_FRAME - 1]["focus"]
+    assert focus["source"] == "probe"
+    assert len(focus["crops"]) == 3
+    assert abs(focus["offset"] - 4000) < 1000, focus
+    assert isinstance(focus["check"], float)
+    [line] = [x for x in sj["focus"].splitlines()
+              if x.startswith("frame %d = " % LAST_FRAME)]
+    assert line.split()[5] == str(focus["offset"])
 
 
 SAFE_WINDOW_UM = "5000,5000,2000,1000"
@@ -1853,10 +1801,8 @@ def scan_a_window(tools, s, tmp_path, window, *args, ppi="1000"):
 
 
 def test_scan_window_writes_its_spool_and_its_dng(tools, tmp_path):
-    s = Server(tools[0], tmp_path, alive_ms=ALIVE_MS_LONGER_THAN_A_PREVIEW,
-               env={"FTIO_FAKE_FILM": "strip"})
+    s = film_server(tools, tmp_path)
     try:
-        s.wait_for(lambda: has_the_first_open_sent_its_inquiry(s))
         r, out = scan_a_window(tools, s, tmp_path, SAFE_WINDOW_UM,
                                "--keep-spool")
         assert r.returncode == 0, r.stderr
@@ -1905,14 +1851,21 @@ def jumps_kept(s):
             for channel, jumps, pixel, _, _ in jumpers}
 
 
-def test_every_scan_of_qx_has_its_dark_lines_checked(tools, tmp_path):
-    s, r, _ = one_frame_scan(
-        tools, tmp_path, {"FTIO_FAKE_SCANNER_ID": "AB12345678",
-                          "FTIO_FAKE_FLICKERING_CCD_PIXEL":
-                              str(FLICKERING_CCD_PIXEL)},
+def test_a_slowed_scan_says_nothing_of_dmax_and_has_its_dark_lines_checked(
+        tools, tmp_path):
+    s, r, folder = one_frame_scan(
+        tools, tmp_path, dict(MEASURABLE_LIGHT,
+                              FTIO_FAKE_FLICKERING_CCD_PIXEL=str(
+                                  FLICKERING_CCD_PIXEL)),
         "--ppi", LOWEST_PPI_OF_A_SLOWED_SCAN)
     try:
         assert r.returncode == 0, r.stderr
+        said = (r.stderr + r.stdout).lower()
+        assert "dmax" not in said and "white" not in said
+        only_the_previews = [line for line in (
+            s.cwd / "dmax.txt").read_text().splitlines() if line[:1].isdigit()]
+        assert len(only_the_previews) == 1, only_the_previews
+        assert list(folder.glob("scans/*/raw/1_01.dng"))
         s.claim()
         assert jumps_kept(s) == {(FLICKERING_CCD_PIXEL, GREEN): 1}
         s.req("DELETE", "/api/session")
@@ -1931,22 +1884,6 @@ def test_every_scan_of_qx_has_its_dark_lines_checked(tools, tmp_path):
         assert s.req("GET", "/api/faulty.txt", raw=True)[0] == 404
     finally:
         s.close()
-
-
-def test_qx_leaves_out_the_light_measured_on_another_scanner(tools, tmp_path):
-    another_scanners = "6200 185 53 330 340 350 14000 14100 14200 5 5 5 -\n"
-    (tmp_path / "dmax.txt").write_text(
-        another_scanners + "# scanner ZZ00000001\n")
-    s, r, _ = one_frame_scan(tools, tmp_path,
-                             {"FTIO_FAKE_SCANNER_ID": "AB12345678",
-                              "FTIO_FAKE_DARK_NOISE": "1"})
-    s.close()
-    assert r.returncode == 0, r.stderr
-    *rows, mark = [line for line in
-                   (tmp_path / "dmax.txt").read_text().splitlines()
-                   if line[:1].isdigit() or line.startswith("# scanner ")]
-    assert mark == "# scanner AB12345678"
-    assert rows and not [row for row in rows if row.startswith("6200 ")]
 
 
 def test_scan_window_refused_as_unsafe_says_why(tools, srv, tmp_path):
@@ -2019,7 +1956,7 @@ def test_microcode_status_and_send_check_and_post_as_the_page_does(
         s.close()
 
 
-RADIO_BUSY_AT_THE_FIRST_LOOK_ONLY_MS = 300
+RADIO_BUSY_AT_THE_FIRST_LOOK_ONLY_MS = 30
 
 
 @pytest.fixture

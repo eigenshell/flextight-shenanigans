@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 CC ?= cc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic
+PLAIN_CFLAGS = -std=c99 -O2 -Wall -Wextra -Wpedantic
+CFLAGS ?= $(PLAIN_CFLAGS)
 .DEFAULT_GOAL := all
 LIBFT = ../../libft
 include $(LIBFT)/libft.mk
@@ -8,109 +9,86 @@ SANCHO = ..
 include $(SANCHO)/sources.mk
 include ../../mk/mbedtls.mk
 include ../../mk/archive.mk
+include ../../mk/objects.mk
 include ../../mk/once.mk
-PORTAL_PAGE = $(SANCHO)/setup/portal/sc_portal_page.c
-HOLDERS_EMBEDDED = $(SANCHO)/holders/sc_holders_embedded.c
 SRC = ftwebd.c http.c file_write.c control.c platform.c net_posix.c addresses.c \
-	flash_file.c holders_dir.c $(addprefix $(SANCHO)/,$(SANCHO_APP_UNITS) \
-	$(SANCHO_APP_SETUP_UNITS)) $(PORTAL_PAGE) $(HOLDERS_EMBEDDED)
+	flash_file.c holders_dir.c
 SCSI_DRIVER = io_scsi_posix.c io_host_posix.c sgio.c
-SIMULATED_SCANNER = $(SANCHO)/$(SANCHO_SIMULATED_SCANNER)
-EMULATED_SCANNER = $(addprefix $(SANCHO)/,$(SANCHO_EMULATED_SCANNER))
-LIBSANCHO = $(SANCHO)/libsancho.a
-CHECKED_THREAD = $(SANCHO)/posix/sc_thread_checked.o
-SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
-	-I$(SANCHO)/app -I$(SANCHO)/holders
-INC = $(LIBFT_INC) $(SANCHO_INC)
-LIBS = $(LIBSANCHO) $(LIBFT)/libft.a $(TLS_LIBS) -lm -pthread
-HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP = \
-	$(filter-out sc_version.h,$(wildcard *.h))
-DEPS = $(SRC) $(HEADERS_WITHOUT_THE_FAKES_VERSION_STAMP) \
-	$(SANCHO)/core/*.h $(SANCHO)/api/*.h $(SANCHO)/setup/*.h \
-	$(SANCHO)/app/*.h $(LIBSANCHO) $(LIBFT)/libft.a \
-	$(MBEDTLS_ARCHIVES)
-
-all: ftwebd
-
-ftwebd: $(DEPS) main.c $(SCSI_DRIVER) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ main.c $(SRC) $(SCSI_DRIVER) \
-		$(LIBS)
-
 SETUP_FAKE = test/scripted_wifi.c
 SIMULATED_MAIN = test/ftwebd_simulated.c
+SANCHO_OUT = $(SANCHO)/$(OUT)
+LIBSANCHO = $(SANCHO_OUT)libsancho.a
+LIBSANCHO_APP = $(SANCHO_OUT)libsancho_app.a
+LIBFT_A = $(LIBFT)/$(OUT)libft.a
+CHECKED_THREAD = $(SANCHO_OUT)posix/sc_thread_checked.o
+SANCHO_INC = -I$(SANCHO)/core -I$(SANCHO)/api -I$(SANCHO)/setup \
+	-I$(SANCHO)/app -I$(SANCHO)/holders
+UNIT_CFLAGS = $(TLS_CFLAGS) $(LIBFT_INC) $(SANCHO_INC) -I. -I$(LIBFT)
+$(OUT)test/test_sgio.o: UNIT_CFLAGS = -I. -I$(LIBFT)/test
 
-ftwebd_simulated: $(DEPS) $(SIMULATED_MAIN) $(SIMULATED_SCANNER) $(SETUP_FAKE) sc_version.h \
-		$(CHECKED_THREAD) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I. -o $@ $(SIMULATED_MAIN) $(SRC) \
-		$(SETUP_FAKE) $(SIMULATED_SCANNER) $(CHECKED_THREAD) $(LIBS)
+objects_of = $(addprefix $(OUT),$(1:.c=.o))
+objects_in_sancho = $(addprefix $(SANCHO_OUT),$(1:.c=.o))
+SIMULATED_SCANNER = $(call objects_in_sancho,$(SANCHO_SIMULATED_SCANNER))
+EMULATED_SCANNER = $(call objects_in_sancho,$(SANCHO_EMULATED_SCANNER))
+PICO_SCSI_ON_THE_EMULATED_BUS = $(call objects_in_sancho, \
+	$(SANCHO_PICO_SCSI_ON_THE_EMULATED_BUS) $(SANCHO_EMULATED_HOST))
+SERVERS = ftwebd ftwebd_simulated ftwebd_emulated ftwebd_pico_emulated
+link_server = $(link_prerequisites) $(TLS_LIBS) -lm -pthread
 
-ftwebd_emulated: $(DEPS) main.c $(EMULATED_SCANNER) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -o $@ main.c $(SRC) \
-		$(EMULATED_SCANNER) $(LIBS)
+all: $(OUT)ftwebd
 
-PICO = $(SANCHO)/pico
-PICO_SCSI_ON_THE_EMULATED_BUS = $(PICO)/io_scsi_pico.c $(PICO)/sc_pico_scsi.c \
-	$(PICO)/sc_pico_bus_diary.c $(PICO)/test/emulated_bus.c \
-	$(SANCHO)/$(SANCHO_EMULATED_HOST)
+$(addprefix $(OUT),$(SERVERS)): $(call objects_of,$(SRC))
+$(OUT)ftwebd: $(call objects_of,main.c $(SCSI_DRIVER))
+$(OUT)ftwebd_simulated: $(call objects_of,$(SIMULATED_MAIN) $(SETUP_FAKE)) \
+	$(SIMULATED_SCANNER) $(CHECKED_THREAD)
+$(OUT)ftwebd_emulated: $(OUT)main.o $(EMULATED_SCANNER)
+$(OUT)ftwebd_pico_emulated: $(OUT)main.o $(PICO_SCSI_ON_THE_EMULATED_BUS)
+$(addprefix $(OUT),$(SERVERS)): $(LIBSANCHO_APP) $(LIBSANCHO) $(LIBFT_A) \
+		$(MBEDTLS_ARCHIVES) | mbedtls-3.6
+	$(link_server)
 
-ftwebd_pico_emulated: $(DEPS) main.c $(PICO_SCSI_ON_THE_EMULATED_BUS) \
-		$(PICO)/*.h | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(INC) -I$(PICO) -o $@ main.c $(SRC) \
-		$(PICO_SCSI_ON_THE_EMULATED_BUS) $(LIBS)
-
-$(PORTAL_PAGE): FORCE
-	$(MAKE) -C $(SANCHO) setup/portal/sc_portal_page.c
-
-$(HOLDERS_EMBEDDED): FORCE
-	$(MAKE) -C $(SANCHO) holders/sc_holders_embedded.c
-
-sc_version.h: FORCE
-	python3 ../../tools/release/release.py stamp $@
-
-test/test_file_write: test/test_file_write.c file_write.c file_write.h $(CHECKED_THREAD) \
-		$(LIBSANCHO) $(LIBFT)/libft.a $(MBEDTLS_ARCHIVES)
-	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_file_write.c file_write.c \
-		$(CHECKED_THREAD) $(LIBS)
-
-test/test_http: test/test_http.c http.c http.h $(CHECKED_THREAD) $(LIBSANCHO)
-	$(CC) $(CFLAGS) $(INC) -I. -I$(LIBFT) -o $@ test/test_http.c http.c \
-		$(CHECKED_THREAD) $(LIBSANCHO) -pthread
+TESTS = test/test_file_write test/test_http test/test_sgio
+$(OUT)test/test_file_write: $(OUT)file_write.o $(CHECKED_THREAD)
+$(OUT)test/test_http: $(OUT)http.o $(CHECKED_THREAD)
+$(OUT)test/test_sgio: $(OUT)sgio.o
+$(addprefix $(OUT),$(TESTS)): %: %.o $(LIBSANCHO) $(LIBFT_A) $(MBEDTLS_ARCHIVES)
+	$(link_server)
 
 PICO_STATIC_RAM_BUDGET_BYTES = 198032
-ram-budget: ftwebd
-	python3 ../../tools/ram_budget.py ftwebd \
+ram-budget: $(OUT)ftwebd
+	python3 ../../tools/ram_budget.py $< \
 		--budget $(PICO_STATIC_RAM_BUDGET_BYTES) \
 		$(addprefix --leave-out ,$(MBEDTLS_ARCHIVES))
 
-TESTS = test/test_file_write test/test_http test/test_sgio
-IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
+test: $(addprefix $(OUT),$(TESTS)) $(if $(IS_SANITIZER_BUILD),,ram-budget)
+	$(ONCE) ./$(OUT)test/test_sgio
+	$(ONCE) ./$(OUT)test/test_file_write
+	$(ONCE) ./$(OUT)test/test_http
 
-test/test_sgio: test/test_sgio.c sgio.c sgio.h
-	$(CC) $(CFLAGS) -I. -I$(LIBFT)/test -o $@ test/test_sgio.c sgio.c
-
-test: $(TESTS) $(if $(IS_SANITIZER_BUILD),,ram-budget)
-	$(ONCE) ./test/test_sgio
-	$(ONCE) ./test/test_file_write
-	$(ONCE) ./test/test_http
-
+OWN_SOURCES = main.c $(SRC) $(SCSI_DRIVER) $(SETUP_FAKE) $(SIMULATED_MAIN) \
+	$(TESTS:=.c)
 units:
-	@echo $(addprefix posix/,$(filter-out $(SANCHO)/%,main.c $(SRC) $(SCSI_DRIVER) $(SETUP_FAKE) \
-		$(SIMULATED_MAIN)) \
-		$(TESTS:=.c))
+	@echo $(addprefix posix/,$(OWN_SOURCES))
 
-$(LIBSANCHO): FORCE
-	$(MAKE) -C $(SANCHO) libsancho.a
+$(LIBSANCHO) $(LIBSANCHO_APP) $(CHECKED_THREAD) &: FORCE
+	$(MAKE) -C $(SANCHO) $(OUT)libsancho.a $(OUT)libsancho_app.a \
+		$(OUT)posix/sc_thread_checked.o
 
-$(CHECKED_THREAD): FORCE
-	$(MAKE) -C $(SANCHO) posix/sc_thread_checked.o
+$(sort $(SIMULATED_SCANNER) $(EMULATED_SCANNER) \
+		$(PICO_SCSI_ON_THE_EMULATED_BUS)): FORCE
+	$(MAKE) -C $(SANCHO) $(@:$(SANCHO)/%=%)
 
 ifndef LIBFT_BUILT
-$(LIBFT)/libft.a: FORCE
-	$(MAKE) -C $(LIBFT) libft.a
+$(LIBFT_A): FORCE
+	$(MAKE) -C $(LIBFT) $(OUT)libft.a
 endif
 
+OWN_OBJ = $(OWN_SOURCES:.c=.o)
 clean:
-	rm -f ftwebd ftwebd_simulated ftwebd_emulated ftwebd_pico_emulated sc_version.h $(TESTS)
+	rm -rf build
+	rm -f $(SERVERS) $(TESTS) $(OWN_OBJ) $(OWN_OBJ:.o=.d)
 
 FORCE:
 .PHONY: all test clean ram-budget units FORCE
+
+-include $(OWN_OBJ:.o=.d) $(addprefix $(OUT),$(OWN_OBJ:.o=.d))

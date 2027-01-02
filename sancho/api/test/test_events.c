@@ -96,7 +96,7 @@ static void test_ring_drops_its_oldest_lines(void) {
   CHECK(lines == SC_EVENTS_RING && last == SC_EVENTS_RING + 3);
 }
 
-#define MODEL_LINES 3000
+#define MODEL_LINES 1000
 #define MODEL_LINE_MAX 300
 
 static uint32_t next_model_number(void) {

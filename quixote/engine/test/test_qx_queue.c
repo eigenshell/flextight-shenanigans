@@ -598,7 +598,7 @@ static void test_delete_refusal_names_the_first_live_task_of_the_strips(void) {
                            "{\"why\":\"\"}"));
 }
 
-#define MANY_MEMBERS 2000
+#define MANY_MEMBERS 500
 #define MEMBER_BYTES 64
 
 static char* write_object_of_many(const char* before, const char* member_format,

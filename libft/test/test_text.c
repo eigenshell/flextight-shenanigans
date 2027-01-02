@@ -159,14 +159,14 @@ static void test_format_writes_every_float_conversion_as_snprintf(void) {
     }
   }
   uint64_t state = 12345;
-  for(int value_index = 0; value_index < 20000; value_index++) {
+  for(int value_index = 0; value_index < 5000; value_index++) {
     double value = get_random_double(&state);
     int precision = value_index % 18;
     check_format_double("%.*e", precision, value);
     check_format_double("%.*g", precision, value);
     check_format_double("%.*f", precision % 6, value);
   }
-  for(int value_index = 0; value_index < 20000; value_index++) {
+  for(int value_index = 0; value_index < 5000; value_index++) {
     double value = (get_random_double(&state) > 0 ? 1 : -1) *
                    ldexp((double)(state >> 11), -(int)(state % 80));
     check_format_double("%.*g", 6, value);

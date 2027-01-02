@@ -35,10 +35,14 @@ const base64Of = (bytes) => {
       said.shown[n] = { width: p.w, height: p.h, rgba: base64Of(new Uint8Array(p.rgba)) };
     }
     said.adapter = await ft("orientGpu");
-    await ft("orientOpenStandIn", await bytesOf("stand_in.bin"));
-    said.frames = (await ft("orientPreview", numbers)).frames;
-    said.rotations = [];
-    for (const n of numbers) said.rotations.push(await ft("rotation", n));
+    said.byNetwork = {};
+    for (const network of await (await fetch("networks.json")).json()) {
+      for (const n of numbers) await ft("rotate", n, 0);
+      await ft("orientOpenStandIn", await bytesOf(network));
+      const { frames } = await ft("orientPreview", numbers), rotations = [];
+      for (const n of numbers) rotations.push(await ft("rotation", n));
+      said.byNetwork[network] = { frames, rotations };
+    }
   } catch (e) {
     said.error = String(e && e.stack || e);
   }

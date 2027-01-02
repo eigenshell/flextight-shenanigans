@@ -20,10 +20,11 @@ const bytesOf = (data) => {
   if (isArrayBuffer(data)) return new Uint8Array(data).slice();
   throw new TypeError("neither text nor bytes: " + data);
 };
-const resized = (bytes, length) => {
-  const other = new Uint8Array(length);
-  other.set(bytes.subarray(0, length));
-  return other;
+const withRoomFor = (end, room, length) => {
+  if (end <= room.length) return room;
+  const larger = new Uint8Array(Math.max(end, room.length * 2, LEAST_ROOM_BYTES));
+  larger.set(room.subarray(0, length));
+  return larger;
 };
 const replaceContent = (node, bytes) => {
   node.bytes = bytes;
@@ -90,7 +91,8 @@ class FileHandle {
     await visit.step("open", node);
     if (node.isOpenedAlone) throw failure("NoModificationAllowedError", node.path + " is open");
     const letGo = visit.hold(node);
-    let content = options.keepExistingData ? node.bytes.slice() : new Uint8Array(0),
+    let room = options.keepExistingData ? node.bytes.slice() : new Uint8Array(0),
+      { length } = room,
       cursor = 0,
       whyItIsOver = null,
       lastStep = Promise.resolve();
@@ -112,9 +114,10 @@ class FileHandle {
     };
     const writeAt = (position, bytes) => {
       if (visit.disk.isFull(node.path)) throw failure("QuotaExceededError", "no room for " + node.path);
-      if (position + bytes.length > content.length) content = resized(content, position + bytes.length);
-      content.set(bytes, position);
       cursor = position + bytes.length;
+      room = withRoomFor(cursor, room, length);
+      room.set(bytes, position);
+      length = Math.max(length, cursor);
     };
     return visit.strict("writable file", {
       async write(given) {
@@ -129,13 +132,15 @@ class FileHandle {
         await inTurn("write", async () => writeAt((isCommand ? given.position : null) ?? cursor, await bytes));
       },
       truncate: (size) => inTurn("write", () => {
-        content = resized(content, size);
+        room.fill(0, size);
+        room = withRoomFor(size, room, length);
+        length = size;
         cursor = Math.min(cursor, size);
       }),
       close: () => inTurn("close", () => {
         whyItIsOver = new TypeError(node.path + " is closed");
         letGo();
-        replaceContent(node, content);
+        replaceContent(node, room.slice(0, length));
         visit.disk.log.push("close " + node.path);
       }),
       async abort() {
@@ -167,15 +172,10 @@ class FileHandle {
         return found.length;
       },
       write(bytes, { at }) {
-        const end = at + bytes.length;
         if (visit.disk.isFull(node.path)) throw failure("QuotaExceededError", "no room for " + node.path);
-        if (end > room.length) {
-          const larger = new Uint8Array(Math.max(end, room.length * 2, LEAST_ROOM_BYTES));
-          larger.set(room.subarray(0, length));
-          room = larger;
-        }
+        room = withRoomFor(at + bytes.length, room, length);
         room.set(bytes, at);
-        length = Math.max(length, end);
+        length = Math.max(length, at + bytes.length);
         show();
         return bytes.length;
       },

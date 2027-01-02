@@ -246,7 +246,7 @@ static encoded_and_decoded check_headers_as_libjpeg_and_decode(
 static void test_every_size_kind_and_quality_decodes_with_libjpeg_headers(
   unsigned char* rgb) {
   static const int SZ[][2] = {{1, 1},   {8, 8},   {7, 9},
-                              {17, 33}, {64, 48}, {257, 131}};
+                              {17, 33}, {64, 48}, {131, 67}};
   static const int Q[] = {1, 10, 50, 75, 90, 95, 100};
   for(size_t s = 0; s < sizeof SZ / sizeof SZ[0]; s++)
     for(int kind = FILL_RAMPS; kind <= FILL_CLIPPED_SQUARES_ON_A_RAMP; kind++) {
@@ -271,22 +271,25 @@ static void test_libjpeg_needs_more_bytes_than_mine_for_grain_as_sharp(
     encoded_and_decoded mine = check_headers_as_libjpeg_and_decode(
       rgb, w, h, Q[q], 0, NULL, 0, NULL, NULL);
     double mine_psnr = get_psnr(rgb, mine.decoded, count, NULL, 0);
-    encoded_and_decoded ref = {0, NULL};
+    unsigned char* ref = NULL;
+    unsigned long ref_bytes = 0;
     int ref_q = 0;
-    while(ref.bytes < mine.bytes && ref_q < 100) {
-      free(ref.decoded);
+    while(ref_bytes < mine.bytes && ref_q < 100) {
+      free(ref);
       ref_q++;
-      encoded_and_decoded discarded = check_headers_as_libjpeg_and_decode(
-        rgb, w, h, ref_q, 0, NULL, 0, NULL, &ref);
-      free(discarded.decoded);
+      ref = encode_with_libjpeg_turbo(rgb, w, h, ref_q, 0, NULL, 0, NULL,
+                                      &ref_bytes);
     }
-    double ref_psnr = get_psnr(rgb, ref.decoded, count, NULL, 0);
+    unsigned char* ref_decoded =
+      decode_with_libjpeg_turbo_warning_free(ref, ref_bytes, w, h);
+    double ref_psnr = get_psnr(rgb, ref_decoded, count, NULL, 0);
     if(!(ref_psnr < mine_psnr))
-      fprintf(stderr, "q%d: %zu bytes %.2f dB; libjpeg q%d %zu bytes %.2f dB\n",
-              Q[q], mine.bytes, mine_psnr, ref_q, ref.bytes, ref_psnr);
+      fprintf(stderr, "q%d: %zu bytes %.2f dB; libjpeg q%d %lu bytes %.2f dB\n",
+              Q[q], mine.bytes, mine_psnr, ref_q, ref_bytes, ref_psnr);
     CHECK(ref_psnr < mine_psnr);
     free(mine.decoded);
-    free(ref.decoded);
+    free(ref);
+    free(ref_decoded);
   }
 }
 

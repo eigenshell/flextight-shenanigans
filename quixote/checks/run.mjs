@@ -12,8 +12,8 @@ const CHECKS_DIR = resolve(process.env.CHECKS_DIR || join(import.meta.dirname, "
 const CHECK_LIMIT_MS = Number(process.env.CHECK_LIMIT_MS || 20000);
 const START_LIMIT_MS = 20000;
 const LATE_ERRORS_WAITED_FOR_MS = 300;
-const NODE_OPTIONS_OF_A_GROUP = ["--experimental-eventsource", "--no-warnings"];
-const RUNS_ONE_GROUP = "--group";
+const NODE_OPTIONS_OF_THE_PROCESS = ["--experimental-eventsource", "--no-warnings", "--single-threaded"];
+const RUNS_WHAT_IT_IS_ASKED = "--as-asked";
 const STACK_LINES_SHOWN = 12;
 const CLOCK_TICKS_PER_SECOND = 100;
 const CHILDREN_USER_TICKS_AT = 13;
@@ -68,13 +68,12 @@ async function runCheck(check) {
   expectedByTheLastCheck = expected;
   return [...errors, ...unexpected.map((error) => "an error the check did not expect: " + error)].join("\n") || null;
 }
-async function answerWithTheChecksOf(file) {
+async function answerEveryCall() {
   for (const event of ["unhandledRejection", "uncaughtException"]) process.on(event, (error) => errorsOfNoPage.push(stackOf(error)));
   process.on("disconnect", () => process.kill(-process.pid, "SIGKILL"));
   whenTheMistakeIsLoaded(() => process.send({ isMistakeLoaded: true }));
-  const checks = await checksOf(file);
   const answerTo = {
-    run: async (name) => ({ name, error: await runCheck(checks[name]) }),
+    run: async ({ file, name }) => ({ name, error: await runCheck((await checksOf(file))[name]) }),
     lateErrors: async () => {
       process.channel.unref();
       await new Promise((over) => {
@@ -91,8 +90,8 @@ async function answerWithTheChecksOf(file) {
 
 const processesUnderWay = new Set();
 let isMistakeLoaded = false;
-function startGroupProcess(file) {
-  const child = fork(import.meta.filename, [RUNS_ONE_GROUP, file], { execArgv: NODE_OPTIONS_OF_A_GROUP, detached: true }),
+function startProcess() {
+  const child = fork(import.meta.filename, [RUNS_WHAT_IT_IS_ASKED], { execArgv: NODE_OPTIONS_OF_THE_PROCESS, detached: true }),
     waiting = [];
   const settle = (answer) => waiting.splice(0).forEach((answered) => answered(answer));
   child.on("message", (answer) => {
@@ -100,22 +99,22 @@ function startGroupProcess(file) {
     else settle(answer);
   });
   child.on("exit", (code, signal) => settle({ error: "its process ended with " + (signal ?? code) }));
-  const group = {
+  const started = {
     answerWithin: (ms) =>
       new Promise((answered) => {
         const timer = setTimeout(settle, ms, { error: "still running after " + ms + " ms" });
         waiting.push((answer) => (clearTimeout(timer), answered(answer)));
       }),
     ask(call, about) {
-      const answer = group.answerWithin(CHECK_LIMIT_MS);
+      const answer = started.answerWithin(CHECK_LIMIT_MS);
       if (child.connected) child.send({ call, about });
       return answer;
     },
     async end() {
       const isGone = child.exitCode !== null || child.signalCode !== null ? null : new Promise((gone) => child.once("exit", gone));
-      group.kill();
+      started.kill();
       await isGone;
-      processesUnderWay.delete(group);
+      processesUnderWay.delete(started);
     },
     kill() {
       try {
@@ -125,29 +124,30 @@ function startGroupProcess(file) {
       }
     },
   };
-  processesUnderWay.add(group);
-  return group;
+  processesUnderWay.add(started);
+  return started;
 }
 
-async function runGroup({ file, names }, say) {
-  const left = [...names];
+async function runOneAfterAnother(checks, say) {
+  const left = [...checks];
   while (left.length) {
-    const group = startGroupProcess(file),
-      started = await group.answerWithin(START_LIMIT_MS);
-    let isUsable = !!started.isReady;
-    if (!isUsable) for (const name of left.splice(0)) say(name, 0, started.error);
+    const started = startProcess(),
+      { isReady, error: whyItDidNotStart } = await started.answerWithin(START_LIMIT_MS);
+    let isUsable = !!isReady;
+    if (!isUsable) for (const { name } of left.splice(0)) say(name, 0, whyItDidNotStart);
     while (isUsable && left.length) {
-      const name = left.shift(),
+      const check = left.shift(),
+        { name } = check,
         startedAt = performance.now(),
-        answer = await group.ask("run", name),
+        answer = await started.ask("run", check),
         ms = performance.now() - startedAt;
       isUsable = answer.name === name;
-      const { lateErrors = [], error } = isUsable ? await group.ask("lateErrors") : {},
+      const { lateErrors = [], error } = isUsable ? await started.ask("lateErrors") : {},
         errors = [answer.error, error, ...lateErrors.map((late) => "an error after the check's end: " + late)].filter(Boolean);
       isUsable &&= !error;
       say(name, ms, errors.join("\n"));
     }
-    await group.end();
+    await started.end();
   }
 }
 
@@ -159,8 +159,8 @@ function cpuSecondsOfEverythingStarted() {
   return (user + system) / CLOCK_TICKS_PER_SECOND + (own.user + own.system) / 1e6;
 }
 
-async function groupsWith(wanted) {
-  const groups = [],
+async function checksWith(wanted) {
+  const chosen = [],
     groupOf = new Map();
   for (const file of readdirSync(CHECKS_DIR).filter((name) => name.endsWith(".mjs")).sort()) {
     const names = Object.keys((await checksOf(file)) ?? {});
@@ -169,18 +169,17 @@ async function groupsWith(wanted) {
       if (groupOf.has(name)) throw new Error("two checks are called " + name + ": in " + groupOf.get(name) + " and " + file);
       groupOf.set(name, file);
     }
-    const chosen = names.filter((name) => !wanted.length || wanted.includes(name));
-    if (chosen.length) groups.push({ file, names: chosen });
+    chosen.push(...names.filter((name) => !wanted.length || wanted.includes(name)).map((name) => ({ file, name })));
   }
   const unknown = wanted.filter((name) => !groupOf.has(name));
   if (unknown.length) throw new Error("no such check: " + unknown.join(", "));
-  return groups;
+  return chosen;
 }
 
 function endWhenInterrupted(removeOwnFolder) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(signal, () => {
-      for (const group of processesUnderWay) group.kill();
+      for (const started of processesUnderWay) started.kill();
       removeOwnFolder();
       process.exit(EXIT_INTERRUPTED);
     });
@@ -192,7 +191,7 @@ async function runEverything(wanted) {
     console.error("the mistake fits " + places + " places, not one");
     return EXIT_MISTAKE_DOES_NOT_FIT;
   }
-  const groups = await groupsWith(wanted),
+  const checks = await checksWith(wanted),
     ownFolder = mkdtempSync(join(tmpdir(), "quixote-checks-")),
     removeOwnFolder = () => rmSync(ownFolder, { recursive: true, force: true });
   process.env.TMPDIR = ownFolder;
@@ -204,7 +203,7 @@ async function runEverything(wanted) {
     if (error) red++;
     console.log((error ? "RED  " : "ok   ") + name + "  " + Math.round(ms) + " ms" + (error ? "\n     " + error.replaceAll("\n", "\n     ") : ""));
   };
-  for (const group of groups) await runGroup(group, say);
+  await runOneAfterAnother(checks, say);
   removeOwnFolder();
   console.log(ran + " checks, " + red + " red, " + Math.round(cpuSecondsOfEverythingStarted()) + " CPU s");
   if (process.env.MISTAKE && !isMistakeLoaded) {
@@ -214,5 +213,5 @@ async function runEverything(wanted) {
   return ran && !red ? 0 : EXIT_RED;
 }
 
-if (process.argv[2] === RUNS_ONE_GROUP) await answerWithTheChecksOf(process.argv[3]);
+if (process.argv[2] === RUNS_WHAT_IT_IS_ASKED) await answerEveryCall();
 else process.exit(await runEverything(process.argv.slice(2)));

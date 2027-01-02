@@ -17,7 +17,7 @@ const ft = (op, ...a) => new Promise((done, refused) => {
   waits.set(id, [done, refused]);
   worker.postMessage({ id, op, a });
 });
-const DUST_CASES = [[1100, 1300, 3000, 100], [65, 65, 525, 65]];
+const DUST_CASES = [[600, 1100, 3000, 100], [65, 65, 525, 65]];
 (async () => {
   const said = { outputs: [] };
   try {

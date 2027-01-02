@@ -15,29 +15,37 @@ CORE = $(addprefix core/,sc_connect.c sc_commands.c sc_microcode_upload.c \
 POSIX = posix/sc_thread.c
 BROWSER_THREAD = browser/sc_thread_browser.c
 LOCK_CHECKS_CFLAGS = -DSC_LOCK_CHECKS
-IS_SANITIZER_BUILD = $(findstring -fsanitize,$(CFLAGS))
-CHECKED_THREAD = posix/sc_thread_checked.o
 API = $(addprefix api/,sc_http.c sc_ws.c sc_body.c sc_api_reply.c sc_api.c \
 	sc_api_socket.c sc_events.c sc_caps.c sc_conn.c sc_api_holders.c)
 SRC = $(CORE) $(POSIX) $(API)
-OBJ = $(SRC:.c=.o)
-CORE_OBJ = $(CORE:.c=.o)
-SCANNER_A = $(LIBFT)/libft_scanner.a
-LIBFT_A = $(LIBFT)/libft.a
+PORTAL_PAGE = setup/portal/sc_portal_page.c
+HOLDERS_EMBEDDED = holders/sc_holders_embedded.c
 
 include sources.mk
 include ../mk/mbedtls.mk
 include ../mk/archive.mk
+include ../mk/objects.mk
 include ../mk/once.mk
 
-all: libsancho.a check-core contract layering built prefix
+SCANNER_A = $(LIBFT)/$(OUT)libft_scanner.a
+LIBFT_A = $(LIBFT)/$(OUT)libft.a
+LIBSANCHO_A = $(OUT)libsancho.a
+LIBSANCHO_APP_A = $(OUT)libsancho_app.a
+CHECKED_THREAD = $(OUT)posix/sc_thread_checked.o
+objects_of = $(addprefix $(OUT),$(1:.c=.o))
 
-libsancho.a: $(OBJ)
+all: $(LIBSANCHO_A) check-core contract layering built prefix
+
+$(LIBSANCHO_A): $(call objects_of,$(SRC))
 	$(archive_from_prerequisites)
 
-check-core: libsancho.a $(SCANNER_A)
+$(LIBSANCHO_APP_A): $(call objects_of,$(SANCHO_APP_UNITS) \
+		$(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) $(HOLDERS_EMBEDDED))
+	$(archive_from_prerequisites)
+
+check-core: $(LIBSANCHO_A) $(SCANNER_A)
 	@nm --defined-only $(SCANNER_A) | awk '{print $$3}' | LC_ALL=C sort -u > scanner.syms
-	@missing=$$(nm -u libsancho.a $(SCANNER_A) | awk '/ ft_/{print $$2}' | \
+	@missing=$$(nm -u $(LIBSANCHO_A) $(SCANNER_A) | awk '/ ft_/{print $$2}' | \
 	    LC_ALL=C sort -u | LC_ALL=C comm -23 - scanner.syms); rm -f scanner.syms; \
 	if [ -n "$$missing" ]; then \
 	    echo "check-core: sancho calls libft outside the scanner tier:" $$missing; \
@@ -58,61 +66,53 @@ fails_importing_each_symbol = out=$$($(2)); \
 	    { echo "$(1): the check did not reject $$symbol"; exit 1; }; \
 	done
 
-CHECK = build/check
-checked = $(addprefix $(CHECK)/,$(1))
-CORE_OBJ_PLAIN = $(call checked,$(CORE_OBJ))
-API_OBJ_PLAIN = $(call checked,$(API:.c=.o))
-POSIX_OBJ_PLAIN = $(call checked,$(POSIX:.c=.o))
-BROWSER_OBJ_PLAIN = $(call checked,$(BROWSER_THREAD:.c=.o))
-SETUP_OBJ_PLAIN = $(call checked,$(SANCHO_SETUP_UNITS:.c=.o) \
-	$(SANCHO_MICROCODE_UNITS:.c=.o) setup/sc_portal_page.o)
-APP_OBJ_PLAIN = $(call checked,$(SANCHO_APP_UNITS:.c=.o))
-HOLDERS_OBJ_PLAIN = $(call checked,holders/sc_holders_embedded.o)
-CONTRACT_OBJ_PLAIN = $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) $(POSIX_OBJ_PLAIN) \
-	$(BROWSER_OBJ_PLAIN) $(SETUP_OBJ_PLAIN) \
-	$(APP_OBJ_PLAIN) $(HOLDERS_OBJ_PLAIN)
+CORE_OBJ = $(CORE:.c=.o)
+API_OBJ = $(API:.c=.o)
+POSIX_OBJ = $(POSIX:.c=.o)
+BROWSER_OBJ = $(BROWSER_THREAD:.c=.o)
+SETUP_OBJ = $(SANCHO_APP_SETUP_UNITS:.c=.o) $(PORTAL_PAGE:.c=.o)
+APP_OBJ = $(SANCHO_APP_UNITS:.c=.o)
+HOLDERS_OBJ = $(HOLDERS_EMBEDDED:.c=.o)
+CONTRACT_OBJ = $(CORE_OBJ) $(API_OBJ) $(POSIX_OBJ) $(BROWSER_OBJ) \
+	$(SETUP_OBJ) $(APP_OBJ) $(HOLDERS_OBJ)
 CONTRACT = sh test/contract.sh
-prefix: $(CONTRACT_OBJ_PLAIN)
-	@sh $(LIBFT)/test/prefix.sh 'sc_|SC_' $(CONTRACT_OBJ_PLAIN)
-CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ_PLAIN) --
-APP_CONTRACT_DEFINERS = $(LIBFT_A) $(CORE_OBJ_PLAIN) $(API_OBJ_PLAIN) \
-	$(SETUP_OBJ_PLAIN) $(HOLDERS_OBJ_PLAIN) --
-CONTRACT_BAD = $(call checked,test/bad/core_bad.o test/bad/api_bad.o \
-	test/bad/setup_bad.o test/bad/posix_bad.o \
-	test/bad/app_bad.o)
+prefix: $(CONTRACT_OBJ)
+	@sh $(LIBFT)/test/prefix.sh 'sc_|SC_' $(CONTRACT_OBJ)
+CONTRACT_DEFINERS = $(SCANNER_A) $(CORE_OBJ) --
+APP_CONTRACT_DEFINERS = $(LIBFT_A) $(CORE_OBJ) $(API_OBJ) \
+	$(SETUP_OBJ) $(HOLDERS_OBJ) --
+CONTRACT_BAD = test/bad/core_bad.o test/bad/api_bad.o \
+	test/bad/setup_bad.o test/bad/posix_bad.o test/bad/app_bad.o
 CORE_BAD = malloc free fopen fprintf time exit pthread_mutex_lock \
 	io_host_init
 API_BAD = malloc fopen pthread_mutex_lock
 SETUP_BAD = malloc snprintf
 APP_BAD = fopen fprintf pthread_mutex_lock io_host_init
-POSIX_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count"
-BROWSER_BAD = "$(CHECK)/test/bad/posix_bad.o defines sc_thread_count" \
-	"$(CHECK)/test/bad/posix_bad.o: pthread_mutex_lock"
-contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ_PLAIN) $(CONTRACT_BAD)
-	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ_PLAIN)
-	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ_PLAIN)
-	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ_PLAIN)
-	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ_PLAIN)
-	@$(CONTRACT) browser $(CONTRACT_DEFINERS) $(BROWSER_OBJ_PLAIN)
-	@$(CONTRACT) app $(APP_CONTRACT_DEFINERS) $(APP_OBJ_PLAIN)
+POSIX_BAD = "test/bad/posix_bad.o defines sc_thread_count"
+BROWSER_BAD = "test/bad/posix_bad.o defines sc_thread_count" \
+	"test/bad/posix_bad.o: pthread_mutex_lock"
+contract: $(SCANNER_A) $(LIBFT_A) $(CONTRACT_OBJ) $(CONTRACT_BAD)
+	@$(CONTRACT) core $(CONTRACT_DEFINERS) $(CORE_OBJ)
+	@$(CONTRACT) api $(CONTRACT_DEFINERS) $(API_OBJ)
+	@$(CONTRACT) setup $(CONTRACT_DEFINERS) $(SETUP_OBJ)
+	@$(CONTRACT) posix $(CONTRACT_DEFINERS) $(POSIX_OBJ)
+	@$(CONTRACT) browser $(CONTRACT_DEFINERS) $(BROWSER_OBJ)
+	@$(CONTRACT) app $(APP_CONTRACT_DEFINERS) $(APP_OBJ)
 	@$(call fails_importing_each_symbol,contract (core),\
-	    $(CONTRACT) core $(CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/core_bad.o,$(CORE_BAD))
+	    $(CONTRACT) core $(CONTRACT_DEFINERS) test/bad/core_bad.o,$(CORE_BAD))
 	@$(call fails_importing_each_symbol,contract (api),\
-	    $(CONTRACT) api $(CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/api_bad.o,$(API_BAD))
+	    $(CONTRACT) api $(CONTRACT_DEFINERS) test/bad/api_bad.o,$(API_BAD))
 	@$(call fails_importing_each_symbol,contract (setup),\
 	    $(CONTRACT) setup $(CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/setup_bad.o,$(SETUP_BAD))
+	    test/bad/setup_bad.o,$(SETUP_BAD))
 	@$(call fails_importing_each_symbol,contract (app),\
-	    $(CONTRACT) app $(APP_CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/app_bad.o,$(APP_BAD))
+	    $(CONTRACT) app $(APP_CONTRACT_DEFINERS) test/bad/app_bad.o,$(APP_BAD))
 	@$(call fails_saying_each_line,contract (posix),\
 	    $(CONTRACT) posix $(CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/posix_bad.o,$(POSIX_BAD))
+	    test/bad/posix_bad.o,$(POSIX_BAD))
 	@$(call fails_saying_each_line,contract (browser),\
 	    $(CONTRACT) browser $(CONTRACT_DEFINERS) \
-	    $(CHECK)/test/bad/posix_bad.o,$(BROWSER_BAD))
+	    test/bad/posix_bad.o,$(BROWSER_BAD))
 
 purity-core: contract
 
@@ -145,7 +145,7 @@ PICO_CMAKE_SOURCES_LISTS = /^set\([A-Z_]*SOURCES$$/,/^\)/
 PICO_UNITS_IN_CMAKE_SOURCES_LISTS = sed -n -E \
 	'$(PICO_CMAKE_SOURCES_LISTS)s/^[[:space:]]+([a-z0-9_]+\.c)$$/pico\/\1/p' \
 	pico/CMakeLists.txt
-TESTS_RUN_BY_RECIPE = tr ' ;' '\n\n' | sed -n 's|^\./||p'
+TESTS_RUN_BY_RECIPE = tr ' ;' '\n\n' | sed -n 's|^\./$(OUT)||p'
 DRY_RUN = $(MAKE) -n -s --no-print-directory
 BUILT_LISTS = core: $(CORE) $(CORE_TESTS:=.c) posix: $(POSIX) \
 	api: $(API) $(API_TESTS:=.c) $(API_FUZZ:=.c) \
@@ -175,56 +175,40 @@ built:
 	    api: core/sc_layering_bad.c run:,$(BUILT_BAD))
 
 ifndef LIBFT_BUILT
-$(LIBFT)/libft_scanner.a: FORCE
-	$(MAKE) -C $(LIBFT) libft_scanner.a
-
-$(LIBFT_A): FORCE
-	$(MAKE) -C $(LIBFT) libft.a
+$(SCANNER_A) $(LIBFT_A) &: FORCE
+	$(MAKE) -C $(LIBFT) $(OUT)libft_scanner.a $(OUT)libft.a
 endif
 
-WRITE_HEADER_DEPENDENCIES_AS_RULES = -MMD
-ADD_EMPTY_RULE_PER_HEADER_SO_A_DELETED_ONE_IS_NO_ERROR = -MP
-DEPFLAGS = $(WRITE_HEADER_DEPENDENCIES_AS_RULES) \
-	$(ADD_EMPTY_RULE_PER_HEADER_SO_A_DELETED_ONE_IS_NO_ERROR)
-core/%.o: core/%.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) $(CORE_INC) -c -o $@ $<
+WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES = -Wno-attributes
+APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -Iholders -I$(LIBFT)/science
+SETUP_INC = $(CORE_INC) -Isetup
+TEST_INC = $(LOCK_CHECKS_CFLAGS) -I$(LIBFT) -I$(LIBFT)/test
+in_both_builds = $(sort $(1) $(addprefix $(OUT),$(1)))
+$(call in_both_builds,core/%.o posix/%.o): UNIT_CFLAGS = $(CORE_INC)
+$(call in_both_builds,api/%.o): UNIT_CFLAGS = $(API_INC)
+$(call in_both_builds,api/sc_ws.o): UNIT_CFLAGS = $(TLS_CFLAGS) $(API_INC)
+$(call in_both_builds,setup/%.o): UNIT_CFLAGS = $(SETUP_INC)
+$(call in_both_builds,holders/%.o): UNIT_CFLAGS = $(BASE_INC) -Iholders
+$(call in_both_builds,app/%.o): UNIT_CFLAGS = $(APP_INC)
+browser/sc_thread_browser.o: UNIT_CFLAGS = -DSC_THREAD_BROWSER \
+	$(LOCK_CHECKS_CFLAGS) $(CORE_INC) -Ibrowser
+$(OUT)browser/net_browser.o $(OUT)browser/test/%.o: UNIT_CFLAGS = \
+	$(WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES) -Ibrowser -Iapp -I$(LIBFT)
+$(OUT)core/test/%.o: UNIT_CFLAGS = $(CORE_INC) $(TEST_INC)
+$(OUT)api/test/%.o: UNIT_CFLAGS = $(API_INC) $(TEST_INC)
+$(OUT)app/test/%.o: UNIT_CFLAGS = $(APP_INC) $(TEST_INC) -Isetup/test
+$(OUT)setup/test/%.o: UNIT_CFLAGS = $(SETUP_INC) $(TEST_INC)
+$(OUT)simulated/%.o $(OUT)emulated/%.o $(OUT)pico/%.o: \
+	UNIT_CFLAGS = $(API_INC) -Ipico
+$(call in_both_builds,api/sc_ws.o app/sc_tls.o): | mbedtls-3.6
 
-posix/%.o: posix/%.c
-	$(CC) $(CFLAGS) $(if $(IS_SANITIZER_BUILD),$(LOCK_CHECKS_CFLAGS)) \
-		$(DEPFLAGS) $(CORE_INC) -c -o $@ $<
-
-$(CHECKED_THREAD): posix/sc_thread.c
+LOCK_CHECKS_IN_EVERY_SANITIZED_THREAD = $(if $(OUT),$(OUT)posix/sc_thread.o)
+$(CHECKED_THREAD) $(LOCK_CHECKS_IN_EVERY_SANITIZED_THREAD): posix/sc_thread.c
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(DEPFLAGS) $(CORE_INC) -c -o $@ $<
 
-api/%.o: api/%.c
-	$(CC) $(CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
-
-api/sc_ws.o: api/sc_ws.c | mbedtls-3.6
-	$(CC) $(CFLAGS) $(TLS_CFLAGS) $(DEPFLAGS) $(API_INC) -c -o $@ $<
-
-$(CHECK)/core/%.o $(CHECK)/posix/%.o: UNIT_INC = $(CORE_INC)
-$(CHECK)/browser/%.o: UNIT_INC = -DSC_THREAD_BROWSER -DSC_LOCK_CHECKS \
-	$(CORE_INC) -Ibrowser
-$(CHECK)/api/%.o: UNIT_INC = $(API_INC)
-$(CHECK)/api/sc_ws.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC)
-$(CHECK)/setup/%.o: UNIT_INC = -Icore -Isetup -I$(LIBFT)/core
-$(CHECK)/holders/%.o: UNIT_INC = -Iholders -I$(LIBFT)/core
-$(CHECK)/app/%.o: UNIT_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -Iholders \
-	-I$(LIBFT)/core -I$(LIBFT)/science
-$(CHECK)/api/sc_ws.o $(CHECK)/app/sc_tls.o: \
-	| mbedtls-3.6
-$(CHECK)/%.o: %.c
-	@mkdir -p $(@D)
-	$(CC) $(PLAIN_CFLAGS) $(DEPFLAGS) $(UNIT_INC) -c -o $@ $<
-
-$(CHECK)/setup/%_page.o: setup/portal/%_page.c
-	@mkdir -p $(@D)
-	$(CC) $(PLAIN_CFLAGS) -Isetup -c -o $@ $<
-
 SC_FIXTURES ?= ../notes/fixtures/sancho
-SIMULATED_SCANNER = $(SANCHO_SIMULATED_SCANNER)
-TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(SCANNER_A) $(TLS_LIBS) -lm \
-	-pthread
+SIMULATED_SCANNER = $(call objects_of,$(SANCHO_SIMULATED_SCANNER))
 FAKE_ENV = FTIO_FAKE_DEVS=micro-scan FTIO_FAKE_IMAGE=
 WINDOW_LOG = core/test/window.log
 CORE_TESTS = core/test/test_window core/test/test_ledger \
@@ -242,10 +226,14 @@ SCANNER_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_HANDLE_LOG=$(SCANNER_HANDLE_LOG)
 APP_COMMAND_LOG = app/test/test_app_commands.log
 APP_TEST_ENV = $(FAKE_ENV) FTIO_FAKE_LOG=$(APP_COMMAND_LOG)
 BROWSER_TESTS = browser/test/test_net_browser
-WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES = -Wno-attributes
 TESTS = $(CORE_TESTS) $(API_TESTS) $(APP_TESTS) $(BROWSER_TESTS)
 
-FUZZ_REPLAY = $(LIBFT)/test/fuzz_replay.c
+FUZZ_REPLAY = $(OUT)test/fuzz_replay.o
+HOLDERS_FROM_REPO = $(OUT)test/holders_from_repo.o
+$(FUZZ_REPLAY) $(HOLDERS_FROM_REPO): $(OUT)test/%.o: $(LIBFT)/test/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(BASE_INC) -I$(LIBFT) -c -o $@ $<
+
 FUZZ_REQUIRE = $(LIBFT)/test/fuzz_require.h
 FUZZ_INC = -I$(LIBFT)/test
 API_FUZZ = api/test/fuzz_http api/test/fuzz_ws api/test/fuzz_body \
@@ -259,43 +247,27 @@ FUZZ_CFLAGS = -std=c99 -O1 -g -fno-omit-frame-pointer \
 FUZZ_SECONDS ?= 60
 FUZZ_BUILD = build/fuzz
 
-TEST_PREREQUISITES = $(SIMULATED_SCANNER) $(CHECKED_THREAD) libsancho.a $(SCANNER_A) \
-	$(LIBFT)/test/ftest.h $(MBEDTLS_ARCHIVES)
-HOLDERS_FROM_REPO = $(LIBFT)/test/holders_from_repo.c
-$(CORE_TESTS): %: %.c $(HOLDERS_FROM_REPO) $(TEST_PREREQUISITES)
-	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(CORE_INC) -I$(LIBFT) -o $@ $< \
-		$(HOLDERS_FROM_REPO) $(SIMULATED_SCANNER) $(TEST_LIBS)
+ON_THE_SIMULATED_SCANNER = $(SIMULATED_SCANNER) $(CHECKED_THREAD) \
+	$(LIBSANCHO_A) $(SCANNER_A) $(MBEDTLS_ARCHIVES)
+link_on_tls = $(link_prerequisites) $(TLS_LIBS) -lm -pthread
+$(addprefix $(OUT),$(CORE_TESTS)): $(HOLDERS_FROM_REPO)
+$(addprefix $(OUT),$(API_FUZZ)): $(FUZZ_REPLAY)
+$(addprefix $(OUT),$(CORE_TESTS) $(API_TESTS) $(API_FUZZ)): %: %.o \
+		$(ON_THE_SIMULATED_SCANNER)
+	$(link_on_tls)
+$(OUT)core/test/test_data: TLS_LIBS += -Wl,--wrap=sc_lock_wait
 
-$(API_TESTS): %: %.c $(TEST_PREREQUISITES)
-	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) -I$(LIBFT) -o $@ $< \
-		$(SIMULATED_SCANNER) $(TEST_LIBS)
-
-APP_INC = $(TLS_CFLAGS) $(API_INC) -Isetup -Iapp -Iholders -I$(LIBFT)/science
-APP_TEST_INC = $(APP_INC) -Isetup/test
-APP_TEST_LIBS = $(CHECKED_THREAD) libsancho.a $(LIBFT_A) $(TLS_LIBS) -lm \
-	-pthread
-PORTAL_PAGE = setup/portal/sc_portal_page.c
-HOLDERS_EMBEDDED = holders/sc_holders_embedded.c
 HOLDER_FILES = $(wildcard ../holders/*)
-$(APP_TESTS): %: %.c $(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) \
-		$(PORTAL_PAGE) $(HOLDERS_EMBEDDED) setup/test/flash_ram.h $(TEST_PREREQUISITES) \
-		$(LIBFT_A) | mbedtls-3.6
-	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(APP_TEST_INC) -I$(LIBFT) -o $@ $< \
-		$(SANCHO_APP_UNITS) $(SANCHO_APP_SETUP_UNITS) $(PORTAL_PAGE) \
-		$(HOLDERS_EMBEDDED) $(SIMULATED_SCANNER) \
-		$(APP_TEST_LIBS)
+$(addprefix $(OUT),$(APP_TESTS)): %: %.o $(SIMULATED_SCANNER) \
+		$(CHECKED_THREAD) $(LIBSANCHO_APP_A) $(LIBSANCHO_A) $(LIBFT_A) \
+		$(MBEDTLS_ARCHIVES)
+	$(link_on_tls)
 
-$(BROWSER_TESTS): %: %.c browser/net_browser.c browser/net_browser.h \
-		browser/sc_fiber.h app/sc_net.h $(LIBFT)/test/ftest.h
-	$(CC) $(CFLAGS) $(WASM_IMPORTS_AND_EXPORTS_THE_HOST_IGNORES) -Ibrowser \
-		-Iapp -I$(LIBFT) -o $@ $< browser/net_browser.c
+$(addprefix $(OUT),$(BROWSER_TESTS)): %: %.o $(OUT)browser/net_browser.o
+	$(link_prerequisites)
 
-SETUP_INC = -Icore -Isetup -I$(LIBFT)
 SETUP_TESTS = setup/test/test_record setup/test/test_config \
 	setup/test/test_setup
-SETUP_HEADERS = core/sc_flash.h setup/sc_record.h setup/sc_config.h \
-	setup/sc_setup.h setup/sc_portal_page.h setup/test/flash_ram.h \
-	$(LIBFT)/test/ftest.h
 
 $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 	python3 setup/portal/embed.py setup/portal/setup.html $@
@@ -303,37 +275,29 @@ $(PORTAL_PAGE): setup/portal/setup.html setup/portal/embed.py
 $(HOLDERS_EMBEDDED): holders/embed_holders.py $(HOLDER_FILES) ../holders
 	python3 holders/embed_holders.py ../holders $@
 
-$(SETUP_TESTS): %: %.c $(SANCHO_SETUP_UNITS) $(SETUP_HEADERS) $(PORTAL_PAGE)
-	$(CC) $(CFLAGS) $(SETUP_INC) -o $@ $< $(SANCHO_SETUP_UNITS) $(PORTAL_PAGE)
+$(addprefix $(OUT),$(SETUP_FUZZ)): $(FUZZ_REPLAY)
+$(addprefix $(OUT),$(SETUP_TESTS) $(SETUP_FUZZ)): %: %.o $(LIBSANCHO_APP_A)
+	$(link_prerequisites)
 
-test-setup: $(SETUP_TESTS)
-	$(ONCE) ./setup/test/test_record
-	$(ONCE) ./setup/test/test_config
-	$(ONCE) ./setup/test/test_setup
+test-setup: $(addprefix $(OUT),$(SETUP_TESTS))
+	$(ONCE) ./$(OUT)setup/test/test_record
+	$(ONCE) ./$(OUT)setup/test/test_config
+	$(ONCE) ./$(OUT)setup/test/test_setup
 
-$(API_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) $(TEST_PREREQUISITES)
-	$(CC) $(CFLAGS) $(LOCK_CHECKS_CFLAGS) $(API_INC) $(FUZZ_INC) -o $@ $< \
-		$(FUZZ_REPLAY) $(SIMULATED_SCANNER) $(TEST_LIBS)
-
-$(SETUP_FUZZ): %: %.c $(FUZZ_REPLAY) $(FUZZ_REQUIRE) setup/sc_record.c \
-	$(SETUP_HEADERS)
-	$(CC) $(CFLAGS) $(SETUP_INC) $(FUZZ_INC) -o $@ $< $(FUZZ_REPLAY) \
-		setup/sc_record.c
-
-fuzz-replay: $(FUZZ)
+fuzz-replay: $(addprefix $(OUT),$(FUZZ))
 	@for f in $(FUZZ); do \
-	  $(ONCE) ./$$f $$(dirname $$f)/seeds/$$(basename $$f) || exit 1; \
+	  $(ONCE) ./$(OUT)$$f $$(dirname $$f)/seeds/$$(basename $$f) || exit 1; \
 	done
 
 $(API_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c $(SRC) $(FUZZ_REQUIRE) \
 	$(SCANNER_A) $(MBEDTLS_ARCHIVES) | mbedtls-3.6
 	@mkdir -p $(@D)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(TLS_CFLAGS) $(API_INC) $(FUZZ_INC) \
-		-I$(LIBFT) -o $@ $< $(SRC) $(SIMULATED_SCANNER) $(SCANNER_A) $(TLS_LIBS) -lm \
+		-I$(LIBFT) -o $@ $< $(SRC) $(SANCHO_SIMULATED_SCANNER) $(SCANNER_A) $(TLS_LIBS) -lm \
 		-pthread
 
 $(SETUP_FUZZ:%=$(FUZZ_BUILD)/%): $(FUZZ_BUILD)/%: %.c setup/sc_record.c \
-	$(FUZZ_REQUIRE) $(SETUP_HEADERS)
+	$(FUZZ_REQUIRE)
 	@mkdir -p $(@D)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(SETUP_INC) $(FUZZ_INC) -o $@ $< \
 		setup/sc_record.c
@@ -359,54 +323,57 @@ fuzz-keep:
 	kept=$$seeds/found-$$(sha1sum < $(INPUT) | cut -c1-12).hex; \
 	xxd -p $(INPUT) > $$kept && echo "fuzz-keep: $$kept"
 
-test: layering prefix $(TESTS) test-setup contract fuzz-replay
-	$(ONCE) ./core/test/test_ledger
-	$(ONCE) ./core/test/test_session
-	$(ONCE) ./core/test/test_queue
-	$(ONCE) ./core/test/test_lock
-	FTIO_FAKE_DEVS=loader $(ONCE) ./core/test/test_connect
-	$(ONCE) ./core/test/test_data
-	$(ONCE) ./api/test/test_http
-	$(ONCE) ./api/test/test_ws
-	$(ONCE) ./api/test/test_body
-	$(ONCE) ./api/test/test_api
-	$(ONCE) ./api/test/test_events
-	$(ONCE) ./api/test/test_caps
-	$(ONCE) ./api/test/test_conn
-	$(ONCE) ./app/test/test_outputs
+test: layering prefix $(addprefix $(OUT),$(TESTS)) test-setup contract fuzz-replay
+	$(ONCE) ./$(OUT)core/test/test_ledger
+	$(ONCE) ./$(OUT)core/test/test_session
+	$(ONCE) ./$(OUT)core/test/test_queue
+	$(ONCE) ./$(OUT)core/test/test_lock
+	FTIO_FAKE_DEVS=loader $(ONCE) ./$(OUT)core/test/test_connect
+	$(ONCE) ./$(OUT)core/test/test_data
+	$(ONCE) ./$(OUT)api/test/test_http
+	$(ONCE) ./$(OUT)api/test/test_ws
+	$(ONCE) ./$(OUT)api/test/test_body
+	$(ONCE) ./$(OUT)api/test/test_api
+	$(ONCE) ./$(OUT)api/test/test_events
+	$(ONCE) ./$(OUT)api/test/test_caps
+	$(ONCE) ./$(OUT)api/test/test_conn
+	$(ONCE) ./$(OUT)app/test/test_outputs
 	rm -f $(SCANNER_HANDLE_LOG)
-	$(SCANNER_TEST_ENV) $(ONCE) ./app/test/test_scanner
+	$(SCANNER_TEST_ENV) $(ONCE) ./$(OUT)app/test/test_scanner
 	rm -f $(SCANNER_HANDLE_LOG)
-	$(FAKE_ENV) $(ONCE) ./app/test/test_app_microcode
+	$(FAKE_ENV) $(ONCE) ./$(OUT)app/test/test_app_microcode
 	rm -f $(APP_COMMAND_LOG)
-	$(APP_TEST_ENV) $(ONCE) ./app/test/test_app
+	$(APP_TEST_ENV) $(ONCE) ./$(OUT)app/test/test_app
 	rm -f $(APP_COMMAND_LOG)
-	$(ONCE) ./app/test/test_tls
-	$(ONCE) ./app/test/test_server
-	$(ONCE) ./app/test/test_machine_names
-	$(ONCE) ./app/test/test_portal
-	$(ONCE) ./app/test/test_portal_wifi
-	$(ONCE) ./browser/test/test_net_browser
-	$(ONCE) ./core/test/test_window pins
+	$(ONCE) ./$(OUT)app/test/test_tls
+	$(ONCE) ./$(OUT)app/test/test_server
+	$(ONCE) ./$(OUT)app/test/test_machine_names
+	$(ONCE) ./$(OUT)app/test/test_portal
+	$(ONCE) ./$(OUT)app/test/test_portal_wifi
+	$(ONCE) ./$(OUT)browser/test/test_net_browser
+	$(ONCE) ./$(OUT)core/test/test_window pins
 	rm -f $(WINDOW_LOG)
-	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) $(ONCE) ./core/test/test_window refuse
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) $(ONCE) ./$(OUT)core/test/test_window refuse
 	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) \
-		$(ONCE) ./core/test/test_window windows $(SC_FIXTURES)
-	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) $(ONCE) ./core/test/test_window unplug
+		$(ONCE) ./$(OUT)core/test/test_window windows $(SC_FIXTURES)
+	$(FAKE_ENV) FTIO_FAKE_LOG=$(WINDOW_LOG) $(ONCE) ./$(OUT)core/test/test_window unplug
 	rm -f $(WINDOW_LOG)
 
+PROGRAMS = $(TESTS) $(SETUP_TESTS) $(FUZZ)
+OBJ = $(CONTRACT_OBJ) $(CONTRACT_BAD) $(PROGRAMS:=.o) browser/net_browser.o \
+	posix/sc_thread_checked.o test/fuzz_replay.o test/holders_from_repo.o \
+	$(SANCHO_SIMULATED_SCANNER:.c=.o) $(SANCHO_EMULATED_SCANNER:.c=.o) \
+	$(SANCHO_PICO_SCSI_ON_THE_EMULATED_BUS:.c=.o)
 clean:
 	rm -rf build
-	rm -f $(OBJ) $(OBJ:.o=.d) $(CHECKED_THREAD) $(CHECKED_THREAD:.o=.d) \
-		libsancho.a scanner.syms $(TESTS) $(WINDOW_LOG) \
-		$(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) $(SETUP_TESTS) $(PORTAL_PAGE) $(HOLDERS_EMBEDDED) \
-		$(APP_TESTS) $(FUZZ)
+	rm -f $(OBJ) $(OBJ:.o=.d) libsancho.a libsancho_app.a scanner.syms \
+		$(PROGRAMS) $(WINDOW_LOG) $(SCANNER_HANDLE_LOG) $(APP_COMMAND_LOG) \
+		$(PORTAL_PAGE) $(HOLDERS_EMBEDDED)
 
 FORCE:
 .PHONY: prefix all check-core contract purity-core layering built test test-setup \
 	fuzz fuzz-replay fuzz-keep \
 	clean FORCE
 
-HEADER_DEPENDENCY_RULES_IF_BUILT = $(OBJ:.o=.d) $(CHECKED_THREAD:.o=.d) \
-	$(CONTRACT_OBJ_PLAIN:.o=.d)
+HEADER_DEPENDENCY_RULES_IF_BUILT = $(call in_both_builds,$(OBJ:.o=.d))
 -include $(HEADER_DEPENDENCY_RULES_IF_BUILT)

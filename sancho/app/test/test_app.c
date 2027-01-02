@@ -36,6 +36,7 @@
 #define RUN_ID 7
 #define VERSION "1.2.3"
 #define REAL_MS_FOR_A_FAKE_TASK_AT_MOST 20000
+#define MS_LATER_THAN_ANY_WAIT 2001
 #define REAL_MS_PER_LOOK 5
 #define NS_PER_MS 1000000L
 #define MS_PER_SECOND 1000
@@ -86,14 +87,22 @@ static char g_token[TOKEN_TEXT_BYTES];
 static sc_machine_addresses g_machine_addresses;
 static uint32_t g_names_looks;
 static uint32_t g_certificates_logged_before_the_looks;
+static pthread_t g_test_thread;
+static bool g_is_each_clock_read_of_a_scan_later_than_any_wait;
+static uint32_t g_clock_ahead_ms;
 
-static uint32_t read_real_clock(void* context) {
+static uint32_t read_clock(void* context) {
   (void)context;
+  bool is_a_scan_reading = pthread_equal(pthread_self(), g_test_thread) == 0;
+  if(is_a_scan_reading && g_is_each_clock_read_of_a_scan_later_than_any_wait)
+    __atomic_add_fetch(&g_clock_ahead_ms, MS_LATER_THAN_ANY_WAIT,
+                       __ATOMIC_SEQ_CST);
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   uint64_t ms = (uint64_t)now.tv_sec * MS_PER_SECOND +
                 (uint64_t)now.tv_nsec / (uint64_t)NS_PER_MS;
-  return (uint32_t)(ms & UINT32_MAX);
+  return (uint32_t)(ms & UINT32_MAX) +
+         __atomic_load_n(&g_clock_ahead_ms, __ATOMIC_SEQ_CST);
 }
 
 static int32_t fill_counting_bytes(void* context, uint8_t* bytes, size_t n) {
@@ -200,7 +209,7 @@ static void append_fake_status(void* context, char* out, size_t capacity) {
 }
 
 static const sc_platform g_platform = {
-  .now_ms = read_real_clock,
+  .now_ms = read_clock,
   .random = fill_counting_bytes,
   .log = keep_log_line,
   .store_write_atomically = write_record,
@@ -706,6 +715,7 @@ static void test_status_line_once_a_minute(void) {
 static void test_a_stall_logs_the_status_on_the_next_poll(void) {
   prepare();
   g_config.outputs_test_knobs.is_every_record_acked_at_once = false;
+  g_is_each_clock_read_of_a_scan_later_than_any_wait = true;
   start();
   claim_the_session();
   CHECK(route("POST", "/api/tasks", PREVIEW_THEN_WAIT).code == 202);
@@ -716,6 +726,7 @@ static void test_a_stall_logs_the_status_on_the_next_poll(void) {
   sc_app_poll(1);
   CHECK(count_log_lines_starting("status as the page fell behind: ") == 1);
   finish();
+  g_is_each_clock_read_of_a_scan_later_than_any_wait = false;
 }
 
 static void test_stop_parks(void) {
@@ -907,6 +918,7 @@ static void test_a_failed_remake_is_tried_again_later_and_later_up_to_a_minute(
 }
 
 int main(void) {
+  g_test_thread = pthread_self();
   test_lens_from_the_record();
   test_no_lens_record_uses_the_built_in_curve();
   test_a_bad_lens_record_uses_the_built_in_curve();

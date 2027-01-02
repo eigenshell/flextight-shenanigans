@@ -907,6 +907,7 @@ static void copy_image_line_wrapping(uint8_t* buf, uint16_t len) {
 #define FILM_MODE_VARIABLE "FTIO_FAKE_FILM"
 #define FILM_MODE_STRIP "strip"
 #define FILM_MODE_MARKS "marks"
+#define SHORT_FRAMES_VARIABLE "FTIO_FAKE_FILM_FRAME_LENGTH_MM"
 #define FILM_MARKS_VARIABLE "FTIO_FAKE_FILM_MARKS_ACROSS_MM"
 #define FILM_MARKS_MOST 16
 #define FILM_MARK_WIDTH_MM 0.2
@@ -920,8 +921,9 @@ static void copy_image_line_wrapping(uint8_t* buf, uint16_t len) {
 #define FILM_END_ALONG_MM 217.0
 #define FRAME_COUNT 6
 #define FRAME_FIRST_ALONG_MM 4.0
-#define FRAME_PITCH_ALONG_MM 38.0
 #define FRAME_LENGTH_ALONG_MM 36.0
+#define FRAME_GAP_ALONG_MM 2.0
+#define FRAME_PITCH_ALONG_MM (FRAME_LENGTH_ALONG_MM + FRAME_GAP_ALONG_MM)
 #define LAST_FRAME_LENGTH_ALONG_MM 20.0
 #define FRAME_WIDTH_ACROSS_MM 24.0
 #define SPROCKET_FIRST_ALONG_MM 1.3
@@ -1747,6 +1749,8 @@ static int32_t get_frame_count(void) {
 
 static double get_frame_length_mm(int32_t frame_index) {
   if(g_photo_count > 0) return FRAME_LENGTH_ALONG_MM;
+  const char* short_mm = getenv(SHORT_FRAMES_VARIABLE);
+  if(short_mm != NULL) return strtod(short_mm, NULL);
   return frame_index == FRAME_COUNT - 1 ? LAST_FRAME_LENGTH_ALONG_MM
                                         : FRAME_LENGTH_ALONG_MM;
 }
@@ -1826,12 +1830,12 @@ typedef struct film_row_plan {
 } film_row_plan;
 
 static void plan_frame_on_row(double along_mm, film_row_plan* plan) {
-  double frame =
-    floor((along_mm - FRAME_FIRST_ALONG_MM) / FRAME_PITCH_ALONG_MM);
+  double pitch_mm = get_frame_length_mm(0) + FRAME_GAP_ALONG_MM;
+  double frame = floor((along_mm - FRAME_FIRST_ALONG_MM) / pitch_mm);
   plan->frame_index = -1;
   plan->frame_u_mm = 0;
   if(frame < 0 || frame >= get_frame_count()) return;
-  double start_mm = FRAME_FIRST_ALONG_MM + frame * FRAME_PITCH_ALONG_MM;
+  double start_mm = FRAME_FIRST_ALONG_MM + frame * pitch_mm;
   double length_mm = get_frame_length_mm((int32_t)frame);
   if(along_mm - start_mm >= length_mm) return;
   plan->frame_index = (int32_t)frame;
@@ -2264,6 +2268,7 @@ static void fill_dark_line(uint8_t* buf, uint16_t len) {
     buf[at + 1] = (uint8_t)(counts >> 8);
   }
   lines_filled++;
+  flicker_in_green(buf, len);
 }
 
 static void fill_full_line(flood_kind kind, uint8_t* buf, uint16_t len) {
